@@ -14,7 +14,7 @@ import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace
 /** The only row fields the metrics worker reads or the page renders from its results. */
 export type MetricsWorkerItem = Pick<ActivityItem,
     'id' | 'name' | 'type' | 'timestamp' | 'watched' | 'overallTimeWatched' | 'accountId' | 'accountName'
-    | 'progress' | 'itemId' | 'poster' | 'season' | 'episode' | 'backfill' | 'importedSavedState' | 'duration'
+    | 'progress' | 'itemId' | 'poster' | 'season' | 'episode' | 'backfill' | 'importedSavedState' | 'duration' | 'marked'
 > & { counterKey: string; mediaServer: boolean; mediaPlayed: boolean; mediaPositionMs: number }
 
 export function toMetricsWorkerItem(item: ActivityItem, canonical?: ReadonlyMap<string, string | undefined>): MetricsWorkerItem {
@@ -35,6 +35,7 @@ export function toMetricsWorkerItem(item: ActivityItem, canonical?: ReadonlyMap<
         episode: item.episode,
         backfill: item.backfill,
         importedSavedState: item.importedSavedState,
+        marked: item.marked && !item.mediaSources?.length ? true : undefined,
         duration: item.duration,
         counterKey: cumulativeWatchKey(item, canonical),
         mediaServer: !!item.mediaObservation,

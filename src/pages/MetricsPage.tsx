@@ -95,7 +95,7 @@ const METRIC_PERIODS = [
 type MetricPeriodId = typeof METRIC_PERIODS[number]['id']
 
 // Metrics never renders genres (the worker items omit them), so skip the Cinemeta genre crawl.
-const METRICS_HISTORY_OPTIONS = { genres: false, sessions: false } as const
+const METRICS_HISTORY_OPTIONS = { genres: false, sessions: false, includeUndatedSeriesTime: true } as const
 
 function formatMetricHour(hour: number) {
     const normalizedHour = Number.isFinite(hour) ? ((Math.round(hour) % 24) + 24) % 24 : 0

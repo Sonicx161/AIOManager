@@ -16,6 +16,8 @@ import { reuseActivityItems, reuseDeletedItemIds } from '@/lib/activity-structur
 import { historyNoticeCopy } from '@/lib/sync-error-copy'
 import { platformName } from '@/components/addons/PlatformSourceChip'
 import { keepStaleNuvioItems } from '@/lib/nuvio-stale-items'
+import { pointerListOf } from '@/lib/pointer-in-watched-list'
+import { newestLibraryRows } from '@/lib/stremio-library-rows'
 
 // v4: v3-era blobs persist transformed ActivityItems from before imported-saved-state
 // tagging; the fresh-TTL restore and identical-meta skip would keep serving that old
@@ -154,7 +156,10 @@ const hasAccountCoverage = (
     return requiredCoverageKeys(accounts).every(key => Object.prototype.hasOwnProperty.call(mtimes, key))
 }
 
+const PROJECTION_VERSION = 2
+
 interface CacheData {
+    projectionVersion?: number
     items: ActivityItem[]
     lastFetched: number
     lastMtimeByAccount: Record<string, string>
@@ -189,7 +194,7 @@ interface LibraryCacheState {
 }
 
 import { isActuallyWatched, transformLibraryItemToActivityItem, transformNuvioWatchedItemToActivityItem, transformNuvioProgressToActivityItem, createCinemetaMemo, watchContextKey } from '@/lib/activity-utils'
-import { normalizeWatchTimestamp } from '@/lib/watch-time'
+import { isPlausibleWatchDateString, normalizeWatchTimestamp } from '@/lib/watch-time'
 import { canonicalIds, registerKnownTmdbAliases, tmdbAliasVersion } from '@/lib/activity-id-alias'
 import { isLiveLibraryRow } from '@/lib/stremio-liveness'
 
@@ -386,7 +391,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                             const decrypted = await decryptData(encrypted, encryptionKey)
                             const cached = JSON.parse(decrypted) as CacheData
                             const cachedMtimes = cached.lastMtimeByAccount || {}
-                            const cachedMetas = cached.metaMtimesByAccount || {}
+                            const isCurrentProjection = cached.projectionVersion === PROJECTION_VERSION
+                            const cachedMetas = isCurrentProjection ? cached.metaMtimesByAccount || {} : {}
                             const cachedCounts = cached.activityCountByCtx || {}
                             const isFresh = now - cached.lastFetched < CACHE_TTL
                             const hasCov = hasAccountCoverage(cachedMtimes, accounts)
@@ -409,7 +415,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 timestamp: normalizeWatchTimestamp(i.timestamp, now)
                             }))
 
-                            if (isFresh && hasCov) {
+                            if (isCurrentProjection && isFresh && hasCov) {
                                 set({
                                     items: reuseActivityItems(get().items, hydratedItems),
                                     lastFetched: cached.lastFetched,
@@ -491,7 +497,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                 let completedCount = 0
 
                 const [
-                    { useWatchEventStore },
+                    { trustedWatchedEpisodes, useWatchEventStore },
                     { fetchConnectionToken, hashRejectedToken, isNuvioJwtAuthError },
                     { nuvioDriverFor },
                     { getCachedNuvioToken, setCachedNuvioToken, invalidateNuvioToken },
@@ -592,6 +598,22 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     sink: ActivityItem[]
                 ): Promise<void> => {
                     const isCanonical = login.ctx === account.id
+                    const connectionId = login.connectionId ?? login.ownerConnectionId
+                    const applyPointer = (item: ActivityItem): ActivityItem => {
+                        if (item.accountId !== account.id || item.sourceConnectionId !== connectionId || !item.pointerList || (item.source && item.source !== 'stremio')) return item
+                        const { watched, video } = item.pointerList
+                        const episodes = trustedWatchedEpisodes(login.ctx, connectionId, item.type || 'series', item.itemId, watched)
+                        const decision = episodes === undefined ? item.pointerInWatchedList ?? null : episodes === null ? null : episodes.includes(video)
+                        return item.pointerInWatchedList === decision ? item : { ...item, pointerInWatchedList: decision }
+                    }
+                    const afterBackfill = async (backfilled: number) => {
+                        if (backfilled > 0) triggerSync()
+                        await loadPromise
+                        if (generation !== cacheGeneration || getActiveWorkspaceId() !== startWorkspace) return
+                        const items = get().items
+                        const updated = reuseActivityItems(items, items.map(applyPointer))
+                        if (updated !== items) set({ items: updated })
+                    }
                     const cachedItems = isCanonical
                         ? (staleByAccount.get(account.id) || []).filter(item =>
                             (!item.source || item.source === 'stremio')
@@ -638,7 +660,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                             // Canonical meta-skip serves only THIS scope's items: secondary-attributed
                             // stale copies are left out so the secondary loop re-adds its own fresh
                             // items instead of being frozen (or duplicated) by this push.
-                            sink.push(...(cachedItems || []))
+                            sink.push(...(cachedItems || []).map(applyPointer))
                             const metaMap: Record<string, number> = {}
                             let maxMs = 0
                             for (const [itemId, mtimeMs] of metaRows) {
@@ -654,7 +676,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                             const cachedRows = seriesRowsForBackfill.get(login.ctx)
                             if ((cachedRows || metaRows) && getActiveWorkspaceId() === startWorkspace) {
                                 useWatchEventStore.getState().recordBackfillEpisodes(account.id, cachedRows || [], { contextKey: login.ctx, sourceConnectionId: login.connectionId, ownerConnectionId: login.ownerConnectionId, authKey: login.authKey, completeLibrary: true, libraryIds: metaRows.map(([id]) => id) })
-                                    .then(backfilled => { if (backfilled > 0) triggerSync() })
+                                    .then(afterBackfill)
                                     .catch(e => { if (import.meta.env?.DEV) console.error(`[LibraryCache] bitfield backfill (meta-skip) failed for ${account.name || account.id}:`, e) })
                             }
                         } else {
@@ -664,7 +686,16 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
 
                     if (metaSkipped) return
 
-                    const libraryItems = await stremioClient.getLibraryItems(login.authKey, login.ctx) as LibraryItem[]
+                    const rows = await stremioClient.getLibraryItems(login.authKey, login.ctx)
+                    const usableRows = rows.filter(row => typeof row?._id === 'string' && row._id !== ''
+                        && (row.state?.video_id == null || typeof row.state.video_id === 'string')
+                        && (row.state?.watched == null || typeof row.state.watched === 'string')
+                        && (row.name == null || typeof row.name === 'string'))
+                    const completeLibrary = usableRows.length === rows.length
+                    if (!completeLibrary && usableRows.length === 0) {
+                        throw new Error('Stremio returned only invalid library rows')
+                    }
+                    const libraryItems = newestLibraryRows(usableRows, row => row)
                     // Known id mappings must be in place before seed, diff and backfill admission.
                     learnTmdbAliases(libraryItems.map(item => ({ itemId: item._id, type: item.type || '' })))
 
@@ -713,16 +744,29 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                         triggerSync()
                     }
 
-                    useWatchEventStore.getState().recordBackfillEpisodes(account.id, libraryItems, { ...diffOptions, contextKey: login.ctx, authKey: login.authKey, completeLibrary: true })
-                        .then(backfilled => { if (backfilled > 0) triggerSync() })
+                    useWatchEventStore.getState().recordBackfillEpisodes(account.id, libraryItems, { ...diffOptions, contextKey: login.ctx, authKey: login.authKey, completeLibrary })
+                        .then(afterBackfill)
                         .catch(e => { if (import.meta.env.DEV) console.error(`[LibraryCache] bitfield backfill failed for ${account.name || account.id}:`, e) })
 
                     const accountActivity = libraryItems
                         // Liveness is Stremio's rule (removed && !temp is gone, temp rows
                         // stay live); deletion suppression is the shipped tombstone path.
                         .filter(item => isActuallyWatched(item) && isLiveLibraryRow(item))
-                        .map(item => transformLibraryItemToActivityItem(item, account, accounts, transformOptions))
+                        .map(item => {
+                            const activity = transformLibraryItemToActivityItem(item, account, accounts, transformOptions)
+                            const pointerList = pointerListOf(item)
+                            return pointerList ? applyPointer({ ...activity, pointerList }) : activity
+                        })
 
+                    newActivityCounts[login.ctx] = accountActivity.length
+                    // A title removed from the library keeps its watch state (AIOMetadata keeps every row for it):
+                    // dated only by its own lastWatched, never in progress, never lifting a deletion.
+                    accountActivity.push(...libraryItems.filter(item => !isLiveLibraryRow(item) && isActuallyWatched(item)).map(item => ({
+                        ...transformLibraryItemToActivityItem(item, account, accounts, transformOptions),
+                        removedFromLibrary: true,
+                        isInProgress: false,
+                        timestamp: isPlausibleWatchDateString(item.state?.lastWatched) ? new Date(item.state!.lastWatched!) : new Date(NaN),
+                    })))
                     newActivityCounts[login.ctx] = accountActivity.length
                     sink.push(...accountActivity)
                     newMtimes[login.ctx] = latestMtime
@@ -1020,6 +1064,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     if (item.source === 'realstream' && item.type !== 'movie' && item.episode == null) return false
                     const entry = deletedEntries[item.id]
                     if (!entry) return true
+                    if (item.removedFromLibrary) return false
 
                     // If Stremio shows a newer _mtime than when we deleted it,
                     // the user watched it again - remove from blacklist and show it.
@@ -1058,7 +1103,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                 trace('libraryCache', 'ensureLoaded.load.complete', { accountCount: accounts.length, items: filteredFinal.length, timing: Date.now() - loadStart })
 
                 if (encryptionKey) {
-                    const content = JSON.stringify({ items: filteredFinal, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetaMtimes, activityCountByCtx: newActivityCounts })
+                    const content = JSON.stringify({ projectionVersion: PROJECTION_VERSION, items: filteredFinal, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetaMtimes, activityCountByCtx: newActivityCounts })
                     if (content !== _lastPersistedLibraryContent) {
                         _lastPersistedLibraryContent = content
                         // Reuse the content serialized for deduplication: walking a

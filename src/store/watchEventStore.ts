@@ -6,7 +6,8 @@ import { getSeasonEpisode, isActuallyWatched, isDatelessSavedWatchState, isResum
 import { scopeIndexesFor, reuseScopePartitionedIndexes, stremioTimeOf } from '@/lib/watch-event-indexes'
 import { isPlausibleWatchMs, plausibleWatchEventTs } from '@/lib/watch-time'
 import { MIN_EVENTS_GLOBAL, hasSeriesEventIdentity } from '@/lib/watch-event-cap'
-import { decodeStremioVisibleIndices, hasNoVisibleWatchedBits } from '@/lib/watched-bitfield'
+import { hasNoWatchedBits, isWellFormedWatchedField, resolveWatchedEpisodeIndices } from '@/lib/watched-bitfield'
+import { isStremioSeriesAdvance } from '@/lib/pointer-in-watched-list'
 import { mapConcurrent } from '@/lib/concurrency'
 import { getCachedResolvedSeriesVideos, resolveSeriesVideos } from '@/lib/stremio-series-resolver'
 import { evictLegacyExternalEvents } from '@/lib/external-watch-events'
@@ -24,7 +25,15 @@ export type OwnEpisodeBits = Map<string, boolean> & { pending?: ReadonlySet<stri
 const backfillProcessed = createBackfillProcessed()
 type TrustedBackfill = { scope: string; show: string; watched: string; ids: string[]; confirmedAt: number }
 const trustedBackfills = new Map<string, TrustedBackfill>()
-const backfillRetries = new Map<string, { watched: string; at: number }>()
+export function trustedWatchedEpisodes(scope: string, connectionId: string | undefined, type: string, show: string, watched: string): readonly string[] | null | undefined {
+    const key = JSON.stringify([scope, connectionId ?? '', type, show])
+    const retry = backfillRetries.get(key)
+    if (retry?.conflict && retry.watched === watched) return null
+    const checkpoint = trustedBackfills.get(key)
+    return checkpoint?.watched === watched ? checkpoint.ids : undefined
+}
+
+const backfillRetries = new Map<string, { watched: string; at: number; conflict?: boolean }>()
 const TRUSTED_BACKFILL_CAP = 2048
 const TRUSTED_BACKFILL_BYTES = 8 * 1024 * 1024
 const BACKFILL_RETRY_MS = 60 * 60 * 1000
@@ -62,9 +71,9 @@ function rememberTrustedBackfill(key: string, value: TrustedBackfill) {
     }
 }
 
-function rememberBackfillRetry(key: string, watched: string, at: number) {
+function rememberBackfillRetry(key: string, watched: string, at: number, conflict = false) {
     backfillRetries.delete(key)
-    backfillRetries.set(key, { watched, at })
+    backfillRetries.set(key, { watched, at, ...(conflict ? { conflict } : {}) })
     while (backfillRetries.size > TRUSTED_BACKFILL_CAP) backfillRetries.delete(backfillRetries.keys().next().value!)
 }
 const backfillRevisions = new Map<string, number>()
@@ -102,6 +111,9 @@ function watchMarkOf(item: LibraryItem): string {
  */
 function isSameEpisodeWatch(item: LibraryItem, prior: SnapshotItem, watchedDelta: number, ownBit: boolean | undefined): boolean {
     if (prior.fromServer) return false
+    if (isStremioSeriesAdvance(item.type, prior.timeOffset) && !item.state?.timeOffset) {
+        return prior.timeWatched != null && (item.state?.timeWatched ?? 0) > prior.timeWatched
+    }
     if ((item.state?.timeOffset || 0) !== (prior.timeOffset || 0)) return true
     if (prior.watchMark === undefined) {
         if (!isSeriesItem(item)) return true
@@ -199,6 +211,7 @@ export interface ServerActivityEvent {
     progress: number
     watched: number
     timesWatched: number
+    marked?: boolean
     isInProgress: boolean
     overallTimeWatched: number
 }
@@ -237,10 +250,12 @@ function collapseDayDuplicates(events: WatchEvent[]): WatchEvent[] {    const by
         const ek = getEpisodeIdentity(e.itemId, e.video_id, e.season, e.episode, e.type)
         const key = `${eventScopeKey(e)}:${ek}:${getLocalDayKey(e.event_ts)}`
         const existing = byKey.get(key)
+        const rank = (x: WatchEvent) => (x.marked || isSyntheticBackfillEvent(x) ? 0 : 1)
         if (
             !existing ||
-            e.event_ts > existing.event_ts ||
-            (e.event_ts === existing.event_ts && e.detected_ts > existing.detected_ts)
+            rank(e) > rank(existing) ||
+            (rank(e) === rank(existing) && (e.event_ts > existing.event_ts ||
+            (e.event_ts === existing.event_ts && e.detected_ts > existing.detected_ts)))
         ) {
             byKey.set(key, e)
         }
@@ -258,7 +273,7 @@ async function persistWatchEventsNow() {
     const deleted = _pendingDeleted
     _pendingDeleted = null
     // Both writes start now so they land in the same workspace even if it changes mid-flush.
-    const eventsWrite = localforage.setItem(STORAGE_KEY, { events, snapshot, snapshotOwners, rollups, backfillProcessed: backfillProcessed.export(), trustedBackfills: Array.from(trustedBackfills), backfillRetries: Array.from(backfillRetries) })
+    const eventsWrite = localforage.setItem(STORAGE_KEY, { events, snapshot, snapshotOwners, rollups, backfillProcessed: backfillProcessed.export(), verifiedBackfills: Array.from(trustedBackfills), backfillRetries: Array.from(backfillRetries) })
         .catch(e => { if (import.meta.env.DEV) console.error('[watchEventStore] persist failed:', e) })
     const deletedWrite = deleted
         ? localforage.setItem(DELETED_EVENTS_KEY, deleted).catch(e => { if (import.meta.env.DEV) console.error('[watchEventStore] persist tombstones failed:', e) })
@@ -399,7 +414,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             const isSeries = e.type === 'series' || e.type === 'anime' || e.type === 'episode'
             if (isSeries && e.season != null && e.season > 100) return false
             return hasSeriesEventIdentity(e)
-        })
+        }).map(e => isSyntheticBackfillEvent(e) && e.event_ts > 0 ? { ...e, event_ts: 0 } : e)
         const deleted = deletedEventKeys ?? get().deletedEventKeys
         const alive = collapseDayDuplicates(filterTombstonedEvents(mergeBackfillDuplicates(cleaned), deleted))
         const { kept: capped, rollups: folded } = capWatchEventsWithRollups(alive, get().rollups)
@@ -425,24 +440,25 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     ? inner
                     : storedDeleted) as Record<string, number>
             }
-            const stored = await localforage.getItem<{ events: WatchEvent[]; snapshot: Snapshot; snapshotOwners?: Record<string, string>; rollups?: EventRollups; backfillProcessed?: Record<string, string>; trustedBackfills?: Array<[string, TrustedBackfill]>; backfillRetries?: Array<[string, { watched: string; at: number }]> }>(STORAGE_KEY)
+            const stored = await localforage.getItem<{ events: WatchEvent[]; snapshot: Snapshot; snapshotOwners?: Record<string, string>; rollups?: EventRollups; backfillProcessed?: Record<string, string>; verifiedBackfills?: Array<[string, TrustedBackfill]>; backfillRetries?: Array<[string, { watched: string; at: number; conflict?: boolean }]> }>(STORAGE_KEY)
             if (getActiveWorkspaceId() !== workspace) return
             if (stored && stored.events) {
-                backfillProcessed.load(stored.backfillProcessed || {})
-                for (const entry of (Array.isArray(stored.trustedBackfills) ? stored.trustedBackfills.slice(-TRUSTED_BACKFILL_CAP) : [])) {
+                const verified = Array.isArray(stored.verifiedBackfills)
+                backfillProcessed.load(verified ? stored.backfillProcessed || {} : {})
+                for (const entry of (Array.isArray(stored.verifiedBackfills) ? stored.verifiedBackfills.slice(-TRUSTED_BACKFILL_CAP) : [])) {
                     if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
                     const v = entry[1]
                     if (!v || typeof v.scope !== 'string' || typeof v.show !== 'string' || typeof v.watched !== 'string' || !Array.isArray(v.ids) || v.ids.length > 10000 || !v.ids.every(id => typeof id === 'string') || !Number.isFinite(v.confirmedAt)) continue
                     rememberTrustedBackfill(entry[0], v)
                 }
-                for (const entry of (Array.isArray(stored.backfillRetries) ? stored.backfillRetries.slice(-TRUSTED_BACKFILL_CAP) : [])) if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1].watched === 'string' && Number.isFinite(entry[1].at)) rememberBackfillRetry(entry[0], entry[1].watched, entry[1].at)
+                for (const entry of (verified && Array.isArray(stored.backfillRetries) ? stored.backfillRetries.slice(-TRUSTED_BACKFILL_CAP) : [])) if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1].watched === 'string' && Number.isFinite(entry[1].at)) rememberBackfillRetry(entry[0], entry[1].watched, entry[1].at, entry[1].conflict === true)
                 const cleaned = stored.events.filter(e => {
                     const isSeries = e.type === 'series' || e.type === 'anime' || e.type === 'episode'
                     if (isSeries && e.season != null && e.season > 100) return false
                     return hasSeriesEventIdentity(e)
                 }).map(e => {
                     // JSON stores NaN as null.
-                    const ts = plausibleWatchEventTs(e.event_ts)
+                    const ts = isSyntheticBackfillEvent(e) ? 0 : plausibleWatchEventTs(e.event_ts)
                     return ts === e.event_ts ? e : { ...e, event_ts: ts }
                 })
                 const collapsed = collapseDayDuplicates(filterTombstonedEvents(mergeBackfillDuplicates(cleaned), deleted))
@@ -595,13 +611,13 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             const videoId = item.state?.video_id
             const watched = item.state?.watched
             // No bitfield, or a readable one with every bit clear: this episode is known unmarked.
-            if (!watched || await hasNoVisibleWatchedBits(watched)) { bits.set(item._id, false); return }
-            const videos = getCachedResolvedSeriesVideos(contextKey || '', item.type || 'series', item._id)
+            if (!watched || await hasNoWatchedBits(watched)) { bits.set(item._id, false); return }
+            const videos = getCachedResolvedSeriesVideos(contextKey || '', item.type || 'series', item._id, watched)
             if (!videos) {
-                if (await decodeStremioVisibleIndices(watched, []) !== null) cachePending.add(item._id)
+                if (await isWellFormedWatchedField(watched)) cachePending.add(item._id)
                 return
             }
-            const resolved = await decodeStremioVisibleIndices(watched, videos)
+            const resolved = await resolveWatchedEpisodeIndices(watched, videos)
             if (resolved !== null) bits.set(item._id, resolved.some(index => videos[index]?.id === videoId))
         })
         return Object.assign(bits, { pending: cachePending })
@@ -657,6 +673,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                 current.video_id !== next.video_id ||
                 current.overallTimeWatched !== next.overallTimeWatched ||
                 current.timeWatched !== next.timeWatched ||
+                current.timeOffset !== next.timeOffset ||
                 (current.duration || 0) !== (next.duration || 0) ||
                 current.season !== next.season ||
                 current.episode !== next.episode ||
@@ -670,7 +687,8 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         }
 
         const preserveSnapshotEvent = (item: LibraryItem, prior: SnapshotItem) => {
-            if (!isSeriesItem(item) || !prior.mtime) return
+            if (!isSeriesItem(item) || !prior.mtime || isStremioSeriesAdvance(item.type, prior.timeOffset)) return
+            if (!prior.timeOffset && !prior.timeWatched) return
 
             const { season: priorSeason, episode: priorEpisode } = getSeasonEpisodeForVideoId(item, prior.video_id)
             const season = sanitizeSeason(prior.season ?? priorSeason)
@@ -716,6 +734,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
             const video_id = item.state?.video_id || item._id
             const prior = accountSnapshot[item._id]
+            const movedOn = isStremioSeriesAdvance(item.type, item.state?.timeOffset)
 
             if (item.removed && !prior) continue
 
@@ -744,7 +763,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                 const { season: seedSeason, episode: seedEpisode } = getSeasonEpisode(item)
                 const seedDeletedAt = identityDeletedAt(ctx, item._id, video_id, sanitizeSeason(seedSeason), seedEpisode, item.type || 'other', get().deletedEventKeys)
                 const seedDeleted = tombstoneHolds(item, seedDeletedAt)
-                if (!datelessSaved && (!isSeries || hasVideoId) && !seedDeleted) {
+                if (!movedOn && !datelessSaved && (!isSeries || hasVideoId) && !seedDeleted) {
                     const seedTs = Math.max(
                         stremioTimeOf(item._ctime) ?? 0,
                         seedLastWatched,
@@ -768,6 +787,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                                 duration: item.state?.duration || 0,
                                 season: sanitizeSeason(seedSeason),
                                 episode: seedEpisode,
+                                ...(item.type === 'movie' ? { timesWatched: item.state?.timesWatched ?? 0, flaggedWatched: item.state?.flaggedWatched ?? 0 } : {}),
                                 ...eventAttribution,
                             })
                             existingEventIds.add(seedId)
@@ -824,7 +844,12 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             // mtime, so the preserve path never turns the write time into a watch either.
             const notAPlay = !datelessSaved && !dismissed && !episodeAdvanced && mtimeChanged && !isSameEpisodeWatch(item, prior, watchedDelta, options?.ownBits?.get(item._id))
 
-            if (!datelessSaved && !dismissed && !deletedAnchor && !notAPlay && (mtimeChanged || episodeAdvanced) && isActuallyWatched(item)) {
+            if (!movedOn && !datelessSaved && !dismissed && !deletedAnchor && !notAPlay && (mtimeChanged || episodeAdvanced) && isActuallyWatched(item)) {
+                const timesWatched = item.state?.timesWatched ?? 0
+                const flaggedWatched = item.state?.flaggedWatched ?? 0
+                const marked = item.type === 'movie' && watchedDelta === 0 && (timesWatched > 0 || flaggedWatched > 0)
+                const movieState = item.type === 'movie' ? { timesWatched, flaggedWatched, marked } : {}
+                const eventTimeWatched = marked ? 0 : currentTW
                 const episodeKey = getEpisodeIdentity(item._id, video_id, currentSeason, currentEpisode, item.type || 'other')
                 const sessionKey = `${ctx}:${episodeKey}:${getLocalDayKey(mtime)}`
                 const mergeCandidate = !episodeAdvanced
@@ -832,19 +857,22 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     : undefined
 
                 if (mergeCandidate) {
+                    const keepMovieObservation = item.type === 'movie' && watchedDelta === 0
+                        && Math.max(mergeCandidate.time_watched, mergeCandidate.time_watched_delta ?? 0) > 0
                     const mergedEvent = {
                         ...mergeCandidate,
                         ...(mergeCandidate.id.startsWith('bf:') ? { backfill: false } : {}),
-                        event_ts: Math.max(mergeCandidate.event_ts, mtime),
+                        event_ts: keepMovieObservation ? mergeCandidate.event_ts : Math.max(mergeCandidate.event_ts, mtime),
                         detected_ts: now,
                         name: item.name || mergeCandidate.name || 'Unknown',
                         type: item.type || mergeCandidate.type || 'other',
                         poster: item.poster || mergeCandidate.poster || '',
-                        time_watched: Math.max(mergeCandidate.time_watched || 0, currentTW),
+                        time_watched: Math.max(mergeCandidate.time_watched || 0, eventTimeWatched),
                         time_watched_delta: Math.max(mergeCandidate.time_watched_delta || 0, watchedDelta),
                         duration: item.state?.duration || mergeCandidate.duration || 0,
                         season: currentSeason,
                         episode: currentEpisode,
+                        ...(!keepMovieObservation ? movieState : {}),
                     }
                     newEvents.push(mergedEvent)
                     existingEventIds.add(mergeCandidate.id)
@@ -862,11 +890,12 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                             name: item.name || 'Unknown',
                             type: item.type || 'other',
                             poster: item.poster || '',
-                            time_watched: currentTW,
+                            time_watched: eventTimeWatched,
                             time_watched_delta: watchedDelta,
                             duration: item.state?.duration || 0,
                             season: currentSeason,
                             episode: currentEpisode,
+                            ...movieState,
                             ...eventAttribution,
                         })
                         existingEventIds.add(eventId)
@@ -973,29 +1002,43 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (retry?.watched === item.state.watched) return now >= retry.at && now - retry.at >= BACKFILL_RETRY_MS
             if (backfillProcessed.get(key) !== item.state.watched) return true
             const trusted = trustedBackfills.get(key)
-            return trusted?.watched !== item.state.watched
+            return trusted?.watched !== item.state.watched || now - trusted.confirmedAt >= BACKFILL_RETRY_MS
 
         })
         const current = (item: LibraryItem) => backfillRevisions.get(keyOf(item)) === revisions.get(keyOf(item))
-        const results = await mapConcurrent(candidates, 100, item =>
-            resolveSeriesVideos(options!.authKey!, ctx, item.type || 'series', item._id))
+        const results = await mapConcurrent(candidates, 100, async item => {
+            const watched = item.state?.watched
+            if (await hasNoWatchedBits(watched)) return { kind: 'empty' as const }
+            return resolveSeriesVideos(options!.authKey!, ctx, item.type || 'series', item._id, undefined, watched)
+        })
 
         const decoded = await Promise.all(results.map((result, index) => result.kind === 'list'
-            ? decodeStremioVisibleIndices(candidates[index].state?.watched, result.videos) : null))
+            ? resolveWatchedEpisodeIndices(candidates[index].state!.watched!, result.videos) : null))
         if (getActiveWorkspaceId() !== workspace) {
             for (const [key, revision] of revisions) if (backfillRevisions.get(key) === revision) backfillRevisions.delete(key)
             return 0
         }
+        const currentEvents = get().events
+        const shows = syntheticEventsByScope(currentEvents).get(ctx)
         for (const [index, item] of candidates.entries()) {
             if (!current(item)) continue
             const key = keyOf(item)
             const result = results[index]
             const indices = decoded[index]
             const trusted = result.kind === 'list' && result.writeGrade && result.fetchedAt <= Date.now() && Date.now() - result.fetchedAt <= 300000 && indices !== null
-            if (trusted && result.kind === 'list' && indices !== null) {
-                rememberTrustedBackfill(key, { scope: ctx, show: item._id, watched: item.state!.watched!, ids: indices.map(i => result.videos[i].id), confirmedAt: Date.now() })
+            const ids = result.kind === 'empty' ? [] : trusted ? indices.map(i => result.videos[i].id) : null
+            if (ids !== null) {
+                rememberTrustedBackfill(key, { scope: ctx, show: item._id, watched: item.state!.watched!, ids, confirmedAt: Date.now() })
                 backfillRetries.delete(key)
-            } else rememberBackfillRetry(key, item.state!.watched!, Date.now())
+                if (result.kind === 'empty') backfillProcessed.set(key, item.state!.watched!)
+            } else {
+                const conflict = result.kind === 'conflict'
+                rememberBackfillRetry(key, item.state!.watched!, Date.now(), conflict)
+                if (conflict) {
+                    trustedBackfills.delete(key)
+                    for (const event of shows?.get(item._id) || []) staleIds.add(event.id)
+                }
+            }
             processedChanged = true
         }
         const itemByKey = new Map(items.filter(item => item._id && isSeriesItem(item)).map(item => [keyOf(item), item]))
@@ -1006,11 +1049,12 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             const index = attempted.get(key)
             if (!options?.authKey || checkpoint.scope !== ctx || !item || !current(item) || item.state?.watched !== checkpoint.watched) continue
             if (backfillRetries.get(key)?.watched === item.state.watched) continue
-            if (index !== undefined && (results[index].kind !== 'list' || !results[index].writeGrade || decoded[index] === null)) continue
+            if (index !== undefined) {
+                const result = results[index]
+                if (result.kind !== 'empty' && (result.kind !== 'list' || !result.writeGrade || decoded[index] === null)) continue
+            }
             trustedByShow.set(checkpoint.show, { ids: new Set(checkpoint.ids), confirmedAt: checkpoint.confirmedAt })
         }
-        const currentEvents = get().events
-        const shows = syntheticEventsByScope(currentEvents).get(ctx)
         if (shows) for (const [show, checkpoint] of trustedByShow) {
             for (const event of shows.get(show) || []) {
                 if (!checkpoint.ids.has(event.video_id || '') && (event.bfConfirmedAt ?? 0) <= checkpoint.confirmedAt) staleIds.add(event.id)
@@ -1045,7 +1089,6 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (pendingConfirmation) backfillProcessed.delete(guardKey)
             else backfillProcessed.set(guardKey, item.state!.watched!)
             processedChanged = true
-            const ts = stremioTimeOf(item.state?.lastWatched) || 0
             const trusted = result.writeGrade && result.fetchedAt <= Date.now() && Date.now() - result.fetchedAt <= 300000
 
             for (const ep of episodes) {
@@ -1070,7 +1113,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     accountId,
                     itemId: seriesId,
                     video_id: ep.videoId,
-                    event_ts: ts,
+                    event_ts: 0,
                     detected_ts: now,
                     name: item.name || 'Unknown',
                     type: item.type || 'series',
@@ -1175,6 +1218,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         const eventsById = new Map(state.events.map(e => [e.id, e]))
         const localDayKeys = new Set<string>()
         for (const e of state.events) {
+            if (e.marked) continue
             const ek = getEpisodeIdentity(e.itemId, e.video_id, e.season, e.episode, e.type)
             localDayKeys.add(`${eventScopeKey(e)}:${ek}:${getLocalDayKey(e.event_ts)}`)
         }
@@ -1183,6 +1227,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
         for (const se of serverEvents) {
             if (se.season != null && se.season > 100) continue
+            if (isStremioSeriesAdvance(se.type, se.progress)) continue
             // Server rows for secondary Stremio logins carry the scoped account id
             // `${accountId}::${connectionId}`; split it back so the stored event keeps the
             // REAL account (display, filters) plus the exact originating connection.
@@ -1199,12 +1244,13 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                 name: se.name || 'Unknown',
                 type: se.type || 'other',
                 poster: se.poster || '',
-                time_watched: serverTimeWatched(se),
+                time_watched: se.marked ? 0 : serverTimeWatched(se),
                 time_watched_delta: undefined,
                 duration: se.duration || 0,
                 season: se.season ?? undefined,
                 episode: se.episode ?? undefined,
                 timesWatched: (se as { timesWatched?: number }).timesWatched,
+                marked: se.marked,
                 // Stamped only when set: the server row's watched bit is not evidence to clear
                 // a checksum-verified per-episode flag already stamped on the event.
                 ...(isWatchedFlag(se) ? { flaggedWatched: 1 } : {}),
@@ -1225,6 +1271,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     existingEvent.video_id !== mergedEvent.video_id ||
                     existingEvent.time_watched !== mergedEvent.time_watched ||
                     existingEvent.flaggedWatched !== mergedEvent.flaggedWatched ||
+                    existingEvent.marked !== mergedEvent.marked ||
                     existingEvent.duration !== mergedEvent.duration ||
                     existingEvent.season !== mergedEvent.season ||
                     existingEvent.episode !== mergedEvent.episode ||
@@ -1245,7 +1292,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
             newEvents.push(event)
             eventsById.set(se.id, event)
-            localDayKeys.add(dayKey)
+            if (!event.marked) localDayKeys.add(dayKey)
             changed = true
         }
 

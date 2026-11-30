@@ -19,6 +19,7 @@ export interface FingerprintItem {
     overallTimeWatched?: number
     backfill?: boolean
     importedSavedState?: boolean
+    marked?: boolean
     duration?: number
     mediaServer?: boolean
     mediaPlayed?: boolean
@@ -93,6 +94,7 @@ export function hashMetricsWorkerItem(item: FingerprintItem): number {
     h = mixField(h, item.overallTimeWatched)
     h = mixField(h, item.backfill)
     h = mixField(h, item.importedSavedState)
+    if (item.marked) h = mixField(h, true)
     h = mixField(h, item.duration)
     h = mixField(h, item.mediaServer)
     h = mixField(h, item.mediaPlayed)

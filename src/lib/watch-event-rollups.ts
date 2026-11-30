@@ -1,5 +1,6 @@
 import type { WatchEvent } from '@/types/activity'
 import { capWatchEvents } from './watch-event-cap.ts'
+import { isSyntheticBackfillEvent } from './event-tombstones.ts'
 
 // All-time aggregates for events evicted by the cap. An evicted event exists ONLY here,
 // so all-time stats sum events + rollups without double counting. Remote sync merge takes
@@ -95,6 +96,7 @@ export function foldEvicted(events: WatchEvent[], rollups: EventRollups): EventR
     const foldedThrough = { ...rollups.foldedThrough }
 
     for (const event of events) {
+        if (event.marked || isSyntheticBackfillEvent(event)) continue
         let highWater = baseWatermark[event.accountId]
         if (highWater === undefined) {
             const existing = rollups.foldedThrough[event.accountId]

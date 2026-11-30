@@ -53,7 +53,17 @@ async function validateSyncAuth(request, reply) {
     return syncUser
 }
 
-const EVENT_COLUMNS = 'id, account_id, account_name, item_id, unique_item_id, item_name, item_type, poster, season, episode, video_id, event_type, event_ts, duration, progress, watched, times_watched, is_in_progress, overall_time_watched'
+const EVENT_COLUMNS = 'id, account_id, account_name, item_id, unique_item_id, item_name, item_type, poster, season, episode, video_id, event_type, event_ts, duration, progress, watched, times_watched, is_in_progress, overall_time_watched, metadata'
+
+function readMovieMark(metadata) {
+    if (!metadata) return undefined
+    try {
+        const value = JSON.parse(metadata)?.marked
+        return typeof value === 'boolean' ? value : undefined
+    } catch {
+        return undefined
+    }
+}
 
 // Status responses are memoized very briefly so bursts of idle sessions polling
 // status share one set of COUNT scans, and repeat polls 304 off the stored ETag.
@@ -171,6 +181,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 progress: e.progress,
                 watched: e.watched,
                 timesWatched: e.times_watched,
+                marked: readMovieMark(e.metadata),
                 isInProgress: e.is_in_progress === 1,
                 overallTimeWatched: e.overall_time_watched,
             })),

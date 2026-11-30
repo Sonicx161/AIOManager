@@ -12,6 +12,7 @@ export interface CollapsibleEvent {
     season?: number
     episode?: number
     type: string
+    marked?: boolean
     event_ts: number
     detected_ts: number
     time_watched?: number
@@ -52,7 +53,8 @@ export function collapseHistoryEvents<T extends CollapsibleEvent>(events: T[], c
         const episodeKey = canonicalEpisodeIdentity(event.itemId, event.video_id, event.season, event.episode, event.type)
         const key = `${ctxOf(event.accountId, event.sourceConnectionId)}:${episodeKey}:${getLocalDayKey(event.event_ts)}`
         const existing = sessions.get(key)
-        if (!existing || newer(event, existing)) sessions.set(key, event)
+        if (!existing || (existing.marked && !event.marked)
+            || (Boolean(event.marked) === Boolean(existing.marked) && newer(event, existing))) sessions.set(key, event)
     }
 
     const seriesGroups = new Map<string, T[]>()

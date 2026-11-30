@@ -23,7 +23,7 @@ import { replayEntrancePlayed } from '@/components/replay/replay-entrance'
 import { cn } from '@/lib/utils'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 
-const REPLAY_HISTORY_OPTIONS = { sessions: false } as const
+const REPLAY_HISTORY_OPTIONS = { sessions: false, includeUndatedSeriesTime: true } as const
 
 export function ReplayPage() {
     useDocumentTitle('Replay')

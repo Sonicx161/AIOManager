@@ -477,7 +477,7 @@ export class StremioClient {
         return (result as Record<string, LibraryItem[]>).library
       }
 
-      return []
+      throw new Error('Invalid Stremio library response')
     } catch (error) {
       if (error instanceof Error) {
         if (error.message.includes('401')) throw new Error('Invalid or expired auth key')

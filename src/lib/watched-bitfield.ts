@@ -112,30 +112,22 @@ export async function decodeWatchedBitfield(watchedStr: string | null | undefine
     return { videoId, length, watchedIndices }
 }
 
-/**
- * A structurally valid bitfield with every bit clear (stremio-core's shape once all episodes
- * are unmarked): an anchor id, a positive safe-integer length the decoded payload covers, and
- * no set bit. Anything malformed is not proof of "no marks".
- */
+/** Read a field whose decoded payload covers the full declared length. */
+async function readCompleteWatchedField(watchedStr: string | null | undefined) {
+    const token = String(watchedStr || '').split(':').slice(-2, -1)[0] ?? ''
+    if (!/^[1-9][0-9]*$/.test(token) || !Number.isSafeInteger(Number(token))) return null
+    const field = await readWatchedField(watchedStr)
+    if (!field?.buf || !field.videoId || field.length !== Number(token) || field.buf.length < Math.ceil(field.length / 8)) return null
+    return { videoId: field.videoId, length: field.length, buf: field.buf }
+}
+
 /** Same structural checks as hasNoWatchedBits without requiring every bit clear. */
 export async function isWellFormedWatchedField(watchedStr: string | null | undefined): Promise<boolean> {
-    const token = String(watchedStr || '').split(':').slice(-2, -1)[0] ?? ''
-    if (!/^[1-9][0-9]*$/.test(token) || !Number.isSafeInteger(Number(token))) return false
-    const field = await readWatchedField(watchedStr)
-    if (!field?.buf || !field.videoId) return false
-    if (field.length !== Number(token)) return false
-    return field.buf.length >= Math.ceil(field.length / 8)
+    return await readCompleteWatchedField(watchedStr) !== null
 }
 
 export async function hasNoWatchedBits(watchedStr: string | null | undefined): Promise<boolean> {
-    // The whole length token must be a positive decimal integer; parseInt alone accepts "1e20" or "1.5".
-    const token = String(watchedStr || '').split(':').slice(-2, -1)[0] ?? ''
-    if (!/^[1-9][0-9]*$/.test(token) || !Number.isSafeInteger(Number(token))) return false
-    const field = await readWatchedField(watchedStr)
-    if (!field?.buf || !field.videoId) return false
-    if (field.length !== Number(token)) return false
-    if (field.buf.length < Math.ceil(field.length / 8)) return false
-    return field.buf.every(byte => byte === 0)
+    return (await readCompleteWatchedField(watchedStr))?.buf.every(byte => byte === 0) ?? false
 }
 
 export async function hasNoVisibleWatchedBits(watchedStr: string | null | undefined): Promise<boolean> {
@@ -158,12 +150,17 @@ export type ResolvedWatchedBits =
  */
 export async function resolveWatchedBitsAgainstVideos(
     watchedStr: string | null | undefined,
-    videos: { id: string }[],
+    videos: readonly { id: string }[],
 ): Promise<ResolvedWatchedBits> {
-    const field = await readWatchedField(watchedStr)
+    const field = await readCompleteWatchedField(watchedStr)
     if (!field) return { kind: 'unprovable', reason: 'decode' }
-    if (!field.buf) return { kind: 'unprovable', reason: 'no-bitfield' }
-    if (field.length <= 0) return { kind: 'unprovable', reason: 'decode' }
+    return alignWatchedField(field, videos)
+}
+
+function alignWatchedField(
+    field: NonNullable<Awaited<ReturnType<typeof readCompleteWatchedField>>>,
+    videos: readonly { id: string }[],
+): ResolvedWatchedBits {
     const anchorIndex = videos.findIndex(video => video.id === field.videoId)
     if (anchorIndex < 0) return { kind: 'unprovable', reason: 'anchor' }
     const offset = field.length - anchorIndex - 1
@@ -176,6 +173,16 @@ export async function resolveWatchedBitsAgainstVideos(
     }
     if (indices.length === 0) return { kind: 'unprovable', reason: 'no-bitfield' }
     return { kind: 'bits', videoId: field.videoId, anchorIndex, offset, indices }
+}
+
+/** Use the same stored bit positions when validating and projecting a watched list. */
+export async function resolveWatchedEpisodeIndices(watched: string, videos: readonly { id: string }[]): Promise<number[] | null> {
+    const field = await readCompleteWatchedField(watched)
+    if (!field) return null
+    if (field.buf.every(byte => byte === 0)) return []
+    const result = alignWatchedField(field, videos)
+    if (result.kind === 'bits') return result.indices
+    return null
 }
 
 function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {

@@ -26,6 +26,7 @@ interface ActivityItem {
     backfill?: boolean
     /** Imported saved watch state; same exclusion as backfill. */
     importedSavedState?: boolean
+    marked?: boolean
 }
 const subDays = (d: Date, n: number) => new Date(d.getTime() - n * 864e5)
 const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
@@ -200,8 +201,7 @@ export function computeMetrics(
         const time = value instanceof Date ? value.getTime() : new Date(value).getTime()
         return Number.isFinite(time) && time >= (periodStart as number)
     }
-    const items = hasPeriod ? allItems.filter(h => inPeriod(h.timestamp)) : allItems
-    if (items.length === 0) return null
+    if (hasPeriod && !allItems.some(item => inPeriod(item.timestamp))) return null
 
     const itemsByHour = new Array(24).fill(0)
     const typeCounts = { movie: 0, series: 0, other: 0 }
@@ -264,7 +264,7 @@ export function computeMetrics(
         })
     }
     const periodStartMs = hasPeriod ? (periodStart as number) : -Infinity
-    const normalizedItems = hasPeriod ? contextItems.filter(h => h.timestamp.getTime() >= periodStartMs) : contextItems
+    const normalizedItems: ActivityItem[] = []
 
     // One shared definition of watch hours (also used by Activity and Replay), credited over
     // every row so a time window never re-seeds a cumulative counter.
@@ -274,9 +274,11 @@ export function computeMetrics(
     let periodEstimatedMs = 0
     contextItems.forEach((h, index) => {
         if (hasPeriod && h.timestamp.getTime() < periodStartMs) return
-        periodMs.push(hours.rowMs[index])
         periodTotalMs += hours.rowMs[index]
         periodEstimatedMs += hours.rowEstimatedMs[index]
+        if (h.marked) return
+        normalizedItems.push(h)
+        periodMs.push(hours.rowMs[index])
     })
     const minutesByRow = periodMs.map(ms => ms / 60000)
 
@@ -556,7 +558,7 @@ export function computeMetrics(
     const todayKey = toLocalDayKey(Date.now())
     const todayParts = todayKey.split('-').map(Number)
     const todayDate = new Date(todayParts[0], todayParts[1] - 1, todayParts[2])
-    items.forEach(h => {
+    normalizedItems.forEach(h => {
         const hKey = toLocalDayKey(h.timestamp instanceof Date ? h.timestamp.getTime() : new Date(h.timestamp).getTime())
         const hParts = hKey.split('-').map(Number)
         const hDate = new Date(hParts[0], hParts[1] - 1, hParts[2])
@@ -567,7 +569,7 @@ export function computeMetrics(
     const topPilot = leaderboard[0] || null
     const theLoop = topAllTime[0] || null
 
-    const seriesItems = items.filter(h => isSeriesType(h.type))
+    const seriesItems = normalizedItems.filter(h => isSeriesType(h.type))
     const topSeriesContentCount = Object.values(contentStats)
         .filter((cs) => isSeriesType(cs.item.type))
         .sort((a, b) => b.count - a.count)
@@ -575,8 +577,8 @@ export function computeMetrics(
         .reduce((sum, cs) => sum + cs.count, 0)
     const seriesLoyalty = seriesItems.length > 0 ? (topSeriesContentCount / seriesItems.length) * 100 : 0
 
-    const thisWeekCount = items.filter(h => h.timestamp > sevenDaysAgo).length
-    const lastWeekCount = items.filter(h => h.timestamp > fourteenDaysAgo && h.timestamp <= sevenDaysAgo).length
+    const thisWeekCount = normalizedItems.filter(h => h.timestamp > sevenDaysAgo).length
+    const lastWeekCount = normalizedItems.filter(h => h.timestamp > fourteenDaysAgo && h.timestamp <= sevenDaysAgo).length
     const weekOverWeek = lastWeekCount > 0 ? Math.round(((thisWeekCount - lastWeekCount) / lastWeekCount) * 100) : (thisWeekCount > 0 ? 100 : 0)
 
     const allContentFirsts = Object.values(contentStats)
@@ -663,7 +665,7 @@ export function computeMetrics(
         : 0
 
     const result: MetricsResult = {
-        totalItems: items.length,
+        totalItems: normalizedItems.length,
         totalHours: msToHours(totalMs),
         estimatedHours: msToHours(periodEstimatedMs),
         leaderboard,
@@ -673,7 +675,7 @@ export function computeMetrics(
         topAllTime,
         funnel: {
             started: Object.values(userAwardMap).reduce((a, b) => a + b.totalStarts, 0),
-            engaged: items.filter(h => h.progress >= 50).length,
+            engaged: normalizedItems.filter(h => h.progress >= 50).length,
             finished: Object.values(userAwardMap).reduce((a, b) => a + b.totalFinishes, 0),
         },
         abandonedSeries,

@@ -133,6 +133,10 @@ export interface WatchBadgeShape {
      * instead of borrowing historical credit (Sol R2-10).
      */
     liveResume?: number
+    /** Whether Stremio's watched list holds the pointer episode. Null means the list still needs verification. */
+    pointerInWatchedList?: boolean | null
+    /** Other platforms whose finished copy of this play was folded into the card. */
+    mediaSources?: string[]
 }
 
 // 95% or more is a finished watch; below that the percent never rounds up to a false 95.
@@ -152,6 +156,9 @@ const NEAR_ZERO_RESUME_PCT = 0.5
  * model's in-progress floor) never defeats authoritative completion evidence.
  */
 export function resolveWatchBadgePct(item: WatchBadgeShape): number | undefined {
+    // Count 0 with a flag that playing set (watch time reached Stremio's 70% of a known length) is an unmark;
+    // the same test decides the migration (source-stremio.ts flagFromPlaying).
+    if (!isSeriesType(item.type) && !item.importedSavedState && !((item.timesWatched ?? 0) > 0) && (item.flaggedWatched ?? 0) > 0 && (item.duration ?? 0) > 0 && (item.overallTimeWatched ?? 0) >= 0.7 * (item.duration ?? 0)) item = { ...item, flaggedWatched: 0, overallTimeWatched: 0 }
     const progress = item.progress ?? 0
     if (progress >= NEAR_ZERO_RESUME_PCT) return badgeFromPct(progress)
     if (item.importedSavedState && isSeriesType(item.type)) return undefined
@@ -172,7 +179,12 @@ export function resolveWatchBadgePct(item: WatchBadgeShape): number | undefined 
             if (resumePct >= NEAR_ZERO_RESUME_PCT) return badgeFromPct(resumePct)
         }
     }
-    if ((item.timesWatched ?? 0) > 0 || (item.flaggedWatched ?? 0) > 0) return 100
+    // A show-wide count does not tick the episode Stremio moved on to (position 1) when its watched list lacks it,
+    // unless another platform's finished copy of that episode was folded into the card.
+    const movedOn = isSeriesType(item.type) && (item.liveResume ?? item.watched) === 1
+    if ((item.flaggedWatched ?? 0) > 0) return 100
+    if (movedOn && item.pointerInWatchedList === null && !item.mediaSources?.length) return undefined
+    if ((item.timesWatched ?? 0) > 0 && (!movedOn || item.pointerInWatchedList !== false || item.mediaSources?.length)) return 100
     if (!isSeriesType(item.type) && (item.overallTimeWatched ?? 0) > 0) return 100
-    return 0
+    return runtime > 0 ? 0 : undefined
 }

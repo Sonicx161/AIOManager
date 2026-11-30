@@ -26,7 +26,7 @@ import { useSyncStore } from '@/store/syncStore'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import { useUIStore } from '@/store/uiStore'
 import { ActivityItemSkeleton } from '@/components/ui/skeleton'
-import { nuvioProgressKey, getCachedCinemetaName, watchContextKey, peerLoginLabel, canonicalStremioConnections } from '@/lib/activity-utils'
+import { nuvioProgressKey, getCachedCinemetaName, watchContextKey, peerLoginLabel, canonicalStremioConnections, historyEntryToActivityItem } from '@/lib/activity-utils'
 import { continueWatchingPosterFor, continueWatchingPosterIndex } from '@/lib/activity-cw-poster'
 import { activitySearchHaystack, activityItemTimeMs } from '@/lib/activity-search-cache'
 import { continueWatchingRail } from '@/lib/activity-continue-watching'
@@ -218,7 +218,7 @@ export function ActivityPage() {
     const { dismissedItems: dismissedContinueWatching } = useDiscoveryPrefs(CONTINUE_WATCHING_CONTEXT)
 
     const [activeView, setActiveView] = useState<'feed' | 'foryou'>('feed')
-    const { history: watchHistory, inProgress, refreshMedia, mediaIssues, mediaSettling } = useWatchHistory(undefined, true, activeView === 'foryou' ? NO_SESSION_POLL : undefined)
+    const { history: watchHistory, undatedSeriesTime, inProgress, refreshMedia, mediaIssues, mediaSettling } = useWatchHistory(undefined, true, activeView === 'foryou' ? NO_SESSION_POLL : undefined)
     const [forYouAccountId, setForYouAccountId] = useState<string | null>(null)
 
     // Convert to ActivityItem[] for existing feed components. Backfilled episodes (recovered from the
@@ -228,7 +228,7 @@ export function ActivityPage() {
     // watch dates at all, so they are kept for the dedicated imported group below instead of leaking
     // into the dated chronology as a phantom watch on the import date.
     // Raw watch rows for header hours (hoursSource) are the same rows and runtime source Metrics uses.
-    const { sourceHistory, hoursSource } = useMemo(() => activityHistoryRows(watchHistory), [watchHistory])
+    const { sourceHistory, hoursSource: datedHoursSource } = useMemo(() => activityHistoryRows(watchHistory), [watchHistory])
     const history = useActivityMetadata(sourceHistory)
 
     // Split for presentation only: the dated chronology and day metrics see genuinely dated
@@ -459,9 +459,21 @@ export function ActivityPage() {
         }
     }, [accountOptions, userFilter, handleUserFilterChange])
 
+    const undatedHoursRows = useMemo(
+        () => timeFilter === 'all' ? undatedSeriesTime.map(historyEntryToActivityItem) : [],
+        [timeFilter, undatedSeriesTime],
+    )
+    const hoursSource = useMemo(
+        () => undatedHoursRows.length ? [...datedHoursSource, ...undatedHoursRows] : datedHoursSource,
+        [datedHoursSource, undatedHoursRows],
+    )
+    const visibleUndatedHours = useMemo(() => undatedHoursRows.filter(matchesAccountAndSearch), [undatedHoursRows, matchesAccountAndSearch])
     const hoursScope = useMemo(
-        () => userFilter === 'all' && !searchTerm.trim() ? undefined : new Set(datedHistory.filter(matchesAccountAndSearch).map(item => item.id)),
-        [datedHistory, userFilter, searchTerm, matchesAccountAndSearch],
+        () => userFilter === 'all' && !searchTerm.trim() ? undefined : new Set([
+            ...datedHistory.filter(matchesAccountAndSearch).map(item => item.id),
+            ...visibleUndatedHours.map(item => item.id),
+        ]),
+        [datedHistory, userFilter, searchTerm, matchesAccountAndSearch, visibleUndatedHours],
     )
 
     const rollups = useWatchEventStore(s => s.rollups)
@@ -1194,6 +1206,7 @@ export function ActivityPage() {
                     history={filteredHistory}
                     allHistory={history}
                     hoursSource={hoursSource}
+                    undatedHoursRows={visibleUndatedHours}
                     rollupMinutes={headerRollupMinutes}
                     importedSummaries={importedSummaryItems}
                     settling={!historySettled}

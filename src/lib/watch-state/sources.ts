@@ -136,10 +136,10 @@ export async function stremioWatchSession(account: Account, connection: Connecti
             return { request: (body: Record<string, unknown>, requestSignal: AbortSignal, beforeDispatch?: () => void | Promise<void>) => request(body.type === 'DatastorePut' ? 'DatastorePut' : 'DatastoreGet', body, requestSignal, beforeDispatch) }
         },
         seriesVideos: fetchSeriesVideos,
-        readSeriesVideos: async (id, type, lookupSignal) => {
+        readSeriesVideos: async (id, type, lookupSignal, watchedField) => {
             const { resolveSeriesVideos } = await import('../stremio-series-resolver.ts')
             assertCurrent()
-            const result = await resolveSeriesVideos(authKey, `migration:${user.id}`, type, id, lookupSignal)
+            const result = await resolveSeriesVideos(authKey, `migration:${user.id}`, type, id, lookupSignal, watchedField)
             assertCurrent()
             return result.kind === 'list' ? result.videos : null
         },

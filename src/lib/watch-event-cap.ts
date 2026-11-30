@@ -1,4 +1,5 @@
 import type { WatchEvent } from '@/types/activity'
+import { isSyntheticBackfillEvent } from './event-tombstones.ts'
 
 // The global cap floats with account count so large installs (100+ accounts) are not
 // strangled by a fixed budget sized for households; it derives from the events themselves.
@@ -18,8 +19,9 @@ function guaranteedShare(cap: number, accountCount: number): number {
 
 export function capWatchEvents(events: WatchEvent[]): WatchEvent[] {
     // The rollup fold skips undated events, so evicting them would lose them: cap dated only.
-    const undated = events.filter(e => !Number.isFinite(e.event_ts))
-    const dated = undated.length === 0 ? events : events.filter(e => Number.isFinite(e.event_ts))
+    const hasRollupDate = (event: WatchEvent) => Number.isFinite(event.event_ts) && !isSyntheticBackfillEvent(event)
+    const undated = events.filter(event => !hasRollupDate(event))
+    const dated = undated.length === 0 ? events : events.filter(hasRollupDate)
     // The cap floats at >= MIN_EVENTS_GLOBAL for any account count, so a log at or
     // under the floor can never exceed it: skip the accountId scan entirely.
     if (dated.length <= MIN_EVENTS_GLOBAL) return events

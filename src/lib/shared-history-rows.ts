@@ -46,7 +46,8 @@ export function sharedHistoryRows(history: ReadonlyArray<HistoryEntry>, previous
 export function sharedWatchRows(items: ActivityItem[]): ActivityItem[] {
     let rows = watchRows.get(items)
     if (!rows) {
-        rows = items.filter(item => !item.backfill)
+        // A marked film is not a viewing unless another platform's finished copy was folded into it.
+        rows = items.filter(item => !item.backfill && (!item.marked || !!item.mediaSources?.length || item.watched > 0))
         watchRows.set(items, rows)
     }
     return rows

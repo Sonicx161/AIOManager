@@ -308,6 +308,7 @@ export function transformLibraryItemToActivityItem(
         season,
         episode,
         overallTimeWatched,
+        timeWatched: item.state?.timeWatched,
         source: 'stremio',
         ...(options?.connectionId ? { sourceConnectionId: options.connectionId } : {}),
     }
@@ -527,7 +528,7 @@ export function historyEntryToActivityItem(entry: HistoryEntry): ActivityItem {
         timestamp: entry.timestamp,
         firstWatched: entry.firstWatched,
         duration: entry.duration,
-        watched: entry.isFromEventLog ? entry.watched : (entry.liveWatched ?? entry.watched),
+        watched: entry.isFromEventLog || (entry.marked && !entry.mediaSources?.length) ? entry.watched : (entry.liveWatched ?? entry.watched),
         // The live overlay is the CURRENT state of this exact play identity (attached only
         // to the newest event of the identity while the library still holds the row), so
         // its progress is the display state; the event's own measure stays historical
@@ -540,6 +541,7 @@ export function historyEntryToActivityItem(entry: HistoryEntry): ActivityItem {
         // present only when the overlay supplied one, so a near-zero reset never falls
         // back to historical event credit in the badge.
         liveResume: entry.liveWatched,
+        pointerInWatchedList: entry.pointerInWatchedList,
         timesWatched: entry.timesWatched,
         flaggedWatched: entry.flaggedWatched,
         isInProgress: entry.isInProgress,
@@ -550,6 +552,7 @@ export function historyEntryToActivityItem(entry: HistoryEntry): ActivityItem {
         sourceConnectionId: entry.sourceConnectionId,
         backfill: entry.backfill,
         importedSavedState: entry.importedSavedState,
+        marked: entry.marked,
         timeApproximate: entry.timeApproximate,
         savedEpisodes: entry.savedEpisodes,
         genres: entry.genres,

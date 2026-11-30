@@ -84,7 +84,8 @@ export function computeReplayData(
 ): ReplayDataWithEstimate {
     const canonical = options?.canonicalConnections
     // Undated rows keep counter baselines but join no period; date-fns format() throws on them.
-    const { context: history, dated: datedHistory } = partitionReplayHistory(rawHistory)
+    const countsAsPlay = (item: ActivityItem) => !item.marked || !!item.mediaSources?.length
+    const { context: history, dated: datedHistory } = partitionReplayHistory(rawHistory.filter(countsAsPlay))
     const isSpecificMonth = typeof targetYear === 'string' && targetYear !== 'all-time' && targetYear.includes('-');
 
     // Parsing each timestamp once per call removes repeated `new Date` allocations; output is unchanged.
@@ -118,9 +119,16 @@ export function computeReplayData(
     // count toward titles/episodes/discoveries but are excluded from every time-based stat (monthly
     // breakdown, streaks, hourly/daily distribution, busiest day, YoY hours).
     const timeHistory = filteredHistory.filter(item => !item.backfill && isDatedWatchTimestamp(item.timestamp))
-    const runtimes = buildRuntimeIndex(history)
-    const { times: timeByRow, sumOver } = watchTimeByRow(history, runtimes, canonical)
-    const { totalMs: periodMs, estimatedMs: periodEstimatedMs } = sumOver(filteredHistory)
+    const hoursHistory = rawHistory.filter(item => countsAsPlay(item) || item.watched > 0)
+    const hoursInPeriod = (item: ActivityItem) => targetYear === 'all-time'
+        || (isDatedWatchTimestamp(item.timestamp) && (isSpecificMonth
+            ? localMonthKey(toDate(item)) === targetYear
+            : toDate(item).getFullYear() === targetYear))
+    const periodHoursRows = hoursHistory.filter(hoursInPeriod)
+    const timedPeriodHoursRows = periodHoursRows.filter(item => !item.backfill && isDatedWatchTimestamp(item.timestamp))
+    const runtimes = buildRuntimeIndex(hoursHistory)
+    const { times: timeByRow, sumOver } = watchTimeByRow(hoursHistory, runtimes, canonical)
+    const { totalMs: periodMs, estimatedMs: periodEstimatedMs } = sumOver(periodHoursRows)
 
     const titleMap = new Map<string, {
         item: ActivityItem,
@@ -160,20 +168,19 @@ export function computeReplayData(
         }
     })
 
-    timeHistory.forEach(item => {
+    timedPeriodHoursRows.forEach(item => {
         const hours = (timeByRow.get(item) ?? 0) / 3600000
-
-        const uniqueId = item.itemId;
+        const uniqueId = item.itemId
         const mKey = localMonthKey(toDate(item))
         const mData = monthMap.get(mKey) || { titles: new Set(), hours: 0, titleCounts: new Map() }
-        mData.titles.add(uniqueId)
+        monthMap.set(mKey, mData)
         mData.hours += hours
+        if (!countsAsPlay(item)) return
+        mData.titles.add(uniqueId)
 
         const mTitleData = mData.titleCounts.get(uniqueId) || { item, count: 0 }
         mTitleData.count++
         mData.titleCounts.set(uniqueId, mTitleData)
-
-        monthMap.set(mKey, mData)
     })
 
     const rankedTitles: RankedTitle[] = Array.from(titleMap.entries())
@@ -352,9 +359,9 @@ export function computeReplayData(
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
     const dayCounts = new Array(7).fill(0)
     const dayHours = new Array(7).fill(0)
-    timeHistory.forEach(item => {
+    timedPeriodHoursRows.forEach(item => {
         const day = toDate(item).getDay()
-        dayCounts[day]++
+        if (countsAsPlay(item)) dayCounts[day]++
         dayHours[day] += (timeByRow.get(item) ?? 0) / 3600000
     })
     const maxDayHour = Math.max(...dayHours, 1)
@@ -372,11 +379,12 @@ export function computeReplayData(
     if (typeof targetYear === 'number') {
         const prevYearNum = targetYear - 1
         const prevYearHistory = datedHistory.filter(item => toDate(item).getFullYear() === prevYearNum)
+        const prevHoursRows = hoursHistory.filter(item => toDate(item).getFullYear() === prevYearNum)
 
-        if (prevYearHistory.length > 0) {
+        if (prevHoursRows.length > 0) {
             const prevYearTimeHistory = prevYearHistory.filter(i => !i.backfill)
             const prevTitles = new Set(prevYearHistory.map(i => i.itemId)).size
-            const prevHours = msToHours(sumOver(prevYearHistory).totalMs)
+            const prevHours = msToHours(sumOver(prevHoursRows).totalMs)
             const prevSeriesCount = new Set(prevYearHistory.filter(i => i.type === 'series').map(i => i.itemId)).size
             const prevLoyalty = prevTitles > 0 ? Math.round((prevSeriesCount / prevTitles) * 100) : 0
 
@@ -404,6 +412,8 @@ export function computeReplayData(
 
     const totalUniqueDiscoveries = discoveryCount
     const discoveryPercentage = titleMap.size > 0 ? Math.round((totalUniqueDiscoveries / titleMap.size) * 100) : 0
+    const monthsWithPlays = Array.from(monthMap.values()).filter(month => month.titles.size > 0).length
+    const datedHoursHistory = hoursHistory.filter(item => isDatedWatchTimestamp(item.timestamp))
 
     return {
         year: targetYear,
@@ -411,15 +421,15 @@ export function computeReplayData(
         totalHours: totalHoursComputed,
         totalGenres: genreMap.size,
         longestStreak,
-        avgTitlesPerMonth: Math.round(titleMap.size / (isSpecificMonth ? 1 : Math.max(1, monthMap.size))),
+        avgTitlesPerMonth: Math.round(titleMap.size / (isSpecificMonth ? 1 : Math.max(1, monthsWithPlays))),
         topTitles: rankedTitles,
         topGenres,
         monthlyBreakdown: months,
         discoveries,
         marathonTitles,
         hiddenGems,
-        availableYears: Array.from(new Set(datedHistory.map(item => toDate(item).getFullYear()))).sort((a, b) => b - a),
-        availableMonths: Array.from(new Set(datedHistory.map(item => localMonthKey(toDate(item))))).sort((a, b) => b.localeCompare(a)),
+        availableYears: Array.from(new Set(datedHoursHistory.map(item => toDate(item).getFullYear()))).sort((a, b) => b - a),
+        availableMonths: Array.from(new Set(datedHoursHistory.map(item => localMonthKey(toDate(item))))).sort((a, b) => b.localeCompare(a)),
         heroPosterArt,
         persona: persona.name,
         personaDescription: persona.description,

@@ -6,8 +6,9 @@ import { stremioVideoOrder } from './stremio-video-order'
 import type { MetaVideo } from './watched-episodes'
 import { createCollectionCache } from './stremio-collection-cache'
 import { fetchSeriesBatch, SeriesLookupRateLimitError } from './series-batch-retry'
+import { resolveWatchedEpisodeIndices } from './watched-bitfield'
 
-type Result = { kind: 'list'; videos: MetaVideo[]; source: string; fetchedAt: number; writeGrade: boolean } | { kind: 'not-found' } | { kind: 'unknown' }
+type Result = { kind: 'list'; videos: MetaVideo[]; source: string; fetchedAt: number; writeGrade: boolean } | { kind: 'not-found' } | { kind: 'unknown' } | { kind: 'conflict' }
 type Lookup = { kind: 'list'; videos: MetaVideo[]; fetchedAt: number } | { kind: 'not-found' } | { kind: 'unknown' }
 type Candidate = { base: string; fallback: boolean; addon: AddonDescriptor }
 
@@ -41,7 +42,7 @@ export function createSeriesVideosResolver(deps: {
 }) {
     const now = deps.now || Date.now
     const collection = createCollectionCache(deps.readCollection, { now })
-    return async (authKey: string, context: string, type: string, id: string, fresh = false, signal?: AbortSignal): Promise<Result> => {
+    return async (authKey: string, context: string, type: string, id: string, fresh = false, signal?: AbortSignal, watchedField?: string): Promise<Result> => {
         signal?.throwIfAborted()
         const addons = fresh ? await deps.readCollection(authKey, context).catch(() => null) : await collection(authKey, context)
         signal?.throwIfAborted()
@@ -52,13 +53,32 @@ export function createSeriesVideosResolver(deps: {
             if (!candidates.some(candidate => candidate.addon.manifest.id === addon.manifest.id || candidate.base === addon.transportUrl)) candidates.push({ base: addon.transportUrl, fallback: true, addon })
         }
         let failed = false
+        let unaligned = false
+        let verifiedList: Extract<Result, { kind: 'list' }> | undefined
+        let watchedPlacement: string | undefined
         for (const candidate of candidates) {
+            if (candidate.fallback && verifiedList) break
             let answer: Lookup
             try { answer = await deps.lookup(candidate.base, type, id, fresh, signal) } catch (error) { signal?.throwIfAborted(); if (error instanceof SeriesLookupRateLimitError) throw error; answer = { kind: 'unknown' } }
             if (answer.kind === 'unknown') { failed = true; continue }
-            if (answer.kind === 'list') return { ...answer, videos: stremioVideoOrder(answer.videos), source: candidate.base, writeGrade: !candidate.fallback && !failed && answer.fetchedAt <= now() && now() - answer.fetchedAt <= 300000 }
+            if (answer.kind !== 'list') continue
+            const videos = stremioVideoOrder(answer.videos)
+            const list = { ...answer, videos, source: candidate.base, writeGrade: !candidate.fallback && !failed && answer.fetchedAt <= now() && now() - answer.fetchedAt <= 300000 }
+            if (!watchedField) return list
+            // An anchor validates alignment within one list. Two catalogs can preserve that
+            // anchor and still disagree on what an earlier watched bit refers to.
+            const indices = await resolveWatchedEpisodeIndices(watchedField, videos)
+            if (!indices) { unaligned = true; continue }
+            verifiedList ??= list
+            const placement = JSON.stringify(indices.map(index => {
+                const video = videos[index]
+                return [video.id, video.season, video.episode]
+            }))
+            if (watchedPlacement !== undefined && placement !== watchedPlacement) return { kind: 'conflict' }
+            watchedPlacement = placement
         }
-        return { kind: failed ? 'unknown' : 'not-found' }
+        if (verifiedList) return verifiedList
+        return { kind: failed || unaligned ? 'unknown' : 'not-found' }
     }
 }
 
@@ -158,29 +178,29 @@ function readCached(key: string) {
 }
 const readPending = new Map<string, Promise<Result>>()
 const contextCredentials = new Map<string, { authKey: string; expires: number }>()
-const readKey = (authKey: string, context: string, type: string, id: string) => JSON.stringify([authKey, context, type, id])
+const readKey = (authKey: string, context: string, type: string, id: string, watchedField?: string) => JSON.stringify([authKey, context, type, id, watchedField])
 
-export function getCachedResolvedSeriesVideos(context: string, type: string, id: string): MetaVideo[] | null {
+export function getCachedResolvedSeriesVideos(context: string, type: string, id: string, watchedField?: string): MetaVideo[] | null {
     const credential = contextCredentials.get(context)
     if (credential && credential.expires <= Date.now()) contextCredentials.delete(context)
-    const entry = credential && credential.expires > Date.now() ? readCached(readKey(credential.authKey, context, type, id)) : undefined
+    const entry = credential && credential.expires > Date.now() ? readCached(readKey(credential.authKey, context, type, id, watchedField)) : undefined
     return entry && entry.result.kind === 'list' ? entry.result.videos : null
 }
 
-export async function resolveSeriesVideos(authKey: string, context: string, type: string, id: string, signal?: AbortSignal): Promise<Result> {
+export async function resolveSeriesVideos(authKey: string, context: string, type: string, id: string, signal?: AbortSignal, watchedField?: string): Promise<Result> {
     signal?.throwIfAborted()
-    if (signal) return resolveUncachedSeriesVideos(authKey, context, type, id, false, signal)
+    if (signal) return resolveUncachedSeriesVideos(authKey, context, type, id, false, signal, watchedField)
     pruneReadCache(Date.now())
     contextCredentials.delete(context)
     contextCredentials.set(context, { authKey, expires: Date.now() + 3600000 })
     while (contextCredentials.size > READ_CACHE_CAP) contextCredentials.delete(contextCredentials.keys().next().value!)
-    const key = readKey(authKey, context, type, id)
+    const key = readKey(authKey, context, type, id, watchedField)
     const cached = readCached(key)
     if (cached) return cached.result
     const pending = readPending.get(key)
     if (pending) return pending
-    const work = resolveUncachedSeriesVideos(authKey, context, type, id).then(result => {
-        if (result.kind !== 'unknown') {
+    const work = resolveUncachedSeriesVideos(authKey, context, type, id, false, undefined, watchedField).then(result => {
+        if (result.kind === 'not-found' || result.kind === 'list') {
             const expires = result.kind === 'not-found' ? Date.now() + 3600000 : Math.max(Date.now() + 1, result.fetchedAt + 300000)
             cacheResult(key, result, expires)
         }

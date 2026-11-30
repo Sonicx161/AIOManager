@@ -64,6 +64,7 @@ export interface ActivityItem {
     /** Inferred episode bounds for a watch whose exact episode was never recorded. */
     episodeRange?: { season: number; from: number; to: number }
     overallTimeWatched?: number
+    timeWatched?: number
     genres?: string[]
     source?: string // platform the watch came from: 'stremio' | 'nuvio' | ... (absent = unknown)
     sourceConnectionId?: string // exact remote login this item came from (same-platform multiplicity); absent = canonical/legacy route
@@ -71,6 +72,8 @@ export interface ActivityItem {
     backfill?: boolean // recovered from Stremio's watched-bitfield; no real per-episode time, so excluded from time-based Replay stats
     /** Imported saved watch state (bitfield aggregate series / flagged-only movie): no real watch dates, presented as saved state. */
     importedSavedState?: boolean
+    /** A Stremio film watched only by its tick and never played to 70%: a mark, not a viewing. */
+    marked?: boolean
     /** A real play whose time came from an import stamp, shown as approximate. */
     timeApproximate?: boolean
     /**
@@ -79,9 +82,15 @@ export interface ActivityItem {
      * historical credit, not the current resume (Sol R2-10).
      */
     liveResume?: number
+    /** A show Stremio moved on (position 1): its watched list and pointer episode, kept to decide the next field. */
+    pointerList?: { watched: string; video: string }
+    /** Whether Stremio's watched list holds the pointer episode. Null means the list still needs verification. */
+    pointerInWatchedList?: boolean | null
     /** Verified episode count/ranges recovered from the watched bitfield (series saved state only). */
     savedEpisodes?: SavedEpisodesSummary
     readOnly?: boolean
+    /** A title removed from the Stremio library, kept for its watch state only. */
+    removedFromLibrary?: boolean
     mediaObservation?: { connectionId: string; productName: string; kind: 'resume' | 'played' | 'live'; checkedAt: number; reportedAt?: number; hasPlayedDate: boolean; positionMs: number; isPaused?: boolean }
     mediaSources?: string[]
     /** Exact user-scoped server items contributing to this observation. */
@@ -113,6 +122,8 @@ export interface WatchEvent {
     /** Frozen identity scope (canonical events carry attribution but keep the bare scope). */
     scopeKey?: string
     timesWatched?: number
+    /** Classification of a movie update with a known previous playback state. */
+    marked?: boolean
     /** Server rows only: Stremio's accumulated watch time when the row was recorded. */
     overall_time_watched?: number
     bfConfirmedAt?: number

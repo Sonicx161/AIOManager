@@ -44,6 +44,8 @@ interface ActivityFeedProps {
     allHistory?: ActivityItem[]
     /** Raw watch rows (no backfill) the header hours are computed over, same as Metrics. */
     hoursSource?: ActivityItem[]
+    /** Measured series time in scope for the header without a dated timeline row. */
+    undatedHoursRows?: ReadonlyArray<ActivityItem>
     /** Minutes folded out of the event log, added only when the whole feed is in view. */
     rollupMinutes?: number
     currentActivity?: ActivityItem[]
@@ -76,6 +78,7 @@ export const ActivityFeed = memo(function ActivityFeed({
     history,
     allHistory = history,
     hoursSource = allHistory,
+    undatedHoursRows,
     rollupMinutes = 0,
     currentActivity,
     viewMode = 'grid',
@@ -203,13 +206,17 @@ export const ActivityFeed = memo(function ActivityFeed({
         }
     }
     const visibleIds = visibleIdsRef.current.ids
+    const visibleHoursIds = useMemo(() => {
+        if (!undatedHoursRows?.length || (activeTab !== 'all' && activeTab !== 'series')) return visibleIds
+        return new Set([...visibleIds, ...undatedHoursRows.map(item => item.id)])
+    }, [visibleIds, undatedHoursRows, activeTab])
     // Today/Yesterday sums depend on the local calendar day and zone. The
     // visible-id Set stays identity-stable across overlay commits, so the day
     // token is what re-runs this memo at midnight and on a zone change; it is
     // derived from the existing 30s clock tick.
     const headerDayToken = localDayToken(now)
     const headerHours = useMemo(() => {
-        const { totalMs, todayMs, yesterdayMs } = activityHeaderHoursCached(hoursSource, runtimeIndex, canonicalConnections, Date.now(), hoursScope, visibleIds)
+        const { totalMs, todayMs, yesterdayMs } = activityHeaderHoursCached(hoursSource, runtimeIndex, canonicalConnections, Date.now(), hoursScope, visibleHoursIds)
         return {
             total: msToHours(totalMs + (activeTab === 'all' ? rollupMinutes * 60000 : 0)),
             today: Math.round(todayMs / 360000) / 10,
@@ -218,7 +225,7 @@ export const ActivityFeed = memo(function ActivityFeed({
         // headerDayToken is an invalidation token: the sums depend on the local
         // calendar day and zone, not on any value read above.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visibleIds, hoursSource, runtimeIndex, canonicalConnections, hoursScope, activeTab, rollupMinutes, headerDayToken])
+    }, [visibleHoursIds, hoursSource, runtimeIndex, canonicalConnections, hoursScope, activeTab, rollupMinutes, headerDayToken])
     const filteredWatchHours = headerHours.total
     const todayHours = headerHours.today
     const todayTrend = headerHours.trend

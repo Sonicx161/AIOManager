@@ -125,6 +125,7 @@ function hashString(value) {
 
 function normalizeItem(raw) {
     const s = raw.state || {}
+    const videoId = typeof s.video_id === 'string' && s.video_id ? s.video_id : typeof raw.video_id === 'string' ? raw.video_id : null
     return {
         id: raw._id || raw.id || '',
         _id: raw._id || raw.id || '',
@@ -136,8 +137,8 @@ function normalizeItem(raw) {
         _mtime: raw._mtime || 0,
         _ctime: raw._ctime || 0,
         lastWatched: s.lastWatched || raw.lastWatched || null,
-        video_id: s.video_id || raw.video_id || null,
-        unique_id: s.video_id || raw.unique_id || null,
+        video_id: videoId,
+        unique_id: videoId || (typeof raw.unique_id === 'string' ? raw.unique_id : null),
         duration: Math.min(Number(s.duration ?? raw.duration ?? 0), Number.MAX_SAFE_INTEGER),
         progress: Math.min(Number(s.timeOffset ?? raw.progress ?? 0), Number.MAX_SAFE_INTEGER),
         watched: Number(s.flaggedWatched ?? s.watched ?? raw.watched ?? 0),
@@ -176,6 +177,10 @@ export function getSeasonEpisode(item) {
 
 function isSeriesItem(item) {
     return item.type === 'series' || item.type === 'anime' || item.type === 'episode'
+}
+
+function isAdvancedEpisodePointer(item) {
+    return item.progress === 1 && isSeriesItem(item)
 }
 
 export function isActuallyWatched(item) {
@@ -356,7 +361,15 @@ async function fetchLibrary(authKey, deadline = 0, log = null) {
             if (log) log.warn({ category: 'Activity' }, `Library fetch for ${accountIdHint} returned only entries without an id`)
             return null
         }
-        const library = usable.map(normalizeItem)
+        const newest = new Map()
+        for (const raw of usable) {
+            const id = raw._id || raw.id
+            const parsed = typeof raw._mtime === 'string' ? Date.parse(raw._mtime) : NaN
+            const modifiedAt = Number.isFinite(parsed) ? parsed : -Infinity
+            const prior = newest.get(id)
+            if (!prior || modifiedAt > prior.modifiedAt) newest.set(id, { raw, modifiedAt })
+        }
+        const library = Array.from(newest.values(), ({ raw }) => normalizeItem(raw))
         if (usable.length < items.length) library.skippedRows = items.length - usable.length
         return library
     } catch (e) {
@@ -423,14 +436,14 @@ function buildSnapshot(syncUser, accountId, itemId, item, mtime) {
         progress: item.progress || 0,
         watched: item.watched || 0,
         times_watched: item.timesWatched || 0,
-        is_in_progress: item.inProgress ? 1 : 0,
+        is_in_progress: item.inProgress && !isAdvancedEpisodePointer(item) ? 1 : 0,
         overall_time_watched: item.overallTimeWatched || 0,
         mtime,
         time_watched: item.timeWatched || 0,
     }
 }
 
-function buildEvent(syncUser, accountId, accountName, item, eventType, eventTs = null) {
+function buildEvent(syncUser, accountId, accountName, item, eventType, eventTs = null, marked) {
     const se = getSeasonEpisode(item)
     const itemId = item.id || item._id || ''
     const uniqueId = item.unique_id || item.video_id || `${accountId}:${itemId}`
@@ -458,7 +471,7 @@ function buildEvent(syncUser, accountId, accountName, item, eventType, eventTs =
         times_watched: item.timesWatched || 0,
         is_in_progress: item.inProgress ? 1 : 0,
         overall_time_watched: item.overallTimeWatched || 0,
-        metadata: null,
+        metadata: marked === undefined ? null : JSON.stringify({ marked }),
     }
 }
 
@@ -497,9 +510,13 @@ export function hasWatchStateChange(item, snap) {
  * is its own state, so marking it watched still counts.
  */
 export function isPlaybackChange(item, snap, snapMtime = 0) {
+    if (isAdvancedEpisodePointer(item)) return false
     const current = buildSnapshot(snap.sync_user || '', snap.account_id || '', item.id || item._id || '', item, 0)
     const sameEpisode = !['video_id', 'season', 'episode'].some(column => valuesDiffer(column, snap[column], current[column]))
     if (!sameEpisode || !isSeriesItem(item)) return true
+    if (Number(snap.progress) === 1 && current.progress === 0) {
+        return snap.time_watched != null && asNumber(current.time_watched) > asNumber(snap.time_watched)
+    }
     if (valuesDiffer('progress', snap.progress, current.progress)) return true
     if (snap.time_watched == null) return false
     // An outside mark already advances lastWatched, so after one this reduces to "time_watched grew".
@@ -509,7 +526,8 @@ export function isPlaybackChange(item, snap, snapMtime = 0) {
 export function shouldPreserveSnapshotEpisode(itemId, item, snap, mtime, snapMtime) {
     const itemType = item.type || snap.item_type || ''
     if (itemType !== 'series' && itemType !== 'anime' && itemType !== 'episode') return false
-    if (!snapMtime) return false
+    if (!snapMtime || Number(snap.progress) === 1) return false
+    if (!asNumber(snap.progress) && !asNumber(snap.time_watched)) return false
 
     const se = getSeasonEpisode(item)
     const currentSeason = se.season
@@ -726,7 +744,7 @@ async function scanAccount(syncUser, accountId, accountName, authKey, limits, lo
 
         if (!snap) {
             const isSeries = isSeriesItem(item)
-            if (!isSeries || item.video_id) {
+            if (!isAdvancedEpisodePointer(item) && (!isSeries || item.video_id)) {
                 const eventTs = firstWatchTime(item, mtime)
                 if (!enqueueEvent(buildEvent(syncUser, scopeAccountId, accountName, item, 'first_watch', eventTs))) break
             }
@@ -742,7 +760,13 @@ async function scanAccount(syncUser, accountId, accountName, authKey, limits, lo
         let snapshotMtime = mtime
         if (mtime > snapMtime && hasWatchStateChange({ ...item, video_id: videoId }, snap)) {
             if (isPlaybackChange({ ...item, video_id: videoId }, snap, snapMtime)) {
-                if (!enqueueEvent(buildEvent(syncUser, scopeAccountId, accountName, item, 'watch_progress', mtime))) break
+                let marked
+                if (item.type === 'movie' && snap.time_watched != null && snap.overall_time_watched != null) {
+                    const played = asNumber(item.timeWatched) > asNumber(snap.time_watched)
+                        || asNumber(item.overallTimeWatched) > asNumber(snap.overall_time_watched)
+                    marked = !played && (asNumber(item.watched) > 0 || asNumber(item.timesWatched) > 0)
+                }
+                if (!enqueueEvent(buildEvent(syncUser, scopeAccountId, accountName, item, 'watch_progress', mtime, marked))) break
             } else {
                 // Not a play: keep the last real watch time so a later episode change does
                 // not preserve this write as a watch.

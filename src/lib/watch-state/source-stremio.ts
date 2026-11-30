@@ -1,8 +1,9 @@
 import type { MigrationProgress, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
 import { canonicalWatchIdentity, sourceTime, watchFingerprint } from './records.ts'
-import { decodeWatchedBitfield, decodeStremioVisibleIndices } from '../watched-bitfield.ts'
+import { decodeWatchedBitfield, isWellFormedWatchedField, resolveWatchedEpisodeIndices } from '../watched-bitfield.ts'
 import { episodeDateKey, exactEpisodeDates, type WatchEventDateLike } from './event-dates.ts'
 import { isLiveLibraryRow } from '../stremio-liveness.ts'
+import { newestLibraryRows } from '../stremio-library-rows.ts'
 
 export interface StremioSeriesVideo {
     id: string
@@ -17,7 +18,7 @@ export interface StremioWatchSourceOptions {
     scope: string
     open(signal: AbortSignal): Promise<{ request: (body: Record<string, unknown>, signal: AbortSignal) => Promise<unknown> }>
     seriesVideos?(id: string): Promise<StremioSeriesVideo[] | null>
-    readSeriesVideos?(id: string, type: string, signal?: AbortSignal): Promise<StremioSeriesVideo[] | null>
+    readSeriesVideos?(id: string, type: string, signal?: AbortSignal, watchedField?: string): Promise<StremioSeriesVideo[] | null>
     safeBitfieldVideos?(id: string, type: string, signal?: AbortSignal): Promise<{ videos: StremioSeriesVideo[]; fetchedAt: number; source: string } | null>
     /** AIOManager's own watch-event log for this login; supplies exact per-episode dates Stremio does not store. */
     watchEvents?(): readonly WatchEventDateLike[]
@@ -46,6 +47,12 @@ function intOrUndefined(value: unknown): number | undefined {
 function positiveDuration(value: unknown): number | null {
     const number = finiteNumber(value)
     return number !== null && number > 0 ? number : null
+}
+
+// A finished episode in the watched list keeps no resume point past 90% of a known length.
+function isResumePosition(offset: number, duration: unknown, finished: boolean): boolean {
+    const length = finiteNumber(duration) ?? 0
+    return offset > 0 && !(finished && length > 0 && offset >= 0.9 * length)
 }
 
 function epochMs(value: unknown): number | null {
@@ -118,12 +125,19 @@ async function unmappedRecord(scope: string, item: LibraryItem, notes: string[])
     }
 }
 
+// Count 0 with a flag that playing set (watch time reached Stremio's 70% of a known length) is an unmark;
+// the same test decides the badge (imported-watch-state.ts resolveWatchBadgePct).
+function flagFromPlaying(state: Record<string, unknown>): boolean {
+    const length = finiteNumber(state.duration) ?? 0
+    return length > 0 && (finiteNumber(state.overallTimeWatched) ?? 0) >= 0.7 * length
+}
+
 async function movieRecords(scope: string, item: LibraryItem): Promise<WatchStateRecord[]> {
     const identity = canonicalWatchIdentity('movie', item.id)
     if (!identity) return []
     const flaggedWatched = finiteNumber(item.state.flaggedWatched)
     const timesWatched = finiteNumber(item.state.timesWatched)
-    const watched = (flaggedWatched !== null && flaggedWatched > 0) || (timesWatched !== null && timesWatched > 0)
+    const watched = (timesWatched !== null && timesWatched > 0) || (flaggedWatched !== null && flaggedWatched > 0 && !flagFromPlaying(item.state))
     const rawOffset = finiteNumber(item.state.timeOffset)
     const offset = rawOffset !== null && rawOffset > 0 ? Math.round(rawOffset) : null
     const lastWatchedAt = epochMs(item.state.lastWatched)
@@ -163,7 +177,9 @@ interface EpisodeAccumulator {
     durationMs?: number
 }
 
-async function seriesRecords(scope: string, item: LibraryItem, videos: StremioSeriesVideo[] | null, dates: ReadonlyMap<string, number> | null): Promise<WatchStateRecord[]> {
+type ReadSeriesVideos = (watchedField?: string) => Promise<StremioSeriesVideo[] | null>
+
+async function seriesRecords(scope: string, item: LibraryItem, readVideos: ReadSeriesVideos, dates: ReadonlyMap<string, number> | null): Promise<WatchStateRecord[]> {
     const episodes = new Map<string, EpisodeAccumulator>()
     const surfaced = new Map<string, WatchStateRecord>()
     const surface = async (notes: string[]) => {
@@ -176,17 +192,19 @@ async function seriesRecords(scope: string, item: LibraryItem, videos: StremioSe
     const flaggedWatched = finiteNumber(state.flaggedWatched)
     const timesWatched = finiteNumber(state.timesWatched)
     const markedWatched = (flaggedWatched !== null && flaggedWatched > 0) || (timesWatched !== null && timesWatched > 0)
+    let videos: StremioSeriesVideo[] | null = null
     let decodedBits = 0
     if (typeof state.watched === 'string' && state.watched !== '') {
         const decoded = await decodeWatchedBitfield(state.watched)
-        if (!decoded || (await decodeStremioVisibleIndices(state.watched, [])) === null) {
+        if (!decoded || !(await isWellFormedWatchedField(state.watched))) {
             await surface(['The watched-episode data for this series could not be decoded, so it is listed as unmatched.'])
         } else {
             decodedBits = decoded.watchedIndices.length
+            videos = await readVideos(state.watched)
             if (!videos) {
                 await surface(['Episode order for this series could not be verified, so its watched episodes are listed as unmatched.'])
             } else {
-                const indices = await decodeStremioVisibleIndices(state.watched, videos)
+                const indices = await resolveWatchedEpisodeIndices(state.watched, videos)
                 if (indices === null) {
                     await surface(['The watched-episode alignment for this series could not be verified, so it is listed as unmatched.'])
                 } else {
@@ -229,25 +247,27 @@ async function seriesRecords(scope: string, item: LibraryItem, videos: StremioSe
     const season = intOrUndefined(state.season)
     const episode = intOrUndefined(state.episode)
     const identity = canonicalWatchIdentity('episode', item.id, season, episode)
-    if (identity && season !== undefined && episode !== undefined && offset !== null && offset > 0) {
+    let resumeVideoId: string | null = null
+    if (identity && season !== undefined && episode !== undefined && offset !== null && offset > 0 && offset !== 1) {
         const videoId = typeof state.video_id === 'string' ? state.video_id : null
-        const verifiedId = verifiedResumeVideoId(item.id, season, episode, videoId, videos)
-        if (verifiedId) {
-            const accumulator = episodes.get(identity) ?? { season, episode, watched: false }
-            accumulator.videoId = verifiedId
-            accumulator.positionMs = Math.round(offset)
-            const durationMs = positiveDuration(state.duration)
-            if (durationMs !== null) accumulator.durationMs = Math.round(durationMs)
-            episodes.set(identity, accumulator)
-        } else {
-            await surface(['The series resume point could not be matched to an episode, so it is listed as unmatched.'])
+        resumeVideoId = videos ? verifiedResumeVideoId(item.id, season, episode, videoId, videos) : null
+        if (!resumeVideoId) resumeVideoId = verifiedResumeVideoId(item.id, season, episode, videoId, await readVideos() ?? videos)
+        if (isResumePosition(offset, state.duration, episodes.get(identity)?.watched === true)) {
+            if (resumeVideoId) {
+                const accumulator = episodes.get(identity) ?? { season, episode, watched: false }
+                accumulator.videoId = resumeVideoId
+                accumulator.positionMs = Math.round(offset)
+                const durationMs = positiveDuration(state.duration)
+                if (durationMs !== null) accumulator.durationMs = Math.round(durationMs)
+                episodes.set(identity, accumulator)
+            } else {
+                await surface(['The series resume point could not be matched to an episode, so it is listed as unmatched.'])
+            }
         }
     }
     const records: WatchStateRecord[] = [...surfaced.values()]
     const itemLastWatched = epochMs(state.lastWatched)
-    const slotVideoId = typeof state.video_id === 'string' ? state.video_id : null
-    const slotVerified = season !== undefined && episode !== undefined && itemLastWatched !== null
-        && verifiedResumeVideoId(item.id, season, episode, slotVideoId, videos) !== null
+    const slotVerified = offset !== null && offset > 1 && itemLastWatched !== null && resumeVideoId !== null
     for (const [episodeIdentity, accumulator] of episodes) {
         const record: WatchStateRecord = {
             id: `episode:${accumulator.videoId ?? `${item.id}:${accumulator.season}:${accumulator.episode}`}`,
@@ -279,7 +299,7 @@ async function seriesRecords(scope: string, item: LibraryItem, videos: StremioSe
     return records
 }
 
-async function recordsForItem(scope: string, item: LibraryItem, videos: StremioSeriesVideo[] | null, dates: ReadonlyMap<string, number> | null): Promise<WatchStateRecord[]> {
+async function recordsForItem(scope: string, item: LibraryItem, readVideos: ReadSeriesVideos, dates: ReadonlyMap<string, number> | null): Promise<WatchStateRecord[]> {
     if (!isLiveLibraryRow(item.raw)) {
         return hasAnyState(item.state)
             ? [await unmappedRecord(scope, item, ['This item was removed from the Stremio library. Its retained watch state is listed for review and will not be imported.'])]
@@ -291,14 +311,15 @@ async function recordsForItem(scope: string, item: LibraryItem, videos: StremioS
             : []
     }
     if (item.kind === 'movie') return movieRecords(scope, item)
-    return seriesRecords(scope, item, videos, dates)
+    return seriesRecords(scope, item, readVideos, dates)
 }
 
 
 export function createStremioWatchSource(options: StremioWatchSourceOptions): WatchStateSource {
     const { connectionId, label, subject, scope } = options
     const notes = [
-        'The Stremio library is account-global: this source reads every profile that shares the signed-in account.',
+        'This migration reads the Stremio profile linked to the selected connection. Connect each profile you want to migrate.',
+        'Titles that are only saved in the Stremio library are skipped.',
         'Stremio stores no per-episode watch dates: episodes are dated only from the AIOManager watch history or the current resume episode, and the rest are sent undated.',
         'A series marked watched without per-episode data cannot be expanded to individual episodes.',
     ]
@@ -319,37 +340,29 @@ export function createStremioWatchSource(options: StremioWatchSourceOptions): Wa
                 skippedNoId++
                 continue
             }
-            if (options.isDeletedItem?.(item.id, epochMs(item.raw._mtime) ?? 0)) continue
-            if (item.kind !== null || hasAnyState(item.state)) items.push(item)
+            items.push(item)
         }
-        const videosCache = new Map<string, Promise<StremioSeriesVideo[] | null>>()
-        const seriesVideos = (id: string, type: string): Promise<StremioSeriesVideo[] | null> => {
-            const key = JSON.stringify([id, type])
-            const cached = videosCache.get(key)
-            if (cached) return cached
-            const promise = options.readSeriesVideos ? options.readSeriesVideos(id, type, signal).then(list => {
+        const seriesVideos = (id: string, type: string, watchedField?: string): Promise<StremioSeriesVideo[] | null> => {
+            return options.readSeriesVideos ? options.readSeriesVideos(id, type, signal, watchedField).then(list => {
                 if (!Array.isArray(list) || list.length === 0 || list.some(video => !isRecord(video) || typeof video.id !== 'string' || !video.id
                     || [video.season, video.episode].some(value => value != null && (!Number.isSafeInteger(value) || Number(value) < 0)))) return null
                 return list
             }).catch(() => null) : Promise.resolve(null)
-            videosCache.set(key, promise)
-            return promise
         }
         const dates = options.watchEvents ? exactEpisodeDates(options.watchEvents(), Date.now()) : null
         const records: WatchStateRecord[] = []
         let done = 0
-        const queue = [...items]
-        await Promise.all(Array.from({ length: Math.min(METADATA_CONCURRENCY, Math.max(items.length, 1)) }, async () => {
+        const queue = newestLibraryRows(items, item => ({ _id: item.id, _mtime: item.raw._mtime }))
+            .filter(item => !options.isDeletedItem?.(item.id, epochMs(item.raw._mtime) ?? 0) && (item.kind !== null || hasAnyState(item.state)))
+        const total = queue.length
+        await Promise.all(Array.from({ length: Math.min(METADATA_CONCURRENCY, total) }, async () => {
             while (queue.length) {
                 signal.throwIfAborted()
                 const item = queue.shift() as LibraryItem
-                const needsVideos = isLiveLibraryRow(item.raw) && item.kind === 'series'
-                    && ((typeof item.state.watched === 'string' && item.state.watched !== '')
-                        || (positiveDuration(item.state.timeOffset) !== null && intOrUndefined(item.state.season) !== undefined && intOrUndefined(item.state.episode) !== undefined))
-                const videos = needsVideos ? await seriesVideos(item.id, typeof item.raw.type === 'string' ? item.raw.type : 'series') : null
-                records.push(...(await recordsForItem(scope, item, videos, dates)))
+                const type = typeof item.raw.type === 'string' ? item.raw.type : 'series'
+                records.push(...(await recordsForItem(scope, item, watched => seriesVideos(item.id, type, watched), dates)))
                 done++
-                if (done % 25 === 0 || done === items.length) progress?.(`Reading watch state: ${done.toLocaleString()} of ${items.length.toLocaleString()} library items`)
+                if (done % 25 === 0 || done === total) progress?.(`Reading watch state: ${done.toLocaleString()} of ${total.toLocaleString()} library items`)
             }
         }))
         signal.throwIfAborted()

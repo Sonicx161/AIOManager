@@ -33,6 +33,10 @@ export function mergeBackfillEvent<T extends object>(previous: T, next: T): T {
         || (after.backfill !== false && !isSyntheticBackfillEvent(before) && isSyntheticBackfillEvent(after))
     const merged: Record<string, unknown> = { ...(keepBefore ? before : after) }
     if (before.backfill === false || after.backfill === false) merged.backfill = false
+    // Two recovered copies of one episode converge on every device: an undated copy wins over a dated one.
+    if (isSyntheticBackfillEvent(before) && isSyntheticBackfillEvent(after) && (!((before.event_ts as number) > 0) || !((after.event_ts as number) > 0))) {
+        merged.event_ts = !((before.event_ts as number) > 0) ? before.event_ts : after.event_ts
+    }
     for (const field of ['time_watched', 'time_watched_delta', 'duration', 'bfConfirmedAt']) {
         const a = before[field], b = after[field]
         if (typeof a === 'number' && Number.isFinite(a) && typeof b === 'number' && Number.isFinite(b)) merged[field] = Math.max(a, b)

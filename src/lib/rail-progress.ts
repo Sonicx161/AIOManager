@@ -9,6 +9,8 @@ export interface RailProgressItem {
     key: string
     timestamp: number | Date
     progress: number
+    duration?: number
+    source?: string
 }
 
 const toMs = (value: number | Date): number => (value instanceof Date ? value.getTime() : value)
@@ -30,6 +32,8 @@ export function reconcileRailProgress<T extends RailProgressItem>(
     }
 
     return liveItems.flatMap(item => {
+        // A Stremio row with no known length has no percent to continue from.
+        if ((!item.source || item.source === 'stremio') && !((item.duration ?? 0) > 0)) return []
         const event = latestByKey.get(item.key)
         if (event && toMs(event.timestamp) >= toMs(item.timestamp)) {
             // A first snapshot can have unknown historical viewing time (zero) while
