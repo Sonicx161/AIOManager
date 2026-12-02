@@ -1090,7 +1090,8 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
             selfUserId.current = user._id || ''
             const userProfiles = user.premiumPrefs?.userProfiles
             if (userProfiles) {
-                setProfiles(Object.values(userProfiles).map(p => ({ id: p.id, name: p.name, avatar: p.avatar })))
+                // Stremio keys each profile by its id and does not repeat the id inside the entry.
+                setProfiles(Object.entries(userProfiles).map(([id, p]) => ({ id, name: p.name, avatar: p.avatar })))
             } else {
                 setProfiles([])
             }

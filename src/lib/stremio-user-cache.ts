@@ -15,7 +15,8 @@ export interface CachedStremioUser {
     features?: unknown
     dateRegistered?: unknown
     premiumPrefs?: {
-        userProfiles?: Record<string, { id: string; name: string; avatar?: string }>
+        // Keyed by profile id; Stremio does not repeat the id inside each entry.
+        userProfiles?: Record<string, { name: string; avatar?: string }>
     }
 }
 

@@ -171,7 +171,7 @@ export class StremioClient {
     email: string
     _id: string
     premiumPrefs?: {
-      userProfiles?: Record<string, { id: string; name: string; avatar?: string }>
+      userProfiles?: Record<string, { name: string; avatar?: string }>
     }
   }> {
     try {
@@ -194,7 +194,7 @@ export class StremioClient {
         email: string
         _id: string
         premiumPrefs?: {
-          userProfiles?: Record<string, { id: string; name: string; avatar?: string }>
+          userProfiles?: Record<string, { name: string; avatar?: string }>
         }
       }
     } catch (error) {
