@@ -8,7 +8,7 @@
 //
 // Registry key contract: `${platform}|${baseUrl || 'default'}|${profileId}`.
 // profileId is ALWAYS the numeric profile_index as a string for Nuvio (hard
-// rule 2) and the Supporters sub-profile id for Stremio.
+// rule 2) and the sub-profile id for Stremio.
 
 import type { Account } from '@/types/account'
 import { resolveNuvioPushProfile } from './nuvio-profile-resolve.ts'
@@ -31,7 +31,7 @@ export interface ProfileClaim {
 /** Minimal roster profile shape shared by both platforms. */
 export interface RosterProfile {
     platform: string
-    /** Nuvio: numeric profile_index as string. Stremio: Supporters profile id. */
+    /** Nuvio: numeric profile_index as string. Stremio: profile id. */
     profileId: string
     /** Backend scoping for Nuvio; omitted means the default backend. */
     baseUrl?: string
@@ -47,7 +47,7 @@ const ACCOUNT_COLORS_LENGTH = 10
 
 export interface RosterProfile {
     platform: string
-    /** Nuvio: numeric profile_index as string. Stremio: Supporters profile id. */
+    /** Nuvio: numeric profile_index as string. Stremio: profile id. */
     profileId: string
     /** Backend scoping for Nuvio; omitted means the default backend. */
     baseUrl?: string
@@ -123,7 +123,7 @@ export function getProfileClaims(accounts: Account[], snapshot?: NuvioProfileCla
                     connectionId: conn.id,
                 })
             } else if (conn.platform === 'stremio') {
-                // Supporters sub-profile identity stamped onto profile-scoped
+                // Sub-profile identity stamped onto profile-scoped
                 // accounts when they were added via Profile Quick-Add. The
                 // stremioProfileId is the globally unique Stremio user id, so
                 // no login scoping is needed here (unlike Nuvio's index).

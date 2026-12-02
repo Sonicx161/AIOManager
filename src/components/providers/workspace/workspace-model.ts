@@ -27,15 +27,17 @@ export function workspaceKind(connection: Pick<Connection, 'platform' | 'connect
     }
 }
 
-export function workspaceTabsFor(kind: WorkspaceKind, options: { supportersProfiles?: boolean } = {}): WorkspaceTabDef[] {
+export function workspaceTabsFor(kind: WorkspaceKind): WorkspaceTabDef[] {
     const overview = { id: DEFAULT_WORKSPACE_TAB, label: 'Overview' }
     const connection = { id: 'connection', label: 'Connection' }
     switch (kind) {
         case 'stremio':
+            // Profiles are free on every Stremio plan since 2026-11-26, so the tab
+            // no longer waits on a Supporter entitlement.
             return [
                 overview,
                 { id: 'library', label: 'Library' },
-                ...(options.supportersProfiles ? [{ id: 'profiles', label: 'Profiles' }] : []),
+                { id: 'profiles', label: 'Profiles' },
                 connection,
             ]
         case 'nuvio':
