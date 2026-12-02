@@ -1,6 +1,6 @@
 // Profile Quick-Add orchestrator (spec docs/profile-quick-add-spec.md).
 //
-// Client-only. Turns Nuvio profiles / Stremio Supporters profiles into
+// Client-only. Turns Nuvio profiles / Stremio profiles into
 // first-class AIOManager accounts.
 //
 // Hard rules enforced here:
@@ -190,7 +190,7 @@ export async function addNuvioProfiles(
 }
 
 /**
- * Wraps AccountStore.addAccountByAuthKey for Stremio Supporters profiles.
+ * Wraps AccountStore.addAccountByAuthKey for Stremio profiles.
  * Returns the created account id; an "already added" duplicate guard hit
  * surfaces as a skip instead of a failure.
  */

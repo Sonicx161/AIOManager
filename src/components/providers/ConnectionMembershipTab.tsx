@@ -1,4 +1,4 @@
-import { ExternalLink, Info, RefreshCw, Users } from 'lucide-react'
+import { ExternalLink, Info, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { SectionCard, SectionRow, SectionRows, WorkspaceError, WorkspaceLoading } from './workspace/SectionCard'
@@ -120,9 +120,6 @@ export function StremioMembershipCard({ premium, state, onRefresh }: {
                         <SectionRows>
                             {planRows.map(row => <SectionRow key={row.label} label={row.label} value={row.value} tone={row.muted ? 'muted' : undefined} />)}
                         </SectionRows>
-                    )}
-                    {active && (
-                        <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Users className="h-3.5 w-3.5" />Unlocks Supporters Profiles on the Profiles tab.</p>
                     )}
                     <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
                         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />

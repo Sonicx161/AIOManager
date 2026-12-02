@@ -1063,7 +1063,7 @@ function HydraCredentialsSection({ accountId, connection }: { accountId: string;
     )
 }
 
-function SupportersProfilesRoster({ accountId, connection }: { accountId: string; connection: Connection }) {
+function StremioProfilesRoster({ accountId, connection }: { accountId: string; connection: Connection }) {
     const account = useAccountStore(s => s.accounts.find(a => a.id === accountId))
     const accounts = useAccountStore(s => s.accounts)
     const updateConnection = useConnectionStore(s => s.updateConnection)
@@ -1079,7 +1079,7 @@ function SupportersProfilesRoster({ accountId, connection }: { accountId: string
         setLoading(true)
         setError(null)
         try {
-            // Supporters profiles belong to the login being edited; the canonical key
+            // Profiles belong to the login being edited; the canonical key
             // would list a different user's profiles on a secondary card. The shared
             // GetUser cache is keyed per auth key, so a secondary never sees the
             // canonical login's cached user.
@@ -1177,9 +1177,9 @@ function SupportersProfilesRoster({ accountId, connection }: { accountId: string
             {/* Same section head vocabulary as the Nuvio profile roster so both
                 connection surfaces read as one layout language: live count and
                 reload, never an invented number. */}
-            <TabToolbar label="Supporters profiles" count={loading ? undefined : profiles.length} loading={loading} onReload={() => { void loadProfiles() }} icon={<Users className="h-3.5 w-3.5" />} />
+            <TabToolbar label="Profiles" count={loading ? undefined : profiles.length} loading={loading} onReload={() => { void loadProfiles() }} icon={<Users className="h-3.5 w-3.5" />} />
             <div className="-mt-2.5 min-w-0">
-                <p className="text-xs text-muted-foreground">Each Supporters profile can become its own fully managed account.</p>
+                <p className="text-xs text-muted-foreground">Each profile can become its own fully managed account.</p>
                 <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
                     Adding a profile as an account makes it a full account, just like the ones you already manage: its own addons, its own watch history. It stays on the same Stremio login and nothing changes on Stremio. You can delete the account anytime.
                 </p>
@@ -1197,7 +1197,7 @@ function SupportersProfilesRoster({ accountId, connection }: { accountId: string
                     </Button>
                 </>
             ) : profiles.length === 0 ? (
-                <p className="py-2 text-xs text-muted-foreground">No Supporters profiles found on this login.</p>
+                <p className="py-2 text-xs text-muted-foreground">No profiles on this login yet. Add them in Stremio, then reload.</p>
             ) : (
                 <>
                     <div className="space-y-1.5">
@@ -1545,7 +1545,7 @@ export function ConnectionEditPanel({
         : isStremio && !connection.credentials?.authKey ? 'Sign in first.'
             : kind === 'other' ? 'This connection has no test.' : undefined
 
-    const tabs: WorkspaceTabItem[] = workspaceTabsFor(kind, { supportersProfiles: isStremio && premium?.active === true })
+    const tabs: WorkspaceTabItem[] = workspaceTabsFor(kind)
     const tab = resolveWorkspaceTab(tabs, tabState)
 
     const handleTest = async () => {
@@ -1741,11 +1741,11 @@ export function ConnectionEditPanel({
                     </div>
                 </TabsContent>
 
-                {isStremio && premium?.active && (
+                {isStremio && (
                     <TabsContent value="profiles">
                         {vaultLocked
-                            ? <VaultLockedNotice>Unlock your vault to load this login's Supporters profiles.</VaultLockedNotice>
-                            : <SupportersProfilesRoster accountId={accountId} connection={connection} />}
+                            ? <VaultLockedNotice>Unlock your vault to load this login's profiles.</VaultLockedNotice>
+                            : <StremioProfilesRoster accountId={accountId} connection={connection} />}
                     </TabsContent>
                 )}
                 {isStremio && (
