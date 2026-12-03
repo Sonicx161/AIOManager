@@ -34,7 +34,7 @@ import { rollupMinutes } from '@/lib/activity-hours'
 import { useSettledOnce } from '@/hooks/useSettledSignal'
 import { useActivityMetadata } from '@/hooks/useActivityMetadata'
 import { activityHistoryRows } from '@/lib/activity-history-rows'
-import { planEpisodeBitfieldDelete, verifyEpisodeDeleteReadback } from '@/lib/episode-bitfield-delete'
+import { needsEpisodeCatalog, planEpisodeBitfieldDelete, verifyEpisodeDeleteReadback } from '@/lib/episode-bitfield-delete'
 import { isEpisodeScopedDelete, hasPendingRemoteDelete } from '@/lib/activity-delete-routing'
 import { clearStremioRowHistory } from '@/lib/stremio-history-delete'
 import { UNSAFE_EPISODE_LIST } from '@/lib/stremio-bitfield-guard'
@@ -721,8 +721,10 @@ export function ActivityPage() {
                                     if (uncertainShows.has(item.itemId)) throw new Error('The previous deletion could not be verified')
                                     const checksStarted = Date.now()
                                     const prior = rowsById.get(item.itemId)
-                                    const resolved = await resolveFreshSeriesVideos(authKey, ctx, prior?.type || item.type, item.itemId)
-                                    const videos = resolved.kind === 'list' && resolved.writeGrade && Date.now() >= resolved.fetchedAt && Date.now() - resolved.fetchedAt <= 300_000 ? resolved.videos : null
+                                    const resolved = await needsEpisodeCatalog(prior)
+                                        ? await resolveFreshSeriesVideos(authKey, ctx, prior?.type || item.type, item.itemId)
+                                        : null
+                                    const videos = resolved?.kind === 'list' && resolved.writeGrade && Date.now() >= resolved.fetchedAt && Date.now() - resolved.fetchedAt <= 300_000 ? resolved.videos : null
                                     const freshRows = await stremioClient.getLibraryItemsByIds(authKey, [item.itemId], ctx, true)
                                     if (freshRows.length > 1 || (freshRows[0] && freshRows[0]._id !== item.itemId)) throw new Error('The item could not be verified')
                                     const row = freshRows[0]
@@ -747,12 +749,13 @@ export function ActivityPage() {
                                         trace('activityDelete', 'stremio.item.skip', { accountId, connectionId: group.connectionId, itemId: item.itemId, reason: 'nothing-remote' })
                                         return
                                     }
-                                    const initialHash = await watchFingerprint(videos!.map(video => video.id))
-                                    const assertFresh = async () => {
-                                        if (Date.now() < checksStarted || Date.now() - checksStarted > 60_000 || resolved.kind !== 'list' || Date.now() < resolved.fetchedAt || Date.now() - resolved.fetchedAt > 300_000) throw new Error(UNSAFE_EPISODE_LIST)
+                                    const requiresCatalog = plan.kind === 'rewrite' || plan.requiresCatalog
+                                    const initialHash = requiresCatalog && videos ? await watchFingerprint(videos.map(video => video.id)) : null
+                                    const assertFresh = requiresCatalog ? async () => {
+                                        if (Date.now() < checksStarted || Date.now() - checksStarted > 60_000 || initialHash === null || resolved?.kind !== 'list' || Date.now() < resolved.fetchedAt || Date.now() - resolved.fetchedAt > 300_000) throw new Error(UNSAFE_EPISODE_LIST)
                                         const latest = await resolveFreshSeriesVideos(authKey, ctx, prior?.type || item.type, item.itemId)
                                         if (latest.kind !== 'list' || !latest.writeGrade || latest.source !== resolved.source || await watchFingerprint(latest.videos.map(video => video.id)) !== initialHash || Date.now() < checksStarted || Date.now() - checksStarted > 60_000) throw new Error(UNSAFE_EPISODE_LIST)
-                                    }
+                                    } : undefined
                                     if (Date.now() < checksStarted || Date.now() - checksStarted > 60_000) {
                                         keptIds.add(item.id)
                                         countKeep(UNSAFE_EPISODE_LIST)
@@ -760,8 +763,12 @@ export function ActivityPage() {
                                         return
                                     }
                                     try {
-                                        await stremioClient.upsertLibraryItem(authKey, plan.rewritten, ctx, assertFresh)
-                                        const saved = await verifyEpisodeDeleteReadback(item.itemId, plan.rewritten, () => stremioClient.getLibraryItemsByIds(authKey, [item.itemId], ctx, true))
+                                        if (plan.kind === 'clear-resume') {
+                                            await stremioClient.pushLibraryItems(authKey, [plan.rewritten], ctx, assertFresh)
+                                        } else {
+                                            await stremioClient.upsertLibraryItem(authKey, plan.rewritten, ctx, assertFresh)
+                                        }
+                                        const saved = await verifyEpisodeDeleteReadback(item.itemId, plan.rewritten, () => stremioClient.getLibraryItemsByIds(authKey, [item.itemId], ctx, true), plan.kind === 'clear-resume')
                                         if (!saved) {
                                             rowsById.delete(item.itemId)
                                             return

@@ -677,7 +677,7 @@ export class StremioClient {
     }
   }
 
-  async pushLibraryItems(authKey: string, items: LibraryItem[], accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK): Promise<void> {
+  async pushLibraryItems(authKey: string, items: LibraryItem[], accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK, beforeDispatch?: () => void | Promise<void>): Promise<void> {
     try {
       const BATCH_SIZE = 100
       for (let i = 0; i < items.length; i += BATCH_SIZE) {
@@ -692,7 +692,7 @@ export class StremioClient {
           authKey,
           collection: 'libraryItem',
           changes
-        }, { 'x-account-context': accountContext })
+        }, { 'x-account-context': accountContext }, beforeDispatch)
 
         if (data?.error) {
           if (isStremioSessionGone(data.error)) throw stremioSessionGoneError()
