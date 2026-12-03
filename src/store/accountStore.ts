@@ -392,6 +392,12 @@ export interface ReplaceTransportUrlResult {
       failedAccounts: string[]
 }
 
+export class StremioAuthKeyAlreadyAddedError extends Error {
+      constructor(accountName: string) {
+            super(`This account is already added as "${accountName}"`)
+      }
+}
+
 export interface AccountStore {
       accounts: Account[]
       deletedAccounts: Record<string, number>
@@ -403,7 +409,7 @@ export interface AccountStore {
 
       initialize: () => Promise<void>
       updateLatestVersions: (versions: Record<string, string>) => void
-      addAccountByAuthKey: (authKey: string, name: string, accentColor?: string, emoji?: string, avatar?: string) => Promise<void>
+      addAccountByAuthKey: (authKey: string, name: string, accentColor?: string, emoji?: string, avatar?: string, options?: { expectedStremioProfileId: string }) => Promise<void>
       addAccountByCredentials: (email: string, password: string, name: string, accentColor?: string, emoji?: string, avatar?: string, intent?: 'login' | 'signup') => Promise<void>
       addLocalAccount: (name: string, accentColor?: string, emoji?: string, avatar?: string) => Promise<string>
       removeAccount: (id: string) => Promise<void>
@@ -658,7 +664,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
             updateLatestVersionsCoordinator(versions)
       },
 
-      addAccountByAuthKey: async (authKey: string, name: string, accentColor?: string, emoji?: string, avatar?: string) => {
+      addAccountByAuthKey: async (authKey, name, accentColor, emoji, avatar, options) => {
             const ownership = captureSyncOwnership()
             const opId = '__add_account__'
             set({ loadingAccounts: new Set([...get().loadingAccounts, opId]), error: null })
@@ -667,8 +673,13 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
             try {
                   const { stremioClient } = await import('@/api/stremio-client')
 
+                  const verifiedProfile = options ? await stremioClient.getUser(authKey) : null
+                  if (options) ownership.assert()
+                  if (options && (!options.expectedStremioProfileId || verifiedProfile?._id !== options.expectedStremioProfileId)) {
+                        throw new Error('This auth key belongs to a different Stremio profile.')
+                  }
                   const [user, addons] = await Promise.all([
-                        stremioClient.getUser(authKey).catch(() => null),
+                        verifiedProfile ?? stremioClient.getUser(authKey).catch(() => null),
                         getAddons(authKey, 'Account Import')
                   ])
 
@@ -699,7 +710,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                         return null
                   })()
                   if (existingAccount) {
-                        throw new Error(`This account is already added as "${existingAccount.name}"`)
+                        throw new StremioAuthKeyAlreadyAddedError(existingAccount.name)
                   }
 
                   const stremioConnectionId = safeUUID()
@@ -725,6 +736,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                               status: 'active',
                               credentials: {
                                     authKey: await encrypt(authKey, getEncryptionKey()!),
+                                    ...(options ? { stremioProfileId: options.expectedStremioProfileId } : {}),
                               },
                               lastSync: Date.now(),
                               lastKnownAddonCount: normalizedAddons.length,
@@ -751,7 +763,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   trace('account', 'add.success', { accountId: account.id, method: 'auth-key', addonCount: normalizedAddons.length, timing: Date.now() - start })
             } catch (error) {
                   const message = error instanceof Error ? error.message : 'Failed to add account'
-                  set({ error: message })
+                  if (!options) set({ error: message })
                   trace('account', 'add.error', { method: 'auth-key', error: message, timing: Date.now() - start })
                   throw error
             } finally {

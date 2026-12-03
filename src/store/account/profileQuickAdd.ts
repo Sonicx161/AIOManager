@@ -16,11 +16,15 @@
 //    batch-created siblings do not refresh against Supabase in lockstep.
 // 5. A claim-guard rerun skips profiles another live account already picked up.
 
-import { useAccountStore, persistAccounts } from '../accountStore'
+import { useAccountStore, persistAccounts, getCachedAuthKey, StremioAuthKeyAlreadyAddedError } from '../accountStore'
 import { useConnectionStore } from '../connectionStore'
+import { captureSyncOwnership, type SyncOwnership } from '../sync-store-helpers'
+import { acquireSyncMutex } from '../syncMutex'
 import { nuvioAuth } from '@/api/hydra-providers'
 import { triggerSync } from '@/lib/sync-trigger'
 import { getProfileClaims, profileClaimKey, loginScope } from '@/lib/profile-claims'
+import { resolvePrimaryStremio } from '@/lib/connection-identity'
+import { useAuthStore } from '@/store/authStore'
 
 export const PROFILE_EXPIRY_JITTER_MAX_MS = 30 * 60 * 1000
 
@@ -73,20 +77,41 @@ function findSourceNuvioConnection(sourceAccountId: string, sourceConnectionId?:
     return connection
 }
 
-export async function findAccountByAuthKey(authKey: string): Promise<string | null> {
-    const { getStremioAuthKey, getCachedAuthKey } = await import('../accountStore')
-    const { useAuthStore } = await import('@/store/authStore')
+async function claimExistingStremioProfile(authKey: string, profileId: string, ownership: SyncOwnership): Promise<void> {
     const encKey = useAuthStore.getState().encryptionKey
-    if (!encKey) return null
+    if (!encKey) throw new Error('Unlock your workspace and try again.')
     for (const account of useAccountStore.getState().accounts) {
-        const encrypted = getStremioAuthKey(account)
-        if (!encrypted) continue
+        const connection = resolvePrimaryStremio(account.connections, account.primaryConnectionId)
+        const encrypted = connection?.credentials?.authKey
+        if (!connection || !encrypted) continue
+        const stored = await getCachedAuthKey(encrypted, encKey).catch(() => null)
+        ownership.assert()
+        if (stored !== authKey) continue
+        const release = await acquireSyncMutex(account.id)
         try {
-            const stored = await getCachedAuthKey(encrypted, encKey)
-            if (stored === authKey) return account.id
-        } catch { continue }
+            ownership.assert()
+            const { accounts } = useAccountStore.getState()
+            const current = accounts.find(row => row.id === account.id)
+            const canonical = current && resolvePrimaryStremio(current.connections, current.primaryConnectionId)
+            const credentials = canonical?.credentials
+            if (!canonical || canonical.id !== connection.id || credentials?.authKey !== encrypted) break
+            if (credentials.stremioProfileId === profileId) return
+            if (credentials.stremioProfileId) throw new Error('This Stremio connection is already linked to another profile.')
+            const updated = accounts.map(row => row.id === account.id ? {
+                ...row,
+                connections: row.connections?.map(conn => conn.id === canonical.id ? {
+                    ...conn, credentials: { ...credentials, stremioProfileId: profileId },
+                } : conn),
+            } : row)
+            useAccountStore.setState({ accounts: updated })
+            persistAccounts(updated)
+        } finally {
+            release()
+        }
+        triggerSync()
+        return
     }
-    return null
+    throw new Error('The existing Stremio connection changed. Open Profiles and try again.')
 }
 
 /**
@@ -191,27 +216,22 @@ export async function addNuvioProfiles(
 
 /**
  * Wraps AccountStore.addAccountByAuthKey for Stremio profiles.
- * Returns the created account id; an "already added" duplicate guard hit
- * surfaces as a skip instead of a failure.
+ * Returns whether the verified key was already managed.
  */
 export async function addStremioProfileAccount(
     authKey: string,
     name: string,
+    profileId: string,
     accentColor?: string,
-): Promise<{ accountId: string | null; skipped: boolean }> {
-    const knownIds = new Set(useAccountStore.getState().accounts.map(a => a.id))
+): Promise<{ skipped: boolean }> {
+    const ownership = captureSyncOwnership()
     try {
-        await useAccountStore.getState().addAccountByAuthKey(authKey, name, accentColor)
+        await useAccountStore.getState().addAccountByAuthKey(authKey, name, accentColor, undefined, undefined, { expectedStremioProfileId: profileId })
     } catch (error) {
-        const message = error instanceof Error ? error.message : ''
-        if (/already added/i.test(message)) {
-            // The skip path still resolves the owning account: the caller needs it
-            // to stamp the profile claim that a partial first attempt may have missed.
-            const existing = await findAccountByAuthKey(authKey)
-            return { accountId: existing, skipped: true }
-        }
-        throw error
+        if (!(error instanceof StremioAuthKeyAlreadyAddedError)) throw error
+        ownership.assert()
+        await claimExistingStremioProfile(authKey, profileId, ownership)
+        return { skipped: true }
     }
-    const created = useAccountStore.getState().accounts.find(a => !knownIds.has(a.id))
-    return { accountId: created?.id ?? null, skipped: false }
+    return { skipped: false }
 }

@@ -50,7 +50,7 @@ import { StremioMembershipCard, StremioSupportersBadge, type StremioMembershipSt
 import { ProfileRosterRow } from './ProfileRosterRow'
 import { connectionPresentation } from './connection-state'
 import { useUIStore } from '@/store/uiStore'
-import { addStremioProfileAccount, findAccountByAuthKey } from '@/store/account/profileQuickAdd'
+import { addStremioProfileAccount } from '@/store/account/profileQuickAdd'
 import { getProfileClaims, resolveProfileState, profileClaimKey } from '@/lib/profile-claims'
 import type { ProfileRosterState } from '@/lib/profile-claims'
 import {
@@ -1066,7 +1066,6 @@ function HydraCredentialsSection({ accountId, connection }: { accountId: string;
 function StremioProfilesRoster({ accountId, connection }: { accountId: string; connection: Connection }) {
     const account = useAccountStore(s => s.accounts.find(a => a.id === accountId))
     const accounts = useAccountStore(s => s.accounts)
-    const updateConnection = useConnectionStore(s => s.updateConnection)
     const [profiles, setProfiles] = useState<Array<{ id: string; name: string; avatar?: string }>>([])
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
@@ -1132,28 +1131,15 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
     const confirmPaste = async () => {
         if (!pasteFor || !pasteKey.trim() || adding) return
         setAdding(true)
-        let createdId: string | null = null
         try {
             const result = await addStremioProfileAccount(
                 pasteKey.trim(),
                 pasteName.trim() || pasteFor.name,
+                pasteFor.id,
             )
-            createdId = result.accountId
             if (result.skipped) {
                 toast({ title: 'Already added', description: 'This profile is already an account here.' })
-            }
-            // Stamp the claim on the skipped path too: a first attempt that created
-            // the account but died before stamping would otherwise stay unclaimed
-            // forever while every retry reports "Already added".
-            const targetId = createdId ?? (await findAccountByAuthKey(pasteKey.trim()))
-            const target = targetId ? useAccountStore.getState().accounts.find(a => a.id === targetId) : undefined
-            const stremioConn = target?.connections?.find(c => c.platform === 'stremio')
-            if (target && stremioConn && !stremioConn.credentials?.stremioProfileId) {
-                await updateConnection(target.id, stremioConn.id, {
-                    credentials: { ...stremioConn.credentials, stremioProfileId: pasteFor.id },
-                })
-            }
-            if (!result.skipped) {
+            } else {
                 toast({ title: 'Account added' })
             }
             setPasteFor(null)
@@ -1161,9 +1147,9 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
             await loadProfiles()
         } catch (err) {
             toast({
-                title: createdId ? 'Account added, but the profile stamp failed' : 'Could not add this auth key',
-                description: createdId ? 'The account exists; retry this profile to link it.' : errMsg(err),
-                variant: createdId ? 'warning' : 'destructive',
+                title: 'Could not add this auth key',
+                description: errMsg(err),
+                variant: 'destructive',
             })
         } finally {
             setAdding(false)
