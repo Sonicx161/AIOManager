@@ -150,6 +150,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
     registerCacheLayer('image', { label: 'Poster image cache', stats: () => ({ ...imageCacheStats, entries: imageCache.size, bytes: imageCacheBytes, maxBytes: IMAGE_CACHE_MAX_BYTES, inflight: imageInflight.size }) })
     registerCacheLayer('manifest', { label: 'Addon manifest cache', stats: () => ({ entries: manifestCache.size }) })
     const lastGoodAddonCollections = new Map()
+    const profileAuthAttempts = new Map()
     const MAX_TRACKED_COLLECTIONS = 2500
     const STREMIO_PROXY_CLIENT_BUDGET_MS = 30000
     const STREMIO_PROXY_MIN_ATTEMPT_MS = 2000
@@ -797,12 +798,14 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             'DatastoreMeta': 'Checking Library Changes',
             'GetUser': 'Fetching User Profile',
             'GetProfilesAddons': 'Fetching Sub-Profile Addons',
-            'SetProfileAddons': 'Updating Sub-Profile Addons'
+            'SetProfileAddons': 'Updating Sub-Profile Addons',
+            'AuthenticateProfile': 'Authenticating Sub-Profile'
         }
 
         const PREMIUM_PREFS_PATHS = {
             'GetProfilesAddons': 'premiumPrefs/getProfilesAddons',
-            'SetProfileAddons': 'premiumPrefs/setProfileAddons'
+            'SetProfileAddons': 'premiumPrefs/setProfileAddons',
+            'AuthenticateProfile': 'premiumPrefs/authenticateProfile'
         }
 
         const friendlyAction = actionMap[type] || `Operation: ${type}`
@@ -815,11 +818,12 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             'GetUser': 'user-get',
             'GetProfilesAddons': 'profile-get',
             'SetProfileAddons': 'profile-set',
+            'AuthenticateProfile': 'profile-auth',
         }
         const allowCollectionShrink = type === 'AddonCollectionSet' && payload.allowCollectionShrink === true && (accountContext === 'Profile Swap' || accountContext === 'Bulk Op' || accountContext === 'Clear All')
         delete payload.allowCollectionShrink
 
-        if (type === 'AddonCollectionGet' || type === 'AddonCollectionSet' || type === 'DatastoreGet' || type === 'DatastorePut' || type === 'DatastoreMeta' || type === 'GetUser' || type === 'GetProfilesAddons' || type === 'SetProfileAddons') {
+        if (type === 'AddonCollectionGet' || type === 'AddonCollectionSet' || type === 'DatastoreGet' || type === 'DatastorePut' || type === 'DatastoreMeta' || type === 'GetUser' || type === 'GetProfilesAddons' || type === 'SetProfileAddons' || type === 'AuthenticateProfile') {
             fastify.log.info({ category: 'Sync', fmt: 'sync.action', action: SYNC_ACTIONS[type], acct: ringAcct, platform: 'stremio' }, `[${masked}] ${friendlyAction}...`)
         } else {
             // Strict Whitelist: Block unknown methods to prevent abuse
@@ -832,6 +836,28 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         if (typeof payload.authKey !== 'string' || !payload.authKey.trim()) {
             reply.status(400)
             return { error: 'Stremio credentials not loaded' }
+        }
+
+        if (type === 'AuthenticateProfile') {
+            if (Object.keys(payload).some(key => !['authKey', 'profileId', 'pin'].includes(key)) ||
+                typeof payload.profileId !== 'string' || !payload.profileId.trim() || payload.profileId.length > 200 ||
+                typeof payload.pin !== 'string' || payload.pin.length > 128) {
+                reply.status(400)
+                return { error: 'Invalid profile authentication request' }
+            }
+            const owner = String(ringAcct || request.ip || 'unknown')
+            const now = Date.now()
+            const attempts = (profileAuthAttempts.get(owner) || []).filter(time => now - time < 60000)
+            if (attempts.length >= 10) {
+                reply.header('Retry-After', '60')
+                reply.status(429)
+                return { error: 'Profile authentication rate limit exceeded' }
+            }
+            attempts.push(now)
+            profileAuthAttempts.set(owner, attempts)
+            if (profileAuthAttempts.size > 5000) {
+                for (const [key, times] of profileAuthAttempts) if (!times.some(time => now - time < 60000)) profileAuthAttempts.delete(key)
+            }
         }
 
         // Stremio rejects addon collections when any embedded manifest is partial.
@@ -873,7 +899,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
 
         // A full-replace write may have landed before a timeout or upstream error.
         // Its caller must read back before deciding whether to retry.
-        const MAX_RETRIES = (type === 'DatastorePut' || type === 'AddonCollectionSet') ? 0 : 2
+        const MAX_RETRIES = (type === 'DatastorePut' || type === 'AddonCollectionSet' || type === 'AuthenticateProfile') ? 0 : 2
         let lastError = null
         const requestStart = Date.now()
         let clientGone = Boolean(request.raw.aborted)
@@ -968,6 +994,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     await response.body?.cancel().catch(() => {})
                     return { error: 'Stremio request failed' }
                 }
+                if (type === 'AuthenticateProfile' && !response.ok) {
+                    reply.status(response.status === 429 ? 429 : response.status >= 500 ? 502 : 422)
+                    await response.body?.cancel().catch(() => {})
+                    return { error: 'Profile authentication failed' }
+                }
 
                 let data
                 try {
@@ -984,6 +1015,19 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                         if (recovered) return recovered
                     }
                     throw parseError
+                }
+
+                if (type === 'AuthenticateProfile') {
+                    const result = data?.result
+                    if (data?.error) {
+                        reply.status(422)
+                        return { error: 'Stremio rejected this profile sign-in. Check the profile PIN or reconnect the main login.' }
+                    }
+                    if (!result || typeof result.authKey !== 'string' || !result.authKey || result.authKey === payload.authKey || result.user?._id !== payload.profileId) {
+                        reply.status(502)
+                        return { error: 'Invalid profile authentication response' }
+                    }
+                    return { result: { authKey: result.authKey, user: { _id: result.user._id } } }
                 }
 
                 if (type === 'AddonCollectionGet' && response.status === 403) {

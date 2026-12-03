@@ -12,6 +12,7 @@ import { canApplyMediaReadFailure, type MediaReadSession } from '@/lib/jellyfin/
 import { stremioAuthKeyMirrorAfterRemoval, stremioConnectionsOf } from '@/lib/connection-identity'
 import { acknowledgeConnectionRestores, addConnectionRemovals, PERMANENT_CONNECTION_REMOVAL } from '@/lib/connection-removals'
 import { noteStremioCanonicalRepoint, noteStremioLoginsRemoved } from '@/lib/stremio-repoint'
+import { legacyConnectionGeneration } from '@/lib/connection-generation'
 
 /**
  * Canonical Stremio identity transitions: returns the demoted canonical connection id
@@ -303,6 +304,11 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
         if (partial.platform === 'jellyfin' && !useAccountStore.getState().accounts.some(a => a.id === accountId)) {
             throw new Error('This account no longer exists. Reload and add the media connection again.')
         }
+        const legacyStremioId = `${accountId}:stremio`
+        const legacyStremioGeneration = partial.platform === 'stremio'
+            ? await legacyConnectionGeneration(accountId, legacyStremioId)
+            : undefined
+        options?.assertCurrent?.()
         const connection: Connection = {
             id: safeUUID(),
             // Incarnation token (SOL-R1-BETA-04): every add of a connection id starts a
@@ -397,13 +403,33 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
             // local account can manage several remote logins on the same platform. The
             // canonical addon connection is never displaced — the first addon
             // connection stays primary and later logins bind as secondaries.
+            const currentConnections = account.connections || []
+            const legacyStremio = connection.platform === 'stremio'
+                && currentConnections.every(existing => existing.id !== legacyStremioId)
+                && stremioConnectionsOf(currentConnections).length === 0
+                && (account.authKey || '').length > 60
+                ? {
+                    id: legacyStremioId,
+                    generation: legacyStremioGeneration,
+                    platform: 'stremio',
+                    connectionType: 'native' as const,
+                    enabled: true,
+                    status: account.status,
+                    credentials: { authKey: account.authKey, ...(account.email ? { email: account.email } : {}) },
+                    lastSync: 0,
+                    lastKnownAddonCount: 0,
+                    capabilities: ['addons'],
+                    consecutiveFailures: 0,
+                } satisfies Connection
+                : undefined
+            const addedConnections = [...(legacyStremio ? [legacyStremio] : []), ...currentConnections, connection]
             return {
                 ...account,
-                connections: [...(account.connections || []), connection],
+                connections: addedConnections,
                 // A deliberate re-add acknowledges any removal marker for this id (an
                 // acknowledgement, not a local erase: it must survive the next sync).
-                ...acknowledgeConnectionRestores(account, [connection.id]),
-                primaryConnectionId: account.primaryConnectionId || (isAddonConnection(connection) ? connection.id : undefined),
+                ...acknowledgeConnectionRestores(account, [legacyStremio?.id, connection.id].filter((id): id is string => Boolean(id))),
+                primaryConnectionId: account.primaryConnectionId || legacyStremio?.id || (isAddonConnection(connection) ? connection.id : undefined),
             }
         }, options?.assertCurrent)
         options?.assertCurrent?.()

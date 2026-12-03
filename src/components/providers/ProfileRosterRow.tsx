@@ -17,6 +17,7 @@ interface ProfileRosterRowProps {
     onAdd?: () => void
     onNavigate?: () => void
     disabled?: boolean
+    addLabel?: string
 }
 
 const ROW_CLASS = cn(
@@ -54,7 +55,7 @@ function ActiveChip() {
  * Visual sibling of the platform workspace rows, not a new language:
  * same border/bg/radius/hover treatment as the pickers and profile lists.
  */
-export function ProfileRosterRow({ profile, state, claimedBy, onAdd, onNavigate, disabled }: ProfileRosterRowProps) {
+export function ProfileRosterRow({ profile, state, claimedBy, onAdd, onNavigate, disabled, addLabel = 'Add as account' }: ProfileRosterRowProps) {
     if (state === 'active-here') {
         return (
             <div data-theme-part="card" className={cn(ROW_CLASS, 'cursor-default')}>
@@ -106,7 +107,7 @@ export function ProfileRosterRow({ profile, state, claimedBy, onAdd, onNavigate,
                 </span>
             ) : (
                 <span data-theme-part="badge" className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/40 bg-muted/30 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors group-hover:border-border/70 group-hover:text-foreground">
-                    Add as account
+                    {addLabel}
                 </span>
             )}
         </button>

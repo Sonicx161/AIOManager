@@ -52,7 +52,7 @@ export function isRecoveredAddonCollection(addons: AddonDescriptor[] | null | un
   return Boolean(addons) && recoveredCollections.has(addons as AddonDescriptor[])
 }
 
-async function serverPost(path: string, body: Record<string, unknown>, headers?: Record<string, string>, beforeDispatch?: () => void | Promise<void>) {
+async function serverPost(path: string, body: Record<string, unknown>, headers?: Record<string, string>, beforeDispatch?: () => void | Promise<void>, retries = beforeDispatch ? 0 : undefined) {
   if ('authKey' in body && !hasStremioAuthKey(body.authKey)) throw new Error(NO_STREMIO_KEY_MESSAGE)
   const authHeaders = await getProxyAuthHeaders()
   await beforeDispatch?.()
@@ -61,7 +61,7 @@ async function serverPost(path: string, body: Record<string, unknown>, headers?:
     headers: { 'Content-Type': 'application/json', ...authHeaders, ...headers },
     body: JSON.stringify(body),
     timeout: 30000,
-    retries: beforeDispatch ? 0 : undefined,
+    retries,
   })
   const text = await res.text()
   let data: Record<string, unknown>
@@ -171,7 +171,7 @@ export class StremioClient {
     email: string
     _id: string
     premiumPrefs?: {
-      userProfiles?: Record<string, { name: string; avatar?: string }>
+      userProfiles?: Record<string, { name: string; avatar?: string; hasPin?: boolean; locked?: boolean }>
     }
   }> {
     try {
@@ -194,7 +194,7 @@ export class StremioClient {
         email: string
         _id: string
         premiumPrefs?: {
-          userProfiles?: Record<string, { name: string; avatar?: string }>
+          userProfiles?: Record<string, { name: string; avatar?: string; hasPin?: boolean; locked?: boolean }>
         }
       }
     } catch (error) {
@@ -203,6 +203,24 @@ export class StremioClient {
       }
       throw error
     }
+  }
+
+  async authenticateProfile(masterAuthKey: string, profileId: string, pin: string, accountContext?: string): Promise<{ authKey: string }> {
+    if (!hasStremioAuthKey(masterAuthKey)) throw new Error(NO_STREMIO_KEY_MESSAGE)
+    if (!profileId.trim() || typeof pin !== 'string') throw new Error('Invalid profile authentication request')
+    const data = await serverPost('/api/stremio-proxy', {
+      type: 'AuthenticateProfile', authKey: masterAuthKey, profileId, pin,
+    }, accountContext ? { 'x-account-context': accountContext } : undefined, undefined, 0)
+    if (data?.error) {
+      const e = data.error as Record<string, unknown>
+      throw new Error((typeof e.message === 'string' ? e.message : undefined) || 'Profile authentication failed')
+    }
+    const result = data?.result as Record<string, unknown> | undefined
+    const user = result?.user as Record<string, unknown> | undefined
+    if (user?._id !== profileId || typeof result?.authKey !== 'string' || !result.authKey || result.authKey === masterAuthKey) {
+      throw new Error('Invalid profile authentication response')
+    }
+    return { authKey: result.authKey }
   }
 
   async getProfilesAddons(authKey: string, accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK): Promise<Record<string, AddonDescriptor[]>> {

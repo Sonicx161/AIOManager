@@ -409,7 +409,7 @@ export interface AccountStore {
 
       initialize: () => Promise<void>
       updateLatestVersions: (versions: Record<string, string>) => void
-      addAccountByAuthKey: (authKey: string, name: string, accentColor?: string, emoji?: string, avatar?: string, options?: { expectedStremioProfileId: string }) => Promise<void>
+      addAccountByAuthKey: (authKey: string, name: string, accentColor?: string, emoji?: string, avatar?: string, options?: { expectedStremioProfileId: string; assertCurrent?: () => void }) => Promise<void>
       addAccountByCredentials: (email: string, password: string, name: string, accentColor?: string, emoji?: string, avatar?: string, intent?: 'login' | 'signup') => Promise<void>
       addLocalAccount: (name: string, accentColor?: string, emoji?: string, avatar?: string) => Promise<string>
       removeAccount: (id: string) => Promise<void>
@@ -736,7 +736,10 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                               status: 'active',
                               credentials: {
                                     authKey: await encrypt(authKey, getEncryptionKey()!),
-                                    ...(options ? { stremioProfileId: options.expectedStremioProfileId } : {}),
+                                    ...(options ? {
+                                          userId: options.expectedStremioProfileId,
+                                          stremioProfileId: options.expectedStremioProfileId,
+                                    } : {}),
                               },
                               lastSync: Date.now(),
                               lastKnownAddonCount: normalizedAddons.length,
@@ -749,6 +752,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   const releaseMembership = await acquireSyncMutex(ACCOUNT_MEMBERSHIP_MUTEX)
                   try {
                         ownership.assert()
+                        options?.assertCurrent?.()
                         const accounts = [...get().accounts, account]
                         set({ accounts })
                         persistAccounts(accounts)
