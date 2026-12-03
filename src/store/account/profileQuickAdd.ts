@@ -363,6 +363,7 @@ export async function addStremioProfileAccount(
     assertCurrent()
     return withStremioProfileLinkLock(async () => {
         assertCurrent()
+        if (accountClaimsStremioProfile(useAccountStore.getState().accounts, profileId)) return { skipped: true }
         try {
             await useAccountStore.getState().addAccountByAuthKey(authKey, name, accentColor, undefined, undefined, {
                 expectedStremioProfileId: profileId,

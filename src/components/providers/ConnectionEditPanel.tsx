@@ -51,7 +51,8 @@ import { ProfileRosterRow } from './ProfileRosterRow'
 import { connectionPresentation } from './connection-state'
 import { useUIStore } from '@/store/uiStore'
 import { addStremioProfileAccount, addStremioProfileConnection } from '@/store/account/profileQuickAdd'
-import { captureSyncOwnership } from '@/store/sync-store-helpers'
+import { acquireSyncLock } from '@/store/sync-store-helpers'
+import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { getProfileClaims, resolveProfileState, profileClaimKey } from '@/lib/profile-claims'
 import type { ProfileRosterState } from '@/lib/profile-claims'
 import {
@@ -1152,15 +1153,17 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
         setAdding(true)
         setAddError(null)
         try {
-            const ownership = captureSyncOwnership()
+            const workspace = getActiveWorkspaceId()
             const key = getEncryptionKey()
             const encrypted = stremioConnectionAuthKey(connection)
             if (!encrypted) throw new Error('Reconnect this Stremio login and try again.')
             const assertSourceCurrent = () => {
-                ownership.assert()
+                if (getActiveWorkspaceId() !== workspace || useAuthStore.getState().encryptionKey !== key) {
+                    throw new Error('Your workspace changed while linking this profile. Reopen Profiles and try again.')
+                }
                 const source = useAccountStore.getState().accounts.find(a => a.id === accountId)
                 const current = source?.connections?.find(c => c.id === connection.id) || (source && getStremioConnection(source))
-                if (getEncryptionKey() !== key || current?.id !== connection.id || current.enabled === false ||
+                if (current?.id !== connection.id || current.generation !== connection.generation || current.enabled === false ||
                     current.platform !== 'stremio' || current.credentials?.authKey !== encrypted) {
                     throw new Error('This Stremio login changed. Reopen the connection and try again.')
                 }
@@ -1173,11 +1176,20 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
                 authKey = (await stremioClient.authenticateProfile(mainKey, selected.id, pin, accountId)).authKey
                 assertSourceCurrent()
             }
-            const result = destination === 'existing'
-                ? await addStremioProfileConnection({
-                    accountId: targetAccountId, authKey, profileId: selected.id, name: selected.name, assertSourceCurrent,
-                })
-                : await addStremioProfileAccount(authKey, name.trim() || selected.name, selected.id, undefined, assertSourceCurrent)
+            // The unlock pull and the save both update the workspace. Take a fresh
+            // view after the pull while retaining the session Stremio already issued.
+            const releaseSyncLock = await acquireSyncLock()
+            let result: { skipped: boolean }
+            try {
+                assertSourceCurrent()
+                result = destination === 'existing'
+                    ? await addStremioProfileConnection({
+                        accountId: targetAccountId, authKey, profileId: selected.id, name: selected.name, assertSourceCurrent,
+                    })
+                    : await addStremioProfileAccount(authKey, name.trim() || selected.name, selected.id, undefined, assertSourceCurrent)
+            } finally {
+                releaseSyncLock()
+            }
             if (result.skipped) {
                 toast({ title: 'Already added', description: 'This profile is already linked.' })
             } else {
