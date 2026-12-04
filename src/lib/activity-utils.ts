@@ -376,11 +376,6 @@ function stripNuvioEpisodeTag(title: string, episode?: number | null): string {
     return title.replace(/[\s-]*s\d{1,3}\s*e\d{1,3}\s*$/i, '').trim()
 }
 
-export function nuvioProgressKey(contentId: string, season?: number | null, episode?: number | null): string {
-    if (episode != null) return `${contentId}_s${season ?? 1}e${episode}`
-    return contentId
-}
-
 function accountActivityMeta(account: Account, accounts: Account[]) {
     return {
         name: account.name || getAccountEmail(account)?.split('@')[0] || account.id || 'Unknown',

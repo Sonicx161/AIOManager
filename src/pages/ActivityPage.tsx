@@ -26,7 +26,7 @@ import { useSyncStore } from '@/store/syncStore'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import { useUIStore } from '@/store/uiStore'
 import { ActivityItemSkeleton } from '@/components/ui/skeleton'
-import { nuvioProgressKey, getCachedCinemetaName, watchContextKey, peerLoginLabel, canonicalStremioConnections, historyEntryToActivityItem } from '@/lib/activity-utils'
+import { getCachedCinemetaName, watchContextKey, peerLoginLabel, canonicalStremioConnections, historyEntryToActivityItem } from '@/lib/activity-utils'
 import { continueWatchingPosterFor, continueWatchingPosterIndex } from '@/lib/activity-cw-poster'
 import { activitySearchHaystack, activityItemTimeMs } from '@/lib/activity-search-cache'
 import { continueWatchingRail } from '@/lib/activity-continue-watching'
@@ -147,7 +147,6 @@ async function deleteNuvioWatchItems(account: Account, items: ActivityItem[]): P
             if (i.episode != null) { k.season = i.season ?? 1; k.episode = i.episode }
             return k
         })
-        const progressKeys = group.items.map(i => nuvioProgressKey(i.itemId, i.season, i.episode))
         try {
             let token = getCachedNuvioToken(group.conn.id)
             if (!token) {
@@ -156,9 +155,13 @@ async function deleteNuvioWatchItems(account: Account, items: ActivityItem[]): P
             }
             const driver = nuvioDriverFor(group.conn)
             const profileId = token.profileId ?? group.conn.credentials?.profileId
-            await driver.deleteWatchHistory(token.accessToken, historyKeys, profileId)
-            await driver.deleteWatchProgress(token.accessToken, progressKeys, profileId)
-            trace('activityDelete', 'nuvio.connection.ok', { accountId: account.id, connectionId: group.conn.id, historyKeys: historyKeys.length, progressKeys: progressKeys.length })
+            const remaining = await driver.deleteWatchItems(token.accessToken, historyKeys, profileId)
+            const unconfirmed = group.items.filter((_, index) => remaining[index])
+            if (unconfirmed.length > 0) {
+                ok = false
+                keptItems.push(...unconfirmed)
+            }
+            trace('activityDelete', 'nuvio.connection.readback', { accountId: account.id, connectionId: group.conn.id, requested: historyKeys.length, kept: unconfirmed.length })
         } catch (e) {
             if (import.meta.env.DEV) console.error('[Activity] Nuvio delete failed:', e)
             trace('activityDelete', 'nuvio.connection.error', { accountId: account.id, connectionId: group.conn.id, status: (e as { status?: number })?.status, error: (e as Error)?.message })

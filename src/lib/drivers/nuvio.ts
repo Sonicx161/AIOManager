@@ -37,6 +37,36 @@ export interface NuvioProgressRow {
     last_watched?: number
 }
 
+type NuvioWatchIdentity = Pick<NuvioWatchedRow, 'content_id' | 'season' | 'episode'>
+type NuvioWatchDeleteKey = { content_id: string; season?: number; episode?: number }
+
+function activityWatchIdentity(row: NuvioWatchIdentity): string {
+    return watchedRowKey({
+        content_id: row.content_id,
+        season: row.episode == null ? null : row.season ?? 1,
+        episode: row.episode ?? null,
+    })
+}
+
+function watchDeleteReadFilters(keys: readonly NuvioWatchDeleteKey[]): string[] {
+    const filters: string[] = []
+    let values: string[] = []
+    let size = 0
+    for (const id of new Set(keys.map(key => key.content_id))) {
+        const value = encodeURIComponent(JSON.stringify(id))
+        if (value.length > 1500) return ['']
+        if (size + value.length > 1500) {
+            filters.push(`&content_id=in.(${values.join(',')})`)
+            values = []
+            size = 0
+        }
+        values.push(value)
+        size += value.length + 1
+    }
+    if (values.length) filters.push(`&content_id=in.(${values.join(',')})`)
+    return filters
+}
+
 // Keep the profile cache outside createNuvioDriver because the factory intentionally
 // creates a new driver for each surface (library, activity, workspace). A pending
 // promise also coalesces the two history RPCs issued in parallel.
@@ -124,12 +154,12 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
     }
 
     // History reads only: one page of a pull RPC, keyed by row id, with the count Nuvio reports.
-    const rpcPage = async (fn: string, body: unknown, accessToken: string, page: NuvioPageRequest): Promise<NuvioPageResult> => {
+    const rpcPage = async (fn: string, body: unknown, accessToken: string, page: NuvioPageRequest, filter = ''): Promise<NuvioPageResult> => {
         let lastErr: unknown
         for (let attempt = 0; attempt <= 2; attempt++) {
             let res: Response
             try {
-                res = await fetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}`, {
+                res = await fetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}${filter}`, {
                     method: 'POST',
                     headers: { ...makeHeaders(accessToken), Prefer: 'count=exact' },
                     body: JSON.stringify(body),
@@ -155,8 +185,8 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         throw lastErr
     }
 
-    const readAllPages = async <T extends object>(fn: string, body: unknown, accessToken: string, keyOf: (row: Record<string, unknown>) => string, timeField: string): Promise<T[]> => {
-        const { rows, complete } = await pullNuvioPages(page => rpcPage(fn, body, accessToken, page), { keyOf })
+    const readAllPages = async <T extends object>(fn: string, body: unknown, accessToken: string, keyOf: (row: Record<string, unknown>) => string, timeField: string, filter = ''): Promise<T[]> => {
+        const { rows, complete } = await pullNuvioPages(page => rpcPage(fn, body, accessToken, page, filter), { keyOf })
         if (!complete) throw new NuvioIncompleteReadError(`Nuvio RPC ${fn} could not be read completely; refusing an incomplete snapshot`)
         return newestFirst(validateNuvioRows<T>(rows, fn, Number.POSITIVE_INFINITY), timeField, keyOf)
     }
@@ -379,36 +409,31 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
             return result
         },
 
-        async deleteWatchHistory(accessToken: string, keys: Array<{ content_id: string; season?: number; episode?: number }>, profileId?: string | number) {
-            const start = Date.now()
-            const cleaned = (keys || []).filter(k => k && k.content_id)
-            trace('nuvioDriver', 'deleteWatchHistory.start', { keys: cleaned.length })
-            if (cleaned.length === 0) return null
+        async deleteWatchItems(accessToken: string, keys: NuvioWatchDeleteKey[], profileId?: string | number) {
+            if (keys.length === 0) return []
             const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
-            try {
-                const result = await rpc('sync_delete_watched_items', { p_profile_id: idx, p_keys: cleaned }, accessToken, { retries: 0 })
-                trace('nuvioDriver', 'deleteWatchHistory.success', { keys: cleaned.length, profileIndex: idx, timing: Date.now() - start })
-                return result
-            } catch (err) {
-                trace('nuvioDriver', 'deleteWatchHistory.error', { keys: cleaned.length, profileIndex: idx, status: (err as NuvioError)?.status, error: (err as Error)?.message, timing: Date.now() - start })
-                throw err
-            }
-        },
+            const profile = { p_profile_id: idx }
+            const progressKeys = keys.map(key => key.episode == null
+                ? key.content_id : `${key.content_id}_s${key.season ?? 1}e${key.episode}`)
 
-        async deleteWatchProgress(accessToken: string, progressKeys: string[], profileId?: string | number) {
-            const start = Date.now()
-            const cleaned = (progressKeys || []).filter(Boolean)
-            trace('nuvioDriver', 'deleteWatchProgress.start', { keys: cleaned.length })
-            if (cleaned.length === 0) return null
-            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
-            try {
-                const result = await rpc('sync_delete_watch_progress', { p_profile_id: idx, p_keys: cleaned }, accessToken, { retries: 0 })
-                trace('nuvioDriver', 'deleteWatchProgress.success', { keys: cleaned.length, profileIndex: idx, timing: Date.now() - start })
-                return result
-            } catch (err) {
-                trace('nuvioDriver', 'deleteWatchProgress.error', { keys: cleaned.length, profileIndex: idx, status: (err as NuvioError)?.status, error: (err as Error)?.message, timing: Date.now() - start })
-                throw err
+            await rpc('sync_delete_watched_items', { ...profile, p_keys: keys }, accessToken, { retries: 0 })
+            await rpc('sync_delete_watch_progress', { ...profile, p_keys: progressKeys }, accessToken, { retries: 0 })
+
+            const retained = new Set<string>()
+            const unscopedSeriesProgress = new Set<string>()
+            for (const filter of watchDeleteReadFilters(keys)) {
+                const [watched, progress] = await Promise.all([
+                    readAllPages<NuvioWatchedRow>('sync_pull_watched_items', { ...profile, p_page: 1, p_page_size: NUVIO_READ_LIMIT }, accessToken, watchedRowKey, 'watched_at', filter),
+                    readAllPages<NuvioProgressRow>('sync_pull_watch_progress', { ...profile, p_since_last_watched: 0, p_limit: NUVIO_READ_LIMIT }, accessToken, progressRowKey, 'last_watched', filter),
+                ])
+                for (const row of watched) retained.add(activityWatchIdentity(row))
+                for (const row of progress) {
+                    retained.add(activityWatchIdentity(row))
+                    if (row.episode == null) unscopedSeriesProgress.add(row.content_id)
+                }
             }
+            return keys.map(key => retained.has(activityWatchIdentity(key))
+                || (key.episode != null && unscopedSeriesProgress.has(key.content_id)))
         },
 
         async getMemberAccess(accessToken: string): Promise<unknown> {
