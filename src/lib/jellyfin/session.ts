@@ -80,8 +80,8 @@ export class JellyfinClient {
         let signedIn
         if (login.method === 'password') {
             if (!login.username?.trim()) throw new Error('Enter your server username')
+            // AuthenticateByName already returns the verified user; reconnect re-checks it.
             signedIn = await this.client.signIn(login.username.trim(), login.password || '', signal)
-            signedIn.user = await this.client.getUser(signedIn.accessToken, signedIn.user.Id, signal)
         } else if (login.method === 'quickconnect') {
             if (!login.quickConnectSecret) throw new Error('The Quick Connect code has not been approved yet')
             signedIn = await this.client.authenticateWithQuickConnect(login.quickConnectSecret, signal)

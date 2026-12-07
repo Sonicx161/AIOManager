@@ -3,7 +3,7 @@ import { createJellyfinClient, JellyfinError, normalizeJellyfinUrl } from '../je
 import type { JellyfinWatchClient } from '../jellyfin/client.ts'
 import { openJellyfinSecret } from '../jellyfin/connection-data.ts'
 import type { JellyfinSecret } from '../jellyfin/connection-data.ts'
-import type { JellyfinItem, JellyfinProduct, JellyfinServerDetails, JellyfinUser, JellyfinUserDataUpdate } from '../jellyfin/types.ts'
+import type { JellyfinItem, JellyfinProduct, JellyfinServerDetails, JellyfinSession, JellyfinUser, JellyfinUserDataUpdate } from '../jellyfin/types.ts'
 import { hasSavedWatchState, sameWatchTitle, sourceTime, watchFingerprint } from './records.ts'
 import type { MigrationProgress, MigrationWriteResult, WatchStateDestination, WatchStatePatch, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
 import { GlobalMatchFailure } from './failures.ts'
@@ -28,6 +28,8 @@ import { assertFreshChecks, StaleChecksError } from './prewrite-fresh.ts'
 const SERIES_READ_WORKERS = 4
 const EPISODE_CHILDREN_PAGE = 500
 const EPISODE_CHILDREN_MAX = 2500
+const APPLY_WORKERS = 4
+const SESSION_SNAPSHOT_MAX_AGE_MS = 3_000
 const READBACK_FAILED = 'The write could not be verified by reading the item back. Preview again to check whether it was saved.'
 const EPISODE_LIMIT_NOTE = 'Series longer than 2,500 listed episodes cannot be verified episode by episode on this destination.'
 
@@ -257,7 +259,14 @@ async function buildJellyfinLibraryIndex(binding: JellyfinBinding, signal: Abort
     return { byIdentity, seriesProviders, complete: read.complete }
 }
 
-export async function createJellyfinWatchDestination(connection: Connection, open: (value: string) => Promise<string>, signal: AbortSignal, assertCurrent: () => void = () => {}): Promise<WatchStateDestination> {
+export interface JellyfinWatchDestination extends WatchStateDestination {
+    /** Verified writes to distinct items are independent, so a small pool is safe. */
+    applyConcurrency: number
+    /** Keeps one live-session snapshot for the lifetime of one apply batch. */
+    beginApplyBatch(signal: AbortSignal): () => void
+}
+
+export async function createJellyfinWatchDestination(connection: Connection, open: (value: string) => Promise<string>, signal: AbortSignal, assertCurrent: () => void = () => {}): Promise<JellyfinWatchDestination> {
     const binding = await verifyJellyfinBinding(connection, open, signal)
     signal.throwIfAborted()
     const capabilities = capabilitiesForProduct(binding.details)
@@ -319,6 +328,26 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
             parentProviders.set(key, providers)
         }
         return parentProviders.get(key)
+    }
+    // One apply batch shares a 3s /Sessions snapshot: concurrent rows reuse one
+    // read, and a transient failure only retries on the next row.
+    let applyBatch: { signal: AbortSignal; snapshot: Promise<JellyfinSession[]> | null; takenAt: number } | null = null
+    const batchSessions = (applySignal: AbortSignal): Promise<JellyfinSession[]> => {
+        const batch = applyBatch
+        if (batch === null) return gatedBinding.client.readSessions(gatedBinding.secret.accessToken, gatedBinding.secret.userId, applySignal)
+        const now = Date.now()
+        if (batch.snapshot === null || now - batch.takenAt > SESSION_SNAPSHOT_MAX_AGE_MS) {
+            const pending = gatedBinding.client.readSessions(gatedBinding.secret.accessToken, gatedBinding.secret.userId, batch.signal)
+            batch.snapshot = pending
+            batch.takenAt = now
+            pending.catch(() => {
+                if (batch.snapshot === pending) {
+                    batch.snapshot = null
+                    batch.takenAt = 0
+                }
+            })
+        }
+        return batch.snapshot
     }
     const seriesChildren = new Map<string, Promise<{ episodes: JellyfinItem[]; complete: boolean }>>()
     const listEpisodeChildren = (seriesId: string, listSignal: AbortSignal): Promise<{ episodes: JellyfinItem[]; complete: boolean }> => {
@@ -624,7 +653,7 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
         if (hasSavedWatchState(freshRecord)) {
             return { status: 'conflict', message: 'The destination item has watch state the preview did not show. It will be kept.', record: freshRecord }
         }
-        const sessions = await gatedBinding.client.readSessions(gatedBinding.secret.accessToken, gatedBinding.secret.userId, applySignal)
+        const sessions = await batchSessions(applySignal)
         if (sessions.some(session => session.NowPlayingItem?.Id === expected.id)) {
             return { status: 'conflict', message: 'This title is playing on the destination right now. Import it after playback stops.', record: freshRecord }
         }
@@ -877,5 +906,13 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
         ...(useNativeInventory || binding.details.product === 'aiostreams' ? {} : { prime: primeByProviderIds }),
         apply,
         beginRun,
+        applyConcurrency: APPLY_WORKERS,
+        beginApplyBatch: (batchSignal: AbortSignal) => {
+            const batch = { signal: batchSignal, snapshot: null as Promise<JellyfinSession[]> | null, takenAt: 0 }
+            applyBatch = batch
+            return () => {
+                if (applyBatch === batch) applyBatch = null
+            }
+        },
     }
 }

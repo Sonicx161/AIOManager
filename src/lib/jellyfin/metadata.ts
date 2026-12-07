@@ -270,3 +270,4 @@ export async function resolveJellyfinSeries<T extends MediaItem>(
     // skip a display-identical query publication and cache write.
     return changed ? resolved : items
 }
+

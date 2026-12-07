@@ -12,6 +12,20 @@ const REPEATED_CONSECUTIVE_FAILURE_LIMIT = 10
 const STALE_APPLY_RETRIES = 2
 const STALE_CHECKS_MESSAGE = 'Paused too long to write safely. Preview again to import this title.'
 const STALE_PARTIAL_MESSAGE = 'Paused too long to finish this title; only part of it was saved. Preview again to complete it.'
+const DEFAULT_APPLY_CONCURRENCY = 1
+const MAX_APPLY_CONCURRENCY = 8
+const STOPPED_BEFORE_READBACK = 'Stopped before readback completed. Preview again to check whether this item was saved.'
+
+/** Optional destination hooks: a safe worker count and a batch-scoped readback lifecycle. */
+interface BatchAwareWatchStateDestination extends WatchStateDestination {
+    applyConcurrency?: number
+    beginApplyBatch?: (signal: AbortSignal) => (() => void) | void
+}
+
+function applyConcurrencyFor(destination: WatchStateDestination, rows: number): number {
+    const requested = (destination as BatchAwareWatchStateDestination).applyConcurrency ?? DEFAULT_APPLY_CONCURRENCY
+    return Math.max(1, Math.min(MAX_APPLY_CONCURRENCY, Math.floor(requested), rows))
+}
 
 export async function planWatchMigration(source: WatchStateSnapshot, destination: WatchStateDestination, options: MigrationOptions, signal: AbortSignal, progress?: MigrationProgress): Promise<WatchMigrationPlan> {
     if (source.scope === destination.scope) throw new Error('Choose a different remote user or server for the destination.')
@@ -201,60 +215,107 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
     signal.throwIfAborted()
     const byId = new Map<string, typeof fresh.records>()
     for (const record of fresh.records) byId.set(record.id, [...(byId.get(record.id) || []), record])
-    for (let index = 0; index < rows.length; index++) {
-        signal.throwIfAborted()
-        const row = rows[index]
-        progress?.(`Importing and verifying: ${(index + 1).toLocaleString()} of ${rows.length.toLocaleString()}`)
-        const records = byId.get(row.source.id)
-        let result: MigrationResult
-        let rowAuthExpired = false
-        if (records?.length !== 1 || records[0].fingerprint !== row.source.fingerprint || !sameWatchTitle(row.source, records[0])) {
-            result = { rowId: row.id, status: 'conflict', message: 'The source record changed or could not be verified. Preview again.', completedAt: Date.now() }
-        } else {
-            try {
-                // A suspended tab can leave a row's checks older than the pre-write freshness
-                // guard allows. Nothing was written, so the row restarts from a fresh read;
-                // after the last retry it is kept as a conflict instead of failing.
-                let written: MigrationWriteResult | null = null
-                let partial = false
-                for (let attempt = 0; ; attempt++) {
-                    try {
-                        written = await destination.apply(row.target!, row.patch!, signal)
-                        break
-                    } catch (error) {
-                        if (!(error instanceof StaleChecksError)) throw error
-                        partial ||= error.partial
-                        if (attempt >= STALE_APPLY_RETRIES) {
-                            // Part of the row may have landed, so it must read as needing review, not as never attempted.
-                            if (!partial) written = { status: 'conflict', message: STALE_CHECKS_MESSAGE, stale: true }
+    const controller = new AbortController()
+    const applySignal = AbortSignal.any([signal, controller.signal])
+    const closeBatch = (destination as BatchAwareWatchStateDestination).beginApplyBatch?.(applySignal)
+    // Rows settle out of order but results publish in plan order, so progress and the log stay deterministic.
+    const settled: boolean[] = new Array(rows.length).fill(false)
+    const results: Array<MigrationResult | undefined> = new Array(rows.length)
+    // Workers are only safe across distinct targets: two rows sharing one could both read empty and write, so serialise then.
+    const targetIds = new Set<string>()
+    let duplicateTarget = false
+    for (const row of rows) {
+        const id = row.target!.id
+        if (targetIds.has(id)) {
+            duplicateTarget = true
+            break
+        }
+        targetIds.add(id)
+    }
+    let claimed = 0
+    let nextToPublish = 0
+    let published = 0
+    let fatal: unknown = null
+    let authExpired = false
+    const publish = () => {
+        while (nextToPublish < rows.length && settled[nextToPublish]) {
+            const result = results[nextToPublish]
+            nextToPublish++
+            if (result === undefined) continue
+            published++
+            onResult(result)
+            progress?.(`Importing and verifying: ${published.toLocaleString()} of ${rows.length.toLocaleString()}`)
+        }
+    }
+    const worker = async () => {
+        while (!applySignal.aborted) {
+            const index = claimed++
+            if (index >= rows.length) return
+            const row = rows[index]
+            const records = byId.get(row.source.id)
+            let result: MigrationResult
+            let rowAuthExpired = false
+            if (records?.length !== 1 || records[0].fingerprint !== row.source.fingerprint || !sameWatchTitle(row.source, records[0])) {
+                result = { rowId: row.id, status: 'conflict', message: 'The source record changed or could not be verified. Preview again.', completedAt: Date.now() }
+            } else {
+                try {
+                    // A suspended tab can stale a row's checks before the write: retry from a fresh read, then keep it as a conflict.
+                    let written: MigrationWriteResult | null = null
+                    let partial = false
+                    for (let attempt = 0; ; attempt++) {
+                        try {
+                            written = await destination.apply(row.target!, row.patch!, applySignal)
                             break
+                        } catch (error) {
+                            if (!(error instanceof StaleChecksError)) throw error
+                            partial ||= error.partial
+                            if (attempt >= STALE_APPLY_RETRIES) {
+                                // Part of the row may have landed, so it must read as needing review, not as never attempted.
+                                if (!partial) written = { status: 'conflict', message: STALE_CHECKS_MESSAGE, stale: true }
+                                break
+                            }
                         }
                     }
+                    result = written
+                        ? { rowId: row.id, status: written.status, message: written.message, completedAt: Date.now(), ...(written.stale === true ? { stale: true } : {}), ...(written.dispatched === true ? { dispatched: true } : {}), ...(written.keptExisting === true ? { keptExisting: true } : {}), ...(written.ratingNotStored === true ? { ratingNotStored: true } : {}), ...(written.favoriteNotStored === true ? { favoriteNotStored: true } : {}) }
+                        : { rowId: row.id, status: 'failed', message: STALE_PARTIAL_MESSAGE, failure: { stage: 'write', reason: 'unknown' }, completedAt: Date.now() }
+                    rowAuthExpired = written?.authExpired === true
+                    if (written?.record && written.status !== 'conflict') {
+                        const { watched, positionMs, playedAt, playCount, rating, favorite } = written.record
+                        result.verified = { watched, positionMs, playedAt, playCount, rating, favorite }
+                    }
+                } catch (error) {
+                    if (applySignal.aborted) {
+                        // Operator stop or a sibling fatal error: the in-flight write may have landed, so report the title unconfirmed.
+                        result = { rowId: row.id, status: 'failed', message: STOPPED_BEFORE_READBACK, completedAt: Date.now() }
+                    } else {
+                        const failure = migrationFailure(error)
+                        result = { rowId: row.id, status: 'failed', message: migrationFailureMessage(failure), failure, completedAt: Date.now() }
+                        if (error && typeof error === 'object' && 'kind' in error && error.kind === 'auth') authExpired = true
+                        else if (fatal === null) fatal = error
+                        controller.abort()
+                    }
                 }
-                result = written
-                    ? { rowId: row.id, status: written.status, message: written.message, completedAt: Date.now(), ...(written.stale === true ? { stale: true } : {}), ...(written.dispatched === true ? { dispatched: true } : {}), ...(written.keptExisting === true ? { keptExisting: true } : {}), ...(written.ratingNotStored === true ? { ratingNotStored: true } : {}), ...(written.favoriteNotStored === true ? { favoriteNotStored: true } : {}) }
-                    : { rowId: row.id, status: 'failed', message: STALE_PARTIAL_MESSAGE, failure: { stage: 'write', reason: 'unknown' }, completedAt: Date.now() }
-                rowAuthExpired = written?.authExpired === true
-                if (written?.record && written.status !== 'conflict') {
-                    const { watched, positionMs, playedAt, playCount, rating, favorite } = written.record
-                    result.verified = { watched, positionMs, playedAt, playCount, rating, favorite }
-                }
-            } catch (error) {
-                if (signal.aborted) {
-                    onResult({ rowId: row.id, status: 'failed', message: 'Stopped before readback completed. Preview again to check whether this item was saved.', completedAt: Date.now() })
-                    signal.throwIfAborted()
-                }
-                const failure = migrationFailure(error)
-                result = { rowId: row.id, status: 'failed', message: migrationFailureMessage(failure), failure, completedAt: Date.now() }
-                onResult(result)
-                if (error && typeof error === 'object' && 'kind' in error && error.kind === 'auth') throw new Error('The destination sign-in expired. Reconnect and preview again.')
-                throw new WatchMigrationError(failure)
+            }
+            results[index] = result
+            settled[index] = true
+            publish()
+            // An optional rating/favorite write hit an expired sign-in after this row's
+            // watched state was saved and verified. The result above stands; stop the run.
+            if (rowAuthExpired && !authExpired) {
+                authExpired = true
+                controller.abort()
             }
         }
-        onResult(result)
-        // An optional rating/favorite write hit an expired sign-in after this row's
-        // watched state was saved and verified. The result above stands; stop the run.
-        if (rowAuthExpired) throw new Error('The destination sign-in expired. Reconnect and preview again.')
+    }
+    try {
+        await Promise.all(Array.from({ length: duplicateTarget ? 1 : applyConcurrencyFor(destination, rows.length) }, worker))
+        publish()
+        signal.throwIfAborted()
+        if (authExpired) throw new Error('The destination sign-in expired. Reconnect and preview again.')
+        if (fatal !== null) throw fatal instanceof WatchMigrationError ? fatal : new WatchMigrationError(migrationFailure(fatal))
+    } finally {
+        closeBatch?.()
     }
 }
 
