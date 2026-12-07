@@ -448,10 +448,16 @@ export function createProcessRule({
                         }
                     } else {
                         unpushedConnections = result.failedIds || []
+                        // The pruned set is proven against every targeted connection's
+                        // live read; drop exactly those URLs from the snapshot we persist.
+                        const pruned = new Set((result.prunedUrls || []).map(url => normalizeAddonUrl(url).toLowerCase()))
+                        const baseList = pruned.size > 0
+                            ? updatedAddonList.filter(addon => !pruned.has(normalizeAddonUrl(addon?.transportUrl || addon?.url || '').toLowerCase()))
+                            : updatedAddonList
                         if (result.recoveredAddons.length > 0) {
                             const recoveredByUrl = new Map(result.recoveredAddons.map(addon => [normalizeAddonUrl(addon?.transportUrl || '').toLowerCase(), addon]))
                             const existingUrls = new Set()
-                            reconciledList = updatedAddonList.map(addon => {
+                            reconciledList = baseList.map(addon => {
                                 const url = normalizeAddonUrl(addon?.transportUrl || '').toLowerCase()
                                 existingUrls.add(url)
                                 return recoveredByUrl.get(url) || addon
@@ -461,7 +467,7 @@ export function createProcessRule({
                                 if (url && !existingUrls.has(url)) reconciledList.push(addon)
                             }
                         } else {
-                            reconciledList = updatedAddonList
+                            reconciledList = baseList
                         }
                         syncSucceeded = true
                         pushedPlatforms = result.targets ? platformResults(result.targets, { okIds: result.syncedIds, states: result.connectionStates, since: pushStartedAt }) : null
@@ -469,7 +475,7 @@ export function createProcessRule({
                         fastify.log.info({ category: 'Autopilot', fmt: 'ap.push', n: reconciledList?.length ?? updatedAddonList?.length, acct: rule.account_id, ref: urlRef(normalizedTarget), platforms: synced }, `[${maskContext(rule.account_id)}] Synced ${urlRef(normalizedTarget)} to ${synced.join(', ')}.`)
                     }
                 } else if (isUnifiedEnforcement() && reconciler?.enforceAccount) {
-                    const built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user)
+                    const built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id)
                     built.canonical = await withCurrentDestinations(built.canonical, rule.account_id, rule.owner_sync_user)
                     reconciledList = built.canonical
 

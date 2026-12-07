@@ -4,6 +4,7 @@ import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { trace, traceEnabled } from '../utils/trace.js'
 import { connectionEffectiveAddons, connectionExcludedUrls, chainGuardFailureWithExclusions } from '../utils/addon-destinations.js'
+import { pruneUnmanagedLive } from '../utils/live-addon-prune.js'
 import { REFRESH_BUFFER_MS, baseUrlOutranks, readNuvioSealedBundles } from './token-refresh.js'
 import { invalidateCredentialBundleCache } from './credential-bundle-cache.js'
 import { isLocalHostname } from '../hydra/client.js'
@@ -441,10 +442,11 @@ function enqueuePlatformWrite(connection, run) {
 // resurrect a deletion this write is supposed to land.
 // `excludedUrls` (normalized) are this connection's destination-policy removals: a
 // deliberately excluded member must never be mirrored back as a foreign row either.
-async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false) {
+async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false, pruneState = null) {
     const foreign = new Set((Array.isArray(foreignChainUrls) ? foreignChainUrls : []).map(u => normalizeUrl(u)))
     const own = new Set((Array.isArray(requiredUrls) ? requiredUrls : []).map(u => normalizeUrl(u)))
     const preserved = new Set((Array.isArray(preserveUrls) ? preserveUrls : []).map(normalizeUrl).filter(Boolean))
+    if (pruneState) { pruneState.liveCount = 0; pruneState.pruned = [] }
     if (foreign.size === 0 && own.size === 0 && preserved.size === 0 && !preserveLiveChain) return canonical
     const excluded = excludedUrls instanceof Set && excludedUrls.size > 0 ? excludedUrls : null
     const urlOf = (a) => normalizeUrl(a?.transportUrl || a?.url || '')
@@ -458,6 +460,7 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
         return canonical
     }
     if (!Array.isArray(live)) return preserved.size > 0 || preserveLiveChain ? null : canonical
+    if (pruneState) pruneState.liveCount = live.length
     if (preserveLiveChain) {
         for (const row of live) {
             const url = urlOf(row)
@@ -473,6 +476,29 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
     if (live.length === 0 && preserved.size === 0) return canonical
 
     let out = canonical.filter(a => !foreign.has(urlOf(a)))
+    // Connection-only enforcement: the stored snapshot is the account's whole addon list, so
+    // it can carry an addon the user has since removed from THIS non-Stremio provider. When
+    // the provider returned a non-empty live list, an enabled, unmanaged, non-excluded entry
+    // absent from it (by normalized URL or manifest id) is a real removal and must not be
+    // written back. Disabled entries, managed/sibling chain members, preserved (contested)
+    // URLs and destination-policy exclusions are legitimately absent and stay. An empty or
+    // failed live read proves nothing, so it never prunes.
+    if (pruneState && live.length > 0) {
+        const chainUrls = [...own, ...foreign, ...preserved]
+        for (const chain of managedChains || []) {
+            for (const u of chain?.urls || []) { const n = normalizeUrl(u); if (n) chainUrls.push(n) }
+            const target = normalizeUrl(chain?.target || '')
+            if (target) chainUrls.push(target)
+        }
+        const pruned = pruneUnmanagedLive(out, live, {
+            chainUrls,
+            preserveUrls: [...preserved],
+            excludedUrls: excluded,
+            normalize: normalizeUrl,
+        })
+        out = pruned.list
+        pruneState.pruned = pruned.pruned
+    }
     const present = new Set(out.map(urlOf))
     for (const row of live) {
         const url = urlOf(row)
@@ -917,6 +943,9 @@ export function createReconciler(fastify) {
         let chainGuardSkipped = false
         let recoveredAddons = []
         const conflictHolds = {}
+        // Connection-only pruning evidence: per connection, the live-read size and the
+        // enabled/unmanaged/non-excluded snapshot URLs the write dropped.
+        const pruneStates = new Map()
 
         for (const connection of (connections || []).filter(c => c.enabled && c.platform !== 'realstream')) {
             const connId = connection.id
@@ -972,8 +1001,9 @@ export function createReconciler(fastify) {
                     if (canon.length === 0) continue
                     const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
                     if (!driver) continue
+                    const pruneState = opts.pruneUnmanagedLive ? { liveCount: 0, pruned: [] } : null
                     const outcome = await writePlatformAddons(driver, connection, effective, 'enforce', async (list) => {
-                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain)
+                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain, pruneState)
                         if (merged?.conflict) {
                             conflictHolds[connId] = merged.conflict
                             return { skip: true, reason: 'contested_by_other_writer' }
@@ -1014,6 +1044,7 @@ export function createReconciler(fastify) {
                         if (conflictHolds[connId]) break
                         continue
                     }
+                    if (pruneState) pruneStates.set(connId, pruneState)
                 }
                 recordSuccess(healthOwner(connection), accountId, connId)
                 synced.push(connection.platform)
@@ -1025,8 +1056,23 @@ export function createReconciler(fastify) {
             }
         }
 
+        // Shrink the shared snapshot only when EVERY targeted connection proved the
+        // removal with a non-empty live read: a target that was skipped, failed or
+        // read empty leaves the row in place. A row still live (or excluded) on any
+        // target is never in every removed set, so it survives too.
+        let prunedUrls = []
+        if (opts.pruneUnmanagedLive && pruneStates.size > 0) {
+            const targetIds = (connections || []).filter(c => c.enabled && c.platform !== 'realstream').map(c => c.id)
+            const states = targetIds.map(id => pruneStates.get(id))
+            if (states.length > 0 && states.every(s => s && s.liveCount > 0)) {
+                let common = new Set(states[0].pruned)
+                for (const s of states.slice(1)) common = new Set([...common].filter(u => s.pruned.includes(u)))
+                prunedUrls = [...common]
+            }
+        }
+
         trace('reconciler', 'enforceAccount.complete', { accountId, synced, timing: Date.now() - start })
-        return { synced, syncedIds, connectionStates: getConnectionStates(accountId, ownerOf(connections)), chainGuardSkipped, recoveredAddons, conflictHolds }
+        return { synced, syncedIds, connectionStates: getConnectionStates(accountId, ownerOf(connections)), chainGuardSkipped, recoveredAddons, conflictHolds, ...(opts.pruneUnmanagedLive ? { prunedUrls } : {}) }
     }
 
     // Nuvio instances that reject the optional plugins table; skip after the first 401

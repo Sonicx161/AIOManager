@@ -166,6 +166,10 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             ...guardOpts,
             canWrite: () => canWriteRule(rule.id, rule.account_id, rule.owner_sync_user),
             workerFence,
+            // Connection-only enforcement reconciles the stored snapshot against the
+            // provider's live collection: a removed enabled non-chain addon is dropped
+            // from the write and reported back so the persisted addon_list shrinks.
+            pruneUnmanagedLive: true,
             preserveLiveChain: deliverOthers,
             observeLive: deliverOthers ? null : (scope, live, ignored) => {
                 const on = liveChainOn(live, chain, ignored)
@@ -211,6 +215,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             connectionStates: result.connectionStates || null,
             chainGuardSkipped: result.chainGuardSkipped === true,
             recoveredAddons: result.recoveredAddons || [],
+            prunedUrls: result.prunedUrls || [],
         }
     }
 
@@ -226,12 +231,16 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
                 fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Chain guard skipped enforcement for rule ${ruleId}: stored addon list does not carry the active chain tier.`)
                 return null
             }
+            if (result.prunedUrls?.length) {
+                const pruned = new Set(result.prunedUrls.map(url => normalizeAddonUrl(url).toLowerCase()))
+                return storedAddonList.filter(addon => !pruned.has(normalizeAddonUrl(addon?.transportUrl || addon?.url || '').toLowerCase()))
+            }
             return storedAddonList
         }
         let owner = descriptor.ownerSyncUser !== undefined ? descriptor.ownerSyncUser : ownerSyncUser
         try {
             owner = descriptor.ownerSyncUser ?? owner ?? (await db.get('SELECT owner_sync_user FROM autopilot_rules WHERE id = $1 AND account_id = $2', [ruleId, accountId]))?.owner_sync_user
-            const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner)
+            const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId)
             built.canonical = await withCurrentDestinations(built.canonical, accountId, owner)
             await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, preserveUrls: built.preserveUrls || [] })
             runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])

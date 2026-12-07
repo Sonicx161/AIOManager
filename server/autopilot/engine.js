@@ -5,6 +5,7 @@ import { createRuleCache } from './v1/rule-cache.js'
 import { createRuntimeState } from './v1/runtime-state.js'
 import { createManifests } from './v1/manifests.js'
 import { createMerge } from './v1/merge.js'
+import { loadCanonicalDestinations, resolveStremioConnectionId, stremioExcludedUrlsFromPolicy } from './v1/destinations.js'
 import { createSiblings } from './v1/siblings.js'
 import { createNotify, guardedWebhookFetch } from './v1/notify.js'
 import { createWorkerLock } from './worker-lock.js'
@@ -73,7 +74,12 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     runtimeState.conflicts.setRecorder?.(recordFailoverHistory)
     const cycleTargets = runtimeState.cycleTargets
     const { siblingKey, prefetchSiblingRows, siblingChainPlans } = createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts: runtimeState.conflicts })
-    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState })
+    const loadStremioExcludedUrls = async (accountId, syncUser, authKey, connectionId) => {
+        const policyByUrl = await loadCanonicalDestinations(accountId, syncUser)
+        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId)
+        return stremioExcludedUrlsFromPolicy(policyByUrl, targetId)
+    }
+    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState, loadStremioExcludedUrls })
 
     const { writeStremioCollection, enforceConnectionOnly, syncStremioLive } = createWriters({
         fastify, nowMs, reconciler, stremioDriver, siblingChainPlans, buildReconciledList,
