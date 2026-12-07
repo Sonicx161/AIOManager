@@ -14,6 +14,8 @@ import { getNuvioProfiles, invalidateNuvioProfileCache } from '../nuvio-profile-
 import { validateNuvioRows } from '../nuvio-read-validation.ts'
 import { NUVIO_READ_LIMIT, NuvioIncompleteReadError, contentRangeTotal, newestFirst, nuvioPageQuery, progressRowKey, pullNuvioPages, watchedRowKey } from '../nuvio-pagination.ts'
 import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
+import { DELTA_PAGE_SIZE, NuvioDeltaUnsupportedError, isDeltaSupported, isDeltaUnsupportedError, markDeltaUnsupported } from '../nuvio-delta.ts'
+import type { NuvioDeltaKind } from '../nuvio-delta.ts'
 import type { NuvioAvatar } from '../nuvio-avatars.ts'
 
 export interface NuvioWatchedRow {
@@ -75,27 +77,45 @@ const MAX_PROFILE_EPOCHS = 64
 const profileEpochs = new Map<string, { epoch: number; at: number }>()
 
 // Rosters change in the Nuvio app, so a cached list expires after the TTL or on a fresh read.
-function profileCacheKey(accessToken: string, fresh: boolean): string {
+// The scope keeps two backends (or two keys on one bearer) from sharing a roster.
+function normalizeNuvioOrigin(baseUrl: string): string {
+    try { return new URL(baseUrl).origin } catch { return baseUrl.replace(/\/+$/, '') }
+}
+
+function profileCacheKey(scope: string, accessToken: string, fresh: boolean): string {
+    const key = `${scope}|${accessToken}`
     const now = Date.now()
-    const prev = profileEpochs.get(accessToken)
+    const prev = profileEpochs.get(key)
     let entry = prev
     if (!entry || fresh || now - entry.at >= PROFILE_TTL_MS) {
         entry = { epoch: prev ? prev.epoch + 1 : 0, at: now }
-        profileEpochs.delete(accessToken)
-        profileEpochs.set(accessToken, entry)
+        profileEpochs.delete(key)
+        profileEpochs.set(key, entry)
         while (profileEpochs.size > MAX_PROFILE_EPOCHS) {
             const oldest = profileEpochs.keys().next().value
             if (oldest === undefined) break
             profileEpochs.delete(oldest)
         }
     }
-    return `${accessToken}#${entry.epoch}`
+    return `${key}#${entry.epoch}`
 }
 
 interface NuvioError extends Error {
     status?: number
     isAuthError?: boolean
     data?: unknown
+}
+
+// PostgREST returns a scalar RPC's bigint as a bare value, or a one-field object/array.
+function deltaCursorValue(value: unknown): number {
+    const unwrap = (input: unknown): unknown => {
+        if (Array.isArray(input)) return unwrap(input[0])
+        if (input && typeof input === 'object') return unwrap(Object.values(input as Record<string, unknown>)[0])
+        return input
+    }
+    const raw = unwrap(value)
+    const cursor = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : 0
+    return Number.isFinite(cursor) && cursor > 0 ? cursor : 0
 }
 
 interface DriverAddon {
@@ -115,6 +135,7 @@ interface DriverPlugin {
 export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: string } = {}) {
     const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
     const publishableKey = options.publishableKey || DEFAULT_PUBLISHABLE_KEY
+    const profileScope = `${normalizeNuvioOrigin(baseUrl)}|${publishableKey}`
 
     const makeHeaders = (accessToken?: string): Record<string, string> => ({
         'Content-Type': 'application/json',
@@ -153,7 +174,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         throw lastErr
     }
 
-    // History reads only: one page of a pull RPC, keyed by row id, with the count Nuvio reports.
+    // History reads only: one page of a pull RPC keyed by row id; the count is asked on page one.
     const rpcPage = async (fn: string, body: unknown, accessToken: string, page: NuvioPageRequest, filter = ''): Promise<NuvioPageResult> => {
         let lastErr: unknown
         for (let attempt = 0; attempt <= 2; attempt++) {
@@ -161,7 +182,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
             try {
                 res = await fetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}${filter}`, {
                     method: 'POST',
-                    headers: { ...makeHeaders(accessToken), Prefer: 'count=exact' },
+                    headers: { ...makeHeaders(accessToken), ...(page.after === null ? { Prefer: 'count=exact' } : {}) },
                     body: JSON.stringify(body),
                     signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
                 })
@@ -186,13 +207,40 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
     }
 
     const readAllPages = async <T extends object>(fn: string, body: unknown, accessToken: string, keyOf: (row: Record<string, unknown>) => string, timeField: string, filter = ''): Promise<T[]> => {
-        const { rows, complete } = await pullNuvioPages(page => rpcPage(fn, body, accessToken, page, filter), { keyOf })
+        // PostgREST counts the filtered set on the first page; every later page's remaining
+        // count is that total minus the rows already read, so no page pays for another count.
+        let firstTotal: number | null | undefined
+        let rowsRead = 0
+        const readPage = async (page: NuvioPageRequest): Promise<NuvioPageResult> => {
+            const result = await rpcPage(fn, body, accessToken, page, filter)
+            if (firstTotal === undefined) firstTotal = result.total
+            const total = page.after === null || firstTotal === null || firstTotal === undefined
+                ? result.total
+                : Math.max(0, firstTotal - rowsRead)
+            rowsRead += Array.isArray(result.rows) ? result.rows.length : 0
+            return { rows: result.rows, total }
+        }
+        const { rows, complete } = await pullNuvioPages(readPage, { keyOf })
         if (!complete) throw new NuvioIncompleteReadError(`Nuvio RPC ${fn} could not be read completely; refusing an incomplete snapshot`)
         return newestFirst(validateNuvioRows<T>(rows, fn, Number.POSITIVE_INFINITY), timeField, keyOf)
     }
 
+    // Delta RPCs are optional: 404 or PGRST202 marks the origin unsupported and the caller falls back.
+    const deltaRpc = async (fn: string, body: unknown, accessToken: string) => {
+        if (!isDeltaSupported(baseUrl)) throw new NuvioDeltaUnsupportedError()
+        try {
+            return await rpc(fn, body, accessToken, { retries: 0 })
+        } catch (err) {
+            if (isDeltaUnsupportedError(err)) {
+                markDeltaUnsupported(baseUrl)
+                throw new NuvioDeltaUnsupportedError()
+            }
+            throw err
+        }
+    }
+
     const getProfiles = async (accessToken: string, fresh = false) =>
-        getNuvioProfiles(profileCacheKey(accessToken, fresh), () => rpc('sync_pull_profiles', {}, accessToken))
+        getNuvioProfiles(profileCacheKey(profileScope, accessToken, fresh), () => rpc('sync_pull_profiles', {}, accessToken))
 
     const resolveProfileIndex = async (accessToken: string, profileId?: string | number, opts: { strict?: boolean } = {}): Promise<number> => {
         const { index } = await resolveProfileIndexWith(
@@ -289,6 +337,19 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         async readWatchProgress(accessToken: string, profileId?: string | number) {
             const idx = await resolveProfileIndex(accessToken, profileId)
             return readAllPages<NuvioProgressRow>('sync_pull_watch_progress', { p_profile_id: idx, p_since_last_watched: 0, p_limit: NUVIO_READ_LIMIT }, accessToken, progressRowKey, 'last_watched')
+        },
+
+        // The cursor is read before a full snapshot so writes during it replay on the next delta.
+        async getDeltaCursor(kind: NuvioDeltaKind, accessToken: string, profileId?: string | number): Promise<number> {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return deltaCursorValue(await deltaRpc(`sync_get_${kind}_delta_cursor`, { p_profile_id: idx }, accessToken))
+        },
+
+        async pullDelta(kind: NuvioDeltaKind, accessToken: string, profileId: string | number | undefined, sinceEventId: number, limit = DELTA_PAGE_SIZE): Promise<Array<Record<string, unknown>>> {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            const rows = await deltaRpc(`sync_pull_${kind}_delta`, { p_profile_id: idx, p_since_event_id: sinceEventId, p_limit: limit }, accessToken)
+            if (!Array.isArray(rows)) throw new NuvioDeltaUnsupportedError('Nuvio returned an unexpected delta shape')
+            return rows
         },
 
         async readPlugins(accessToken: string, profileId?: string | number) {

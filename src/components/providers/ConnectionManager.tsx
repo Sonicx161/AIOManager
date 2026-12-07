@@ -206,10 +206,10 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                 nuvioMemberFetchedConnections.current.add(conn.id)
                 try {
                     const rows = await cachedRead(cacheKey, async () => {
-                        let token = getCachedNuvioToken(conn.id)
+                        let token = getCachedNuvioToken(conn.id, { accountId, baseUrl: conn.credentials?.baseUrl })
                         if (!token) {
                             token = await fetchConnectionToken(accountId, conn.id, 'nuvio', conn.credentials?.baseUrl)
-                            setCachedNuvioToken(conn.id, token)
+                            setCachedNuvioToken(conn.id, token, { accountId, baseUrl: conn.credentials?.baseUrl })
                         }
                         return nuvioDriverFor(conn).getMemberAccess(token.accessToken)
                     })

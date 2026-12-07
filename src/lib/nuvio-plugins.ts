@@ -25,7 +25,7 @@ export async function readNuvioPlugins(accountId: string, conn: Connection): Pro
         // A JWT-type 401 names the exact rejected token by hash so the server force-revalidates it.
         const forcedHash = isNuvioJwtAuthError(error) ? await hashRejectedToken(token.accessToken) : undefined
         const { invalidateNuvioToken } = await import('@/lib/nuvio-token-cache')
-        invalidateNuvioToken(conn.id, scope)
+        invalidateNuvioToken(conn.id)
         token = await getOrFetchNuvioToken(conn.id, () => fetchConnectionToken(accountId, conn.id, 'nuvio', conn.credentials?.baseUrl, forcedHash ? { rejectedTokenHash: forcedHash } : undefined), scope)
         rows = await driver.readPlugins(token.accessToken, token.profileId ?? conn.credentials?.profileId)
     }
@@ -51,7 +51,7 @@ export async function writeNuvioPlugins(accountId: string, conn: Connection, plu
         // A JWT-type 401 names the exact rejected token by hash so the server force-revalidates it.
         const forcedHash = isNuvioJwtAuthError(error) ? await hashRejectedToken(token.accessToken) : undefined
         const { invalidateNuvioToken } = await import('@/lib/nuvio-token-cache')
-        invalidateNuvioToken(conn.id, scope)
+        invalidateNuvioToken(conn.id)
         token = await getOrFetchNuvioToken(conn.id, () => fetchConnectionToken(accountId, conn.id, 'nuvio', conn.credentials?.baseUrl, forcedHash ? { rejectedTokenHash: forcedHash } : undefined), scope)
         profileId = token.profileId ?? conn.credentials?.profileId
         await driver.writePlugins(token.accessToken, ordered, profileId)

@@ -148,10 +148,11 @@ async function deleteNuvioWatchItems(account: Account, items: ActivityItem[]): P
             return k
         })
         try {
-            let token = getCachedNuvioToken(group.conn.id)
+            const scope = { accountId: account.id, baseUrl: group.conn.credentials?.baseUrl }
+            let token = getCachedNuvioToken(group.conn.id, scope)
             if (!token) {
                 token = await fetchConnectionToken(account.id, group.conn.id, 'nuvio')
-                setCachedNuvioToken(group.conn.id, token)
+                setCachedNuvioToken(group.conn.id, token, scope)
             }
             const driver = nuvioDriverFor(group.conn)
             const profileId = token.profileId ?? group.conn.credentials?.profileId

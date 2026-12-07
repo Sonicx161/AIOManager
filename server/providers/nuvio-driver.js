@@ -14,6 +14,94 @@ import { guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
 const BACKUP_EXPORT_MAX_BYTES = 50 * 1024 * 1024
 const RPC_DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 
+// PostgREST caps one response at PGRST_DB_MAX_ROWS (1,000 by default), so history reads page by id.
+const NUVIO_PAGE_SIZE = 1000
+const NUVIO_MAX_PAGES = 100
+const NUVIO_READ_LIMIT = NUVIO_MAX_PAGES * NUVIO_PAGE_SIZE + 1
+
+function contentRangeTotal(value) {
+    const match = /\/(\d+)\s*$/.exec(value ?? '')
+    return match ? Number(match[1]) : null
+}
+
+function progressRowKey(row) {
+    return typeof row.progress_key === 'string' && row.progress_key ? row.progress_key : JSON.stringify([row.content_id ?? null, row.season ?? null, row.episode ?? null, row.video_id ?? null])
+}
+
+function watchedRowKey(row) {
+    return JSON.stringify([row.content_id ?? null, row.season ?? null, row.episode ?? null])
+}
+
+// Pages by row id and refuses any snapshot it cannot prove whole.
+export async function readAllNuvioPages(readPage, keyOf) {
+    const rows = []
+    const keys = new Set()
+    let after = null
+    let expectedRemaining
+    for (let page = 0; page <= NUVIO_MAX_PAGES; page++) {
+        const result = await readPage({ after, limit: NUVIO_PAGE_SIZE })
+        if (!Array.isArray(result.rows)) throw new Error('Nuvio returned an unexpected response shape; refusing an incomplete snapshot')
+        if (expectedRemaining !== undefined && result.total !== expectedRemaining) throw new Error('Nuvio changed its total mid-read; refusing an incomplete snapshot')
+        for (const row of result.rows) {
+            if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Nuvio returned a malformed row; refusing an incomplete snapshot')
+            const id = row.id
+            if (typeof id !== 'string' || !id || (after !== null && id <= after)) throw new Error('Nuvio returned rows out of order; refusing an incomplete snapshot')
+            const key = keyOf(row)
+            if (keys.has(key)) throw new Error('Nuvio repeated a row; refusing an incomplete snapshot')
+            keys.add(key)
+            rows.push(row)
+            after = id
+        }
+        if (result.rows.length === 0) {
+            if (result.total === null || result.total === 0) return rows
+            throw new Error('Nuvio ended before its count; refusing an incomplete snapshot')
+        }
+        if (rows.length > NUVIO_MAX_PAGES * NUVIO_PAGE_SIZE) throw new Error('Nuvio exceeded the page budget; refusing an incomplete snapshot')
+        if (result.total !== null) {
+            expectedRemaining = result.total - result.rows.length
+            if (expectedRemaining < 0) throw new Error('Nuvio reported fewer rows than it returned; refusing an incomplete snapshot')
+            if (expectedRemaining === 0 && result.rows.length < NUVIO_PAGE_SIZE) return rows
+        } else {
+            expectedRemaining = null
+        }
+    }
+    throw new Error('Nuvio could not be read completely; refusing an incomplete snapshot')
+}
+
+// A requested non-numeric profile must not silently read profile 1; only a 404 proves single-profile.
+export function resolveProfileIndexFallback(profiles, stringId, rosterFailed, rosterStatus, strict) {
+    if (Array.isArray(profiles) && stringId) {
+        const match = profiles.find(p => p.id === stringId)
+        if (match) {
+            const idx = match.profile_index ?? match.profileIndex
+            if (Number.isFinite(idx) && idx > 0) return idx
+        }
+    }
+
+    if (strict && stringId && !rosterFailed) {
+        const err = new Error('Could not resolve the Nuvio profile to write; refusing to fall back to the primary profile')
+        err.status = 404
+        throw err
+    }
+
+    if (stringId && rosterFailed) {
+        if (rosterStatus === 404) return 1
+        const err = new Error('Could not read the Nuvio profile roster; refusing to fall back to the primary profile')
+        err.status = rosterStatus >= 400 ? rosterStatus : 502
+        throw err
+    }
+
+    if (!Array.isArray(profiles) || profiles.length === 0) return 1
+    const primary = profiles.find(p => (p.profile_index ?? p.profileIndex) === 1)
+    if (primary) return 1
+
+    const first = profiles[0]
+    const fallbackIdx = first.profile_index ?? first.profileIndex
+    if (Number.isFinite(fallbackIdx) && fallbackIdx > 0) return fallbackIdx
+
+    return 1
+}
+
 // GoTrue answers 400 (not 401) for a wrong password or a revoked refresh token.
 const AUTH_REJECTION_CODES = /^(invalid_credentials|invalid_grant|refresh_token_not_found|refresh_token_already_used|session_not_found|session_expired)$/
 export function parseRetryAfterSeconds(value, now = Date.now()) {
@@ -90,16 +178,59 @@ export function createNuvioDriver(options = {}) {
         return res.json()
     }
 
+    // One id-cursor page of a pull RPC, keeping the count PostgREST reports in content-range.
+    const rpcPage = async (fn, body, accessToken, after, limit) => {
+        const query = `order=id.asc${after ? `&id=gt.${encodeURIComponent(after)}` : ''}&limit=${limit}`
+        const res = await guardedResilientFetch(`${baseUrl}${RPC_PATH}/${fn}?${query}`, {
+            method: 'POST',
+            headers: { ...makeHeaders(accessToken), ...(after === null ? { Prefer: 'count=exact' } : {}) },
+            body: JSON.stringify(body),
+            timeout: RPC_TIMEOUT_MS,
+            maxBytes: RPC_DEFAULT_MAX_BYTES,
+            retries: 2,
+            idempotent: true
+        })
+        if (!res.ok) {
+            const err = new Error(`Nuvio RPC ${fn} returned ${res.status} (target: ${baseUrl}).`)
+            err.status = res.status
+            err.isAuthError = res.status === 401
+            try { err.data = await res.json() } catch { }
+            throw err
+        }
+        let rows
+        try { rows = await readJsonCapped(res, RPC_DEFAULT_MAX_BYTES) } catch {
+            throw new Error(`Nuvio RPC ${fn} answered a page that could not be decoded; refusing an incomplete snapshot`)
+        }
+        return { rows, total: contentRangeTotal(res.headers?.get?.('content-range')) }
+    }
+
+    // Pages by row id and proves the read whole: a count that does not add up, a repeated row
+    // or an id out of order refuses the snapshot instead of returning a silent prefix.
+    const readAllPages = (fn, body, accessToken, keyOf) => {
+        // The count is absolute on page one; the helper compares it as a remaining count.
+        let firstTotal
+        let rowsRead = 0
+        return readAllNuvioPages(async page => {
+            const result = await rpcPage(fn, body, accessToken, page.after, page.limit)
+            if (firstTotal === undefined) firstTotal = result.total
+            const total = page.after === null || firstTotal === null || firstTotal === undefined
+                ? result.total
+                : Math.max(0, firstTotal - rowsRead)
+            rowsRead += Array.isArray(result.rows) ? result.rows.length : 0
+            return { rows: result.rows, total }
+        }, keyOf)
+    }
+
     // Share profile lookups within this driver instance; token changes start a new lookup.
     let profilesRpcCache = null
     async function pullProfilesCached(accessToken) {
         if (!profilesRpcCache || profilesRpcCache.accessToken !== accessToken) {
             const promise = rpc('sync_pull_profiles', {}, accessToken)
-                .then(profiles => ({ profiles: Array.isArray(profiles) ? profiles : [], failed: false }))
-                .catch(() => {
+                .then(profiles => ({ profiles: Array.isArray(profiles) ? profiles : [], failed: false, status: 200 }))
+                .catch((error) => {
                     // Retry profile resolution after a transient read failure.
                     if (profilesRpcCache?.promise === promise) profilesRpcCache = null
-                    return { profiles: [], failed: true }
+                    return { profiles: [], failed: true, status: Number(error?.status) || 0 }
                 })
             profilesRpcCache = { accessToken, promise }
         }
@@ -113,36 +244,7 @@ export function createNuvioDriver(options = {}) {
         if (/^\d+$/.test(stringId)) return parseInt(stringId, 10)
 
         const cached = await pullProfilesCached(accessToken)
-        const profiles = cached.profiles
-        const profilesRpcFailed = cached.failed
-
-        if (profiles.length > 0 && stringId) {
-            const match = profiles.find(p => p.id === stringId)
-            if (match) {
-                const idx = match.profile_index ?? match.profileIndex
-                if (Number.isFinite(idx) && idx > 0) return idx
-            }
-        }
-
-        // A self-hosted backend has no sync_pull_profiles RPC - treat it as single-profile
-        // and write to the primary. Refuse only on enumerated profiles with no id match.
-        if (opts.strict && stringId && !profilesRpcFailed) {
-            const err = new Error('Could not resolve the Nuvio profile to write; refusing to fall back to the primary profile')
-            err.status = 404
-            throw err
-        }
-
-        if (!Array.isArray(profiles) || profiles.length === 0) return 1
-        const primary = profiles.find(p =>
-            (p.profile_index ?? p.profileIndex) === 1
-        )
-        if (primary) return 1
-
-        const first = profiles[0]
-        const fallbackIdx = first.profile_index ?? first.profileIndex
-        if (Number.isFinite(fallbackIdx) && fallbackIdx > 0) return fallbackIdx
-
-        return 1
+        return resolveProfileIndexFallback(cached.profiles, stringId, cached.failed, cached.status, opts.strict)
     }
 
     return {
@@ -251,20 +353,22 @@ export function createNuvioDriver(options = {}) {
             })
         },
 
-        async readWatchHistory(accessToken, profileId, { page = 1, pageSize = 100000 } = {}) {
+        async readWatchHistory(accessToken, profileId, opts = {}) {
             const idx = await resolveProfileIndex(accessToken, profileId)
-            const rows = await rpc('sync_pull_watched_items', {
-                p_profile_id: idx,
-                p_page: page,
-                p_page_size: pageSize,
-            }, accessToken)
-            return Array.isArray(rows) ? rows : []
+            if (opts.page !== undefined || opts.pageSize !== undefined) {
+                const rows = await rpc('sync_pull_watched_items', {
+                    p_profile_id: idx,
+                    p_page: opts.page ?? 1,
+                    p_page_size: opts.pageSize ?? 100000,
+                }, accessToken)
+                return Array.isArray(rows) ? rows : []
+            }
+            return readAllPages('sync_pull_watched_items', { p_profile_id: idx, p_page: 1, p_page_size: NUVIO_READ_LIMIT }, accessToken, watchedRowKey)
         },
 
         async readWatchProgress(accessToken, profileId) {
             const idx = await resolveProfileIndex(accessToken, profileId)
-            const rows = await rpc('sync_pull_watch_progress', { p_profile_id: idx }, accessToken)
-            return Array.isArray(rows) ? rows : []
+            return readAllPages('sync_pull_watch_progress', { p_profile_id: idx, p_since_last_watched: 0, p_limit: NUVIO_READ_LIMIT }, accessToken, progressRowKey)
         },
 
         async writeAddons(accessToken, addons, profileId) {

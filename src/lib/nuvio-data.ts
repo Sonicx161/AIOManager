@@ -55,7 +55,7 @@ async function withNuvio<T>(
         // A JWT-type 401 names the exact rejected token by hash so the server force-revalidates it.
         const forcedHash = isNuvioJwtAuthError(error) ? await hashRejectedToken(token.accessToken) : undefined
         const { invalidateNuvioToken } = await import('@/lib/nuvio-token-cache')
-        invalidateNuvioToken(conn.id, scope)
+        invalidateNuvioToken(conn.id)
         token = await getOrFetchNuvioToken(conn.id, () => fetchConnectionToken(accountId, conn.id, 'nuvio', conn.credentials?.baseUrl, forcedHash ? { rejectedTokenHash: forcedHash } : undefined), scope)
         return fn(driver, token.accessToken, token.profileId ?? conn.credentials?.profileId)
     }

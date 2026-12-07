@@ -64,10 +64,11 @@ export async function discoverFromConnections(account: Account, accountId: strin
             let rawAddons: Record<string, unknown>[] = []
 
             const { getCachedNuvioToken, setCachedNuvioToken } = await import('@/lib/nuvio-token-cache')
-            let token = getCachedNuvioToken(conn.id)
+            const scope = { accountId, baseUrl: conn.credentials?.baseUrl }
+            let token = getCachedNuvioToken(conn.id, scope)
             if (!token) {
                 token = await fetchConnectionToken(accountId, conn.id, 'nuvio', conn.credentials?.baseUrl)
-                setCachedNuvioToken(conn.id, token)
+                setCachedNuvioToken(conn.id, token, scope)
             }
             const profileId = conn.credentials?.profileIndex || conn.credentials?.profileId
             rawAddons = await nuvioDriverFor(conn).readAddons(token.accessToken, profileId) as Record<string, unknown>[]

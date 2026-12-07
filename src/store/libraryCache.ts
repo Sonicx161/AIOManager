@@ -206,6 +206,7 @@ import { isActuallyWatched, transformLibraryItemToActivityItem, transformNuvioWa
 import { isPlausibleWatchDateString, normalizeWatchTimestamp } from '@/lib/watch-time'
 import { canonicalIds, registerKnownTmdbAliases, tmdbAliasVersion } from '@/lib/activity-id-alias'
 import { isLiveLibraryRow } from '@/lib/stremio-liveness'
+import { DELTA_PAGE_SIZE, applyWatchProgressDelta, applyWatchedItemsDelta, clearDeltaRows, clearDeltaStates, deltaRowCacheKey, deltaStateKey, getDeltaRows, isDeltaSupported, loadDeltaState, planNuvioDelta, pullNuvioDeltaPages, saveDeltaState, setDeltaRows } from '@/lib/nuvio-delta'
 
 export { isLiveLibraryRow }
 
@@ -305,6 +306,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
     invalidate: () => {
         bumpCacheGeneration()
         seriesRowsForBackfill.clear()
+        clearDeltaRows()
+        clearDeltaStates()
         set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true })
         localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
     },
@@ -331,6 +334,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
     clear: async () => {
         bumpCacheGeneration()
         seriesRowsForBackfill.clear()
+        clearDeltaRows()
+        clearDeltaStates()
         set({ items: [], lastFetched: 0, lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true, deletedItemIds: new Set() })
         await localforage.removeItem(CACHE_KEY); invalidatePersistedLibraryFingerprint()
         await localforage.removeItem(DELETED_ITEMS_KEY)
@@ -974,10 +979,10 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 const transformOpts = { ...(multiNuvio ? { connectionId: conn.id } : {}), cinemetaMemo }
                                 const eventOpts = multiNuvio ? { sourceConnectionId: conn.id } : undefined
                                 try {
-                                    let token = getCachedNuvioToken(conn.id)
+                                    let token = getCachedNuvioToken(conn.id, { accountId: account.id, baseUrl: conn.credentials?.baseUrl })
                                     if (!token) {
                                         token = await fetchConnectionToken(account.id, conn.id, 'nuvio', conn.credentials?.baseUrl)
-                                        setCachedNuvioToken(conn.id, token)
+                                        setCachedNuvioToken(conn.id, token, { accountId: account.id, baseUrl: conn.credentials?.baseUrl })
                                     }
                                     const driver = nuvioDriverFor(conn)
                                     let profileId = token.profileId ?? conn.credentials?.profileId
@@ -998,13 +1003,79 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                             failedProgress: progressResult.status === 'rejected',
                                         }
                                     }
+                                    // A delta is only used with a recent verified full read; any anomaly falls back.
+                                    const readPairWithDelta = async (accessToken: string) => {
+                                        const origin = conn.credentials?.baseUrl || 'https://api.nuvio.tv'
+                                        const rowKey = deltaRowCacheKey(origin, conn.id, profileId)
+                                        const now = Date.now()
+                                        const forceFull = get().isStale
+                                        const cached = getDeltaRows(rowKey)
+                                        const progressKey = deltaStateKey(origin, conn.id, profileId, 'watch_progress')
+                                        const watchedKey = deltaStateKey(origin, conn.id, profileId, 'watched_items')
+                                        const progressState = loadDeltaState(progressKey)
+                                        const watchedState = loadDeltaState(watchedKey)
+                                        const progressPlan = planNuvioDelta({ state: progressState, generation, now, forceFull, capability: isDeltaSupported(origin) })
+                                        const watchedPlan = planNuvioDelta({ state: watchedState, generation, now, forceFull, capability: isDeltaSupported(origin) })
+                                        if (cached && progressPlan.kind === 'delta' && watchedPlan.kind === 'delta') {
+                                            try {
+                                                const [watchedResult, progressResult] = await Promise.all([
+                                                    pullNuvioDeltaPages({
+                                                        sinceEventId: watchedPlan.sinceEventId,
+                                                        cached: cached.watched_items,
+                                                        limit: DELTA_PAGE_SIZE,
+                                                        pullPage: (since, limit) => driver.pullDelta('watched_items', accessToken, profileId, since, limit),
+                                                        apply: applyWatchedItemsDelta,
+                                                    }),
+                                                    pullNuvioDeltaPages({
+                                                        sinceEventId: progressPlan.sinceEventId,
+                                                        cached: cached.watch_progress,
+                                                        limit: DELTA_PAGE_SIZE,
+                                                        pullPage: (since, limit) => driver.pullDelta('watch_progress', accessToken, profileId, since, limit),
+                                                        apply: applyWatchProgressDelta,
+                                                    }),
+                                                ])
+                                                setDeltaRows(rowKey, { watch_progress: progressResult.rows, watched_items: watchedResult.rows, library: cached.library })
+                                                saveDeltaState(watchedKey, { cursorEventId: watchedResult.cursorEventId, lastFullReadAt: watchedState?.lastFullReadAt ?? now, generation })
+                                                saveDeltaState(progressKey, { cursorEventId: progressResult.cursorEventId, lastFullReadAt: progressState?.lastFullReadAt ?? now, generation })
+                                                trace('libraryCache', 'nuvio.delta', { accountId: account.id, connectionId: multiNuvio ? conn.id : undefined, watched: watchedResult.rows.length, progress: progressResult.rows.length })
+                                                return {
+                                                    watched: watchedResult.rows as unknown as Awaited<ReturnType<typeof driver.readWatchHistory>>,
+                                                    progress: progressResult.rows as unknown as Awaited<ReturnType<typeof driver.readWatchProgress>>,
+                                                    partial: false,
+                                                    failedHistory: false,
+                                                    failedProgress: false,
+                                                }
+                                            } catch (err) {
+                                                if (isAuthError(err)) throw err
+                                                trace('libraryCache', 'nuvio.delta-fallback', { accountId: account.id, connectionId: multiNuvio ? conn.id : undefined, error: (err as Error)?.message })
+                                            }
+                                        }
+                                        let watchedCursor: number | null = null
+                                        let progressCursor: number | null = null
+                                        if (isDeltaSupported(origin)) {
+                                            const [watchedCursorResult, progressCursorResult] = await Promise.allSettled([
+                                                driver.getDeltaCursor('watched_items', accessToken, profileId),
+                                                driver.getDeltaCursor('watch_progress', accessToken, profileId),
+                                            ])
+                                            watchedCursor = watchedCursorResult.status === 'fulfilled' ? watchedCursorResult.value : null
+                                            progressCursor = progressCursorResult.status === 'fulfilled' ? progressCursorResult.value : null
+                                        }
+                                        const result = await readPair(accessToken)
+                                        if (!result.partial) {
+                                            const fullAt = Date.now()
+                                            setDeltaRows(rowKey, { watch_progress: result.progress as unknown as Array<Record<string, unknown>>, watched_items: result.watched as unknown as Array<Record<string, unknown>>, library: cached?.library ?? [] })
+                                            if (watchedCursor !== null) saveDeltaState(watchedKey, { cursorEventId: watchedCursor, lastFullReadAt: fullAt, generation })
+                                            if (progressCursor !== null) saveDeltaState(progressKey, { cursorEventId: progressCursor, lastFullReadAt: fullAt, generation })
+                                        }
+                                        return result
+                                    }
                                     let watched: Awaited<ReturnType<typeof driver.readWatchHistory>>
                                     let progress: Awaited<ReturnType<typeof driver.readWatchProgress>>
                                     let partialRead = false
                                     let failedHistory = false
                                     let failedProgress = false
                                     try {
-                                        const result = await readPair(token.accessToken)
+                                        const result = await readPairWithDelta(token.accessToken)
                                         watched = result.watched
                                         progress = result.progress
                                         partialRead = result.partial
@@ -1020,10 +1091,10 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                         invalidateNuvioToken(conn.id)
                                         invalidateNuvioProfileCache()
                                         const refreshed = await fetchConnectionToken(account.id, conn.id, 'nuvio', conn.credentials?.baseUrl, forcedHash ? { rejectedTokenHash: forcedHash } : undefined)
-                                        setCachedNuvioToken(conn.id, refreshed)
+                                        setCachedNuvioToken(conn.id, refreshed, { accountId: account.id, baseUrl: conn.credentials?.baseUrl })
                                         token = refreshed
                                         profileId = token.profileId ?? conn.credentials?.profileId
-                                        const result = await readPair(token.accessToken)
+                                        const result = await readPairWithDelta(token.accessToken)
                                         watched = result.watched
                                         progress = result.progress
                                         partialRead = result.partial

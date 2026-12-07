@@ -96,7 +96,8 @@ async function pushNuvio(conn: Connection, addons: AddonDescriptor[], accountId:
     assertLive(ownership, signal)
     const { setCachedNuvioToken } = await import('@/lib/nuvio-token-cache')
     assertLive(ownership, signal)
-    setCachedNuvioToken(conn.id, token)
+    const tokenScope = { accountId, baseUrl: creds.baseUrl }
+    setCachedNuvioToken(conn.id, token, tokenScope)
     const { resolveNuvioPushProfile } = await import('@/lib/nuvio-profile-resolve')
     assertLive(ownership, signal)
     let profileId = resolveNuvioPushProfile(conn, activeProfileId, token.profileId ?? creds.profileIndex ?? creds.profileId)
@@ -111,7 +112,7 @@ async function pushNuvio(conn: Connection, addons: AddonDescriptor[], accountId:
         assertLive(ownership, signal)
         token = await fetchConnectionToken(accountId, conn.id, 'nuvio', undefined, { rejectedTokenHash: await hashRejectedToken(token.accessToken) })
         assertLive(ownership, signal)
-        setCachedNuvioToken(conn.id, token)
+        setCachedNuvioToken(conn.id, token, tokenScope)
         profileId = resolveNuvioPushProfile(conn, activeProfileId, token.profileId ?? creds.profileIndex ?? creds.profileId)
         await driver.writeAddons(token.accessToken, nuvioWireAddons(addons), profileId)
     }

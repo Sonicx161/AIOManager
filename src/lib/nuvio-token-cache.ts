@@ -12,16 +12,17 @@ const inFlight = new Map<string, Promise<CachedNuvioToken>>()
 const generations = new Map<string, number>()
 const revisions = new Map<string, number>()
 
-interface NuvioTokenScope {
-    accountId?: string
+export interface NuvioTokenScope {
+    accountId: string
     baseUrl?: string | null
 }
 
-function cacheKey(connectionId: string, scope?: NuvioTokenScope): string {
-    return `${scope?.accountId ?? ''}|${scope?.baseUrl ?? ''}|${connectionId}`
+// One key shape for every caller: account, backend origin, connection.
+function cacheKey(connectionId: string, scope: NuvioTokenScope): string {
+    return `${scope.accountId}|${scope.baseUrl ?? ''}|${connectionId}`
 }
 
-export function getCachedNuvioToken(connectionId: string, scope?: NuvioTokenScope): CachedNuvioToken | null {
+export function getCachedNuvioToken(connectionId: string, scope: NuvioTokenScope): CachedNuvioToken | null {
     const key = cacheKey(connectionId, scope)
     const entry = cache.get(key)
     if (!entry) return null
@@ -32,7 +33,7 @@ export function getCachedNuvioToken(connectionId: string, scope?: NuvioTokenScop
     return entry
 }
 
-export function setCachedNuvioToken(connectionId: string, token: { accessToken: string; profileId?: string | null; expiresAt?: number }, scope?: NuvioTokenScope) {
+export function setCachedNuvioToken(connectionId: string, token: { accessToken: string; profileId?: string | null; expiresAt?: number }, scope: NuvioTokenScope) {
     if (!token?.accessToken) return
     const key = cacheKey(connectionId, scope)
     revisions.set(key, (revisions.get(key) ?? 0) + 1)
@@ -46,7 +47,7 @@ export function setCachedNuvioToken(connectionId: string, token: { accessToken: 
 export async function getOrFetchNuvioToken(
     connectionId: string,
     load: () => Promise<{ accessToken: string; profileId?: string | null; expiresAt?: number }>,
-    scope?: NuvioTokenScope,
+    scope: NuvioTokenScope,
 ): Promise<CachedNuvioToken> {
     const key = cacheKey(connectionId, scope)
     const cached = getCachedNuvioToken(connectionId, scope)
@@ -72,10 +73,10 @@ export async function getOrFetchNuvioToken(
     return pending
 }
 
-export function invalidateNuvioToken(connectionId: string, scope?: NuvioTokenScope) {
-    const prefix = scope ? cacheKey(connectionId, scope) : null
+// Clears every scope of a connection, so a rejected bearer cannot survive under another key.
+export function invalidateNuvioToken(connectionId: string) {
     for (const key of new Set([...cache.keys(), ...inFlight.keys(), ...generations.keys()])) {
-        if (prefix ? key !== prefix : !key.endsWith(`|${connectionId}`)) continue
+        if (!key.endsWith(`|${connectionId}`)) continue
         generations.set(key, (generations.get(key) ?? 0) + 1)
         cache.delete(key)
         inFlight.delete(key)
