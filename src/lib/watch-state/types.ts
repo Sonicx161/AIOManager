@@ -81,6 +81,11 @@ export interface MigrationWriteResult {
     favoriteNotStored?: true
 }
 
+export interface WatchStateBatchItem {
+    expected: WatchStateRecord
+    patch: WatchStatePatch
+}
+
 export interface WatchStateDestination extends WatchStateEndpoint {
     capabilities: { watched: boolean; resume: boolean; dates: boolean; counts?: boolean; combined?: boolean; requiresDates?: boolean; requiresDuration?: boolean; ratings?: boolean; favorites?: boolean; notes: string[] }
     preflight?(record: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal): Promise<string | null>
@@ -88,6 +93,8 @@ export interface WatchStateDestination extends WatchStateEndpoint {
     prime?(records: WatchStateRecord[], signal: AbortSignal): Promise<void>
     resolve(record: WatchStateRecord, signal: AbortSignal): Promise<WatchStateRecord[]>
     apply(expected: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal): Promise<MigrationWriteResult>
+    /** Optional bulk write path: report each row through onResult by its index into items, and stop on abort. */
+    applyBatch?(items: ReadonlyArray<WatchStateBatchItem>, signal: AbortSignal, onResult: (index: number, result: MigrationWriteResult) => void): Promise<void>
     /** Called once before the first write of an import run: drops per-run caches and re-verifies the session. */
     beginRun?(signal: AbortSignal): Promise<void>
 }

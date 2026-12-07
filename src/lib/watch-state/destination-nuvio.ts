@@ -4,8 +4,8 @@
 //   createNuvioWatchDestination(options) -> WatchStateDestination
 //   options: { connectionId, label, subject, scope, open(signal) }
 //   options.open(signal) resolves AFTER re-verifying the connection and returns a
-//   profile-pinned transport: { profileIndex, rpc(fn, body, signal) } where fn is one of
-//   'sync_pull_watched_items' | 'sync_pull_watch_progress' | 'sync_push_watched_items' | 'sync_push_watch_progress'.
+//   profile-pinned transport: { profileIndex, rpc(fn, body, signal, beforeDispatch?), rpcPage?, select? }
+//   where rpcPage pages a pull RPC and select reads the profile tables for targeted readback.
 //   This module owns matching, write decisions and readback verification; it never authenticates.
 //
 // Nuvio contracts used by this adapter:
@@ -28,14 +28,29 @@ import type { MigrationWriteResult, WatchStateDestination, WatchStatePatch, Watc
 import { canonicalWatchIdentity, hasSavedWatchState, sameWatchTitle, sourceTime, watchFingerprint } from './records.ts'
 import { GlobalMatchFailure } from './failures.ts'
 import { NUVIO_SCOPE_MATCH_MESSAGES } from './error-messages.ts'
-import { assertFreshChecks, StaleChecksError } from './prewrite-fresh.ts'
+import { assertFreshChecks, PREWRITE_FRESH_MS, StaleChecksError } from './prewrite-fresh.ts'
+import { pullNuvioRawRows } from './nuvio-read.ts'
+import type { NuvioPageFn } from './nuvio-read.ts'
+import { NUVIO_PAGE_SIZE } from '../nuvio-pagination.ts'
+import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
+import { mapConcurrent } from '../concurrency.ts'
 
 export type NuvioWatchRpcName = 'sync_pull_watched_items' | 'sync_pull_watch_progress' | 'sync_push_watched_items' | 'sync_push_watch_progress'
+export type NuvioWatchTable = 'watch_progress' | 'watched_items'
+
+export interface NuvioSelectResult {
+    rows: unknown
+    total: number | null
+}
 
 export interface NuvioWatchDestinationTransport {
     /** Every RPC in this transport stays pinned to one Nuvio profile index. */
     profileIndex: number
     rpc(fn: NuvioWatchRpcName, body: Record<string, unknown>, signal: AbortSignal, beforeDispatch?: () => void): Promise<unknown>
+    /** ID-cursor paged pull reads; when absent the server-side cursor loop is used with a hard ceiling. */
+    rpcPage?(fn: 'sync_pull_watched_items' | 'sync_pull_watch_progress', body: Record<string, unknown>, page: NuvioPageRequest, signal: AbortSignal): Promise<NuvioPageResult>
+    /** Filtered table reads for targeted readback, with the exact total when the server reports one. */
+    select?(table: NuvioWatchTable, query: string, signal: AbortSignal): Promise<NuvioSelectResult>
 }
 
 export interface NuvioWatchDestinationOptions {
@@ -57,11 +72,16 @@ export interface NuvioWatchDestinationOptions {
 }
 
 const CONTENT_ID = /^(?:tt\d{5,}|tmdb:\d+)$/
-const PAGE_SIZE = 1_000
-const MAX_ROWS = 5_000
-const MAX_PAGES = 100
 const DEFAULT_REUSE_WINDOW_MS = 2_000
 const READBACK_FAILED = 'The Nuvio write could not be verified by reading the profile back. Preview again to check whether it was saved.'
+// Nuvio's own client pages library mutations at 500 rows; the watch RPCs take the same array.
+const WRITE_BATCH_SIZE = 500
+const MAX_WINDOW_REFRESHES = 3
+const FINGERPRINT_CONCURRENCY = 16
+const READBACK_URL_BUDGET = 1_500
+const READBACK_TARGET_LIMIT = 5_000
+const PROGRESS_COLUMNS = 'id,content_id,content_type,video_id,season,episode,position,duration,last_watched,profile_id'
+const WATCHED_COLUMNS = 'id,content_id,content_type,title,season,episode,watched_at,profile_id'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -166,90 +186,98 @@ interface NuvioPull {
     history: Map<string, NuvioRow>
     progress: Map<string, NuvioRow>
     complete: boolean
+    /** False for a targeted readback: it holds only the touched ids, so it is never a reusable full pull. */
+    full: boolean
 }
 
-// The pull loops mirror source-nuvio.ts deliberately (they are parent-owned there and not
-// exported); the pagination guards and the strict-cursor tie handling stay identical.
-async function pullWatched(profileIndex: number, rpc: NuvioWatchDestinationTransport['rpc'], signal: AbortSignal): Promise<{ rows: Map<string, NuvioRow>; complete: boolean }> {
+function indexRows(rows: Record<string, unknown>[], fn: string, timeField: 'watched_at' | 'last_watched'): Map<string, NuvioRow> {
     const byIdentity = new Map<string, NuvioRow>()
-    let complete = true
-    let previousPageKey: string | null = null
-    let seen = 0
-    for (let page = 1; page <= MAX_PAGES; page++) {
-        signal.throwIfAborted()
-        const result = await rpc('sync_pull_watched_items', { p_profile_id: profileIndex, p_page: page, p_page_size: PAGE_SIZE }, signal)
-        const rows = resultRows(result, 'sync_pull_watched_items')
-        if (rows.length === 0) break
-        const pageIdentities: string[] = []
-        for (const entry of rows) {
-            const parsed = parseRowTarget(entry, 'sync_pull_watched_items')
-            if (!parsed) continue
-            pageIdentities.push(parsed.identity)
-            const row = entry as Record<string, unknown>
-            const existing = byIdentity.get(parsed.identity)
-            if (!existing || (epochMs(row.watched_at) ?? -1) >= (epochMs(existing.row.watched_at) ?? -1)) byIdentity.set(parsed.identity, { target: parsed, row })
-        }
-        const pageKey = pageIdentities.length > 0 ? pageIdentities.join('|') : null
-        if (pageKey !== null && previousPageKey !== null && pageKey === previousPageKey) {
-            complete = false
-            break
-        }
-        if (pageKey !== null) previousPageKey = pageKey
-        seen += rows.length
-        if (rows.length < PAGE_SIZE) break
-        if (seen >= MAX_ROWS) { complete = false; break }
+    for (const entry of rows) {
+        const parsed = parseRowTarget(entry, fn)
+        if (!parsed) continue
+        const existing = byIdentity.get(parsed.identity)
+        if (!existing || (epochMs(entry[timeField]) ?? -1) >= (epochMs(existing.row[timeField]) ?? -1)) byIdentity.set(parsed.identity, { target: parsed, row: entry })
     }
-    return { rows: byIdentity, complete }
+    return byIdentity
 }
 
-async function pullProgress(profileIndex: number, rpc: NuvioWatchDestinationTransport['rpc'], signal: AbortSignal): Promise<{ rows: Map<string, NuvioRow>; complete: boolean }> {
-    const byIdentity = new Map<string, NuvioRow>()
-    let complete = true
-    let cursor = 0
-    let seen = 0
-    for (let page = 1; page <= MAX_PAGES; page++) {
-        signal.throwIfAborted()
-        const result = await rpc('sync_pull_watch_progress', { p_profile_id: profileIndex, p_since_last_watched: cursor, p_limit: PAGE_SIZE }, signal)
-        const rows = resultRows(result, 'sync_pull_watch_progress')
-        if (rows.length === 0) break
-        let pageMax: number | null = null
-        for (const entry of rows) {
-            const parsed = parseRowTarget(entry, 'sync_pull_watch_progress')
-            if (!parsed) continue
-            const row = entry as Record<string, unknown>
-            const time = epochMs(row.last_watched)
-            if (time !== null && (pageMax === null || time > pageMax)) pageMax = time
-            const existing = byIdentity.get(parsed.identity)
-            const existingTime = existing ? epochMs(existing.row.last_watched) : null
-            if (!existing || (time !== null && (existingTime === null || time >= existingTime))) byIdentity.set(parsed.identity, { target: parsed, row })
-        }
-        seen += rows.length
-        if (pageMax !== null && pageMax <= cursor) { complete = false; break }
-        // p_since_last_watched is a strict '>' cursor, so a full page can always hide a tied row.
-        if (rows.length >= PAGE_SIZE) complete = false
-        if (rows.length < PAGE_SIZE) break
-        if (seen >= MAX_ROWS) { complete = false; break }
-        if (pageMax !== null) cursor = pageMax
+async function pullAll(transport: NuvioWatchDestinationTransport, signal: AbortSignal): Promise<NuvioPull> {
+    const raw = await pullNuvioRawRows(transport.profileIndex, transport.rpc, signal, transport.rpcPage as NuvioPageFn | undefined)
+    return {
+        history: indexRows(raw.watched.rows, 'sync_pull_watched_items', 'watched_at'),
+        progress: indexRows(raw.progress.rows, 'sync_pull_watch_progress', 'last_watched'),
+        complete: raw.watched.complete && raw.progress.complete,
+        full: true,
     }
-    return { rows: byIdentity, complete }
 }
 
-function nuvioPullFailureMessage(error: unknown): string {
-    if (error instanceof Error && error.message.startsWith('The Nuvio profile could not be read')) return error.message
-    const status = (error as { status?: unknown } | null)?.status
-    const http = typeof status === 'number' && Number.isInteger(status) ? status
-        : Number(/HTTP (\d{3})/.exec(error instanceof Error ? error.message : '')?.[1] ?? 0)
-    return http > 0
-        ? `The Nuvio profile could not be read (HTTP ${http}); matches cannot be verified safely. Test the connection, then preview again.`
-        : 'The Nuvio profile could not be read; matches cannot be verified safely. Test the connection, then preview again.'
+// A full pull costs one page per 1,000 rows of each table, so a targeted readback that needs
+// more select chunks than that is slower and is skipped for the full pull.
+function estimatePullPages(pull: NuvioPull): number {
+    return Math.max(1, Math.ceil(pull.history.size / NUVIO_PAGE_SIZE)) + Math.max(1, Math.ceil(pull.progress.size / NUVIO_PAGE_SIZE))
 }
 
-async function pullAll(profileIndex: number, rpc: NuvioWatchDestinationTransport['rpc'], signal: AbortSignal): Promise<NuvioPull> {
-    const [history, progress] = await Promise.all([
-        pullWatched(profileIndex, rpc, signal),
-        pullProgress(profileIndex, rpc, signal),
-    ])
-    return { history: history.rows, progress: progress.rows, complete: history.complete && progress.complete }
+// PostgREST in-lists are quoted values joined by commas; chunk by encoded length to stay under
+// the URL budget the delete path already uses.
+function contentIdChunks(ids: Iterable<string>): string[][] {
+    const chunks: string[][] = []
+    let values: string[] = []
+    let size = 0
+    for (const id of new Set(ids)) {
+        const value = encodeURIComponent(JSON.stringify(id))
+        if (size + value.length > READBACK_URL_BUDGET && values.length > 0) {
+            chunks.push(values)
+            values = []
+            size = 0
+        }
+        values.push(value)
+        size += value.length + 1
+    }
+    if (values.length) chunks.push(values)
+    return chunks
+}
+
+// Reads only the touched content ids. Returns null when absence cannot be proven (a truncated
+// page, a missing count or a failed read) or when the full pull is cheaper, so the caller falls back.
+async function readTargets(transport: NuvioWatchDestinationTransport, targets: NuvioTarget[], signal: AbortSignal, fullPageEstimate?: number): Promise<NuvioPull | null> {
+    const select = transport.select
+    if (!select) return null
+    const contentIds = new Set(targets.map(target => target.contentId))
+    if (contentIds.size > READBACK_TARGET_LIMIT) return null
+    const chunks = contentIdChunks(contentIds)
+    if (fullPageEstimate !== undefined && chunks.length >= fullPageEstimate) return null
+    const history = new Map<string, NuvioRow>()
+    const progress = new Map<string, NuvioRow>()
+    for (const chunk of chunks) {
+        signal.throwIfAborted()
+        const list = chunk.join(',')
+        const [watched, resume] = await Promise.all([
+            select('watched_items', `select=${WATCHED_COLUMNS}&profile_id=eq.${transport.profileIndex}&content_id=in.(${list})&order=watched_at.desc`, signal),
+            select('watch_progress', `select=${PROGRESS_COLUMNS}&profile_id=eq.${transport.profileIndex}&content_id=in.(${list})&order=last_watched.desc`, signal),
+        ])
+        for (const [table, result, map, fn, timeField] of [
+            ['watched_items', watched, history, 'sync_pull_watched_items', 'watched_at'],
+            ['watch_progress', resume, progress, 'sync_pull_watch_progress', 'last_watched'],
+        ] as const) {
+            const rows = resultRows(result.rows, `targeted ${table}`).map(row => {
+                if (!isRecord(row)) throw new Error('Nuvio returned a malformed row; refusing to guess.')
+                return row
+            })
+            // A page cut short by the server row cap cannot prove that a row is absent.
+            if (result.total === null || rows.length < result.total) return null
+            for (const [identity, indexed] of indexRows(rows, fn, timeField)) if (!map.has(identity)) map.set(identity, indexed)
+        }
+    }
+    return { history, progress, complete: true, full: false }
+}
+
+async function tryReadTargets(transport: NuvioWatchDestinationTransport, targets: NuvioTarget[], signal: AbortSignal, fullPageEstimate?: number): Promise<NuvioPull | null> {
+    try {
+        return await readTargets(transport, targets, signal, fullPageEstimate)
+    } catch (error) {
+        signal.throwIfAborted()
+        return null
+    }
 }
 
 async function mergedRecord(scope: string, target: NuvioTarget, historyRow: Record<string, unknown> | null, progressRow: Record<string, unknown> | null): Promise<WatchStateRecord> {
@@ -305,6 +333,165 @@ async function placeholderRecord(scope: string, target: NuvioTarget, expected: W
     return record
 }
 
+interface PreparedWrite {
+    index: number
+    target: NuvioTarget
+    expected: WatchStateRecord
+    patch: WatchStatePatch
+    freshRecord: WatchStateRecord
+    checkedAt: number
+    wantsWatched: boolean
+    wantsPosition: boolean
+    positionMs: number | null
+    doWatched: boolean
+    doProgress: boolean
+    progressEntry: Record<string, unknown> | null
+    watchedItem: Record<string, unknown> | null
+    completionTime: number
+    resumeTime: number
+    durationMs: number | null
+    autoWatchExpected: boolean
+    sentProgress?: boolean
+    sentWatched?: boolean
+}
+
+type Decision = { result: MigrationWriteResult } | { write: PreparedWrite }
+
+// The shared pre-write decision: everything apply() did between the fresh pull and the pushes.
+async function decide(scope: string, index: number, expected: WatchStateRecord, patch: WatchStatePatch, target: NuvioTarget, pull: NuvioPull, checkedAt: number): Promise<Decision> {
+    const wantsWatched = patch.watched === true
+    const wantsPosition = typeof patch.positionMs === 'number'
+    const historyRow = pull.history.get(target.identity)?.row ?? null
+    const progressRow = pull.progress.get(target.identity)?.row ?? null
+    let freshRecord: WatchStateRecord
+    if (!historyRow && !progressRow) {
+        if (!pull.complete) throw new Error('The Nuvio profile read was incomplete, so this title could not be verified. Preview again.')
+        freshRecord = await placeholderRecord(scope, target, expected)
+    } else {
+        freshRecord = await mergedRecord(scope, target, historyRow, progressRow)
+    }
+    if (!sameWatchTitle(expected, freshRecord)) {
+        return { result: { status: 'conflict', message: 'The destination item changed since the preview. It will be kept; preview again.', record: freshRecord } }
+    }
+
+    const freshWatchedAt = historyRow ? epochMs(historyRow.watched_at) : null
+    const freshLastWatched = progressRow ? epochMs(progressRow.last_watched) : null
+    // Completion and resume keep independent original times; an unknown resume date is never borrowed.
+    const completionTime = epochMs(patch.playedAt)
+    const resumeTime = patch.resumePlayedAt !== undefined ? epochMs(patch.resumePlayedAt) : completionTime
+    const undatedCompletion = patch.playedAt === undefined
+    const undatedResume = patch.resumePlayedAt === undefined && patch.playedAt === undefined
+    const watchedSatisfied = !wantsWatched || (freshRecord.watched === true && (undatedCompletion || (completionTime !== null && freshWatchedAt === completionTime)))
+    const positionSatisfied = !wantsPosition || (freshRecord.positionMs === patch.positionMs && (undatedResume || (resumeTime !== null && freshLastWatched === resumeTime)))
+    if (watchedSatisfied && positionSatisfied) {
+        return { result: { status: 'unchanged', message: 'The destination already has the selected state. Nothing was written.', record: freshRecord } }
+    }
+    if (wantsPosition && patch.resumePlayedAt === null) {
+        return { result: { status: 'conflict', message: 'The source does not know the original resume time for this title. Nuvio keeps each field’s original time, so the resume point was skipped instead of being dated with the completion time.', record: freshRecord } }
+    }
+    if ((wantsWatched && completionTime === null) || (wantsPosition && resumeTime === null)) {
+        return { result: { status: 'conflict', message: 'The source has no reliable watch time for this title. Nuvio keeps each field’s original time, so it was skipped instead of being stamped with the import time.', record: freshRecord } }
+    }
+
+    let durationMs: number | null = null
+    if (wantsPosition) {
+        const positionMs = patch.positionMs as number
+        if (!Number.isFinite(positionMs) || positionMs <= 0) return { result: { status: 'conflict', message: 'The proposed resume point is invalid; nothing was written.', record: freshRecord } }
+        durationMs = positiveDuration(patch.durationMs) ?? positiveDuration(expected.durationMs)
+        if (durationMs === null) return { result: { status: 'conflict', message: 'This title has no meaningful duration, so a resume point was not written.', record: freshRecord } }
+        if (positionMs > durationMs) return { result: { status: 'conflict', message: 'The proposed resume point is outside this title’s runtime; nothing was written.', record: freshRecord } }
+    }
+    const autoWatchExpected = durationMs !== null && durationMs >= 60_000 && (patch.positionMs as number) >= durationMs * 0.9
+    // A resume at or above 90% of a long runtime makes Nuvio store a completion dated at the
+    // resume time, and the watched upsert keeps the newest completion.
+    if (autoWatchExpected && wantsWatched && (resumeTime as number) > (completionTime as number)) {
+        return { result: { status: 'conflict', message: 'The original resume time is newer than the original completion time. Nuvio would keep the newer completion that a resume at or above 90% of the runtime stores, so the exact requested dates cannot be preserved; nothing was written.', record: freshRecord } }
+    }
+    // Position-only: the server still auto-creates or lifts a completion. Refuse unless the
+    // destination already stores a completion the resume cannot lift.
+    if (autoWatchExpected && !wantsWatched) {
+        const keepsCompletion = freshRecord.watched === true && freshWatchedAt !== null && (resumeTime as number) <= freshWatchedAt
+        if (!keepsCompletion) {
+            return { result: { status: 'conflict', message: 'This resume point is at or above 90% of the runtime, so Nuvio would mark the title watched even though only a resume point was selected. Select the watched flag explicitly or import a lower resume point; nothing was written.', record: freshRecord } }
+        }
+    }
+
+    let doWatched = wantsWatched && !(freshRecord.watched === true && freshWatchedAt === completionTime)
+    let doProgress = wantsPosition && !(freshRecord.positionMs === patch.positionMs && freshLastWatched === resumeTime)
+    if (freshRecord.fingerprint === expected.fingerprint) {
+        if (hasSavedWatchState(freshRecord)) {
+            return { result: { status: 'conflict', message: 'The destination item has watch state the preview did not show. It will be kept.', record: freshRecord } }
+        }
+    } else {
+        // Recognize only our own half-landed write; every other destination edit is kept.
+        const progressHalfExact = wantsPosition && freshRecord.positionMs === patch.positionMs && freshLastWatched === resumeTime
+        const watchedHalfExact = wantsWatched && freshRecord.watched === true && freshWatchedAt === completionTime
+        const autoWatchShadow = wantsWatched && autoWatchExpected && freshRecord.watched === true && freshWatchedAt === resumeTime
+        if (progressHalfExact && (!wantsWatched || freshRecord.watched !== true || autoWatchShadow)) {
+            doProgress = false
+            if (wantsWatched && (freshRecord.watched !== true || autoWatchShadow)) doWatched = true
+        } else if (watchedHalfExact && wantsPosition && freshRecord.positionMs === undefined) {
+            doWatched = false
+            if ((resumeTime as number) <= (freshWatchedAt as number) && !autoWatchExpected) {
+                return { result: { status: 'conflict', message: 'The destination already stores this completion. Nuvio ignores a resume position that is not newer than it, so the resume point cannot be added; the completion is kept.', record: freshRecord } }
+            }
+        } else {
+            return { result: { status: 'conflict', message: 'The destination item changed since the preview. It will be kept; preview again.', record: freshRecord } }
+        }
+    }
+    if (!doWatched && !doProgress) {
+        return { result: { status: 'unchanged', message: 'The destination already has the selected state. Nothing was written.', record: freshRecord } }
+    }
+
+    const contentType = target.type === 'movie' ? 'movie' : 'series'
+    const progressEntry = doProgress ? {
+        content_id: target.contentId,
+        content_type: contentType,
+        video_id: target.type === 'episode' ? `${target.contentId}:${target.season}:${target.episode}` : target.contentId,
+        season: target.type === 'episode' ? target.season : null,
+        episode: target.type === 'episode' ? target.episode : null,
+        position: patch.positionMs,
+        duration: durationMs,
+        last_watched: resumeTime,
+    } : null
+    let watchedItem: Record<string, unknown> | null = null
+    if (doWatched) {
+        watchedItem = {
+            content_id: target.contentId,
+            content_type: contentType,
+            title: firstString(expected.title, target.contentId) as string,
+            watched_at: completionTime,
+        }
+        if (target.type === 'episode') {
+            watchedItem.season = target.season
+            watchedItem.episode = target.episode
+        }
+    }
+    return {
+        write: {
+            index, target, expected, patch, freshRecord, checkedAt, wantsWatched, wantsPosition,
+            positionMs: wantsPosition ? (patch.positionMs as number) : null,
+            doWatched, doProgress, progressEntry, watchedItem,
+            completionTime: completionTime as number, resumeTime: resumeTime as number, durationMs, autoWatchExpected,
+        },
+    }
+}
+
+// Verifies one prepared write against a readback of its target.
+async function verifyWrite(scope: string, write: PreparedWrite, check: NuvioPull): Promise<MigrationWriteResult> {
+    const checkHistory = check.history.get(write.target.identity)?.row ?? null
+    const checkProgress = check.progress.get(write.target.identity)?.row ?? null
+    if (!checkHistory && !checkProgress) throw new Error(READBACK_FAILED)
+    const verified = await mergedRecord(scope, write.target, checkHistory, checkProgress)
+    if (!sameWatchTitle(write.expected, verified)) throw new Error(READBACK_FAILED)
+    const verifiedWatchedAt = checkHistory ? epochMs(checkHistory.watched_at) : null
+    const verifiedLastWatched = checkProgress ? epochMs(checkProgress.last_watched) : null
+    if (write.wantsWatched && !(verified.watched === true && verifiedWatchedAt === write.completionTime)) throw new Error(READBACK_FAILED)
+    if (write.wantsPosition && !((verified.positionMs as number) === write.positionMs && verifiedLastWatched === write.resumeTime && verified.durationMs === write.durationMs)) throw new Error(READBACK_FAILED)
+    if (write.autoWatchExpected && verified.watched !== true) throw new Error(READBACK_FAILED)
+    return { status: 'applied', message: 'Saved and verified by an exact readback.', record: verified }
+}
+
 export function createNuvioWatchDestination(options: NuvioWatchDestinationOptions): WatchStateDestination {
     const { connectionId, label, subject, scope } = options
     const capabilities: WatchStateDestination['capabilities'] = {
@@ -337,7 +524,7 @@ export function createNuvioWatchDestination(options: NuvioWatchDestinationOption
                 const transport = await options.open(signal)
                 signal.throwIfAborted()
                 try {
-                    return await pullAll(transport.profileIndex, transport.rpc, signal)
+                    return await pullAll(transport, signal)
                 } catch (error) {
                     signal.throwIfAborted()
                     if (error instanceof Error && NUVIO_SCOPE_MATCH_MESSAGES.includes(error.message)) throw error
@@ -385,158 +572,186 @@ export function createNuvioWatchDestination(options: NuvioWatchDestinationOption
         if (!target || (target.type === 'episode') !== (expected.type === 'episode')) {
             return { status: 'conflict', message: 'This record is not addressable by the Nuvio profile tables; nothing was written.' }
         }
-        const wantsWatched = patch.watched === true
         const wantsPosition = typeof patch.positionMs === 'number'
-        if (!wantsWatched && !wantsPosition) return { status: 'unchanged', message: 'Nothing was selected to import for this title.' }
+        if (patch.watched !== true && !wantsPosition) return { status: 'unchanged', message: 'Nothing was selected to import for this title.' }
 
         const transport = await options.open(signal)
         signal.throwIfAborted()
         const candidate = recentPull
         recentPull = null
-        const reusable = options.reuseRecentPull === true && candidate !== null && candidate.profileIndex === transport.profileIndex && now() - candidate.at <= reuseWindowMs
-        const pull = reusable ? candidate.pull : await pullAll(transport.profileIndex, transport.rpc, signal)
+        const reusable = options.reuseRecentPull === true && candidate !== null && candidate.pull.full && candidate.profileIndex === transport.profileIndex && now() - candidate.at <= reuseWindowMs
+        const pull = reusable ? candidate.pull : await pullAll(transport, signal)
         // A reused pull ran no new check just now, so its own finish time dates the checks.
         const checkedAt = reusable ? candidate.at : now()
         if (options.reuseRecentPull === true) recentPull = { pull, profileIndex: transport.profileIndex, at: reusable ? candidate.at : now() }
-        const historyRow = pull.history.get(target.identity)?.row ?? null
-        const progressRow = pull.progress.get(target.identity)?.row ?? null
-        let freshRecord: WatchStateRecord
-        if (!historyRow && !progressRow) {
-            if (!pull.complete) throw new Error('The Nuvio profile read was incomplete, so this title could not be verified. Preview again.')
-            freshRecord = await placeholderRecord(scope, target, expected)
-        } else {
-            freshRecord = await mergedRecord(scope, target, historyRow, progressRow)
-        }
-        if (!sameWatchTitle(expected, freshRecord)) {
-            return { status: 'conflict', message: 'The destination item changed since the preview. It will be kept; preview again.', record: freshRecord }
-        }
-
-        const freshWatchedAt = historyRow ? epochMs(historyRow.watched_at) : null
-        const freshLastWatched = progressRow ? epochMs(progressRow.last_watched) : null
-        // Completion and resume keep independent original times: the watched push carries the
-        // completion date (patch.playedAt) and the progress push carries the resume date
-        // (patch.resumePlayedAt when the source distinguishes them, patch.playedAt otherwise).
-        // An explicit null resumePlayedAt means the resume date is unknown; it is never
-        // borrowed from the completion date or stamped with the import time.
-        const completionTime = epochMs(patch.playedAt)
-        const resumeTime = patch.resumePlayedAt !== undefined ? epochMs(patch.resumePlayedAt) : completionTime
-        const undatedCompletion = patch.playedAt === undefined
-        const undatedResume = patch.resumePlayedAt === undefined && patch.playedAt === undefined
-        const watchedSatisfied = !wantsWatched || (freshRecord.watched === true && (undatedCompletion || (completionTime !== null && freshWatchedAt === completionTime)))
-        const positionSatisfied = !wantsPosition || (freshRecord.positionMs === patch.positionMs && (undatedResume || (resumeTime !== null && freshLastWatched === resumeTime)))
-        if (watchedSatisfied && positionSatisfied) {
-            return { status: 'unchanged', message: 'The destination already has the selected state. Nothing was written.', record: freshRecord }
-        }
-        if (wantsPosition && patch.resumePlayedAt === null) {
-            return { status: 'conflict', message: 'The source does not know the original resume time for this title. Nuvio keeps each field’s original time, so the resume point was skipped instead of being dated with the completion time.', record: freshRecord }
-        }
-        if ((wantsWatched && completionTime === null) || (wantsPosition && resumeTime === null)) {
-            return { status: 'conflict', message: 'The source has no reliable watch time for this title. Nuvio keeps each field’s original time, so it was skipped instead of being stamped with the import time.', record: freshRecord }
-        }
-
-        let durationMs: number | null = null
-        if (wantsPosition) {
-            const positionMs = patch.positionMs as number
-            if (!Number.isFinite(positionMs) || positionMs <= 0) return { status: 'conflict', message: 'The proposed resume point is invalid; nothing was written.', record: freshRecord }
-            durationMs = positiveDuration(patch.durationMs) ?? positiveDuration(expected.durationMs)
-            if (durationMs === null) return { status: 'conflict', message: 'This title has no meaningful duration, so a resume point was not written.', record: freshRecord }
-            if (positionMs > durationMs) return { status: 'conflict', message: 'The proposed resume point is outside this title’s runtime; nothing was written.', record: freshRecord }
-        }
-        const autoWatchExpected = durationMs !== null && durationMs >= 60_000 && (patch.positionMs as number) >= durationMs * 0.9
-        // A resume at or above 90% of a long runtime makes Nuvio store a completion dated at
-        // the resume time, and the watched upsert keeps the newest completion. When the
-        // requested completion is older than the resume time, no push order preserves the
-        // exact pair, so the import is refused before anything is written.
-        if (wantsWatched && autoWatchExpected && (resumeTime as number) > (completionTime as number)) {
-            return { status: 'conflict', message: 'The original resume time is newer than the original completion time. Nuvio would keep the newer completion that a resume at or above 90% of the runtime stores, so the exact requested dates cannot be preserved; nothing was written.', record: freshRecord }
-        }
-
-        let doWatched = wantsWatched && !(freshRecord.watched === true && freshWatchedAt === completionTime)
-        let doProgress = wantsPosition && !(freshRecord.positionMs === patch.positionMs && freshLastWatched === resumeTime)
-        if (freshRecord.fingerprint === expected.fingerprint) {
-            if (hasSavedWatchState(freshRecord)) {
-                return { status: 'conflict', message: 'The destination item has watch state the preview did not show. It will be kept.', record: freshRecord }
-            }
-        } else {
-            // The destination moved since the preview. Recognize only our own half-landed
-            // write — an exact requested half with the other half absent, or the completion
-            // our own >= 90% resume push auto-dated at the resume time; every other edit is kept.
-            const progressHalfExact = wantsPosition && freshRecord.positionMs === patch.positionMs && freshLastWatched === resumeTime
-            const watchedHalfExact = wantsWatched && freshRecord.watched === true && freshWatchedAt === completionTime
-            const autoWatchShadow = wantsWatched && autoWatchExpected && freshRecord.watched === true && freshWatchedAt === resumeTime
-            if (progressHalfExact && (!wantsWatched || freshRecord.watched !== true || autoWatchShadow)) {
-                doProgress = false
-                if (wantsWatched && (freshRecord.watched !== true || autoWatchShadow)) doWatched = true
-            } else if (watchedHalfExact && wantsPosition && freshRecord.positionMs === undefined) {
-                doWatched = false
-                if ((resumeTime as number) <= (freshWatchedAt as number) && !autoWatchExpected) {
-                    return { status: 'conflict', message: 'The destination already stores this completion. Nuvio ignores a resume position that is not newer than it, so the resume point cannot be added; the completion is kept.', record: freshRecord }
-                }
-            } else {
-                return { status: 'conflict', message: 'The destination item changed since the preview. It will be kept; preview again.', record: freshRecord }
-            }
-        }
-        if (!doWatched && !doProgress) {
-            return { status: 'unchanged', message: 'The destination already has the selected state. Nothing was written.', record: freshRecord }
-        }
+        const decision = await decide(scope, 0, expected, patch, target, pull, checkedAt)
+        if ('result' in decision) return decision.result
+        const write = decision.write
 
         recentPull = null
-        const contentType = target.type === 'movie' ? 'movie' : 'series'
-        // Push the resume first: a completion dated at or after the resume makes the server
-        // ignore the resume push, so the completion must land after the position.
-        if (doProgress) {
+        if (write.doProgress && write.progressEntry) {
             assertFreshChecks(checkedAt, now())
-            const entry = {
-                content_id: target.contentId,
-                content_type: contentType,
-                video_id: target.type === 'episode' ? `${target.contentId}:${target.season}:${target.episode}` : target.contentId,
-                season: target.type === 'episode' ? target.season : null,
-                episode: target.type === 'episode' ? target.episode : null,
-                position: patch.positionMs,
-                duration: durationMs,
-                last_watched: resumeTime,
-            }
-            checkPushResult(await transport.rpc('sync_push_watch_progress', { p_profile_id: transport.profileIndex, p_entries: [entry] }, signal, () => assertFreshChecks(checkedAt, now())), 'sync_push_watch_progress')
+            checkPushResult(await transport.rpc('sync_push_watch_progress', { p_profile_id: transport.profileIndex, p_entries: [write.progressEntry] }, signal, () => assertFreshChecks(checkedAt, now())), 'sync_push_watch_progress')
         }
-        if (doWatched) {
+        if (write.doWatched && write.watchedItem) {
             try {
                 assertFreshChecks(checkedAt, now())
             } catch (error) {
-                throw error instanceof StaleChecksError && doProgress ? new StaleChecksError(true) : error
-            }
-            const item: Record<string, unknown> = {
-                content_id: target.contentId,
-                content_type: contentType,
-                title: firstString(expected.title, target.contentId) as string,
-                watched_at: completionTime,
-            }
-            if (target.type === 'episode') {
-                item.season = target.season
-                item.episode = target.episode
+                throw error instanceof StaleChecksError && write.doProgress ? new StaleChecksError(true) : error
             }
             const watchedFresh = () => {
                 try {
                     assertFreshChecks(checkedAt, now())
                 } catch (error) {
-                    throw error instanceof StaleChecksError && doProgress ? new StaleChecksError(true) : error
+                    throw error instanceof StaleChecksError && write.doProgress ? new StaleChecksError(true) : error
                 }
             }
-            checkPushResult(await transport.rpc('sync_push_watched_items', { p_profile_id: transport.profileIndex, p_items: [item] }, signal, watchedFresh), 'sync_push_watched_items')
+            checkPushResult(await transport.rpc('sync_push_watched_items', { p_profile_id: transport.profileIndex, p_items: [write.watchedItem] }, signal, watchedFresh), 'sync_push_watched_items')
         }
 
-        const check = await pullAll(transport.profileIndex, transport.rpc, signal)
-        const checkHistory = check.history.get(target.identity)?.row ?? null
-        const checkProgress = check.progress.get(target.identity)?.row ?? null
-        if (!checkHistory && !checkProgress) throw new Error(READBACK_FAILED)
-        const verified = await mergedRecord(scope, target, checkHistory, checkProgress)
-        if (!sameWatchTitle(expected, verified)) throw new Error(READBACK_FAILED)
-        const verifiedWatchedAt = checkHistory ? epochMs(checkHistory.watched_at) : null
-        const verifiedLastWatched = checkProgress ? epochMs(checkProgress.last_watched) : null
-        if (wantsWatched && !(verified.watched === true && verifiedWatchedAt === completionTime)) throw new Error(READBACK_FAILED)
-        if (wantsPosition && !((verified.positionMs as number) === patch.positionMs && verifiedLastWatched === resumeTime && verified.durationMs === durationMs)) throw new Error(READBACK_FAILED)
-        if (autoWatchExpected && verified.watched !== true) throw new Error(READBACK_FAILED)
-        if (options.reuseRecentPull === true) recentPull = { pull: check, profileIndex: transport.profileIndex, at: now() }
-        return { status: 'applied', message: 'Saved and verified by an exact readback.', record: verified }
+        const check = await tryReadTargets(transport, [target], signal, estimatePullPages(pull)) ?? await pullAll(transport, signal)
+        const result = await verifyWrite(scope, write, check)
+        // Only a real full pull may be reused: a targeted readback holds just the touched ids.
+        if (options.reuseRecentPull === true && check.full) recentPull = { pull: check, profileIndex: transport.profileIndex, at: now() }
+        return result
+    }
+
+    // Batched import path: one shared pre-write pull, writes chunked at Nuvio's 500-row RPC size
+    // inside bounded freshness windows, and a per-row result before the next row's.
+    async function applyBatch(items: ReadonlyArray<{ expected: WatchStateRecord; patch: WatchStatePatch }>, signal: AbortSignal, onResult: (index: number, result: MigrationWriteResult) => void): Promise<void> {
+        signal.throwIfAborted()
+        previewPull = null
+        recentPull = null
+        const transport = await options.open(signal)
+        signal.throwIfAborted()
+        let pull = await pullAll(transport, signal)
+        let checkedAt = now()
+        const active: PreparedWrite[] = []
+        for (const [index, item] of items.entries()) {
+            signal.throwIfAborted()
+            const target = parseCanonicalTarget(item.expected.identities[0] ?? '')
+            if (!target || (target.type === 'episode') !== (item.expected.type === 'episode')) {
+                onResult(index, { status: 'conflict', message: 'This record is not addressable by the Nuvio profile tables; nothing was written.' })
+                continue
+            }
+            if (item.patch.watched !== true && typeof item.patch.positionMs !== 'number') {
+                onResult(index, { status: 'unchanged', message: 'Nothing was selected to import for this title.' })
+                continue
+            }
+            const decision = await decide(scope, index, item.expected, item.patch, target, pull, checkedAt)
+            if ('result' in decision) onResult(index, decision.result)
+            else active.push(decision.write)
+        }
+
+        // Two writes to one identity in a chunk make the Postgres upsert fail for the whole chunk.
+        const byIdentity = new Map<string, PreparedWrite[]>()
+        for (const write of active) byIdentity.set(write.target.identity, [...(byIdentity.get(write.target.identity) ?? []), write])
+        const guarded: PreparedWrite[] = []
+        for (const group of byIdentity.values()) {
+            if (group.length === 1) { guarded.push(group[0]); continue }
+            for (const write of group) onResult(write.index, { status: 'conflict', message: 'Multiple source records resolve to the same destination item. This item will be kept.' })
+        }
+        active.splice(0, active.length, ...guarded)
+        if (!active.length) return
+
+        // Every write whose push was dispatched, so a failed chunk can still report what landed.
+        const dispatched = new Map<number, PreparedWrite>()
+        let refreshes = 0
+        const refresh = async (): Promise<void> => {
+            pull = await pullAll(transport, signal)
+            checkedAt = now()
+        }
+        // Re-decide every unsent write against fresh state: a write that landed is recognized, not resent.
+        const redecide = async (): Promise<void> => {
+            const remaining: PreparedWrite[] = []
+            for (const write of active) {
+                const decision = await decide(scope, write.index, write.expected, write.patch, write.target, pull, checkedAt)
+                if ('result' in decision) onResult(write.index, decision.result)
+                else remaining.push(decision.write)
+            }
+            active.splice(0, active.length, ...remaining)
+        }
+        const refreshWindow = async (): Promise<boolean> => {
+            if (refreshes >= MAX_WINDOW_REFRESHES) return false
+            refreshes += 1
+            await refresh()
+            await redecide()
+            return true
+        }
+        // Best-effort readback before a fatal chunk error: never report a landed row as failed.
+        const reportLanded = async (): Promise<void> => {
+            if (!dispatched.size) return
+            const targets = [...new Map([...dispatched.values()].map(write => [write.target.identity, write.target])).values()]
+            let check: NuvioPull
+            try {
+                check = await tryReadTargets(transport, targets, signal, estimatePullPages(pull)) ?? await pullAll(transport, signal)
+            } catch {
+                return
+            }
+            const currentByIdentity = new Map(active.map(write => [write.target.identity, write]))
+            for (const write of dispatched.values()) {
+                const current = currentByIdentity.get(write.target.identity)
+                if (!current) continue
+                try {
+                    onResult(current.index, await verifyWrite(scope, current, check))
+                    const at = active.indexOf(current)
+                    if (at >= 0) active.splice(at, 1)
+                } catch {
+                    // Unconfirmed rows stay unsettled so the migration reports them honestly.
+                }
+            }
+        }
+
+        while (active.length > 0) {
+            if (now() - checkedAt >= PREWRITE_FRESH_MS && !(await refreshWindow())) throw new StaleChecksError()
+            const progressChunk = active.filter(write => write.doProgress && write.progressEntry && !write.sentProgress).slice(0, WRITE_BATCH_SIZE)
+            if (progressChunk.length > 0) {
+                try {
+                    assertFreshChecks(checkedAt, now())
+                    checkPushResult(await transport.rpc('sync_push_watch_progress', { p_profile_id: transport.profileIndex, p_entries: progressChunk.map(write => write.progressEntry) }, signal, () => assertFreshChecks(checkedAt, now())), 'sync_push_watch_progress')
+                } catch (error) {
+                    for (const write of progressChunk) dispatched.set(write.index, write)
+                    if (error instanceof StaleChecksError && !signal.aborted && await refreshWindow()) continue
+                    await reportLanded()
+                    throw error
+                }
+                for (const write of progressChunk) { dispatched.set(write.index, write); write.sentProgress = true }
+                continue
+            }
+            const watchedChunk = active.filter(write => write.doWatched && write.watchedItem && !write.sentWatched).slice(0, WRITE_BATCH_SIZE)
+            if (watchedChunk.length > 0) {
+                try {
+                    assertFreshChecks(checkedAt, now())
+                    checkPushResult(await transport.rpc('sync_push_watched_items', { p_profile_id: transport.profileIndex, p_items: watchedChunk.map(write => write.watchedItem) }, signal, () => assertFreshChecks(checkedAt, now())), 'sync_push_watched_items')
+                } catch (error) {
+                    for (const write of watchedChunk) dispatched.set(write.index, write)
+                    if (error instanceof StaleChecksError && !signal.aborted && await refreshWindow()) continue
+                    await reportLanded()
+                    throw error
+                }
+                for (const write of watchedChunk) { dispatched.set(write.index, write); write.sentWatched = true }
+                continue
+            }
+            break
+        }
+
+        const check = await tryReadTargets(transport, active.map(write => write.target), signal, estimatePullPages(pull)) ?? await pullAll(transport, signal)
+        let firstError: unknown = null
+        for (let start = 0; start < active.length; start += FINGERPRINT_CONCURRENCY) {
+            const chunk = active.slice(start, start + FINGERPRINT_CONCURRENCY)
+            const outcomes = await mapConcurrent(chunk, FINGERPRINT_CONCURRENCY, async write => {
+                try {
+                    return { index: write.index, ok: true as const, result: await verifyWrite(scope, write, check) }
+                } catch (error) {
+                    return { index: write.index, ok: false as const, error }
+                }
+            })
+            for (const outcome of outcomes) {
+                if (outcome.ok) onResult(outcome.index, outcome.result)
+                else if (firstError === null) firstError = outcome.error
+            }
+        }
+        if (firstError !== null) throw firstError
     }
 
     async function beginRun(signal: AbortSignal): Promise<void> {
@@ -544,5 +759,15 @@ export function createNuvioWatchDestination(options: NuvioWatchDestinationOption
         await options.beginRun?.(signal)
     }
 
-    return { connectionId, label, subject, scope, capabilities, resolve, apply, beginRun }
+    return { connectionId, label, subject, scope, capabilities, resolve, apply, applyBatch, beginRun }
+}
+
+function nuvioPullFailureMessage(error: unknown): string {
+    if (error instanceof Error && error.message.startsWith('The Nuvio profile could not be read')) return error.message
+    const status = (error as { status?: unknown } | null)?.status
+    const http = typeof status === 'number' && Number.isInteger(status) ? status
+        : Number(/HTTP (\d{3})/.exec(error instanceof Error ? error.message : '')?.[1] ?? 0)
+    return http > 0
+        ? `The Nuvio profile could not be read (HTTP ${http}); matches cannot be verified safely. Test the connection, then preview again.`
+        : 'The Nuvio profile could not be read; matches cannot be verified safely. Test the connection, then preview again.'
 }

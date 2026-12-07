@@ -6,6 +6,8 @@ import { createStremioWatchSource, type StremioWatchSourceOptions } from './sour
 import { createNuvioWatchSource, type NuvioWatchSourceOptions } from './source-nuvio.ts'
 import { createStremioWatchRequest } from './stremio-request.ts'
 import { WatchMigrationError, WatchTransportError, transportFetch } from './failures.ts'
+import { contentRangeTotal, nuvioPageQuery } from '../nuvio-pagination.ts'
+import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
 
 const SOURCE_PLATFORMS = ['stremio', 'nuvio', 'jellyfin']
 const SOURCE_LABELS: Record<string, string> = { stremio: 'Stremio', nuvio: 'Nuvio', jellyfin: 'Jellyfin-compatible server' }
@@ -154,7 +156,12 @@ export async function stremioWatchSession(account: Account, connection: Connecti
 }
 
 export interface NuvioWatchSession extends Omit<NuvioWatchSourceOptions, 'open'> {
-    open(signal: AbortSignal): Promise<{ rpc: (fn: string, body: Record<string, unknown>, signal: AbortSignal, beforeDispatch?: () => void) => Promise<unknown>; profileIndex: number }>
+    open(signal: AbortSignal): Promise<{
+        rpc: (fn: string, body: Record<string, unknown>, signal: AbortSignal, beforeDispatch?: () => void) => Promise<unknown>
+        rpcPage: (fn: 'sync_pull_watched_items' | 'sync_pull_watch_progress', body: Record<string, unknown>, page: NuvioPageRequest, signal: AbortSignal) => Promise<NuvioPageResult>
+        select: (table: 'watch_progress' | 'watched_items', query: string, signal: AbortSignal) => Promise<{ rows: unknown; total: number | null }>
+        profileIndex: number
+    }>
     /** Forces a fresh token and identity verification; reuse sessions call it once at the start of an import run. */
     beginRun(signal: AbortSignal): Promise<void>
 }
@@ -187,12 +194,12 @@ export async function nuvioWatchSession(account: Account, connection: Connection
         publishableKey = publishableKey || DEFAULT_PUBLISHABLE_KEY
     }
     const base = normalizedBaseUrl(baseUrl)
-    const post = async (accessToken: string, fn: string, body: Record<string, unknown>, requestSignal: AbortSignal): Promise<Response> => {
+    const post = async (accessToken: string, fn: string, body: Record<string, unknown>, requestSignal: AbortSignal, page?: { query: string; count: boolean }): Promise<Response> => {
         assertCurrent()
         requestSignal.throwIfAborted()
-        return transportFetch(`${base}/rest/v1/rpc/${fn}`, {
+        return transportFetch(`${base}/rest/v1/rpc/${fn}${page ? `?${page.query}` : ''}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', apikey: publishableKey, Authorization: `Bearer ${accessToken}` },
+            headers: { 'Content-Type': 'application/json', apikey: publishableKey, Authorization: `Bearer ${accessToken}`, ...(page?.count ? { Prefer: 'count=exact' } : {}) },
             body: JSON.stringify(body),
             signal: AbortSignal.any([requestSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
             credentials: 'omit',
@@ -254,12 +261,32 @@ export async function nuvioWatchSession(account: Account, connection: Connection
     const sameIdentity = (candidate: NuvioLive) => candidate.subjectId === initial.subjectId && candidate.profileId === initial.profileId && candidate.profileIndex === initial.profileIndex
     const identityChanged = () => new Error('The Nuvio user or profile changed. Preview again from the start.')
     const profileChanged = () => new Error('The selected Nuvio profile changed. Preview again before importing.')
-    const bound = (profileIndex: number, send: (fn: string, body: Record<string, unknown>, requestSignal: AbortSignal, beforeDispatch?: () => void) => Promise<unknown>) => ({
+    type Send = (fn: string, body: Record<string, unknown>, requestSignal: AbortSignal, beforeDispatch?: () => void, page?: { query: string; count: boolean }) => Promise<Response>
+    const bound = (profileIndex: number, send: Send, token: () => string) => ({
         profileIndex,
         rpc: async (fn: string, body: Record<string, unknown>, requestSignal: AbortSignal, beforeDispatch?: () => void): Promise<unknown> => {
             guard(fn)
             if (fn !== 'sync_pull_profiles' && body.p_profile_id !== profileIndex) throw profileChanged()
-            return send(fn, body, requestSignal, beforeDispatch)
+            return readBody(await send(fn, body, requestSignal, beforeDispatch))
+        },
+        rpcPage: async (fn: 'sync_pull_watched_items' | 'sync_pull_watch_progress', body: Record<string, unknown>, page: NuvioPageRequest, requestSignal: AbortSignal): Promise<NuvioPageResult> => {
+            guard(fn)
+            if (body.p_profile_id !== profileIndex) throw profileChanged()
+            const response = await send(fn, body, requestSignal, undefined, { query: nuvioPageQuery(page), count: page.after === null })
+            return { rows: await readBody(response), total: contentRangeTotal(response.headers.get('content-range')) }
+        },
+        select: async (table: 'watch_progress' | 'watched_items', query: string, requestSignal: AbortSignal): Promise<{ rows: unknown; total: number | null }> => {
+            assertCurrent()
+            requestSignal.throwIfAborted()
+            const response = await transportFetch(`${base}/rest/v1/${table}?${query}`, {
+                method: 'GET',
+                headers: { apikey: publishableKey, Authorization: `Bearer ${token()}`, Prefer: 'count=exact' },
+                signal: AbortSignal.any([requestSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+                credentials: 'omit',
+                referrerPolicy: 'no-referrer',
+                redirect: 'error',
+            })
+            return { rows: await readBody(response), total: contentRangeTotal(response.headers.get('content-range')) }
         },
     })
 
@@ -280,19 +307,19 @@ export async function nuvioWatchSession(account: Account, connection: Connection
         return renewing
     }
     const usable = () => Number.isFinite(live.expiresAt) && Date.now() < live.expiresAt - NUVIO_TOKEN_MARGIN_MS
-    const shared = bound(initial.profileIndex, async (fn, body, requestSignal, beforeDispatch) => {
+    const shared = bound(initial.profileIndex, async (fn, body, requestSignal, beforeDispatch, page) => {
         const used = live.accessToken
         beforeDispatch?.()
-        let response = await post(used, fn, body, requestSignal)
+        let response = await post(used, fn, body, requestSignal, page)
         if (response.status === 401) {
             await renew(requestSignal, used)
             // Renewal re-fetches the token and profile; a write's freshness guard must
             // re-run after that wait, immediately before the replay leaves.
             beforeDispatch?.()
-            response = await post(live.accessToken, fn, body, requestSignal)
+            response = await post(live.accessToken, fn, body, requestSignal, page)
         }
-        return readBody(response)
-    })
+        return response
+    }, () => live.accessToken)
     return {
         connectionId: connection.id,
         label: migrationSourceLabel(connection),
@@ -307,10 +334,10 @@ export async function nuvioWatchSession(account: Account, connection: Connection
             }
             const fresh = await authenticate(openSignal)
             if (!sameIdentity(fresh)) throw identityChanged()
-            return bound(fresh.profileIndex, async (fn, body, requestSignal, beforeDispatch) => {
+            return bound(fresh.profileIndex, async (fn, body, requestSignal, beforeDispatch, page) => {
                 beforeDispatch?.()
-                return readBody(await post(fresh.accessToken, fn, body, requestSignal))
-            })
+                return post(fresh.accessToken, fn, body, requestSignal, page)
+            }, () => fresh.accessToken)
         },
         beginRun: async runSignal => {
             if (reuse) await renew(runSignal, null)

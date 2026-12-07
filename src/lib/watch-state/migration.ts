@@ -329,8 +329,54 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
             }
         }
     }
+    const runBatch = async (batchApply: NonNullable<WatchStateDestination['applyBatch']>): Promise<void> => {
+        const items: Array<{ index: number; expected: WatchStateRecord; patch: NonNullable<MigrationRow['patch']> }> = []
+        for (let index = 0; index < rows.length; index++) {
+            if (applySignal.aborted) break
+            const row = rows[index]
+            const records = byId.get(row.source.id)
+            if (records?.length !== 1 || records[0].fingerprint !== row.source.fingerprint || !sameWatchTitle(row.source, records[0])) {
+                results[index] = { rowId: row.id, status: 'conflict', message: 'The source record changed or could not be verified. Preview again.', completedAt: Date.now() }
+                settled[index] = true
+                publish()
+                continue
+            }
+            items.push({ index, expected: row.target!, patch: row.patch! })
+        }
+        try {
+            await batchApply(items, applySignal, (itemIndex, written) => {
+                const entry = items[itemIndex]
+                if (!entry || settled[entry.index]) return
+                const result: MigrationResult = { rowId: rows[entry.index].id, status: written.status, message: written.message, completedAt: Date.now(), ...(written.stale === true ? { stale: true } : {}), ...(written.dispatched === true ? { dispatched: true } : {}), ...(written.keptExisting === true ? { keptExisting: true } : {}), ...(written.ratingNotStored === true ? { ratingNotStored: true } : {}), ...(written.favoriteNotStored === true ? { favoriteNotStored: true } : {}) }
+                if (written.record && written.status !== 'conflict') {
+                    const { watched, positionMs, playedAt, playCount, rating, favorite } = written.record
+                    result.verified = { watched, positionMs, playedAt, playCount, rating, favorite }
+                }
+                results[entry.index] = result
+                settled[entry.index] = true
+                publish()
+            })
+        } catch (error) {
+            const operatorAborted = signal.aborted
+            const stale = !operatorAborted && error instanceof StaleChecksError
+            const failure = !operatorAborted && !stale ? migrationFailure(error) : null
+            const message = operatorAborted ? STOPPED_BEFORE_READBACK : stale ? STALE_CHECKS_MESSAGE : migrationFailureMessage(failure!)
+            for (const entry of items) {
+                if (settled[entry.index]) continue
+                results[entry.index] = { rowId: rows[entry.index].id, status: stale ? 'conflict' : 'failed', message, completedAt: Date.now(), ...(stale ? { stale: true } : {}), ...(failure ? { failure } : {}) }
+                settled[entry.index] = true
+            }
+            publish()
+            if (operatorAborted) signal.throwIfAborted()
+            if (stale) return
+            if (error && typeof error === 'object' && 'kind' in error && error.kind === 'auth') authExpired = true
+            else if (fatal === null) fatal = error
+            controller.abort()
+        }
+    }
     try {
-        await Promise.all(Array.from({ length: duplicateTarget ? 1 : applyConcurrencyFor(destination, rows.length) }, worker))
+        if (destination.applyBatch) await runBatch(destination.applyBatch)
+        else await Promise.all(Array.from({ length: duplicateTarget ? 1 : applyConcurrencyFor(destination, rows.length) }, worker))
         publish()
         signal.throwIfAborted()
         if (authExpired) throw new Error('The destination sign-in expired. Reconnect and preview again.')
