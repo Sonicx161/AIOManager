@@ -23,13 +23,6 @@ function statusOf(error: unknown): number | null {
     return typeof status === 'number' && Number.isInteger(status) && status > 0 ? status : null
 }
 
-export function isTransientMatchFailure(error: unknown): boolean {
-    if (!error || typeof error !== 'object') return false
-    const candidate = error as { kind?: unknown; status?: unknown }
-    return candidate.kind === 'server' || candidate.kind === 'network' || candidate.kind === 'timeout'
-        || candidate.status === 429 || candidate.status === 503
-}
-
 export function matchFailureReason(error: unknown): string {
     if (error instanceof WatchMigrationError) return migrationFailureMessage(error.failure)
     const status = statusOf(error)

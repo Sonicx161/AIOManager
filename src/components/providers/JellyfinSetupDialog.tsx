@@ -374,7 +374,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                 <DialogTitle>Connect Jellyfin</DialogTitle>
                 <DialogDescription>Works with Jellyfin, AIOStreams (AIOS) and AIOMetadata (AIOM). Features depend on the server.</DialogDescription>
             </DialogHeader>
-            <form className="min-w-0 space-y-4" onSubmit={event => { event.preventDefault(); void submit() }}>
+            <form className="min-w-0 space-y-4" onSubmit={event => { event.preventDefault(); event.stopPropagation(); void submit() }}>
                 {session ? <div className="space-y-2 text-sm">
                     <p className="font-medium">{session.identity.productName}</p>
                     {distinctVerifiedServerName && <p className="break-words text-muted-foreground">{distinctVerifiedServerName}</p>}

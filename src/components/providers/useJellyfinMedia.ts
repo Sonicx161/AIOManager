@@ -799,6 +799,7 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                 return client.readAllPlayed(secret.accessToken, secret.userId, { onProgress, prefetchedHead: observedHead, pageRetries: ARCHIVE_PAGE_RETRIES, ...archiveWalkOptions(job) }, archiveSignal)
             }
             const publishPartial = () => {
+                signal.throwIfAborted()
                 // A settled head is never swapped for a partial re-read of itself:
                 // an in-progress head publish settles behind the previous settled
                 // one, so a no-op poll never invalidates downstream identities.
@@ -812,7 +813,8 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                     : played.status === 'success' && played.data.inProgress === true && settledPrevious
                         ? settledPrevious
                         : played
-                mediaQueries.setQueryData<LibraryReads>([...job.queryKey, 'library'], { resume, played: visiblePlayed, readInitialArchive })
+                mediaQueries.setQueryData<LibraryReads>([...job.queryKey, 'library'],
+                    { resume, played: visiblePlayed, readInitialArchive }, { updatedAt: 0 })
             }
             const resumePromise = captureMediaRead(
                 () => retryOnceOnTransient(() => client.readResume(secret.accessToken, secret.userId, signal), signal),
@@ -975,6 +977,7 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             const resolvedSoFar: JellyfinItem[] = []
             let lastProgressPublish = 0
             const onProgress: JellyfinPagedReadOptions['onProgress'] = async snapshot => {
+                signal.throwIfAborted()
                 // Publish the raw page immediately. Resolving parent-series
                 // provider IDs after every page serialized the archive walk
                 // behind remote metadata requests and made a large history
@@ -994,7 +997,7 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                 if (now - lastProgressPublish < 750) return
                 lastProgressPublish = now
                 const partial: JellyfinMediaReads['played'] = { status: 'success', data: { ...snapshot, items: [...resolvedSoFar] }, checkedAt: Date.now() }
-                mediaQueries.setQueryData(archiveKey, partial)
+                mediaQueries.setQueryData(archiveKey, partial, { updatedAt: 0 })
             }
             // Only the first cold walk may continue its just-fetched head. Later
             // refreshes and failed walks always request every page live again.
