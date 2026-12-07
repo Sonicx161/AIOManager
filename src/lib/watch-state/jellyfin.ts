@@ -30,10 +30,27 @@ const EPISODE_CHILDREN_PAGE = 500
 const EPISODE_CHILDREN_MAX = 2500
 const APPLY_WORKERS = 4
 const SESSION_SNAPSHOT_MAX_AGE_MS = 3_000
+const FACADE_LOOKUP_CHUNK = 50
+const FACADE_LOOKUP_WORKERS = 4
+const FACADE_ALIAS_ROWS = 4
 const READBACK_FAILED = 'The write could not be verified by reading the item back. Preview again to check whether it was saved.'
 const EPISODE_LIMIT_NOTE = 'Series longer than 2,500 listed episodes cannot be verified episode by episode on this destination.'
 
 export type { JellyfinSecret }
+
+function normalizedFacadeId(value: string): string {
+    return value.replace(/-/g, '').toLowerCase()
+}
+
+async function runBounded<T>(values: readonly T[], limit: number, operation: (value: T) => Promise<void>): Promise<void> {
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(limit, values.length) }, async () => {
+        while (next < values.length) {
+            const index = next++
+            await operation(values[index])
+        }
+    }))
+}
 
 interface JellyfinBinding {
     client: JellyfinWatchClient
@@ -445,6 +462,137 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
         }
         return resolved
     }
+    // Batched facade id index: an `Ids=` batch returns the same item shape, so a preview costs one request per chunk.
+    const facadeLeafCache = new Map<string, JellyfinItem[]>()
+    const facadeLeafLoaded = new Set<string>()
+    const facadeLeafPending = new Map<string, Promise<JellyfinItem[]>>()
+    const fetchFacadeIds = async (ids: readonly string[], includeItemTypes: string | undefined, requestSignal: AbortSignal): Promise<Map<string, JellyfinItem[]>> => {
+        const unique = new Map<string, string>()
+        for (const id of ids) {
+            const key = normalizedFacadeId(id)
+            if (!unique.has(key)) unique.set(key, id)
+        }
+        const found = new Map<string, JellyfinItem[]>()
+        const untrusted = new Set<string>()
+        const merge = (matched: Map<string, JellyfinItem[]>) => {
+            for (const [key, items] of matched) {
+                const existing = found.get(key)
+                if (existing === undefined) found.set(key, [...items])
+                else for (const item of items) if (!existing.some(other => normalizedFacadeId(other.Id) === normalizedFacadeId(item.Id))) existing.push(item)
+            }
+        }
+        const readChunk = async (chunk: string[]): Promise<{ missing: string[]; stray: boolean }> => {
+            const rows = await gatedBinding.client.queryUserItems(
+                gatedBinding.secret.accessToken,
+                gatedBinding.secret.userId,
+                { ids: chunk, includeItemTypes },
+                requestSignal
+            )
+            const wanted = new Set(chunk.map(normalizedFacadeId))
+            const matched = new Map<string, JellyfinItem[]>()
+            const stray: JellyfinItem[] = []
+            for (const row of rows) {
+                const key = normalizedFacadeId(row.Id)
+                if (!wanted.has(key)) { stray.push(row); continue }
+                const existing = matched.get(key)
+                if (existing === undefined) matched.set(key, [row])
+                else existing.push(row)
+            }
+            // A facade may answer a lone packed id under a canonical alias; attribute stray rows to it, but never for multi-id reads.
+            if (chunk.length === 1 && stray.length > 0 && stray.length <= FACADE_ALIAS_ROWS) {
+                const key = normalizedFacadeId(chunk[0])
+                const items = [...(matched.get(key) ?? [])]
+                for (const row of stray) if (!items.some(other => normalizedFacadeId(other.Id) === normalizedFacadeId(row.Id))) items.push(row)
+                matched.set(key, items)
+                stray.length = 0
+            }
+            merge(matched)
+            return { missing: chunk.filter(id => !matched.has(normalizedFacadeId(id))), stray: stray.length > 0 }
+        }
+        const chunked = (values: readonly string[]): string[][] => {
+            const chunks: string[][] = []
+            for (let start = 0; start < values.length; start += FACADE_LOOKUP_CHUNK) chunks.push(values.slice(start, start + FACADE_LOOKUP_CHUNK))
+            return chunks
+        }
+        const readWithRetry = async (chunk: string[]): Promise<void> => {
+            let remaining = chunk
+            // A server may cap answered ids: re-ask for the lost ones while progress continues; none matched means absent.
+            for (let round = 0; remaining.length > 0 && round <= chunk.length; round++) {
+                const page = await readChunk(remaining)
+                if (page.stray) {
+                    for (const id of page.missing) untrusted.add(normalizedFacadeId(id))
+                    return
+                }
+                if (page.missing.length === 0 || page.missing.length === remaining.length) return
+                remaining = page.missing
+            }
+        }
+        await runBounded(chunked([...unique.values()]), FACADE_LOOKUP_WORKERS, async chunk => {
+            if (chunk.length === 1) await readChunk(chunk)
+            else await readWithRetry(chunk)
+        })
+        if (untrusted.size > 0) {
+            await runBounded([...untrusted], FACADE_LOOKUP_WORKERS, async key => {
+                const id = unique.get(key)
+                if (id !== undefined) await readChunk([id])
+            })
+        }
+        return found
+    }
+    const rememberFacadeLeaves = (ids: readonly string[], found: Map<string, JellyfinItem[]>): void => {
+        for (const id of ids) {
+            const key = normalizedFacadeId(id)
+            facadeLeafCache.set(key, found.get(key) ?? [])
+            facadeLeafLoaded.add(key)
+        }
+    }
+    const lookupFacadeLeaf = async (id: string, leafSignal: AbortSignal): Promise<JellyfinItem[]> => {
+        const key = normalizedFacadeId(id)
+        if (facadeLeafLoaded.has(key)) return facadeLeafCache.get(key) ?? []
+        const pending = facadeLeafPending.get(key)
+        if (pending !== undefined) return pending
+        const request = (async () => {
+            const found = await fetchFacadeIds([id], undefined, leafSignal)
+            const items = found.get(key) ?? []
+            facadeLeafCache.set(key, items)
+            facadeLeafLoaded.add(key)
+            return items
+        })().finally(() => { facadeLeafPending.delete(key) })
+        facadeLeafPending.set(key, request)
+        return request
+    }
+    const prefetchFacade = async (records: readonly WatchStateRecord[], prefetchSignal: AbortSignal): Promise<void> => {
+        // Exact packed ids, never the capped played listing, so an old item still resolves as already-watched.
+        const leaves: string[] = []
+        const series: string[] = []
+        for (const record of records) {
+            for (const identity of record.identities) {
+                const parsed = parseWatchIdentity(identity)
+                if (parsed === null) continue
+                const leaf = aiostreamsLeafItemId(identity)
+                if (leaf !== null) leaves.push(leaf)
+                if (parsed.type !== 'episode') continue
+                const parent = aiostreamsSeriesItemId(identity)
+                if (parent !== null) series.push(parent)
+            }
+        }
+        if (leaves.length > 0) {
+            prefetchSignal.throwIfAborted()
+            rememberFacadeLeaves(leaves, await fetchFacadeIds(leaves, undefined, prefetchSignal))
+        }
+        if (series.length > 0) {
+            prefetchSignal.throwIfAborted()
+            const found = await fetchFacadeIds(series, 'Series', prefetchSignal)
+            const seen = new Set<string>()
+            for (const id of series) {
+                const key = normalizedFacadeId(id)
+                if (seen.has(key)) continue
+                seen.add(key)
+                const item = (found.get(key) ?? []).find(candidate => candidate.Type === 'Series')
+                if (item !== undefined) parentProviders.set(id, item.ProviderIds)
+            }
+        }
+    }
     const resolveAIOStreams = async (record: WatchStateRecord, resolveSignal: AbortSignal): Promise<WatchStateRecord[]> => {
         if (record.identities.length === 0) return []
         const verified = new Map<string, WatchStateRecord>()
@@ -454,13 +602,7 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
             if (parsed.type === 'movie') {
                 const id = aiostreamsLeafItemId(identity)
                 if (id === null) continue
-                const items = await gatedBinding.client.queryUserItems(
-                    gatedBinding.secret.accessToken,
-                    gatedBinding.secret.userId,
-                    { ids: [id], includeItemTypes: 'Movie' },
-                    resolveSignal
-                )
-                for (const candidate of items) {
+                for (const candidate of await lookupFacadeLeaf(id, resolveSignal)) {
                     const checked = await verifyFacadeCandidate(candidate, identity, parsed, resolveSignal)
                     if (checked !== null) verified.set(checked.id, checked)
                 }
@@ -478,12 +620,7 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
                     const leafId = aiostreamsLeafItemId(identity)
                     if (leafId === null) throw error
                     listing = {
-                        episodes: await gatedBinding.client.queryUserItems(
-                            gatedBinding.secret.accessToken,
-                            gatedBinding.secret.userId,
-                            { ids: [leafId], includeItemTypes: 'Episode' },
-                            resolveSignal
-                        ),
+                        episodes: await lookupFacadeLeaf(leafId, resolveSignal),
                         complete: true,
                     }
                 }
@@ -904,6 +1041,7 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
         capabilities,
         resolve: useNativeInventory ? resolveNative : binding.details.product === 'aiostreams' ? resolveAIOStreams : resolveByProviderIds,
         ...(useNativeInventory || binding.details.product === 'aiostreams' ? {} : { prime: primeByProviderIds }),
+        ...(binding.details.product === 'aiostreams' ? { prefetchResolve: prefetchFacade } : {}),
         apply,
         beginRun,
         applyConcurrency: APPLY_WORKERS,

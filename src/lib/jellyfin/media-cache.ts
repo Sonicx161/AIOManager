@@ -26,8 +26,9 @@
 //     validated independently so a damaged section cannot discard healthy
 //     siblings or be restored as a successful empty listing
 
+import { archiveCoreFingerprint, archiveFingerprint, hasSeriesProviderIds } from './media-delta.ts'
 import type { MediaRead } from './reads.ts'
-import type { JellyfinItem, JellyfinItemResult } from './types.ts'
+import type { JellyfinItem, JellyfinItemResult, JellyfinUserData } from './types.ts'
 
 /** A probe proves the head current for at most this long; then a full read is forced. */
 export const HEAD_PROBE_MAX_AGE_MS = 5 * 60_000
@@ -36,6 +37,8 @@ export const HEAD_PROBE_ROWS = 25
 
 export const MEDIA_CACHE_PREFIX = 'aio_jf_media_v1'
 const MEDIA_CACHE_VERSION = 1
+/** Minimum checkedAt advance that justifies rewriting envelope metadata; below it the previous value is returned. */
+const CHECKED_AT_REFRESH_MS = 60_000
 /**
  * Mirrors the client's deterministic full-walk sanity bound (50,000 items):
  * the largest observation a honest read can produce. Not a product cutoff —
@@ -81,6 +84,38 @@ export interface MediaCacheObservation {
 
 /** Sections of an observation a writer may update without touching the rest. */
 export type MediaCacheObservationSections = Partial<Pick<MediaCacheObservation, 'resume' | 'played' | 'archive'>> & { savedAt?: number }
+
+// Item projection: seal only the fields every restored consumer reads, keeping live reads full-fidelity.
+
+/** The exact persisted shape of one library row (see activity.ts/media-delta.ts). */
+export function projectMediaItem(item: JellyfinItem): JellyfinItem {
+    const projected: JellyfinItem = { Id: item.Id }
+    if (item.Name !== undefined) projected.Name = item.Name
+    if (item.Type !== undefined) projected.Type = item.Type
+    if (item.SeriesName !== undefined) projected.SeriesName = item.SeriesName
+    if (item.SeriesId !== undefined) projected.SeriesId = item.SeriesId
+    if (item.ParentIndexNumber !== undefined) projected.ParentIndexNumber = item.ParentIndexNumber
+    if (item.IndexNumber !== undefined) projected.IndexNumber = item.IndexNumber
+    if (item.RunTimeTicks !== undefined) projected.RunTimeTicks = item.RunTimeTicks
+    if (item.ProviderIds !== undefined) projected.ProviderIds = item.ProviderIds
+    if (item.SeriesProviderIds !== undefined) projected.SeriesProviderIds = item.SeriesProviderIds
+    const data = item.UserData
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+        // Keep the object even when it carries no selected key so the archive
+        // content signature of an empty UserData stays byte-identical.
+        const userData: JellyfinUserData = {}
+        if (data.Played !== undefined) userData.Played = data.Played
+        if (data.PlaybackPositionTicks !== undefined) userData.PlaybackPositionTicks = data.PlaybackPositionTicks
+        if (data.LastPlayedDate !== undefined) userData.LastPlayedDate = data.LastPlayedDate
+        if (data.PlayCount !== undefined) userData.PlayCount = data.PlayCount
+        projected.UserData = userData
+    }
+    return projected
+}
+
+function projectReadObservation(observation: MediaCacheReadObservation): MediaCacheReadObservation {
+    return { ...observation, items: observation.items.map(projectMediaItem) }
+}
 
 /** Injectable cipher bound to the active vault key. */
 export interface MediaCacheCrypto {
@@ -240,6 +275,94 @@ export function mergeMediaObservations(previous: MediaCacheObservation | undefin
         savedAt: next.savedAt ?? Date.now(),
     }
     return merged.resume || merged.played || merged.archive ? merged : null
+}
+
+/** Trailing-edge debounce for coalesced observation writes. */
+export const MEDIA_CACHE_WRITE_DELAY_MS = 300
+
+/** Merges a queued section update into a not-yet-flushed one; later sections win. */
+export function mergePendingMediaSections(current: MediaCacheObservationSections, next: MediaCacheObservationSections): MediaCacheObservationSections {
+    const merged: MediaCacheObservationSections = {}
+    const resume = next.resume ?? current.resume
+    const played = next.played ?? current.played
+    const archive = next.archive ?? current.archive
+    if (resume) merged.resume = resume
+    if (played) merged.played = played
+    if (archive) merged.archive = archive
+    const savedAt = next.savedAt ?? current.savedAt
+    if (savedAt !== undefined) merged.savedAt = savedAt
+    return merged
+}
+
+export interface MediaCacheWriteCoalescerOptions<Job> {
+    /** Serialized read-modify-write that lands one merged batch. */
+    write(job: Job, scope: MediaCacheScope, sections: MediaCacheObservationSections): Promise<void>
+    /** Trailing-edge quiet window. Defaults to MEDIA_CACHE_WRITE_DELAY_MS. */
+    delayMs?: number
+    /** Injectable timers for deterministic tests. */
+    setTimeout?: (callback: () => void, delayMs: number) => unknown
+    clearTimeout?: (handle: unknown) => void
+}
+
+export interface MediaCacheWriteCoalescer<Job> {
+    /** Queue sections; a quiet window collapses a burst into one write. */
+    schedule(job: Job, scope: MediaCacheScope, sections: MediaCacheObservationSections): void
+    /** Flush everything queued now and await the serialized writes. */
+    flush(): Promise<void>
+    /** Drop queued work (workspace/vault transition); in-flight writes stay guarded by the caller. */
+    cancel(): void
+    readonly pending: boolean
+}
+
+/** Collapses a burst of per-section persists into as few whole-envelope writes as enrichment timing allows, never holding a raw read past the quiet window. */
+export function createMediaCacheWriteCoalescer<Job>(options: MediaCacheWriteCoalescerOptions<Job>): MediaCacheWriteCoalescer<Job> {
+    const delayMs = options.delayMs ?? MEDIA_CACHE_WRITE_DELAY_MS
+    const setTimer = options.setTimeout ?? ((callback, ms) => setTimeout(callback, ms))
+    const clearTimer = options.clearTimeout ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>))
+    let queued: { job: Job; scope: MediaCacheScope; sections: MediaCacheObservationSections } | null = null
+    let timer: unknown
+    let chain: Promise<void> = Promise.resolve()
+
+    const disarm = (): void => {
+        if (timer === undefined) return
+        clearTimer(timer)
+        timer = undefined
+    }
+    const flushQueued = (): Promise<void> => {
+        const batch = queued
+        if (!batch) return chain
+        queued = null
+        chain = chain.then(() => options.write(batch.job, batch.scope, batch.sections)).catch(() => { /* best-effort cache */ })
+        return chain
+    }
+    const arm = (): void => {
+        // Trailing edge: a burst lands as one write, but a slow enrichment never postpones the raw read indefinitely.
+        disarm()
+        timer = setTimer(() => {
+            timer = undefined
+            void flushQueued()
+        }, delayMs)
+    }
+
+    return {
+        schedule(job, scope, sections) {
+            const merged = queued ? mergePendingMediaSections(queued.sections, sections) : sections
+            queued = { job, scope, sections: merged }
+            arm()
+        },
+        async flush() {
+            disarm()
+            while (queued) await flushQueued()
+            await chain
+        },
+        cancel() {
+            disarm()
+            queued = null
+        },
+        get pending() {
+            return queued !== null
+        },
+    }
 }
 
 /** Converts a restored observation into the read pair the activity pipeline consumes. */
@@ -725,10 +848,9 @@ export function createPlayedComposeMemo(limit = 32): (key: string, inputs: unkno
 }
 
 
-// Each section is independently sealed with its exact subject scope. A head
-// refresh can retain the archive ciphertext instead of decrypting/resealing it.
-// Metadata is sealed too: no watch dates, identities or items are plaintext.
+// Sections are sealed per subject; sealed metadata carries a content fingerprint so an unchanged re-read skips re-encryption and the write.
 const sectionNames = ['resume', 'played', 'archive'] as const
+type SectionName = (typeof sectionNames)[number]
 interface SectionEnvelope {
     v: 2
     metadata: string
@@ -736,18 +858,84 @@ interface SectionEnvelope {
     played?: string
     archive?: string
 }
+interface MediaCacheMetadata {
+    savedAt: number
+    /** Marker: the stored sections carry the projected item shape. */
+    projected?: 2
+    fingerprints?: Partial<Record<SectionName, string>>
+    coreFingerprints?: Partial<Record<SectionName, string>>
+    /** Freshest successful read time per section: proves an unchanged archive current without re-encrypting it. */
+    checkedAt?: Partial<Record<SectionName, number>>
+}
+function readObservationFingerprint(observation: MediaCacheReadObservation): string {
+    return archiveFingerprint({
+        items: observation.items,
+        total: observation.total,
+        complete: observation.complete,
+        ...(observation.paginationComplete ? { paginationComplete: true as const } : {}),
+        ...(observation.limited ? { limited: true as const } : {}),
+        limit: observation.limit,
+    })
+}
+function readObservationCoreFingerprint(observation: MediaCacheReadObservation): string {
+    return archiveCoreFingerprint({
+        items: observation.items,
+        total: observation.total,
+        complete: observation.complete,
+        ...(observation.paginationComplete ? { paginationComplete: true as const } : {}),
+        ...(observation.limited ? { limited: true as const } : {}),
+        limit: observation.limit,
+    })
+}
+function readObservationCarriesSeries(observation: MediaCacheReadObservation): boolean {
+    return hasSeriesProviderIds({
+        items: observation.items,
+        total: observation.total,
+        complete: observation.complete,
+        limit: observation.limit,
+    })
+}
+function readStringMap(value: unknown): Partial<Record<SectionName, string>> {
+    const result: Partial<Record<SectionName, string>> = {}
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        for (const section of sectionNames) {
+            const entry = (value as Record<string, unknown>)[section]
+            if (typeof entry === 'string') result[section] = entry
+        }
+    }
+    return result
+}
+function readTimestampMap(value: unknown): Partial<Record<SectionName, number>> {
+    const result: Partial<Record<SectionName, number>> = {}
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        for (const section of sectionNames) {
+            const entry = (value as Record<string, unknown>)[section]
+            if (typeof entry === 'number' && Number.isFinite(entry) && entry >= 0) result[section] = entry
+        }
+    }
+    return result
+}
 function sectionEnvelope(value: string): SectionEnvelope | null {
     try {
         const parsed = JSON.parse(value)
         return parsed?.v === 2 && typeof parsed.metadata === 'string' ? parsed as SectionEnvelope : null
     } catch { return null }
 }
-async function envelopeMetadata(envelope: SectionEnvelope, cipher: MediaCacheDecryptor, scope: MediaCacheScope): Promise<{ savedAt: number } | null> {
+async function envelopeMetadata(envelope: SectionEnvelope, cipher: MediaCacheDecryptor, scope: MediaCacheScope): Promise<MediaCacheMetadata | null> {
     try {
         const metadata = JSON.parse(await cipher.decrypt(envelope.metadata))
         if (metadata?.v !== 2 || !metadata.scope || !sameMediaCacheScope(metadata.scope, scope)
             || typeof metadata.savedAt !== 'number' || !Number.isFinite(metadata.savedAt) || metadata.savedAt < 0) return null
-        return { savedAt: metadata.savedAt }
+        const fingerprints = readStringMap(metadata.fingerprints)
+        const coreFingerprints = readStringMap(metadata.coreFingerprints)
+        const checkedAt = readTimestampMap(metadata.checkedAt)
+        return {
+            savedAt: metadata.savedAt,
+            ...(metadata.projected === 2 ? { projected: 2 as const } : {}),
+            ...(Object.keys(fingerprints).length ? { fingerprints } : {}),
+            ...(Object.keys(coreFingerprints).length ? { coreFingerprints } : {}),
+            ...(Object.keys(checkedAt).length ? { checkedAt } : {}),
+        }
     } catch { return null }
 }
 async function decodeStoredMediaObservation(sealed: string, cipher: MediaCacheDecryptor, scope: MediaCacheScope, sections: ReadonlyArray<'resume' | 'played' | 'archive'> = sectionNames): Promise<MediaCacheObservation | null> {
@@ -763,13 +951,21 @@ async function decodeStoredMediaObservation(sealed: string, cipher: MediaCacheDe
         if (typeof ciphertext !== 'string') continue
         try {
             const decoded = decodeMediaObservation(await cipher.decrypt(ciphertext), scope)
-            if (decoded?.[section]) observation[section] = decoded[section]
+            const read = decoded?.[section]
+            if (read) {
+                // Metadata carries the freshest successful read time: an
+                // unchanged section's ciphertext still holds the older one.
+                const storedCheckedAt = metadata.checkedAt?.[section]
+                observation[section] = typeof storedCheckedAt === 'number' && storedCheckedAt > read.checkedAt
+                    ? { ...read, checkedAt: storedCheckedAt }
+                    : read
+            }
         } catch { /* A damaged section cannot discard healthy siblings. */ }
     }
     return observation.resume || observation.played || observation.archive ? observation : null
 }
 
-/** Builds one atomic storage value, accepting old monolithic observations on first write. */
+/** Builds one atomic storage value: unchanged sections keep their ciphertext, and a fully unchanged fresh write returns the previous value. */
 export async function sealMediaObservationSections(
     previous: string | null,
     cipher: MediaCacheCrypto,
@@ -777,19 +973,70 @@ export async function sealMediaObservationSections(
     next: MediaCacheObservationSections,
 ): Promise<string | null> {
     const parsedEnvelope = previous ? sectionEnvelope(previous) : null
-    let envelope = parsedEnvelope
-    if (envelope && !await envelopeMetadata(envelope, cipher, scope)) envelope = null
+    const parsedMetadata = parsedEnvelope ? await envelopeMetadata(parsedEnvelope, cipher, scope) : null
+    const envelope = parsedMetadata ? parsedEnvelope : null
     // Legacy migration is one-time. Foreign-key/scope payloads are cache misses.
     const legacy = previous && !parsedEnvelope ? await decodeStoredMediaObservation(previous, cipher, scope) : null
     const savedAt = next.savedAt ?? Date.now()
-    const result: SectionEnvelope = {
-        v: 2,
-        metadata: await cipher.encrypt(JSON.stringify({ v: 2, scope, savedAt })),
+    // Pre-projection envelopes keep raw sections: never reuse their ciphertext, so one write re-seals everything projected.
+    const projected = parsedMetadata?.projected === 2
+    const fingerprints: Partial<Record<SectionName, string>> = { ...parsedMetadata?.fingerprints }
+    const coreFingerprints: Partial<Record<SectionName, string>> = { ...parsedMetadata?.coreFingerprints }
+    const checkedAt: Partial<Record<SectionName, number>> = { ...parsedMetadata?.checkedAt }
+    // A section is unchanged on exact match, or when only parent-series enrichment is missing (stored ciphertext is richer).
+    const sectionUnchanged = (section: SectionName, observation: MediaCacheReadObservation): boolean => {
+        const strict = readObservationFingerprint(observation)
+        if (fingerprints[section] === strict) return true
+        return !readObservationCarriesSeries(observation)
+            && !!coreFingerprints[section]
+            && coreFingerprints[section] === readObservationCoreFingerprint(observation)
     }
+
+    const provided = sectionNames.filter(section => next[section] !== undefined)
+    const projectedReads = new Map<SectionName, MediaCacheReadObservation>()
+    for (const section of provided) projectedReads.set(section, projectReadObservation(next[section]!))
+    const unchanged = projected && !!envelope && provided.length > 0
+        && provided.every(section => sectionUnchanged(section, projectedReads.get(section)!))
+    // A content-unchanged re-read may still advance checkedAt: rewrite only metadata; quiet-window repeats return the previous value.
+    const checkedAtAdvanced = provided.some(section => {
+        const stored = checkedAt[section]
+        return stored === undefined || projectedReads.get(section)!.checkedAt - stored >= CHECKED_AT_REFRESH_MS
+    })
+    if (unchanged && !checkedAtAdvanced && previous) return previous
+
+    const result: SectionEnvelope = { v: 2, metadata: '' }
     for (const section of sectionNames) {
-        const observation = next[section] ?? legacy?.[section]
-        if (observation) result[section] = await cipher.encrypt(encodeMediaObservation(scope, { [section]: observation, savedAt }))
-        else if (typeof envelope?.[section] === 'string') result[section] = envelope[section]
+        const raw = next[section]
+        if (raw) {
+            // Project before fingerprinting/encrypting so shape, fingerprints and reuse all describe the same rows.
+            const observation = projectedReads.get(section)!
+            // Detect the reuse before recording the new fingerprints.
+            const keepStored = projected && !!envelope?.[section] && sectionUnchanged(section, observation)
+            fingerprints[section] = readObservationFingerprint(observation)
+            coreFingerprints[section] = readObservationCoreFingerprint(observation)
+            checkedAt[section] = observation.checkedAt
+            // An unchanged section retains its previous ciphertext verbatim.
+            if (keepStored) {
+                result[section] = envelope![section]!
+                continue
+            }
+            result[section] = await cipher.encrypt(encodeMediaObservation(scope, { [section]: observation, savedAt }))
+            continue
+        }
+        const carried = legacy?.[section]
+        if (carried) {
+            const observation = projectReadObservation(carried)
+            fingerprints[section] = readObservationFingerprint(observation)
+            coreFingerprints[section] = readObservationCoreFingerprint(observation)
+            checkedAt[section] = observation.checkedAt
+            result[section] = await cipher.encrypt(encodeMediaObservation(scope, { [section]: observation, savedAt }))
+            continue
+        }
+        if (typeof envelope?.[section] === 'string') result[section] = envelope[section]
     }
+    result.metadata = await cipher.encrypt(JSON.stringify({
+        v: 2, projected: 2, scope, savedAt, fingerprints, coreFingerprints,
+        ...(Object.keys(checkedAt).length ? { checkedAt } : {}),
+    }))
     return result.resume || result.played || result.archive ? JSON.stringify(result) : null
 }

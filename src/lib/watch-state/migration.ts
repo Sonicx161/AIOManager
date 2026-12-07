@@ -20,11 +20,21 @@ const STOPPED_BEFORE_READBACK = 'Stopped before readback completed. Preview agai
 interface BatchAwareWatchStateDestination extends WatchStateDestination {
     applyConcurrency?: number
     beginApplyBatch?: (signal: AbortSignal) => (() => void) | void
+    /** Optional bulk warm-up replacing per-title lookups; it must only read, since preview performs zero writes. */
+    prefetchResolve?: (records: readonly WatchStateRecord[], signal: AbortSignal) => Promise<void>
 }
 
 function applyConcurrencyFor(destination: WatchStateDestination, rows: number): number {
     const requested = (destination as BatchAwareWatchStateDestination).applyConcurrency ?? DEFAULT_APPLY_CONCURRENCY
     return Math.max(1, Math.min(MAX_APPLY_CONCURRENCY, Math.floor(requested), rows))
+}
+
+/** A warm-up failure that the per-title resolve can retry lazily is not fatal to the preview. */
+function isTransientMatchFailure(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false
+    const candidate = error as { kind?: unknown; status?: unknown }
+    return candidate.kind === 'server' || candidate.kind === 'network' || candidate.kind === 'timeout'
+        || candidate.status === 429 || candidate.status === 503
 }
 
 export async function planWatchMigration(source: WatchStateSnapshot, destination: WatchStateDestination, options: MigrationOptions, signal: AbortSignal, progress?: MigrationProgress): Promise<WatchMigrationPlan> {
@@ -39,6 +49,17 @@ export async function planWatchMigration(source: WatchStateSnapshot, destination
     let respondedTitles = 0
     let repeatedReason: string | null = null
     let repeatedStreak = 0
+    const prefetch = (destination as BatchAwareWatchStateDestination).prefetchResolve
+    if (prefetch !== undefined && source.records.length > 0) {
+        progress?.('Indexing destination titles…')
+        try {
+            await prefetch(source.records, matchingSignal)
+        } catch (error) {
+            // The warm-up is an optimization: a transient failure must not discard the preview.
+            matchingSignal.throwIfAborted()
+            if (!isTransientMatchFailure(error)) throw error
+        }
+    }
     let next = 0
     let completed = 0
     const worker = async () => {

@@ -40,6 +40,8 @@ import {
     holdsSessionCadence,
     setBounded,
     SETTLED_ARCHIVE_MAX,
+    createMediaCacheWriteCoalescer,
+    type MediaCacheWriteCoalescer,
     type ArchiveFailureState,
     type PlayedComposeTrace,
     restoredLibraryReads,
@@ -53,6 +55,7 @@ import {
     type MediaCacheStorage,
 } from '@/lib/jellyfin/media-cache'
 import { captureMediaRead, retryOnceOnTransient, type JellyfinMediaReads, type MediaRead } from '@/lib/jellyfin/reads'
+import { applyArchiveRefresh, coalesceArchiveWalk, planArchiveRefresh, resetArchiveWalks } from '@/lib/jellyfin/media-delta'
 import { applyKnownParents, createParentSeriesLookup, resolveJellyfinSeries, SERIES_LOOKUPS_PER_PASS, type SeriesBatchReader } from '@/lib/jellyfin/metadata'
 import { clearMediaEnrichment, mediaEnrichmentKey, pendingMediaEnrichment, subscribeMediaEnrichment, trackMediaEnrichment } from '@/lib/jellyfin/enrichment-pending'
 import { canApplyMediaReadFailure, jellyfinConnectionReadFailure } from '@/lib/jellyfin/connection-health'
@@ -209,6 +212,8 @@ function clearRestoredMediaCache() {
     forceFullHeadAt.clear()
     lastFullHeadAt.clear()
     sessionsIdleStreak.clear()
+    resetArchiveWalks()
+    resetMediaCacheWrites()
     clearMediaEnrichment()
     publishRestoredMediaCache(emptyRestoredMediaCache)
 }
@@ -563,13 +568,27 @@ async function hydrateMediaCache(jobs: MediaCacheJob[], vaultEpoch: number): Pro
     await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, hydrateNext))
 }
 
-const mediaCacheWrites = new Map<string, Promise<boolean>>()
-function persistMediaSections(job: MediaCacheJob, scope: MediaCacheScope, sections: MediaCacheObservationSections): Promise<boolean> {
+const mediaCacheWrites = new Map<string, MediaCacheWriteCoalescer<MediaCacheJob>>()
+/** Lands one merged batch, recording the head signature only after a successful write. */
+async function writeMediaSections(job: MediaCacheJob, scope: MediaCacheScope, sections: MediaCacheObservationSections): Promise<void> {
+    const written = await persistMediaSectionsNow(job, scope, sections)
+    if (written && (sections.resume || sections.played)) {
+        persistedHeadSignatures.set(headSignatureKey(scope), headObservationSignature(sections))
+    }
+}
+function persistMediaSections(job: MediaCacheJob, scope: MediaCacheScope, sections: MediaCacheObservationSections): void {
     const queueKey = JSON.stringify([job.workspaceId, scope.accountId, scope.connectionId])
-    const pending = (mediaCacheWrites.get(queueKey) ?? Promise.resolve()).then(() => persistMediaSectionsNow(job, scope, sections))
-    mediaCacheWrites.set(queueKey, pending)
-    void pending.finally(() => { if (mediaCacheWrites.get(queueKey) === pending) mediaCacheWrites.delete(queueKey) })
-    return pending
+    let coalescer = mediaCacheWrites.get(queueKey)
+    if (!coalescer) {
+        coalescer = createMediaCacheWriteCoalescer<MediaCacheJob>({ write: writeMediaSections })
+        mediaCacheWrites.set(queueKey, coalescer)
+    }
+    // A connect/refresh fires up to four section persists; coalesce them into one trailing-edge write without holding a raw read.
+    coalescer.schedule(job, scope, sections)
+}
+function resetMediaCacheWrites(): void {
+    for (const coalescer of mediaCacheWrites.values()) coalescer.cancel()
+    mediaCacheWrites.clear()
 }
 
 /**
@@ -582,9 +601,7 @@ function persistHeadObservation(job: MediaCacheJob, scope: MediaCacheScope, pers
     const key = headSignatureKey(scope)
     const signature = headObservationSignature(persisted)
     if (persistedHeadSignatures.get(key) === signature) return
-    void persistMediaSections(job, scope, persisted).then(written => {
-        if (written) persistedHeadSignatures.set(key, signature)
-    })
+    persistMediaSections(job, scope, persisted)
 }
 
 async function persistMediaSectionsNow(job: MediaCacheJob, scope: MediaCacheScope, sections: MediaCacheObservationSections): Promise<boolean> {
@@ -605,7 +622,9 @@ async function persistMediaSectionsNow(job: MediaCacheJob, scope: MediaCacheScop
         // while sealing, this observation belongs to another owner's session
         // and must never land in the active workspace's storage.
         if (!cacheJobIsCurrent(job, scope) || generation !== hydrationGeneration) return false
-        await job.storage.setItem(mediaCacheStorageKey(scope), sealed)
+        // A write that proves every provided section unchanged reuses the
+        // stored value byte-for-byte: skip the multi-MB IndexedDB rewrite.
+        if (sealed !== stored) await job.storage.setItem(mediaCacheStorageKey(scope), sealed)
         // Prune entries whose account/connection no longer exists so deleted
         // or removed subjects never accumulate (and can never be revived).
         const liveKeys = useAccountStore.getState().accounts.flatMap(account =>
@@ -676,6 +695,17 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
     const workspaceId = useSyncExternalStore(subscribeWorkspaceChanges, getActiveWorkspaceId, () => '')
     // A full-history walk never starts in a hidden tab; one already running finishes.
     const documentVisible = useSyncExternalStore(subscribeVisibility, isDocumentVisible, () => true)
+    // The 300ms trailing write can be lost on unload: flush on hide/unload; a workspace switch or lock still cancels it.
+    useEffect(() => {
+        const flush = () => { for (const coalescer of mediaCacheWrites.values()) void coalescer.flush() }
+        const onVisibility = () => { if (document.visibilityState === 'hidden') flush() }
+        window.addEventListener('pagehide', flush)
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => {
+            window.removeEventListener('pagehide', flush)
+            document.removeEventListener('visibilitychange', onVisibility)
+        }
+    }, [])
     useEffect(() => { mediaQueries.mount(); return () => mediaQueries.unmount() }, [])
     // Jobs stay mounted while the tab is hidden: TanStack pauses the poll
     // intervals in the background, and emptying the queries on hide would
@@ -963,6 +993,7 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                     storedArchive = stored?.archive
                 }
                 if (storedArchive
+                    && !forceRefresh
                     && headNow?.status === 'success'
                     && Date.now() - storedArchive.checkedAt < archiveReuseWindow(headNow.data, archiveResultOf(storedArchive), ARCHIVE_STALE_MS)
                     && playedReadsReconcile(headNow.data, archiveResultOf(storedArchive))) {
@@ -973,6 +1004,22 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                 // A stale or non-reconciling persisted archive still outranks a
                 // partial or failed walk on screen; only a settled walk replaces it.
                 if (storedArchive) setSettledArchive(scopeKey, { status: 'success', data: archiveResultOf(storedArchive), checkedAt: storedArchive.checkedAt })
+            }
+            // A fresh head proving a one-row move reconstructs the listing without a walk; same-count heads and forced refreshes always walk.
+            const retained = settled?.data ?? (priorArchive?.status === 'success' ? priorArchive.data : undefined)
+            if (!forceRefresh && headNow?.status === 'success' && retained && !headNow.data.inProgress) {
+                const applied = applyArchiveRefresh(retained, headNow.data, planArchiveRefresh(retained, headNow.data))
+                if (applied) {
+                    const read: SettledArchiveRead = { status: 'success', data: applied, checkedAt: Date.now() }
+                    setSettledArchive(scopeKey, read)
+                    const persistScope = mediaScopeFor(job)
+                    const observed = persistScope ? observedArchiveRead(read) : undefined
+                    if (persistScope && observed) {
+                        lastPersistedArchiveAt.set(scopeKey, observed.checkedAt)
+                        persistMediaSections(job, persistScope, { archive: observed })
+                    }
+                    return read
+                }
             }
             const resolvedSoFar: JellyfinItem[] = []
             let lastProgressPublish = 0
@@ -999,11 +1046,28 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                 const partial: JellyfinMediaReads['played'] = { status: 'success', data: { ...snapshot, items: [...resolvedSoFar] }, checkedAt: Date.now() }
                 mediaQueries.setQueryData(archiveKey, partial, { updatedAt: 0 })
             }
-            // Only the first cold walk may continue its just-fetched head. Later
-            // refreshes and failed walks always request every page live again.
-            const read = await captureMediaRead(() => !priorArchive && libraryNow?.readInitialArchive
-                ? libraryNow.readInitialArchive(onProgress, signal)
-                : client.readAllPlayed(secret.accessToken, secret.userId, { onProgress, pageRetries: ARCHIVE_PAGE_RETRIES, ...archiveWalkOptions(job) }, signal), signal, { baseUrl: secret.baseUrl })
+            // Only the first cold walk continues its fresh head; identical in-flight walks share one traversal and an abort only detaches.
+            const headSignature = headNow?.status === 'success'
+                ? `${headNow.data.total ?? 'x'}:${headNow.data.items.length}:${headNow.data.items[0]?.Id ?? ''}:${headNow.data.items.at(-1)?.Id ?? ''}`
+                : 'none'
+            const walkKey = [
+                job.workspaceId, job.accountId, job.connection.id,
+                job.connection.credentials?.jellyfin || '', job.connection.mediaServer?.serverId || '',
+                secret.userId, headSignature,
+            ].join('|')
+            const walk = (walkSignal: AbortSignal, progress: JellyfinPagedReadOptions['onProgress']): Promise<JellyfinItemResult> =>
+                !priorArchive && libraryNow?.readInitialArchive
+                    ? libraryNow.readInitialArchive(progress, walkSignal)
+                    : client.readAllPlayed(secret.accessToken, secret.userId, { onProgress: progress, pageRetries: ARCHIVE_PAGE_RETRIES, ...archiveWalkOptions(job) }, walkSignal)
+            const read = await captureMediaRead(
+                () => coalesceArchiveWalk<JellyfinItemResult>(
+                    walkKey,
+                    (walkSignal, progress) => walk(walkSignal, progress),
+                    { signal, onProgress },
+                ),
+                signal,
+                { baseUrl: secret.baseUrl },
+            )
             // A fresh walk changes what the head probe may stand in for: the
             // next head read must be full so the merge cannot argue from a
             // prefix the walk just invalidated.
