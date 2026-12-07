@@ -9,6 +9,7 @@ import { dedupeAddonsByUrl, getAddonUrlKey } from '@/lib/addon-dedupe'
 import { compareManifestShape } from '@/lib/addon-manifest-diff'
 import { restoreKnownManifests } from '@/lib/manifest-placeholder'
 import { shouldBlockShrink } from '@/lib/shrink-guard'
+import { canSkipAddonCollectionRead, parseAddonCollectionStamp } from '@/lib/addon-collection-freshness'
 import { ACCOUNT_CONTEXT_UPDATE_CHECK, ACCOUNT_CONTEXT_LIBRARY_UPDATE } from '@/lib/account-contexts'
 import { trace, briefAddons } from '@/lib/trace'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
@@ -26,7 +27,7 @@ function isKnownDeadDomain(url: string): boolean {
 
 const knownAddonCounts = new Map<string, number>()
 
-const addonCollectionCache = new Map<string, { data: AddonDescriptor[], ts: number }>()
+const addonCollectionCache = new Map<string, { data: AddonDescriptor[], ts: number, stamp?: number }>()
 const addonCollectionPending = new Map<string, { version: number; promise: Promise<AddonDescriptor[]> }>()
 const addonCollectionVersions = new Map<string, number>()
 const COLLECTION_CACHE_TTL = 60000
@@ -61,6 +62,17 @@ export async function getAddons(authKey: string, accountContext: string = 'Unkno
   }
 
   const promise = (async () => {
+    // Change-stamp skip: a matching stamp inside a bounded age avoids the 10-50 KB
+    // collection read; manifest staleness is the trade-off, and force=true bypasses it.
+    let stamp: number | undefined
+    if (cached) {
+      const user = await stremioClient.getUser(authKey).catch(() => null)
+      stamp = parseAddonCollectionStamp(user?.lastModified)
+      if (canSkipAddonCollectionRead({ cachedAt: cached.ts, now: Date.now(), cachedStamp: cached.stamp, freshStamp: stamp })) {
+        trace('getAddons', 'change-stamp-skip', { accountId: accountContext, ageMs: Date.now() - cached.ts, count: cached.data.length })
+        return cached.data
+      }
+    }
     let addons = await stremioClient.getAddonCollection(authKey, accountContext)
     const knownCount = knownAddonCounts.get(authKey) || 0
     if (knownCount > 0 && addons.length < Math.ceil(knownCount * 0.25)) {
@@ -80,7 +92,7 @@ export async function getAddons(authKey: string, accountContext: string = 'Unkno
       if (addons.length > 0 && !recovered) {
         knownAddonCounts.set(authKey, addons.length)
       }
-      if (!recovered) addonCollectionCache.set(authKey, { data: addons, ts: Date.now() })
+      if (!recovered) addonCollectionCache.set(authKey, { data: addons, ts: Date.now(), stamp })
     }
     trace('getAddons', 'fetched', { accountId: accountContext, knownCount, count: addons.length, recovered, addons: briefAddons(addons) })
     return addons

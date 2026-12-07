@@ -13,7 +13,7 @@ import { hasStremioAuthKey, NO_STREMIO_KEY_MESSAGE } from '@/lib/stremio-auth-ke
 import { exchangeFacebookLogin, exchangeAppleLogin, deleteStremioUser, type RelayLoginResult } from './stremio-relay'
 import { fetchStremioMetaBatch, validateStremioMetaRows } from '@/lib/stremio-meta-batch'
 import { isStremioSessionGone, stremioSessionGoneError } from '@/lib/stremio-session'
-import { authErrorFromPayload, buildAddLibraryRow, buildLibraryRemovalChange, chooseRemovalRow, dedupeLibraryRows, dedupeMetaRows, isStremioAuthError } from '@/lib/stremio-rows'
+import { authErrorFromPayload, buildAddLibraryRow, buildLibraryRemovalChange, chooseRemovalRow, dedupeLibraryRows, dedupeMetaRows, isStremioAuthError, libraryRowsEqual } from '@/lib/stremio-rows'
 
 async function getProxyAuthHeaders(): Promise<Record<string, string>> {
     const { auth } = useSyncStore.getState()
@@ -186,6 +186,8 @@ export class StremioClient {
   async getUser(authKey: string): Promise<{
     email: string
     _id: string
+    /** Changes on every addon Set (and profile edit); used as a cheap change stamp. */
+    lastModified?: number | string
     premiumPrefs?: {
       userProfiles?: Record<string, { name: string; avatar?: string; hasPin?: boolean; locked?: boolean }>
     }
@@ -209,6 +211,7 @@ export class StremioClient {
       return data.result as unknown as {
         email: string
         _id: string
+        lastModified?: number | string
         premiumPrefs?: {
           userProfiles?: Record<string, { name: string; avatar?: string; hasPin?: boolean; locked?: boolean }>
         }
@@ -675,8 +678,19 @@ export class StremioClient {
     }
   }
 
-  async pushLibraryItems(authKey: string, items: LibraryItem[], accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK, beforeDispatch?: () => void | Promise<void>): Promise<void> {
+  async pushLibraryItems(
+    authKey: string,
+    items: LibraryItem[],
+    accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK,
+    beforeDispatch?: () => void | Promise<void>,
+    options: { knownRows?: LibraryItem[] } = {}
+  ): Promise<void> {
     try {
+      // Only diff when the caller already holds a baseline: an extra by-id read per
+      // batch would double every write's request count to save a put that happens anyway.
+      const baseline = options.knownRows
+        ? new Map(options.knownRows.map(row => [row._id, row]))
+        : null
       const BATCH_SIZE = 100
       for (let i = 0; i < items.length; i += BATCH_SIZE) {
         const batch = items.slice(i, i + BATCH_SIZE)
@@ -685,11 +699,19 @@ export class StremioClient {
           _mtime: item._mtime || new Date().toISOString(),
         }))
 
+        const pending = baseline
+          ? changes.filter(change => {
+            const row = baseline.get(change._id)
+            return row === undefined || !libraryRowsEqual(row, change)
+          })
+          : changes
+        if (pending.length === 0) continue
+
         const data = await serverPost('/api/stremio-proxy', {
           type: 'DatastorePut',
           authKey,
           collection: 'libraryItem',
-          changes
+          changes: pending
         }, { 'x-account-context': accountContext }, beforeDispatch)
 
         if (data?.error) {

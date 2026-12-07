@@ -9,9 +9,10 @@ import { getCachedAuthKey, getStremioAuthKey, getStremioConnection, getStremioCo
 import { useAuthStore } from '@/store/authStore'
 import { Account } from '@/types/account'
 import { toast } from '@/hooks/use-toast'
-import { mapConcurrent } from '@/lib/concurrency'
+import { createSemaphore, mapConcurrent } from '@/lib/concurrency'
 import { trace } from '@/lib/trace'
-import { metaIsUnchanged } from '@/lib/stremio-meta-diff'
+import { planMetaDelta, validateByIdRows, type MetaDiff } from '@/lib/stremio-delta'
+import { dedupeMetaRows, isStremioAuthError } from '@/lib/stremio-rows'
 import { reuseActivityItems, reuseDeletedItemIds } from '@/lib/activity-structural-sharing'
 import { historyNoticeCopy } from '@/lib/sync-error-copy'
 import { platformName } from '@/components/addons/PlatformSourceChip'
@@ -35,7 +36,11 @@ function invalidatePersistedLibraryFingerprint() {
 const seriesRowsForBackfill = new Map<string, LibraryItem[]>()
 export const DELETED_ITEMS_KEY = 'aio_library_deleted'
 const CACHE_TTL = 5 * 60 * 1000
-const LIBRARY_FETCH_CONCURRENCY = 5
+// Accounts hydrate in parallel and fan out per connection, so every connection-level
+// read also takes a permit from ONE shared pool: peak upstream reads stay bounded.
+const LIBRARY_FETCH_CONCURRENCY = 3
+const UPSTREAM_READ_CONCURRENCY = 4
+const upstreamReadLimiter = createSemaphore(UPSTREAM_READ_CONCURRENCY)
 const CACHE_VERSION = 4
 let loadPromise: Promise<void> | null = null
 let loadPromiseGeneration = 0
@@ -165,6 +170,8 @@ interface CacheData {
     lastMtimeByAccount: Record<string, string>
     metaMtimesByAccount?: Record<string, Record<string, number>>
     activityCountByCtx?: Record<string, number>
+    fullReadAtByAccount?: Record<string, number>
+    fullReadGenerationByAccount?: Record<string, number>
 }
 
 interface DeletedEntry {
@@ -179,6 +186,8 @@ interface LibraryCacheState {
     // ActivityItems the last successful full read produced per context: 0 lets a
     // zero-activity account take the meta-skip that cachedItems.length > 0 gates today.
     activityCountByCtx: Record<string, number>
+    fullReadAtByAccount: Record<string, number>
+    fullReadGenerationByAccount: Record<string, number>
     loading: boolean
     loadingProgress: { current: number; total: number }
     isStale: boolean
@@ -206,6 +215,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
     lastMtimeByAccount: {},
     metaMtimesByAccount: {},
     activityCountByCtx: {},
+    fullReadAtByAccount: {},
+    fullReadGenerationByAccount: {},
     loading: false,
     loadingProgress: { current: 0, total: 0 },
     isStale: false,
@@ -253,10 +264,19 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
         for (const key of Object.keys(newCounts)) {
             if (key === accountId || key.startsWith(scopePrefix)) delete newCounts[key]
         }
+        const { fullReadAtByAccount, fullReadGenerationByAccount } = get()
+        const newFullReadAt = { ...fullReadAtByAccount }
+        const newFullReadGen = { ...fullReadGenerationByAccount }
+        for (const key of Object.keys(newFullReadAt)) {
+            if (key === accountId || key.startsWith(scopePrefix)) delete newFullReadAt[key]
+        }
+        for (const key of Object.keys(newFullReadGen)) {
+            if (key === accountId || key.startsWith(scopePrefix)) delete newFullReadGen[key]
+        }
         for (const key of [...seriesRowsForBackfill.keys()]) {
             if (key === accountId || key.startsWith(scopePrefix)) seriesRowsForBackfill.delete(key)
         }
-        set({ items: filtered, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetas, activityCountByCtx: newCounts, isStale: true })
+        set({ items: filtered, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetas, activityCountByCtx: newCounts, fullReadAtByAccount: newFullReadAt, fullReadGenerationByAccount: newFullReadGen, isStale: true })
         localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
     },
 
@@ -285,7 +305,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
     invalidate: () => {
         bumpCacheGeneration()
         seriesRowsForBackfill.clear()
-        set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, isStale: true })
+        set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true })
         localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
     },
 
@@ -311,7 +331,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
     clear: async () => {
         bumpCacheGeneration()
         seriesRowsForBackfill.clear()
-        set({ items: [], lastFetched: 0, lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, isStale: true, deletedItemIds: new Set() })
+        set({ items: [], lastFetched: 0, lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true, deletedItemIds: new Set() })
         await localforage.removeItem(CACHE_KEY); invalidatePersistedLibraryFingerprint()
         await localforage.removeItem(DELETED_ITEMS_KEY)
     },
@@ -330,7 +350,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
             }
             invalidatePersistedLibraryFingerprint()
             localStorage.setItem('aio-cache-version', String(CACHE_VERSION))
-            set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {} })
+            set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {} })
         }
 
         let shouldRetry = true
@@ -422,6 +442,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                     lastMtimeByAccount: cachedMtimes,
                                     metaMtimesByAccount: cachedMetas,
                                     activityCountByCtx: cachedCounts,
+                                    fullReadAtByAccount: cached.fullReadAtByAccount || {},
+                                    fullReadGenerationByAccount: cached.fullReadGenerationByAccount || {},
                                     isStale: false,
                                     loading: false,
                                     deletedItemIds: reuseDeletedItemIds(get().deletedItemIds, Object.keys(deletedEntries))
@@ -435,6 +457,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                     lastMtimeByAccount: cachedMtimes,
                                     metaMtimesByAccount: cachedMetas,
                                     activityCountByCtx: cachedCounts,
+                                    fullReadAtByAccount: cached.fullReadAtByAccount || {},
+                                    fullReadGenerationByAccount: cached.fullReadGenerationByAccount || {},
                                     deletedItemIds: reuseDeletedItemIds(get().deletedItemIds, Object.keys(deletedEntries))
                                 })
                             } else {
@@ -476,6 +500,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                 const newMtimes: Record<string, string> = { ...get().lastMtimeByAccount }
                 const newMetaMtimes: Record<string, Record<string, number>> = { ...get().metaMtimesByAccount }
                 const newActivityCounts: Record<string, number> = { ...get().activityCountByCtx }
+                const newFullReadAt: Record<string, number> = { ...get().fullReadAtByAccount }
+                const newFullReadGen: Record<string, number> = { ...get().fullReadGenerationByAccount }
                 const allMtimes = new Map<string, number>()
 
                 const buildMergedItems = (): ActivityItem[] => {
@@ -492,9 +518,6 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     merged.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
                     return merged
                 }
-
-                const executing = new Set<Promise<void>>()
-                let completedCount = 0
 
                 const [
                     { trustedWatchedEpisodes, useWatchEventStore },
@@ -622,15 +645,125 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 : !item.sourceConnectionId))
                         : currentItems.filter(i => i.sourceConnectionId === login.connectionId)
 
-                    // datastoreMeta pre-check: provably unchanged id->mtime snapshot skips the
-                    // fetch and diff. Backfill still fires (retry contract), and a missing event
-                    // snapshot forces the full path - the diff is what re-seeds it after a reset.
-                    let metaSkipped = false
+                    // Secondary logins diff with full per-connection attribution; the canonical
+                    // login records its owner and attributes items without changing legacy ids.
+                    const diffOptions = login.connectionId
+                        ? { contextKey: login.ctx, sourceConnectionId: login.connectionId }
+                        : (login.ownerConnectionId ? { ownerConnectionId: login.ownerConnectionId } : undefined)
+                    const transformOptions = login.connectionId
+                        ? { connectionId: login.connectionId }
+                        : (login.ownerConnectionId ? { connectionId: login.ownerConnectionId, distinctId: false } : undefined)
+
+                    const isBackfillSeriesRow = (item: LibraryItem) =>
+                        (item.type === 'series' || item.type === 'anime' || item.type === 'episode')
+                        && !!item._id
+                        && !!item.state?.watched
+
+                    // Shared projection for full and delta reads: record events/backfill, then
+                    // push the scope's Activity rows (watched rows plus saved-but-removed tombstones).
+                    const recordAndProject = async (
+                        rows: LibraryItem[],
+                        opts: { completeLibrary: boolean; cachedScopeItems?: ActivityItem[]; changedIds?: Set<string> },
+                    ): Promise<void> => {
+                        const ownBits = await useWatchEventStore.getState().resolveOwnEpisodeBits(rows, login.ctx)
+                        if (getActiveWorkspaceId() !== startWorkspace) return
+                        const newEvents = useWatchEventStore.getState().diffAndRecord(
+                            account.id, rows, account, accounts, { ...diffOptions, ownBits }
+                        )
+                        if (newEvents.length > 0) triggerSync()
+
+                        useWatchEventStore.getState().recordBackfillEpisodes(account.id, rows, { ...diffOptions, contextKey: login.ctx, authKey: login.authKey, completeLibrary: opts.completeLibrary })
+                            .then(afterBackfill)
+                            .catch(e => { if (import.meta.env.DEV) console.error(`[LibraryCache] bitfield backfill failed for ${account.name || account.id}:`, e) })
+
+                        const projected = rows
+                            // Liveness is Stremio's rule (removed && !temp is gone, temp rows
+                            // stay live); deletion suppression is the shipped tombstone path.
+                            .filter(item => isActuallyWatched(item) && isLiveLibraryRow(item))
+                            .map(item => {
+                                const activity = transformLibraryItemToActivityItem(item, account, accounts, transformOptions)
+                                const pointerList = pointerListOf(item)
+                                return pointerList ? applyPointer({ ...activity, pointerList }) : activity
+                            })
+                        // A title removed from the library keeps its watch state (AIOMetadata keeps every row for it):
+                        // dated only by its own lastWatched, never in progress, never lifting a deletion.
+                        projected.push(...rows.filter(item => !isLiveLibraryRow(item) && isActuallyWatched(item)).map(item => ({
+                            ...transformLibraryItemToActivityItem(item, account, accounts, transformOptions),
+                            removedFromLibrary: true,
+                            isInProgress: false,
+                            timestamp: isPlausibleWatchDateString(item.state?.lastWatched) ? new Date(item.state!.lastWatched!) : new Date(NaN),
+                        })))
+
+                        if (opts.cachedScopeItems && opts.changedIds) {
+                            const unchanged = opts.cachedScopeItems
+                                .filter(item => !opts.changedIds!.has(item.itemId))
+                                .map(applyPointer)
+                            newActivityCounts[login.ctx] = unchanged.length + projected.length
+                            sink.push(...unchanged)
+                        } else {
+                            newActivityCounts[login.ctx] = projected.length
+                        }
+                        sink.push(...projected)
+                    }
+
+                    // Reads only ids whose meta time moved and merges them over the cached scope;
+                    // any anomaly returns false so the caller does a full all:true read. Never prunes.
+                    const applyMetaDelta = async (
+                        diff: MetaDiff,
+                        metaMap: Record<string, number>,
+                        latestMtime: string,
+                        cachedScopeItems: ActivityItem[]
+                    ): Promise<boolean> => {
+                        let fetched: LibraryItem[]
+                        try {
+                            fetched = await stremioClient.getLibraryItemsByIds(login.authKey, diff.changedIds, login.ctx) as LibraryItem[]
+                        } catch (error) {
+                            if (isStremioAuthError(error)) throw error
+                            trace('libraryCache', 'stremio.delta-error', { accountId: account.id, connectionId: login.connectionId, error: (error as Error)?.message })
+                            return false
+                        }
+                        const validation = validateByIdRows(diff.changedIds, metaMap, fetched)
+                        if (!validation.ok) {
+                            trace('libraryCache', 'stremio.delta-rejected', { accountId: account.id, connectionId: login.connectionId, reason: validation.reason, id: validation.id })
+                            return false
+                        }
+                        const deltaRows = newestLibraryRows(validation.rows as LibraryItem[], row => row)
+                        learnTmdbAliases(deltaRows.map(item => ({ itemId: item._id, type: item.type || '' })))
+                        newMetaMtimes[login.ctx] = metaMap
+                        newMtimes[login.ctx] = latestMtime
+
+                        const changed = new Set(diff.changedIds)
+                        const mergedSeries = new Map((seriesRowsForBackfill.get(login.ctx) || []).map(row => [row._id, row]))
+                        for (const row of deltaRows) {
+                            if (isBackfillSeriesRow(row)) mergedSeries.set(row._id, row)
+                            else mergedSeries.delete(row._id)
+                        }
+                        for (const id of diff.missingIds) mergedSeries.delete(id)
+                        if (mergedSeries.size > 0) seriesRowsForBackfill.set(login.ctx, Array.from(mergedSeries.values()))
+                        else seriesRowsForBackfill.delete(login.ctx)
+
+                        await recordAndProject(deltaRows, { completeLibrary: false, cachedScopeItems, changedIds: changed })
+                        trace('libraryCache', 'stremio.delta', {
+                            accountId: account.id,
+                            connectionId: login.connectionId,
+                            changed: deltaRows.length,
+                            servedFromCache: cachedScopeItems.filter(item => !changed.has(item.itemId)).length,
+                            missingKept: diff.missingIds.length,
+                        })
+                        return true
+                    }
+
+                    // datastoreMeta pre-check: an unchanged snapshot skips the fetch, a changed one
+                    // reads only moved ids with full-read backstops (periodic, large diff, generation).
+                    let metaHandled = false
+                    // A user-forced refresh (isStale) always reads everything: the delta
+                    // is never allowed to answer an explicit "refresh now".
+                    const forceFullRead = get().isStale
                     const cachedMetaMap = get().metaMtimesByAccount[login.ctx]
                     const hasEventSnapshot = Boolean(useWatchEventStore.getState().snapshot[login.ctx])
                     const hasSameCanonicalOwner = !isCanonical || !login.ownerConnectionId
                         || useWatchEventStore.getState().snapshotOwners[account.id] === login.ownerConnectionId
-                    if (cachedMetaMap && cachedItems && (cachedItems.length > 0 || newActivityCounts[login.ctx] === 0) && hasEventSnapshot && hasSameCanonicalOwner) {
+                    if (!forceFullRead && cachedMetaMap && cachedItems && (cachedItems.length > 0 || newActivityCounts[login.ctx] === 0) && hasEventSnapshot && hasSameCanonicalOwner) {
                         // Only this branch reads the batch's rows: wait for it here, so
                         // scopes that skip the precheck never pay the batch round trip.
                         if (batchPromise) await batchPromise
@@ -656,36 +789,51 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 }
                             }
                         }
-                        if (metaRows && metaRows.length > 0 && metaIsUnchanged(cachedMetaMap, metaRows)) {
-                            // Canonical meta-skip serves only THIS scope's items: secondary-attributed
-                            // stale copies are left out so the secondary loop re-adds its own fresh
-                            // items instead of being frozen (or duplicated) by this push.
-                            sink.push(...(cachedItems || []).map(applyPointer))
+                        if (metaRows && metaRows.length > 0) {
+                            const uniqueMeta = dedupeMetaRows(metaRows)
                             const metaMap: Record<string, number> = {}
                             let maxMs = 0
-                            for (const [itemId, mtimeMs] of metaRows) {
+                            for (const [itemId, mtimeMs] of uniqueMeta) {
                                 metaMap[itemId] = mtimeMs
                                 allMtimes.set(`${login.ctx}:${itemId}`, mtimeMs)
                                 if (mtimeMs > maxMs) maxMs = mtimeMs
                             }
-                            newMetaMtimes[login.ctx] = metaMap
-                            newMtimes[login.ctx] = new Date(maxMs).toISOString()
-                            trace('libraryCache', 'stremio.meta-skip', { accountId: account.id, connectionId: login.connectionId, rows: metaRows.length })
-                            metaSkipped = true
-                            learnTmdbAliases(cachedItems || [])
-                            const cachedRows = seriesRowsForBackfill.get(login.ctx)
-                            if ((cachedRows || metaRows) && getActiveWorkspaceId() === startWorkspace) {
-                                useWatchEventStore.getState().recordBackfillEpisodes(account.id, cachedRows || [], { contextKey: login.ctx, sourceConnectionId: login.connectionId, ownerConnectionId: login.ownerConnectionId, authKey: login.authKey, completeLibrary: true, libraryIds: metaRows.map(([id]) => id) })
-                                    .then(afterBackfill)
-                                    .catch(e => { if (import.meta.env?.DEV) console.error(`[LibraryCache] bitfield backfill (meta-skip) failed for ${account.name || account.id}:`, e) })
+                            const plan = planMetaDelta({
+                                cachedMeta: cachedMetaMap,
+                                meta: uniqueMeta,
+                                lastFullReadAt: get().fullReadAtByAccount[login.ctx],
+                                lastFullReadGeneration: get().fullReadGenerationByAccount[login.ctx],
+                                generation,
+                                now: Date.now(),
+                            })
+                            if (plan.kind === 'skip') {
+                                // Canonical meta-skip serves only THIS scope's items: secondary-attributed
+                                // stale copies are left out so the secondary loop re-adds its own fresh items.
+                                sink.push(...(cachedItems || []).map(applyPointer))
+                                newMetaMtimes[login.ctx] = metaMap
+                                newMtimes[login.ctx] = new Date(maxMs).toISOString()
+                                trace('libraryCache', 'stremio.meta-skip', { accountId: account.id, connectionId: login.connectionId, rows: uniqueMeta.length })
+                                metaHandled = true
+                                learnTmdbAliases(cachedItems || [])
+                                const cachedRows = seriesRowsForBackfill.get(login.ctx)
+                                if ((cachedRows || uniqueMeta) && getActiveWorkspaceId() === startWorkspace) {
+                                    useWatchEventStore.getState().recordBackfillEpisodes(account.id, cachedRows || [], { contextKey: login.ctx, sourceConnectionId: login.connectionId, ownerConnectionId: login.ownerConnectionId, authKey: login.authKey, completeLibrary: true, libraryIds: uniqueMeta.map(([id]) => id) })
+                                        .then(afterBackfill)
+                                        .catch(e => { if (import.meta.env?.DEV) console.error(`[LibraryCache] bitfield backfill (meta-skip) failed for ${account.name || account.id}:`, e) })
+                                }
+                            } else if (plan.kind === 'delta') {
+                                metaHandled = await applyMetaDelta(plan.diff, metaMap, new Date(maxMs).toISOString(), cachedItems)
+                            } else {
+                                trace('libraryCache', 'stremio.meta-full', { accountId: account.id, connectionId: login.connectionId, reason: plan.reason })
                             }
                         } else {
                             trace('libraryCache', 'stremio.meta-miss', { accountId: account.id, connectionId: login.connectionId })
                         }
                     }
 
-                    if (metaSkipped) return
+                    if (metaHandled) return
 
+                    // ---- full read: the correctness backstop --------------------------
                     const rows = await stremioClient.getLibraryItems(login.authKey, login.ctx)
                     const usableRows = rows.filter(row => typeof row?._id === 'string' && row._id !== ''
                         && (row.state?.video_id == null || typeof row.state.video_id === 'string')
@@ -706,11 +854,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     }
                     newMetaMtimes[login.ctx] = metaMap
 
-                    const seriesRows = libraryItems.filter(item =>
-                        (item.type === 'series' || item.type === 'anime' || item.type === 'episode')
-                        && item._id
-                        && item.state?.watched
-                    )
+                    const seriesRows = libraryItems.filter(isBackfillSeriesRow)
                     if (seriesRows.length > 0) seriesRowsForBackfill.set(login.ctx, seriesRows)
                     else seriesRowsForBackfill.delete(login.ctx)
 
@@ -719,64 +863,21 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                         return item._mtime > max ? item._mtime : max
                     }, '0')
 
-                    // Secondary logins diff with full per-connection attribution; the canonical
-                    // login records its owner (switch guard) and attributes items without
-                    // changing any legacy id or event identity.
-                    const diffOptions = login.connectionId
-                        ? { contextKey: login.ctx, sourceConnectionId: login.connectionId }
-                        : (login.ownerConnectionId ? { ownerConnectionId: login.ownerConnectionId } : undefined)
-                    const transformOptions = login.connectionId
-                        ? { connectionId: login.connectionId }
-                        : (login.ownerConnectionId ? { connectionId: login.ownerConnectionId, distinctId: false } : undefined)
-                    libraryItems.forEach(item => {
-                        if (item._mtime) {
-                            const key = `${login.ctx}:${item._id}`
-                            allMtimes.set(key, new Date(item._mtime).getTime())
-                        }
-                    })
+                    // A full read is the correctness backstop: remember when it last ran so the
+                    // delta path can never go stale forever, and which cache generation it saw.
+                    newFullReadAt[login.ctx] = Date.now()
+                    newFullReadGen[login.ctx] = generation
 
-                    const ownBits = await useWatchEventStore.getState().resolveOwnEpisodeBits(libraryItems, login.ctx)
-                    if (getActiveWorkspaceId() !== startWorkspace) return
-                    const newEvents = useWatchEventStore.getState().diffAndRecord(
-                        account.id, libraryItems, account, accounts, { ...diffOptions, ownBits }
-                    )
-                    if (newEvents.length > 0) {
-                        triggerSync()
-                    }
-
-                    useWatchEventStore.getState().recordBackfillEpisodes(account.id, libraryItems, { ...diffOptions, contextKey: login.ctx, authKey: login.authKey, completeLibrary })
-                        .then(afterBackfill)
-                        .catch(e => { if (import.meta.env.DEV) console.error(`[LibraryCache] bitfield backfill failed for ${account.name || account.id}:`, e) })
-
-                    const accountActivity = libraryItems
-                        // Liveness is Stremio's rule (removed && !temp is gone, temp rows
-                        // stay live); deletion suppression is the shipped tombstone path.
-                        .filter(item => isActuallyWatched(item) && isLiveLibraryRow(item))
-                        .map(item => {
-                            const activity = transformLibraryItemToActivityItem(item, account, accounts, transformOptions)
-                            const pointerList = pointerListOf(item)
-                            return pointerList ? applyPointer({ ...activity, pointerList }) : activity
-                        })
-
-                    newActivityCounts[login.ctx] = accountActivity.length
-                    // A title removed from the library keeps its watch state (AIOMetadata keeps every row for it):
-                    // dated only by its own lastWatched, never in progress, never lifting a deletion.
-                    accountActivity.push(...libraryItems.filter(item => !isLiveLibraryRow(item) && isActuallyWatched(item)).map(item => ({
-                        ...transformLibraryItemToActivityItem(item, account, accounts, transformOptions),
-                        removedFromLibrary: true,
-                        isInProgress: false,
-                        timestamp: isPlausibleWatchDateString(item.state?.lastWatched) ? new Date(item.state!.lastWatched!) : new Date(NaN),
-                    })))
-                    newActivityCounts[login.ctx] = accountActivity.length
-                    sink.push(...accountActivity)
+                    await recordAndProject(libraryItems, { completeLibrary })
                     newMtimes[login.ctx] = latestMtime
                 }
 
                 const nuvioConnsFor = (account: Account) => (account.connections || []).filter(c => c.enabled && c.platform === 'nuvio')
 
-                for (let i = 0; i < accounts.length; i++) {
-                    const account = accounts[i]
-                    const p = (async () => {
+                // Bounded parallel hydration: accounts are independent, and connection-level
+                // reads share one upstream limiter, so real fan-out stays UPSTREAM_READ_CONCURRENCY.
+                let completedCount = 0
+                await mapConcurrent(accounts, LIBRARY_FETCH_CONCURRENCY, async (account) => {
                         const accountItems: ActivityItem[] = []
                         const nuvioConns = nuvioConnsFor(account)
                         try {
@@ -868,7 +969,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                             // removed siblings.
                             const allNuvioNative = (account.connections || []).filter(c => c.platform === 'nuvio')
                             const multiNuvio = ensureMultiOrigin('nuvio', account.id, allNuvioNative.length)
-                            await mapConcurrent(nuvioConns, 3, async (conn) => {
+                            await mapConcurrent(nuvioConns, 3, (conn) => upstreamReadLimiter.run(async () => {
                                 const cinemetaMemo = createCinemetaMemo()
                                 const transformOpts = { ...(multiNuvio ? { connectionId: conn.id } : {}), cinemetaMemo }
                                 const eventOpts = multiNuvio ? { sourceConnectionId: conn.id } : undefined
@@ -1022,26 +1123,16 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                         accountItems.push(...existingNuvio)
                                     }
                                 }
-                            })
+                            }))
                         }
                         accountItems.push(...currentItems.filter(item => item.accountId === account.id && item.source === 'realstream'))
                         if (!fetchedByAccount.has(account.id)) {
                             fetchedByAccount.set(account.id, accountItems)
                         }
-                    })().then(() => {
                         completedCount++
-                        set({
-                            loadingProgress: { current: completedCount, total: accounts.length }
-                        })
-                        executing.delete(p)
-                    })
-                    executing.add(p)
-                    if (executing.size >= LIBRARY_FETCH_CONCURRENCY) {
-                        await Promise.race(executing)
-                    }
-                }
+                        set({ loadingProgress: { current: completedCount, total: accounts.length } })
+                })
 
-                await Promise.all(executing)
                 // A precheck scope that left the precheck branch (canonical owner flip)
                 // never awaited the batch: settle it before persisting either way.
                 if (batchPromise) await batchPromise
@@ -1097,13 +1188,15 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     lastMtimeByAccount: newMtimes,
                     metaMtimesByAccount: newMetaMtimes,
                     activityCountByCtx: newActivityCounts,
+                    fullReadAtByAccount: newFullReadAt,
+                    fullReadGenerationByAccount: newFullReadGen,
                     loading: false,
                     isStale: false
                 })
                 trace('libraryCache', 'ensureLoaded.load.complete', { accountCount: accounts.length, items: filteredFinal.length, timing: Date.now() - loadStart })
 
                 if (encryptionKey) {
-                    const content = JSON.stringify({ projectionVersion: PROJECTION_VERSION, items: filteredFinal, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetaMtimes, activityCountByCtx: newActivityCounts })
+                    const content = JSON.stringify({ projectionVersion: PROJECTION_VERSION, items: filteredFinal, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetaMtimes, activityCountByCtx: newActivityCounts, fullReadAtByAccount: newFullReadAt, fullReadGenerationByAccount: newFullReadGen })
                     if (content !== _lastPersistedLibraryContent) {
                         _lastPersistedLibraryContent = content
                         // Reuse the content serialized for deduplication: walking a

@@ -16,3 +16,45 @@ export async function mapConcurrent<T, R>(
 
   return results
 }
+
+export interface Semaphore {
+  run<T>(task: () => Promise<T>): Promise<T>
+}
+
+/**
+ * Shared permit pool. Nested mapConcurrent pools (per account × per connection)
+ * each look bounded on their own but multiply when they run together; one shared
+ * semaphore is what actually caps the upstream fan-out.
+ */
+export function createSemaphore(limit: number): Semaphore {
+  const max = Math.max(1, Math.floor(limit) || 1)
+  let active = 0
+  const waiters: Array<() => void> = []
+
+  const acquire = (): Promise<void> => new Promise(resolve => {
+    if (active < max) {
+      active++
+      resolve()
+    } else {
+      waiters.push(resolve)
+    }
+  })
+
+  const release = (): void => {
+    const next = waiters.shift()
+    // A waiting task inherits the permit; otherwise the permit is freed.
+    if (next) next()
+    else active--
+  }
+
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      await acquire()
+      try {
+        return await task()
+      } finally {
+        release()
+      }
+    },
+  }
+}

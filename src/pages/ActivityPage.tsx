@@ -767,7 +767,7 @@ export function ActivityPage() {
                                     }
                                     try {
                                         if (plan.kind === 'clear-resume') {
-                                            await stremioClient.pushLibraryItems(authKey, [plan.rewritten], ctx, assertFresh)
+                                            await stremioClient.pushLibraryItems(authKey, [plan.rewritten], ctx, assertFresh, { knownRows: row ? [row] : undefined })
                                         } else {
                                             await stremioClient.upsertLibraryItem(authKey, plan.rewritten, ctx, assertFresh)
                                         }

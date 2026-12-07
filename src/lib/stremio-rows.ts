@@ -186,3 +186,17 @@ export function buildLibraryRemovalChange<T extends object>(existing: T, mode: L
     if (mode === 'clear-watch-state') return { ...existing, state: {}, _mtime: now }
     return { ...existing, removed: true, _mtime: now }
 }
+
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+    if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>
+        return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`
+    }
+    return JSON.stringify(value ?? null)
+}
+
+/** Field-order-independent equality for whole library rows. */
+export function libraryRowsEqual(a: unknown, b: unknown): boolean {
+    return canonicalJson(a) === canonicalJson(b)
+}
