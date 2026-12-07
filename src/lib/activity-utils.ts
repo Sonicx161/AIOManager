@@ -120,8 +120,6 @@ export {
 } from './cinemeta-cache.ts'
 
 export function isActuallyWatched(item: LibraryItem): boolean {
-    // Tombstones keep their state for a Stremio-side restore but must not
-    // re-project as watched Activity (see isActuallyWatchedRow).
     return isActuallyWatchedRow(item)
 }
 

@@ -135,9 +135,8 @@ interface WatchStateLike {
     overallTimeWatched?: number
 }
 
-/** Watched Activity from a row; tombstones keep state for restore but never re-project as watched. */
+// Stremio sets removed:true on temp plays and un-pinned titles; liveness and Activity deletion are handled separately.
 export function isActuallyWatchedRow(item: { removed?: boolean; state?: WatchStateLike | null }): boolean {
-    if (item.removed) return false
     const s = item.state || {}
     if ((s.timesWatched ?? 0) > 0) return true
     if ((s.flaggedWatched ?? 0) > 0) return true
