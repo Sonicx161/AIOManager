@@ -14,6 +14,13 @@ import { cn } from '@/lib/utils'
 import { AddonDescriptor, Catalog } from '@/types/addon'
 import { isCinemetaAddon } from '@/lib/cinemeta-utils'
 import {
+    applyHomeVisibility,
+    getHomeVisibilityBulkState,
+    isCatalogHiddenFromHome,
+    isCatalogHomeEligible,
+    setCatalogHomeVisibility,
+} from '@/lib/catalog-home-visibility'
+import {
     DndContext,
     closestCenter,
     MouseSensor,
@@ -51,7 +58,19 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
         isDragging,
     } = useSortable({ id: catalog._tempId })
 
-    const isHiddenFromHome = Array.isArray(catalog.extra) && catalog.extra.some(e => e?.name === 'search' && e.isRequired === true)
+    const isHiddenFromHome = isCatalogHiddenFromHome(catalog)
+    const canShowOnHome = isCatalogHomeEligible(catalog)
+
+    const homeTooltip = !canShowOnHome
+        ? 'Can’t show on Home: this catalog requires a filter'
+        : isHiddenFromHome
+            ? 'Show on Home'
+            : 'Hide from Home'
+    const homeLabel = !canShowOnHome
+        ? `${catalog.name || catalog.id} can’t be shown on Home`
+        : isHiddenFromHome
+            ? `Show ${catalog.name || catalog.id} on Home`
+            : `Hide ${catalog.name || catalog.id} from Home`
 
     const style = {
         transform: CSS.Transform.toString(transform),
@@ -97,19 +116,22 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-                <Tooltip content={isHiddenFromHome ? 'Show on Home' : 'Hide from Home'} side="top">
+                <Tooltip content={homeTooltip} side="top">
                     <Button
                         type="button"
                         variant="ghost"
                         size="icon"
-                        onClick={() => onToggleHome(catalog._tempId)}
+                        onClick={() => canShowOnHome && onToggleHome(catalog._tempId)}
+                        aria-disabled={!canShowOnHome}
                         className={cn(
                             'h-9 w-9 rounded-full transition-colors',
-                            isHiddenFromHome
-                                ? 'text-muted-foreground/50 hover:bg-muted/40 hover:text-muted-foreground'
-                                : 'text-primary hover:bg-primary/10'
+                            !canShowOnHome
+                                ? 'cursor-not-allowed text-muted-foreground/30 hover:bg-transparent'
+                                : isHiddenFromHome
+                                    ? 'text-muted-foreground/50 hover:bg-muted/40 hover:text-muted-foreground'
+                                    : 'text-primary hover:bg-primary/10'
                         )}
-                        aria-label={isHiddenFromHome ? `Show ${catalog.name || catalog.id} on Home` : `Hide ${catalog.name || catalog.id} from Home`}
+                        aria-label={homeLabel}
                     >
                         <Home className="h-4 w-4" />
                     </Button>
@@ -212,17 +234,15 @@ export function CatalogEditorDialog({
     const handleToggleHome = (id: string) => {
         setCatalogs((items) => items.map((item) => {
             if (item._tempId !== id) return item
-            const extra = Array.isArray(item.extra) ? [...item.extra] : []
-            const searchIdx = extra.findIndex(e => e?.name === 'search')
-            const isCurrentlyHidden = searchIdx !== -1 && extra[searchIdx].isRequired === true
-            if (isCurrentlyHidden) {
-                if (searchIdx !== -1) extra[searchIdx] = { ...extra[searchIdx], isRequired: false }
-            } else {
-                if (searchIdx !== -1) extra[searchIdx] = { ...extra[searchIdx], isRequired: true }
-                else extra.push({ name: 'search', isRequired: true })
-            }
-            return { ...item, extra }
+            return setCatalogHomeVisibility(item, isCatalogHiddenFromHome(item))
         }))
+        setHasChanges(true)
+    }
+
+    const handleBulkHomeVisibility = (showOnHome: boolean) => {
+        const next = applyHomeVisibility(catalogs, showOnHome)
+        if (next.every((item, index) => item === catalogs[index])) return
+        setCatalogs(next)
         setHasChanges(true)
     }
 
@@ -294,6 +314,7 @@ export function CatalogEditorDialog({
 
     const catalogCount = catalogs.length
     const isCinemeta = isCinemetaAddon(addon)
+    const homeBulkState = getHomeVisibilityBulkState(catalogs)
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -310,6 +331,37 @@ export function CatalogEditorDialog({
                         <span>
                             Stremio keeps official Cinemeta catalog labels, so renames may still show as Popular, New, or Featured there. Deleting and reordering Cinemeta catalogs still applies.
                         </span>
+                    </div>
+                )}
+
+                {homeBulkState.eligibleCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/45 bg-muted/10 px-2 py-1.5">
+                        <span className="mr-auto inline-flex items-center gap-1.5 px-1 text-xs font-semibold text-muted-foreground">
+                            <Home className="h-3.5 w-3.5" />
+                            Show on Home
+                        </span>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleBulkHomeVisibility(true)}
+                            disabled={!homeBulkState.canEnableAll || saving}
+                            aria-label="Enable Show on Home for all eligible catalogs"
+                            className="h-11 sm:h-7 rounded-full px-3 sm:px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1"
+                        >
+                            Enable All
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleBulkHomeVisibility(false)}
+                            disabled={!homeBulkState.canDisableAll || saving}
+                            aria-label="Disable Show on Home for all eligible catalogs"
+                            className="h-11 sm:h-7 rounded-full px-3 sm:px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1"
+                        >
+                            Disable All
+                        </Button>
                     </div>
                 )}
 
