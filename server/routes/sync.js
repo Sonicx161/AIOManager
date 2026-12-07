@@ -22,6 +22,44 @@ import { trace } from '../utils/trace.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { globalWebhookKey } from '../autopilot/global-webhook.js'
 import { isAcceptableNewId } from '../lib/ids.js'
+import { normalizeAddonUrl } from '../utils/addon-url.js'
+
+// {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
+async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
+    if (!destinationPolicies || typeof destinationPolicies !== 'object' || Array.isArray(destinationPolicies)) return
+    const rows = []
+    for (const [accountId, policy] of Object.entries(destinationPolicies)) {
+        if (!accountId || !policy || typeof policy !== 'object' || Array.isArray(policy)) continue
+        const compact = {}
+        for (const [url, destinations] of Object.entries(policy)) {
+            const key = normalizeAddonUrl(url).toLowerCase()
+            if (key && destinations && typeof destinations === 'object') compact[key] = destinations
+        }
+        rows.push([accountId, syncUser, JSON.stringify(compact)])
+    }
+    const CHUNK = 100
+    const now = Date.now()
+    for (let i = 0; i < rows.length; i += CHUNK) {
+        const chunk = rows.slice(i, i + CHUNK)
+        const ids = chunk.map(r => r[0])
+        const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
+        const stored = await tx.query(
+            `SELECT account_id, policy FROM account_addon_destinations WHERE sync_user = $1 AND account_id IN (${inList})`,
+            [syncUser, ...ids],
+        )
+        const current = new Map(stored.map(r => [r.account_id, r.policy]))
+        const changed = chunk.filter(([accountId, , plaintext]) => {
+            const encrypted = current.get(accountId)
+            if (!encrypted) return true
+            try { return decrypt(encrypted, FALLBACK_KEYS) !== plaintext } catch { return true }
+        })
+        if (changed.length === 0) continue
+        const placeholders = buildMultiRowPlaceholders(changed.length, 4)
+        const params = changed.flatMap(([accountId, owner, plaintext]) => [accountId, owner, encrypt(plaintext, PRIMARY_KEY), now])
+        await tx.run(`INSERT INTO account_addon_destinations (account_id, sync_user, policy, updated_at) VALUES ${placeholders}
+            ON CONFLICT (account_id, sync_user) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at`, params)
+    }
+}
 
 function buildMultiRowPlaceholders(numRows, numCols) {
     const rows = []
@@ -542,6 +580,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 const current = await db.get(`SELECT content_hash FROM ${kvHeadSource()} WHERE key = $1`, [id])
                 if (current?.content_hash === head.content_hash) {
                     if (!deviceSameAccount && getCachedAuthBound(passwordCacheKey(id), head.password)) setCachedAuth(passwordCacheKey(id), password, head.password)
+                    await writeDestinationPolicies(db, id, data.destinationPolicies)
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'unchanged', keysChanged, timing: Date.now() - postStart })
                     return {
                         success: true,
@@ -588,6 +627,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         data.syncedAt = serverTime
         const storedData = { ...data }
         delete storedData.canonicalAddons
+        delete storedData.destinationPolicies
         delete storedData.force
         delete storedData.emptiedHubs
         delete storedData.baseContentHash
@@ -694,6 +734,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     // before this retry may have committed the canonical writes, and
                     // empty receipts here would strand the caller's merge base.
                     const skipCanonical = await skipPathCanonicalReceipts(tx, id, canonicalAddonsSource, fastify.log)
+                    await writeDestinationPolicies(tx, id, data.destinationPolicies)
                     return {
                         success: true,
                         syncedAt: currentSyncedAt,
@@ -901,6 +942,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 }
             }
 
+            await writeDestinationPolicies(tx, id, data.destinationPolicies)
+
             invalidateSyncResponseCache(id)
             // A successful push does NOT change the account password (it stores the
             // same verified value), so the 60s password cache stays valid — exactly
@@ -1091,6 +1134,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             await tx.run('DELETE FROM activity_events WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM activity_snapshots WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM account_canonical_addons WHERE sync_user = $1', [id])
+            await tx.run('DELETE FROM account_addon_destinations WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM server_credentials WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM device_credentials WHERE account_uuid = $1', [id])
             // Without these, deleting a sync user leaves valid API keys + subscriber rows that

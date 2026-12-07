@@ -85,6 +85,7 @@ export async function deleteAccountActivity(tx, owner, accountId, liveAccountIds
     const sources = [
         ['server_credentials', 'sync_user'],
         ['account_canonical_addons', 'sync_user'],
+        ['account_addon_destinations', 'sync_user'],
         ['autopilot_rules', 'owner_sync_user'],
         ['account_server_tombstones', 'sync_user'],
     ]

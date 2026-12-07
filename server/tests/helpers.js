@@ -226,6 +226,13 @@ CREATE TABLE IF NOT EXISTS account_canonical_addons (
   addon_list TEXT,
   updated_at BIGINT
 );
+CREATE TABLE IF NOT EXISTS account_addon_destinations (
+  account_id TEXT NOT NULL,
+  sync_user TEXT NOT NULL,
+  policy TEXT,
+  updated_at BIGINT,
+  PRIMARY KEY (account_id, sync_user)
+);
 CREATE TABLE IF NOT EXISTS hydra_subscribers (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,

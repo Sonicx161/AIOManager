@@ -1199,6 +1199,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             const rules = { changes: removedRuleIds.length }
             const credentials = await tx.run('DELETE FROM server_credentials WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
             const canonical = await tx.run('DELETE FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
+            await tx.run('DELETE FROM account_addon_destinations WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
             await tx.run('DELETE FROM account_addon_actions WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
             await deleteAccountActivity(tx, authUser, accountId)
             await recordAccountTombstone(tx, authUser, accountId)

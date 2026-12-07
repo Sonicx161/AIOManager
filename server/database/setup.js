@@ -408,6 +408,22 @@ export async function initializeDatabase(fastify) {
         updated_at: 'ALTER TABLE account_canonical_addons ADD COLUMN updated_at BIGINT',
     }, ['account_id'])
 
+    // Destination policies for every account, including hubs read live through a Stremio credential.
+    await ensureTable('account_addon_destinations', `
+      CREATE TABLE IF NOT EXISTS account_addon_destinations (
+        account_id TEXT NOT NULL,
+        sync_user TEXT NOT NULL,
+        policy TEXT,
+        updated_at BIGINT,
+        PRIMARY KEY (account_id, sync_user)
+      );
+    `, [
+        `CREATE INDEX IF NOT EXISTS idx_addon_destinations_sync_user ON account_addon_destinations (sync_user)`,
+    ], ['account_id', 'sync_user'], {
+        policy: 'ALTER TABLE account_addon_destinations ADD COLUMN policy TEXT',
+        updated_at: 'ALTER TABLE account_addon_destinations ADD COLUMN updated_at BIGINT',
+    }, ['account_id', 'sync_user'])
+
     // Hydra apps register on connect so they surface as connection cards with a last-seen time.
     // Role evidence: last_pull_at is set only by successful pull reads, last_push_at only by a
     // successful reinstall. Rows with neither stay unclassified and keep the legacy card.

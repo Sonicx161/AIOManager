@@ -21,9 +21,25 @@
  * else is forced by correctness.
  */
 
+import { mergeDestinationsPolicy } from './addon-destinations.ts'
+
 export interface CanonicalAddon {
     transportUrl: string
     [key: string]: unknown
+}
+
+type DestinationPolicy = Parameters<typeof mergeDestinationsPolicy>[0]
+
+// Destination policy has its own LWW clock, so an inbound update merges it instead of clobbering it.
+function keepMergedDestinations(row: CanonicalAddon, other: CanonicalAddon | undefined): CanonicalAddon {
+    const destinations = mergeDestinationsPolicy(
+        row.destinations as DestinationPolicy,
+        other?.destinations as DestinationPolicy,
+    )
+    if (destinations) return { ...row, destinations }
+    if (!('destinations' in row)) return row
+    const { destinations: _cleared, ...rest } = row
+    return rest
 }
 
 export interface ThreeWayMergeOptions {
@@ -146,9 +162,9 @@ export function threeWayMergeCanonical(
             // diverged from base; otherwise keep local (carries client-side edits).
             const remoteChanged = inB ? R !== B && stableOf(R as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
             const localChanged = inB ? L !== B && stableOf(L as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
-            if (!remoteChanged && localChanged) result.push(L as CanonicalAddon)
-            else if (remoteChanged) result.push(R as CanonicalAddon) // inbound wins ties
-            else result.push(L as CanonicalAddon)
+            if (!remoteChanged && localChanged) result.push(keepMergedDestinations(L as CanonicalAddon, R))
+            else if (remoteChanged) result.push(keepMergedDestinations(R as CanonicalAddon, L)) // inbound wins ties
+            else result.push(keepMergedDestinations(L as CanonicalAddon, R))
         } else if (inL && !inR) {
             if (inB) {
                 // In base + local, gone from remote → inbound deletion.

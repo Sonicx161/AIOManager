@@ -19,6 +19,7 @@ import { decodeSyncBlob, isValidAvatarPayload, isValidWatchPayload } from '@/lib
 import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snapshotSyncedSettingsValues } from '@/lib/synced-settings'
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
 import { serverHasStremioCredential, canonicalMembershipChanged } from '@/lib/canonical-visibility'
+import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal } from '@/lib/credential-heal'
 import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
@@ -1673,6 +1674,15 @@ export const useSyncStore = create<SyncState>()(
                         }
                         return map
                     }, {})
+                    const destinationPolicies = useAccountStore.getState().accounts.reduce<Record<string, Record<string, NonNullable<AddonDescriptor['destinations']>>>>((map, a) => {
+                        const policy: Record<string, NonNullable<AddonDescriptor['destinations']>> = {}
+                        for (const addon of a.addons || []) {
+                            const url = normalizeAddonUrl(addon?.transportUrl || '').toLowerCase()
+                            if (url && addon?.destinations) policy[url] = addon.destinations
+                        }
+                        map[a.id] = policy
+                        return map
+                    }, {})
 
                     const syncToken = sessionCred?.token ?? await deriveSyncToken(auth.password)
                     ownership.assert()
@@ -1706,6 +1716,7 @@ export const useSyncStore = create<SyncState>()(
                         ...(canonicalV2
                             ? { canonicalAddonsV2: { version: 2, compressed: true, data: await compressSyncPayload(JSON.stringify(dedupeCanonicalAddons(canonicalPayload))) } }
                             : { canonicalAddons: canonicalPayload }),
+                        destinationPolicies,
                         emptiedHubs,
                     })
                     const sendPush = async (pushBody: string): Promise<Record<string, unknown> | null> => {
