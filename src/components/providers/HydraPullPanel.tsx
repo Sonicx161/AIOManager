@@ -46,8 +46,9 @@ export function HydraPullPanel({ subscriber, addonCount, onBack, onRemove, onOpe
     const pullUrl = hydraPullUrl(serverUrl, window.location.origin)
     const maskedPullUrl = maskUrlLevel(pullUrl, privacyOn ? urlLevel : 0)
     const sender = subscriberIsSender(subscriber.last_pull_at, subscriber.last_push_at)
-    const freshness = pullFreshness(subscriber.last_seen_at, Date.now())
-    const lastPull = subscriber.last_seen_at ? timeAgo(subscriber.last_seen_at) : 'Never'
+    const pullEvidence = subscriber.last_pull_at ?? subscriber.last_seen_at
+    const freshness = pullFreshness(pullEvidence, Date.now())
+    const lastPull = pullEvidence ? timeAgo(pullEvidence) : 'Never'
     const lastActive = subscriber.last_push_at ? timeAgo(subscriber.last_push_at) : 'Unknown'
     const pill = freshness === 'synced' ? 'active' : freshness === 'stale' ? 'degraded' : 'pending'
     const pillText = sender ? 'Linked' : freshness === 'synced' ? 'Synced' : freshness === 'stale' ? 'Stale' : 'Not pulled yet'
@@ -86,7 +87,7 @@ export function HydraPullPanel({ subscriber, addonCount, onBack, onRemove, onOpe
             stats={[
                 sender
                     ? { label: 'Last active', value: lastActive, sub: subscriber.last_push_at ? new Date(subscriber.last_push_at).toLocaleString() : undefined }
-                    : { label: 'Last pull', value: lastPull, sub: subscriber.last_seen_at ? new Date(subscriber.last_seen_at).toLocaleString() : 'Waiting for the first pull', tone: freshness === 'stale' ? 'warning' : undefined },
+                    : { label: 'Last pull', value: lastPull, sub: pullEvidence ? new Date(pullEvidence).toLocaleString() : 'Waiting for the first pull', tone: freshness === 'stale' ? 'warning' : undefined },
                 { label: 'Connected', value: subscriber.created_at ? timeAgo(subscriber.created_at) : 'Unknown', sub: subscriber.created_at ? new Date(subscriber.created_at).toLocaleDateString() : undefined },
                 ...(sender ? [] : [{ label: 'Account addons', value: String(addonCount), sub: 'What this app reads' }]),
             ]}
@@ -117,7 +118,7 @@ export function HydraPullPanel({ subscriber, addonCount, onBack, onRemove, onOpe
                                 <SectionRows>
                                     <SectionRow label="Reads" value={`This account's addon collection (${addonCount} addon${addonCount === 1 ? '' : 's'})`} />
                                     <SectionRow label="Direction" value="Pull only, on the app's schedule" />
-                                    <SectionRow label="Last pull" value={subscriber.last_seen_at ? `${lastPull} (${new Date(subscriber.last_seen_at).toLocaleString()})` : 'Not pulled yet'} tone={freshness === 'stale' ? 'warning' : undefined} />
+                                    <SectionRow label="Last pull" value={pullEvidence ? `${lastPull} (${new Date(pullEvidence).toLocaleString()})` : 'Not pulled yet'} tone={freshness === 'stale' ? 'warning' : undefined} />
                                 </SectionRows>
                             </SectionCard>
                         )}

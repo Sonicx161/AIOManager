@@ -13,6 +13,7 @@ import { writeEncryptedIfChanged } from '../db-guards.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { normalizeHydraAddonInput } from '../utils/addon-shape.js'
 import { isExcludedFromDestinations } from '../utils/addon-destinations.js'
+import { loadAccountDestinations } from '../lib/addon-destination-store.js'
 import { getLatestStremioCredential, resolveStremioConnectionIdentity } from '../lib/stremio-credentials.js'
 import { invalidateCanonicalAddons, readCanonicalCached, rememberCanonicalAuthKey } from '../hydra/canonical-cache.js'
 import { addonActionUrlKey, recordAddonActions, withHydraAccountLock, withHydraFanoutLock } from '../lib/addon-actions.js'
@@ -138,7 +139,8 @@ function getCanonicalAddonsCached(accountId, syncUser) {
 async function readFreshCanonical(account, reply) {
     try {
         return await getCanonicalAddons(account.account_id, account.sync_user)
-    } catch {
+    } catch (err) {
+        logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra canonical read failed')
         reply.code(503).header('Retry-After', '30')
         return null
     }
@@ -179,12 +181,15 @@ async function getCanonicalAddons(accountId, syncUser) {
     )
     if (canonical?.addon_list) {
         const decrypted = decrypt(canonical.addon_list, FALLBACK_KEYS)
-        if (decrypted) {
-            try {
-                const parsed = JSON.parse(decrypted)
-                if (Array.isArray(parsed)) return parsed
-            } catch {}
+        if (!decrypted) throw new Error('Failed to decrypt stored addon collection')
+        let parsed
+        try {
+            parsed = JSON.parse(decrypted)
+        } catch {
+            throw new Error('Stored addon collection is not valid JSON')
         }
+        if (!Array.isArray(parsed)) throw new Error('Stored addon collection is not a list')
+        return parsed
     }
 
     const rules = await db.query(
@@ -244,21 +249,14 @@ const CANONICAL_ONLY_WARNING = 'Written to the AIOManager store only; changes pr
 // Destination rules must be current for every external write. A TTL here could
 // re-install an addon immediately after its owner excluded a destination.
 async function loadCanonicalDestinations(accountId, syncUser) {
-    const row = await db.get(
-        'SELECT addon_list FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
-        [accountId, syncUser]
-    )
-    const byUrl = new Map()
-    if (!row?.addon_list) return byUrl
-    const decrypted = decrypt(row.addon_list, FALLBACK_KEYS)
-    if (!decrypted) throw new Error('Could not read the stored destination rules')
-    const parsed = JSON.parse(decrypted)
-    if (!Array.isArray(parsed)) throw new Error('Invalid stored addon collection')
-    for (const addon of parsed) {
-        const url = normalizeAddonUrl(addon?.transportUrl || '').toLowerCase()
-        if (url && addon?.destinations) byUrl.set(url, addon.destinations)
+    try {
+        return (await loadAccountDestinations(db, accountId, syncUser)) || new Map()
+    } catch (err) {
+        // Unreadable policy is unavailable state, never an empty policy.
+        const unavailable = new StateUnavailableError()
+        unavailable.cause = err
+        throw unavailable
     }
-    return byUrl
 }
 
 function graftStoredDestinations(addons, policyByUrl) {
@@ -305,18 +303,28 @@ function mergePutRows(addons, current) {
         const key = addonUrlKey(a)
         if (key && !currentByUrl.has(key)) currentByUrl.set(key, a)
     }
-    return addons.map(raw => {
+    const merged = []
+    const indexByUrl = new Map()
+    for (const raw of addons) {
         const n = normalizeHydraAddonInput(raw)
-        if (!n) return null
-        const base = currentByUrl.get(addonUrlKey(n))
+        if (!n) continue
+        const key = addonUrlKey(n)
+        const base = currentByUrl.get(key)
         const sentManifest = raw.manifest && typeof raw.manifest === 'object' && !Array.isArray(raw.manifest) ? raw.manifest : {}
-        return {
+        const row = {
             ...(base || {}),
             transportUrl: n.transportUrl,
             manifest: { ...(base?.manifest || n.manifest), ...sentManifest, ...nonEmptyFields(n.manifest) },
             flags: { ...(base?.flags || {}), enabled: n.flags.enabled }
         }
-    }).filter(Boolean)
+        if (key && indexByUrl.has(key)) {
+            merged[indexByUrl.get(key)] = row
+        } else {
+            if (key) indexByUrl.set(key, merged.length)
+            merged.push(row)
+        }
+    }
+    return merged
 }
 
 async function stremioCredentialMode(accountId, syncUser) {
@@ -485,7 +493,13 @@ export async function validateManifest(manifestUrl) {
         throw err
     }
     if (!res.ok) {
-        return { valid: false, errors: [`Manifest fetch returned HTTP ${res.status}`] }
+        const retryAfter = res.headers.get('retry-after')
+        return {
+            valid: false,
+            errors: [`Manifest fetch returned HTTP ${res.status}`],
+            upstreamStatus: res.status,
+            retryAfter: retryAfter && /^\d{1,6}$/.test(retryAfter.trim()) ? retryAfter.trim() : undefined
+        }
     }
     let manifest
     try {
@@ -502,6 +516,16 @@ export async function validateManifest(manifestUrl) {
     if (!Array.isArray(manifest.types) || manifest.types.length === 0) errors.push('Missing or empty "types"')
 
     return { valid: errors.length === 0, errors: errors.length > 0 ? errors : undefined, manifest }
+}
+
+function manifestFailure(reply, result, message) {
+    if (result.upstreamStatus === 429 || result.upstreamStatus === 503) {
+        reply.code(503)
+        if (result.retryAfter) reply.header('Retry-After', result.retryAfter)
+        return { error: 'upstream_unavailable', message: 'The addon server is rate limiting or unavailable. Try again shortly.' }
+    }
+    reply.code(400)
+    return { error: 'bad_request', message }
 }
 
 export function registerHydraRoutes(fastify, reconciler = null) {
@@ -558,7 +582,8 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             const { version } = hydraDerivedView(raw)
             stampSubscriberActivity(account, 'pull')
             return { version }
-        } catch {
+        } catch (err) {
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra version read failed')
             reply.code(503).header('Retry-After', '30')
             return UNAVAILABLE
         }
@@ -575,7 +600,8 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             const { addons } = hydraDerivedView(raw)
             stampSubscriberActivity(account, 'pull')
             return { addons }
-        } catch {
+        } catch (err) {
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra addon read failed')
             reply.code(503).header('Retry-After', '30')
             return UNAVAILABLE
         }
@@ -597,11 +623,9 @@ export function registerHydraRoutes(fastify, reconciler = null) {
 
         try {
             // The manifest fetch is the slow part: validate before taking the account lock.
-            const { valid, manifest } = await validateManifest(url)
-            if (!valid) {
-                reply.code(400)
-                return { error: 'bad_request', message: 'Failed to fetch valid manifest from URL' }
-            }
+            const result = await validateManifest(url)
+            if (!result.valid) return manifestFailure(reply, result, 'Failed to fetch valid manifest from URL')
+            const { manifest } = result
 
             return await withHydraAccountLock(account, async () => {
                 const current = await readFreshCanonical(account, reply)
@@ -628,6 +652,7 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             })
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra addon install failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Failed to install addon' }
         }
@@ -666,6 +691,7 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             })
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra addon removal failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Failed to remove addon' }
         }
@@ -727,6 +753,7 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             })
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra addon collection replace failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Failed to replace addon collection' }
         }
@@ -799,11 +826,9 @@ export function registerHydraRoutes(fastify, reconciler = null) {
                 fetchUrl = existing.transportUrl || existing.url
             }
 
-            const { valid, manifest } = await validateManifest(fetchUrl)
-            if (!valid) {
-                reply.code(400)
-                return { error: 'bad_request', message: 'Failed to fetch valid manifest from URL' }
-            }
+            const validation = await validateManifest(fetchUrl)
+            if (!validation.valid) return manifestFailure(reply, validation, 'Failed to fetch valid manifest from URL')
+            const { manifest } = validation
 
             const result = await withHydraAccountLock(account, async () => {
                 const current = await readFreshCanonical(account, reply)
@@ -877,6 +902,7 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             return { addons: result.updated.map(toHydraAddon).filter(Boolean), ...propagationFields(result.mode) }
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra addon reinstall failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Failed to reinstall addon' }
         }
@@ -890,14 +916,16 @@ export function registerHydraRoutes(fastify, reconciler = null) {
         if (!account) return
         assertWritablePrimary()
 
-        const current = await readFreshCanonical(account, reply)
-        if (!current) return UNAVAILABLE
-
         try {
-            await writeCanonicalAddons(account, current)
-            return { synced: true, addonCount: current.length }
+            return await withHydraAccountLock(account, async () => {
+                const current = await readFreshCanonical(account, reply)
+                if (!current) return UNAVAILABLE
+                await writeCanonicalAddons(account, current)
+                return { synced: true, addonCount: current.length }
+            })
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err
+            logger.error({ err, category: 'Hydra', accountId: account.account_id }, 'Hydra sync failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Sync failed' }
         }
@@ -918,8 +946,13 @@ export function registerHydraRoutes(fastify, reconciler = null) {
 
         try {
             const result = await validateManifest(manifestUrl)
+            if (!result.valid && (result.upstreamStatus === 429 || result.upstreamStatus === 503)) {
+                reply.code(503)
+                if (result.retryAfter) reply.header('Retry-After', result.retryAfter)
+            }
             return result
-        } catch {
+        } catch (err) {
+            logger.error({ err, category: 'Hydra' }, 'Hydra manifest validation failed')
             reply.code(500)
             return { error: 'internal_error', message: 'Manifest validation failed' }
         }
@@ -973,8 +1006,9 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             }
         }
 
-        const apiKey = request.headers['x-api-key']
-        const authHeaders = apiKey ? { 'X-API-Key': apiKey } : {}
+        // The caller's own account key is never forwarded: only an explicit target credential is.
+        const targetApiKey = typeof request.body?.apiKey === 'string' ? request.body.apiKey.slice(0, 512) : ''
+        const authHeaders = targetApiKey ? { 'X-API-Key': targetApiKey } : {}
         const testManifestUrl = 'https://example.com/test-hydra-compliance/manifest.json'
 
         const encodedUrl = encodeURIComponent(testManifestUrl)
