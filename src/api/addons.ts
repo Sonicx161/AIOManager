@@ -67,7 +67,7 @@ export async function getAddons(authKey: string, accountContext: string = 'Unkno
       // Suspicious shrink: re-read once for a transient, then accept; prefer cache only on persistent empty.
       trace('read', 'suspicious-shrink', { accountId: accountContext, known: knownCount, got: addons.length })
       if (import.meta.env.DEV) console.warn(`[AddonCollection] Suspicious collection shrink (${knownCount} → ${addons.length}); re-reading to confirm.`)
-      const retry = await stremioClient.getAddonCollection(authKey, accountContext).catch(() => addons)
+      const retry = await stremioClient.getAddonCollection(authKey, accountContext, false).catch(() => addons)
       if (retry.length > addons.length) addons = retry
       trace('read', 'shrink-retry', { accountId: accountContext, before: addons.length, afterRetry: retry.length })
       if (addons.length === 0 && cached?.data?.length) {

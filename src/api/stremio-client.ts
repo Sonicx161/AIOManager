@@ -13,6 +13,7 @@ import { hasStremioAuthKey, NO_STREMIO_KEY_MESSAGE } from '@/lib/stremio-auth-ke
 import { exchangeFacebookLogin, exchangeAppleLogin, deleteStremioUser, type RelayLoginResult } from './stremio-relay'
 import { fetchStremioMetaBatch, validateStremioMetaRows } from '@/lib/stremio-meta-batch'
 import { isStremioSessionGone, stremioSessionGoneError } from '@/lib/stremio-session'
+import { authErrorFromPayload, buildAddLibraryRow, buildLibraryRemovalChange, chooseRemovalRow, dedupeLibraryRows, dedupeMetaRows, isStremioAuthError } from '@/lib/stremio-rows'
 
 async function getProxyAuthHeaders(): Promise<Record<string, string>> {
     const { auth } = useSyncStore.getState()
@@ -24,6 +25,16 @@ async function getProxyAuthHeaders(): Promise<Record<string, string>> {
 }
 
 const API_BASE = 'https://api.strem.io'
+
+// Stremio returns HTTP 200 with `{ error: { code: 1 } }` for a dead session, so key on
+// that code (plus legacy 401/403) instead of string-matching messages.
+function rethrowStremioError(error: unknown): never {
+  if (isStremioAuthError(error)) throw new Error('Invalid or expired auth key')
+  if (error instanceof Error && error.message.includes('Failed to fetch')) {
+    throw new Error('Network error - check your internet connection or CORS configuration')
+  }
+  throw error
+}
 
 export interface LoginResponse {
   authKey: string
@@ -68,8 +79,13 @@ async function serverPost(path: string, body: Record<string, unknown>, headers?:
   try { data = JSON.parse(text) } catch { data = {} }
   if (!res.ok) {
     const errorVal = data?.error
-    throw new Error((typeof errorVal === 'string' ? errorVal : (errorVal as Record<string, unknown>)?.message as string) || `Server error: ${res.status}`)
+    const message = (typeof errorVal === 'string' ? errorVal : (errorVal as Record<string, unknown>)?.message as string) || `Server error: ${res.status}`
+    const error = new Error(message) as Error & { status?: number }
+    error.status = res.status
+    throw error
   }
+  const authError = authErrorFromPayload(data?.error)
+  if (authError) throw authError
   return data
 }
 
@@ -102,7 +118,7 @@ export class StremioClient {
       return (data as { result: LoginResponse }).result
     } catch (error) {
       if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid email or password')
+        if (isStremioAuthError(error)) throw new Error('Invalid email or password')
         if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection')
       }
       throw error
@@ -132,7 +148,7 @@ export class StremioClient {
       return (data as { result: LoginResponse }).result
     } catch (error) {
       if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid email or password')
+        if (isStremioAuthError(error)) throw new Error('Invalid email or password')
         if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection')
       }
       throw error
@@ -198,10 +214,7 @@ export class StremioClient {
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -253,10 +266,7 @@ export class StremioClient {
       }
       return result
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -331,11 +341,7 @@ export class StremioClient {
        if (data?.recoveredFromLastGood === true) recoveredCollections.add(restored)
        return restored
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid or expired auth key')
-        if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection or CORS configuration')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -343,7 +349,7 @@ export class StremioClient {
     try {
       const shouldVerifyShrink = !options.allowCollectionShrink
       const previousCollection = shouldVerifyShrink
-        ? options.previousCollection ?? await this.getAddonCollection(authKey, accountContext).catch(() => null)
+        ? options.previousCollection ?? await this.getAddonCollection(authKey, accountContext, false).catch(() => null)
         : null
       const previousCount = previousCollection?.length || 0
       const start = Date.now()
@@ -384,11 +390,7 @@ export class StremioClient {
         throw new Error(`Safety rollback: Stremio accepted a suspicious addon collection shrink (${previousCount} → ${verificationCollection.length}). Previous collection was restored.`)
       }
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid or expired auth key')
-        if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection or CORS configuration')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -489,58 +491,58 @@ export class StremioClient {
 
       const result = data?.result as unknown
       if (Array.isArray(result)) {
-        return result as LibraryItem[]
+        return dedupeLibraryRows(result as LibraryItem[])
       }
       if (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>).library)) {
-        return (result as Record<string, LibraryItem[]>).library
+        return dedupeLibraryRows((result as Record<string, LibraryItem[]>).library)
       }
 
       throw new Error('Invalid Stremio library response')
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid or expired auth key')
-        if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection or CORS configuration')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
   async getLibraryItemsByIds(authKey: string, ids: string[], accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK, strict: boolean = false): Promise<LibraryItem[]> {
     try {
-      const start = Date.now()
-      const data = await serverPost('/api/stremio-proxy', {
-        type: 'DatastoreGet',
-        authKey,
-        collection: 'libraryItem',
-        ids
-      }, { 'x-account-context': accountContext })
-      trace('stremio', 'api-call', { method: 'DatastoreGet', timing: Date.now() - start, ids: ids.length })
+      const unique = Array.from(new Set(ids.filter(id => typeof id === 'string' && id !== '')))
+      if (unique.length === 0) return []
+      // The reference tool batches by-id reads at 500; larger requests risk the
+      // server payload limit. A failed chunk throws - never a partial library.
+      const BATCH_SIZE = 500
+      const rows: LibraryItem[] = []
+      for (let i = 0; i < unique.length; i += BATCH_SIZE) {
+        const batch = unique.slice(i, i + BATCH_SIZE)
+        const start = Date.now()
+        const data = await serverPost('/api/stremio-proxy', {
+          type: 'DatastoreGet',
+          authKey,
+          collection: 'libraryItem',
+          ids: batch
+        }, { 'x-account-context': accountContext })
+        trace('stremio', 'api-call', { method: 'DatastoreGet', timing: Date.now() - start, ids: batch.length })
 
-      if (data?.error) {
-        if (isStremioSessionGone(data.error)) throw stremioSessionGoneError()
-        const e = data.error as Record<string, unknown>
-        throw new Error((e.message as string) || 'Failed to get library items')
-      }
-      if (data?.result === false) {
-        throw new Error('Stremio rejected the library items request')
-      }
+        if (data?.error) {
+          if (isStremioSessionGone(data.error)) throw stremioSessionGoneError()
+          const e = data.error as Record<string, unknown>
+          throw new Error((e.message as string) || 'Failed to get library items')
+        }
+        if (data?.result === false) {
+          throw new Error('Stremio rejected the library items request')
+        }
 
-      const result = data?.result as unknown
-      if (Array.isArray(result)) {
-        return result as LibraryItem[]
+        const result = data?.result as unknown
+        if (Array.isArray(result)) {
+          rows.push(...(result as LibraryItem[]))
+        } else if (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>).library)) {
+          rows.push(...(result as Record<string, LibraryItem[]>).library)
+        } else if (strict) {
+          throw new Error('Stremio returned an invalid library response')
+        }
       }
-      if (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>).library)) {
-        return (result as Record<string, LibraryItem[]>).library
-      }
-
-      if (strict) throw new Error('Stremio returned an invalid library response')
-      return []
+      return dedupeLibraryRows(rows)
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid or expired auth key')
-        if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection or CORS configuration')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -567,17 +569,14 @@ export class StremioClient {
 
       const result = data?.result as unknown
       if (Array.isArray(result)) {
-        const validated = validateStremioMetaRows(result)
+        // Normalize duplicate ids newest-wins before validating the wire shape.
+        const validated = validateStremioMetaRows(dedupeMetaRows(result as Array<[string, number]>))
         if (!validated) throw new Error('Invalid Stremio library metadata response')
         return validated
       }
       return []
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message.includes('401')) throw new Error('Invalid or expired auth key')
-        if (error.message.includes('Failed to fetch')) throw new Error('Network error - check your internet connection or CORS configuration')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -645,17 +644,19 @@ export class StremioClient {
     poster?: string
   }, accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK): Promise<void> {
     try {
-      const libraryItem = {
-        _id: item.id,
-        name: item.name,
-        type: item.type,
-        poster: item.poster || '',
-        removed: false,
-        temp: false,
-        _ctime: new Date().toISOString(),
-        _mtime: new Date().toISOString(),
-        state: {}
+      // DatastorePut replaces the whole row, so read first: a live row is left untouched
+      // and a tombstone restored in place. Best-effort read - only a dead session blocks.
+      let existing: LibraryItem | undefined
+      try {
+        existing = dedupeLibraryRows(await this.getLibraryItemsByIds(authKey, [item.id], accountContext))
+          .filter(row => row._id === item.id)[0]
+      } catch (error) {
+        if (isStremioAuthError(error)) throw error
       }
+
+      const now = new Date().toISOString()
+      const libraryItem = buildAddLibraryRow(existing as Record<string, unknown> | undefined, item, now) as LibraryItem | null
+      if (!libraryItem) return
 
       const data = await serverPost('/api/stremio-proxy', {
         type: 'DatastorePut',
@@ -670,10 +671,7 @@ export class StremioClient {
         throw new Error((err.message as string) || 'Failed to add library item')
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -704,10 +702,7 @@ export class StremioClient {
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
@@ -732,39 +727,50 @@ export class StremioClient {
         throw new Error('Stremio rejected the library update')
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 
-  async removeLibraryItem(authKey: string, item: LibraryItem | string, accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK, beforeDispatch?: () => void): Promise<void> {
+  /** Deletes a library row from a re-read full row; keepInLibrary clears only watch state. */
+  async removeLibraryItem(
+    authKey: string,
+    item: LibraryItem | string,
+    accountContext: string = ACCOUNT_CONTEXT_SYSTEM_CHECK,
+    options: { keepInLibrary?: boolean; beforeDispatch?: () => void } = {}
+  ): Promise<void> {
     try {
-      const fullItem = typeof item === 'string'
-        ? { _id: item, removed: true, _mtime: new Date().toISOString() }
-        : { ...item, removed: true, _mtime: new Date().toISOString() }
+      const id = typeof item === 'string' ? item : item?._id
+      if (!id) throw new Error('Cannot remove a library item without an id')
+
+      const rows = dedupeLibraryRows(await this.getLibraryItemsByIds(authKey, [id], accountContext))
+        .filter(row => row._id === id) as unknown as Record<string, unknown>[]
+      const caller = typeof item === 'string' ? undefined : item as unknown as Record<string, unknown>
+      // A partial/empty by-id answer is never written whole: merge it with the caller row,
+      // or throw when there is none - an unusable answer is not a successful delete.
+      const existing = chooseRemovalRow(rows, id, caller) as unknown as LibraryItem
+      // Already a tombstone: nothing left to remove, and rewriting would only bump it.
+      if (existing.removed) return
+
+      const now = new Date().toISOString()
+      const change = buildLibraryRemovalChange(existing, options.keepInLibrary ? 'clear-watch-state' : 'remove', now)
 
       const data = await serverPost('/api/stremio-proxy', {
         type: 'DatastorePut',
         authKey,
         collection: 'libraryItem',
-        changes: [fullItem]
-      }, { 'x-account-context': accountContext }, beforeDispatch)
+        changes: [change]
+      }, { 'x-account-context': accountContext }, options.beforeDispatch)
 
       if (data?.error) {
         if (isStremioSessionGone(data.error)) throw stremioSessionGoneError()
         const err = data.error as Record<string, unknown>
         throw new Error((err.message as string) || 'Failed to remove library item')
       }
-      if (data?.result === false || (beforeDispatch && !(data?.result === true || (data?.result && typeof data.result === 'object' && (data.result as Record<string, unknown>).success === true)))) {
+      if (data?.result === false || (options.beforeDispatch && !(data?.result === true || (data?.result && typeof data.result === 'object' && (data.result as Record<string, unknown>).success === true)))) {
         throw new Error('Stremio rejected the library removal')
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('401')) {
-        throw new Error('Invalid or expired auth key')
-      }
-      throw error
+      rethrowStremioError(error)
     }
   }
 }

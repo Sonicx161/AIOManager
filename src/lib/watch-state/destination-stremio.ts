@@ -589,11 +589,21 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
         patch: WatchStatePatch,
         baseline: DestinationRow | null,
         createdRow: Record<string, unknown> | null,
-        lastWatched: string | null = null
+        lastWatched: string | null = null,
+        wroteWatched = true
     ): Promise<WatchStateRecord> => {
         if (readback.removed || readback.kind !== 'movie') throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
         const state = readback.state
-        if (patch.watched === true && !((finiteNumber(state.flaggedWatched) ?? 0) > 0 || (finiteNumber(state.timesWatched) ?? 0) > 0)) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
+        const flagged = finiteNumber(state.flaggedWatched) ?? 0
+        const times = finiteNumber(state.timesWatched) ?? 0
+        if (patch.watched === true && !(flagged > 0 || times > 0)) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
+        if (patch.watched === true && wroteWatched) {
+            // Our writer must leave the stremio-core shape: a real rewatch count,
+            // a mark date and no resume point on the movie.
+            if (times < 1) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
+            if (finiteNumber(state.timeOffset) !== 0) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
+            if (epochMs(state.lastWatched) === null) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
+        }
         if (patch.positionMs !== undefined) {
             if (finiteNumber(state.timeOffset) !== patch.positionMs) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
             if (patch.durationMs !== undefined && finiteNumber(state.duration) !== patch.durationMs) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
@@ -606,7 +616,12 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
         }
         if (baseline !== null) {
             const written = new Set<string>()
-            if (patch.watched === true) written.add('flaggedWatched')
+            if (patch.watched === true && wroteWatched) {
+                written.add('flaggedWatched')
+                written.add('timesWatched')
+                written.add('lastWatched')
+                written.add('timeOffset')
+            }
             if (patch.positionMs !== undefined) written.add('timeOffset')
             if (patch.positionMs !== undefined && patch.durationMs !== undefined) written.add('duration')
             if (lastWatched !== null) written.add('lastWatched')
@@ -655,7 +670,14 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
         if (!PROVIDER_ITEM_ID.test(rowId)) throw new Error(BAD_TARGET)
         const now = new Date().toISOString()
         const state: Record<string, unknown> = {}
-        if (patch.watched === true) state.flaggedWatched = 1
+        if (patch.watched === true) {
+            // stremio-core mark_as_watched: timesWatched += 1, lastWatched = now,
+            // timeOffset = 0. The flag alone is not "watched" to the Stremio apps.
+            state.timesWatched = 1
+            state.lastWatched = now
+            state.timeOffset = 0
+            state.flaggedWatched = 1
+        }
         if (patch.positionMs !== undefined) {
             state.timeOffset = patch.positionMs
             if (patch.durationMs !== undefined && Number.isSafeInteger(patch.durationMs) && patch.durationMs >= patch.positionMs) state.duration = patch.durationMs
@@ -692,12 +714,20 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
             if (own === null) return { status: 'unchanged', message: ALREADY_SAVED, record: keptRecord }
             const readback = await readRow(request, rowId, signal, 'readback')
             if (readback === null) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
-            const view = await verifyMovieReadback(readback, patch, fresh, null)
+            const view = await verifyMovieReadback(readback, patch, fresh, null, null, false)
             return { status: 'applied', message: APPLIED_MESSAGE, record: view }
         }
         if (keptRecord !== undefined && hasSavedWatchState(keptRecord)) return { status: 'conflict', message: SAVED_UNSEEN, record: keptRecord }
         const state: Record<string, unknown> = { ...fresh.state }
-        if (patch.watched === true) state.flaggedWatched = 1
+        if (patch.watched === true) {
+            // stremio-core mark_as_watched: bump the rewatch count, stamp the mark time and
+            // clear the resume point; apps treat a movie as watched only when timesWatched > 0.
+            const priorCount = finiteNumber(state.timesWatched) ?? 0
+            state.timesWatched = Math.max(0, Math.floor(priorCount)) + 1
+            state.lastWatched = new Date().toISOString()
+            state.timeOffset = 0
+            state.flaggedWatched = 1
+        }
         if (patch.positionMs !== undefined) {
             state.timeOffset = patch.positionMs
             if (patch.durationMs !== undefined && Number.isSafeInteger(patch.durationMs) && patch.durationMs >= patch.positionMs) state.duration = patch.durationMs

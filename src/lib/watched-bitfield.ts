@@ -53,10 +53,39 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
     return out
 }
 
+// Hard ceiling on the inflated payload. A real series bitfield is a few hundred bytes;
+// 64 KiB lets a huge show through while a zip-bomb/corrupt stream can never OOM the tab.
+const MAX_INFLATED_BYTES = 64 * 1024
+
 async function inflate(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))
-    const ab = await new Response(stream).arrayBuffer()
-    return new Uint8Array(ab)
+    const reader = stream.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            // A truncated/malformed stream rejects here (EOF guard): the caller then
+            // treats the bitfield as unreadable instead of trusting partial bits.
+            if (done) break
+            if (!value) continue
+            total += value.byteLength
+            if (total > MAX_INFLATED_BYTES) {
+                await reader.cancel().catch(() => {})
+                throw new Error(`watched bitfield exceeds ${MAX_INFLATED_BYTES} bytes`)
+            }
+            chunks.push(value)
+        }
+    } finally {
+        reader.releaseLock()
+    }
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+        out.set(chunk, offset)
+        offset += chunk.byteLength
+    }
+    return out
 }
 
 async function readWatchedField(watchedStr: string | null | undefined): Promise<{ videoId: string; length: number; buf: Uint8Array | null } | null> {

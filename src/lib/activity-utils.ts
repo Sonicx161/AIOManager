@@ -3,6 +3,7 @@ import { Account } from '@/types/account'
 import type { HistoryEntry } from '@/hooks/useWatchHistory'
 import { getAccountEmail } from '@/store/accountStore'
 import { sanitizePosterUrl } from '@/lib/utils'
+import { isActuallyWatchedRow } from '@/lib/stremio-rows'
 import { fetchCinemetaSlim } from './cinemeta-cache.ts'
 import { nuvioSourceTime } from './nuvio-time.ts'
 import {
@@ -119,15 +120,9 @@ export {
 } from './cinemeta-cache.ts'
 
 export function isActuallyWatched(item: LibraryItem): boolean {
-    const s = item.state || {}
-    if ((s.timesWatched ?? 0) > 0) return true
-    // Stremio's watched flag is a positive watch marker on its own (marked-watched movies,
-    // imported saved state); it must admit the row even when nothing else is accounted.
-    if ((s.flaggedWatched ?? 0) > 0) return true
-    if (s.video_id && s.video_id.trim() !== '') return true
-    if ((s.timeOffset ?? 0) > 0) return true
-    if ((s.timeWatched ?? 0) > 0 || (s.overallTimeWatched ?? 0) > 0) return true
-    return false
+    // Tombstones keep their state for a Stremio-side restore but must not
+    // re-project as watched Activity (see isActuallyWatchedRow).
+    return isActuallyWatchedRow(item)
 }
 
 export function getUniqueItemId(item: LibraryItem): string {
