@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { QueryClient, useQueries, replaceEqualDeep, type UseQueryResult } from '@tanstack/react-query'
+import { notifyManager, QueryClient, useQueries, replaceEqualDeep, type UseQueryResult } from '@tanstack/react-query'
 import { useAccountStore } from '@/store/accountStore'
 import { useAuthStore } from '@/store/authStore'
 import { useConnectionStore } from '@/store/connectionStore'
@@ -32,6 +32,7 @@ import {
     playedReadsReconcile,
     preferHydratedArchive,
     pruneToLive,
+    reusableStoredArchive,
     rearmArchiveBreaker,
     recordArchiveFailure,
     scopeJitteredInterval,
@@ -59,6 +60,7 @@ import { applyArchiveRefresh, coalesceArchiveWalk, planArchiveRefresh, resetArch
 import { applyKnownParents, createParentSeriesLookup, resolveJellyfinSeries, SERIES_LOOKUPS_PER_PASS, type SeriesBatchReader } from '@/lib/jellyfin/metadata'
 import { clearMediaEnrichment, mediaEnrichmentKey, pendingMediaEnrichment, subscribeMediaEnrichment, trackMediaEnrichment } from '@/lib/jellyfin/enrichment-pending'
 import { canApplyMediaReadFailure, jellyfinConnectionReadFailure } from '@/lib/jellyfin/connection-health'
+import { applyTargetedWatchPatch, createJellyfinLiveSocket, enrichTargetedWatchItems, isNativeJellyfinConnection, liveSocketIdentityKey, liveSocketUrl } from '@/lib/jellyfin/live-socket'
 import type { JellyfinItem, JellyfinItemResult, JellyfinSession, JellyfinPagedReadOptions } from '@/lib/jellyfin/types'
 import type { Connection } from '@/types/connection'
 import { supportsLiveSessions } from './connection-state'
@@ -653,6 +655,63 @@ function archiveResultOf(observation: MediaCacheReadObservation): JellyfinItemRe
         limit: observation.limit,
     }
 }
+
+/** True when neither the bounded head nor the archive walk is fetching. */
+function mediaQueriesIdle(job: MediaCacheJob): boolean {
+    return mediaQueries.getQueryState([...job.queryKey, 'library'])?.fetchStatus === 'idle'
+        && mediaQueries.getQueryState([...job.queryKey, 'archive'])?.fetchStatus === 'idle'
+}
+
+/** Catch-up after a socket gap or ambiguous notice: re-read the head and force one honest archive walk. */
+function catchUpJellyfinMedia(job: MediaCacheJob): void {
+    archiveForceRefreshAt.set(archiveScopeKey(job), Date.now())
+    // Only the media listings: a socket catch-up must never disturb the
+    // independent sessions poll.
+    void mediaQueries.invalidateQueries({ queryKey: [...job.queryKey, 'library'] })
+    void mediaQueries.invalidateQueries({ queryKey: [...job.queryKey, 'archive'] })
+}
+
+/** Applies one verified targeted lookup to head/archive/resume and persists it; false means the observations moved. */
+function applyLiveWatchItems(job: MediaCacheJob, scope: MediaCacheScope, items: JellyfinItem[]): boolean {
+    if (!mediaQueriesIdle(job)) return false
+    const libraryKey = [...job.queryKey, 'library']
+    const archiveKey = [...job.queryKey, 'archive']
+    const library = mediaQueries.getQueryData<LibraryReads>(libraryKey)
+    const archive = mediaQueries.getQueryData<MediaRead<JellyfinItemResult>>(archiveKey)
+    if (!library || !archive) return false
+    if (library.played.status !== 'success' || library.resume.status !== 'success' || archive.status !== 'success') return false
+    const patch = applyTargetedWatchPatch({
+        archive: archive.data,
+        head: library.played.data,
+        resume: library.resume.data,
+        items,
+    })
+    if (!patch) return false
+    // Re-check after the (synchronous) patch: a query that started meanwhile
+    // owns the state now.
+    if (!mediaQueriesIdle(job)) return false
+    if (mediaQueries.getQueryData(libraryKey) !== library || mediaQueries.getQueryData(archiveKey) !== archive) return false
+    const now = Date.now()
+    const archiveNext: SettledArchiveRead = { status: 'success', data: patch.archive, checkedAt: now }
+    const libraryNext: LibraryReads = {
+        resume: { status: 'success', data: patch.resume, checkedAt: now },
+        played: { status: 'success', data: patch.head, checkedAt: now },
+    }
+    const observation = observedLibraryReads(libraryNext)
+    const archiveObservation = observedArchiveRead(archiveNext)
+    if (!observation || !archiveObservation) return false
+    const libraryUpdatedAt = mediaQueries.getQueryState(libraryKey)?.dataUpdatedAt
+    const archiveUpdatedAt = mediaQueries.getQueryState(archiveKey)?.dataUpdatedAt
+    notifyManager.batch(() => {
+        setSettledArchive(archiveScopeKey(job), archiveNext)
+        // Keep the query ages honest: a targeted patch refreshed one row, not
+        // the whole listing, so the archive cadence is unchanged.
+        mediaQueries.setQueryData(libraryKey, libraryNext, { updatedAt: libraryUpdatedAt })
+        mediaQueries.setQueryData(archiveKey, archiveNext, { updatedAt: archiveUpdatedAt })
+    })
+    persistMediaSections(job, scope, { ...observation, archive: archiveObservation })
+    return true
+}
 export interface JellyfinMediaScope { accountId: string; connection: Connection }
 
 export function refreshJellyfinMedia(accountId: string, connectionId: string): void {
@@ -755,6 +814,74 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
         missing.forEach(job => pendingHydrations.add(restorationKeyForJob(job)))
         void hydrateMediaCache(missing, vaultEpoch).catch(() => {})
     }, [encryptionKey, jobs, hydration, vaultEpoch])
+    // Native Jellyfin watch notices: one socket per native connection turns a pushed UserDataChanged into one targeted lookup; keyed on connection identity, never the jobs array.
+    const liveSocketKey = useMemo(() => jobs
+        .filter(job => isNativeJellyfinConnection(job.connection))
+        .map(job => liveSocketIdentityKey({
+            workspaceId: job.workspaceId,
+            accountId: job.accountId,
+            connectionId: job.connection.id,
+            credentialFingerprint: job.connection.credentials?.jellyfin,
+            userId: job.connection.mediaServer?.userId,
+            baseUrl: job.connection.credentials?.baseUrl,
+            serverId: job.connection.mediaServer?.serverId,
+            vaultEpoch: epoch(job.encryptionKey),
+        }))
+        .sort()
+        .join('\n'), [jobs])
+    useEffect(() => {
+        const disposers: Array<() => void> = []
+        for (const job of jobsRef.current.jobs) {
+            if (!isNativeJellyfinConnection(job.connection)) continue
+            const scope = mediaScopeFor(job)
+            if (!scope) continue
+            const controller = new AbortController()
+            let cancelled = false
+            disposers.push(() => {
+                cancelled = true
+                controller.abort()
+            })
+            void openJellyfinSecret(job.connection, value => decrypt(value, job.encryptionKey)).then(secret => {
+                if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return
+                let url: string
+                try {
+                    url = liveSocketUrl(secret.baseUrl, secret)
+                } catch {
+                    // An unusable base URL falls back to the polling path silently.
+                    return
+                }
+                const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
+                const socket = createJellyfinLiveSocket({
+                    url,
+                    userId: secret.userId,
+                    isActive: () => !cancelled && !controller.signal.aborted && cacheJobIsCurrent(job, scope),
+                    isIdle: () => mediaQueriesIdle(job),
+                    readTargeted: (ids, signal) => client.queryUserItems(secret.accessToken, secret.userId, { ids }, signal),
+                    applyTargeted: async items => {
+                        let enriched = items
+                        try {
+                            // Resolve parent-series identity for newly played episodes before publishing or persisting.
+                            const { readItem, batch } = seriesResolutionFor(job, secret, client)
+                            const keyOf = parentSeriesKeys(job, secret.userId)
+                            enriched = await enrichTargetedWatchItems(items, rows =>
+                                resolveJellyfinSeries(rows, readItem, controller.signal, [], 32, id => parentSeries.has(keyOf(id)), batch))
+                        } catch {
+                            // Metadata enrichment is optional; patch the raw rows.
+                            enriched = items
+                        }
+                        if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return false
+                        return applyLiveWatchItems(job, scope, enriched)
+                    },
+                    catchUp: () => catchUpJellyfinMedia(job),
+                })
+                if (cancelled) socket.close()
+                else disposers.push(() => socket.close())
+            }).catch(() => { /* unreadable credential: the polling path already reports it */ })
+        }
+        return () => {
+            for (const dispose of disposers.reverse()) dispose()
+        }
+    }, [liveSocketKey])
     const library = useQueries({ queries: jobs.map(job => ({
         queryKey: [...job.queryKey, 'library'], refetchInterval: job.connection.status === 'expired' ? false : scopeJitteredInterval(60_000, job.connection.id),
         queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -992,11 +1119,19 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                     signal.throwIfAborted()
                     storedArchive = stored?.archive
                 }
-                if (storedArchive
-                    && !forceRefresh
+                // A forced catch-up/refresh must always walk: reusing the stored
+                // archive there would swallow the very reconciliation it forced.
+                const storedArchiveResult = storedArchive ? archiveResultOf(storedArchive) : undefined
+                if (storedArchive && storedArchiveResult
                     && headNow?.status === 'success'
-                    && Date.now() - storedArchive.checkedAt < archiveReuseWindow(headNow.data, archiveResultOf(storedArchive), ARCHIVE_STALE_MS)
-                    && playedReadsReconcile(headNow.data, archiveResultOf(storedArchive))) {
+                    && reusableStoredArchive({
+                        forceRefresh: forceRefresh !== undefined,
+                        storedCheckedAt: storedArchive.checkedAt,
+                        now: Date.now(),
+                        maxAgeMs: archiveReuseWindow(headNow.data, storedArchiveResult, ARCHIVE_STALE_MS),
+                        head: headNow.data,
+                        archive: storedArchiveResult,
+                    })) {
                     const storedRead: SettledArchiveRead = { status: 'success', data: archiveResultOf(storedArchive), checkedAt: storedArchive.checkedAt }
                     setSettledArchive(scopeKey, storedRead)
                     return storedRead

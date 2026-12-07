@@ -601,6 +601,20 @@ export function historyPlayedRead(
     return live.status === 'success' ? live : lastGood ?? live
 }
 
+/** Whether a persisted archive may stand in for a full walk; a forced refresh is never swallowed. */
+export function reusableStoredArchive(input: {
+    forceRefresh: boolean
+    storedCheckedAt: number
+    now: number
+    maxAgeMs: number
+    head: JellyfinItemResult | undefined
+    archive: JellyfinItemResult
+}): boolean {
+    if (input.forceRefresh) return false
+    if (!(input.now - input.storedCheckedAt < input.maxAgeMs)) return false
+    return input.head !== undefined && playedReadsReconcile(input.head, input.archive)
+}
+
 /**
  * Merges the fresh head read (first pages, refreshed on the fast poll) with
  * the archive read (full walk, bounded cadence) into the played read the
