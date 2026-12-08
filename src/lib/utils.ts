@@ -497,28 +497,27 @@ export const ACCOUNT_COLORS = [
 export function getTimeAgo(date: Date): string {
   const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000)
 
+  // Future or clock-skewed dates, and the first few seconds, read as now.
+  if (!Number.isFinite(seconds) || seconds < 5) return 'just now'
+  if (seconds < 60) return `${seconds}s ago`
+
   let interval = seconds / 31536000
-  if (interval > 1) {
+  if (interval >= 1) {
     return Math.floor(interval) + 'y ago'
   }
   interval = seconds / 2592000
-  if (interval > 1) {
+  if (interval >= 1) {
     return Math.floor(interval) + 'mo ago'
   }
   interval = seconds / 86400
-  if (interval > 1) {
+  if (interval >= 1) {
     return Math.floor(interval) + 'd ago'
   }
   interval = seconds / 3600
-  if (interval > 1) {
+  if (interval >= 1) {
     return Math.floor(interval) + 'h ago'
   }
-  interval = seconds / 60
-  if (interval > 1) {
-    return Math.floor(interval) + 'm ago'
-  }
-  if (seconds < 10) return 'just now'
-  return Math.floor(seconds) + 's ago'
+  return Math.floor(seconds / 60) + 'm ago'
 }
 
 export function escapeHtml(text: string): string {

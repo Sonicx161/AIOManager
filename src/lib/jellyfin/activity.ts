@@ -510,21 +510,8 @@ export function isReadOnlyMediaActivity(item: Pick<ActivityItem, 'source' | 'rea
     return item.readOnly === true
 }
 
-export const RECENT_ACTIVITY_WINDOW_MS = 5 * 60_000
-export type ActivityNowStatus = 'playing' | 'recent'
-
-/** "Now" is recent activity; only an actual player report establishes live playback. */
-export function activityNowStatus(item: ActivityItem, now = Date.now()): ActivityNowStatus | undefined {
-    if (item.mediaObservation?.kind === 'live') {
-        const age = now - (item.mediaObservation.reportedAt ?? item.mediaObservation.checkedAt)
-        return !item.mediaObservation.isPaused && age >= -5_000 && age < 120_000 ? 'playing' : undefined
-    }
-    // 95 mirrors the row model's own in-progress cap (transformLibraryItemToActivityItem);
-    // a 90-94.9% resume row is unfinished and must keep its Now badge.
-    if (item.backfill || !item.isInProgress || item.progress >= 95 || (item.flaggedWatched ?? 0) > 0 || item.mediaObservation?.kind === 'played') return undefined
-    const age = now - item.timestamp.getTime()
-    return age >= -60_000 && age < RECENT_ACTIVITY_WINDOW_MS ? 'recent' : undefined
-}
+export { activityNowStatus, accountRecentActivity, preferLiveRow, RECENT_ACTIVITY_WINDOW_MS, type ActivityNowStatus } from './now-status.ts'
+import { activityNowStatus, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
 
 /** Inputs of the now-status scan that depend only on the two history lists, not on the clock. */
 interface NowStatusInputs {
@@ -671,11 +658,9 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
 
     const liveByIdentity = new Map<string, ActivityItem>()
     for (const item of list) {
-        if (item.mediaObservation?.kind === 'live') {
-            const key = identity(item)
-            const prior = liveByIdentity.get(key)
-            if (!prior || activityNowStatus(item, now) === 'playing') liveByIdentity.set(key, item)
-        }
+        if (item.mediaObservation?.kind !== 'live') continue
+        const key = identity(item)
+        liveByIdentity.set(key, preferLiveRow(liveByIdentity.get(key), item, now))
     }
 
     // Only rows the full scan could ever report are evaluated per tick: the latest row of a
@@ -689,7 +674,7 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
         const latestItem = latest.get(item.accountId)
         const isLatest = latestItem?.id === item.id || (!!latestItem && identity(latestItem) === key && latestByIdentity.get(key)?.id === item.id)
         const value = activityNowStatus(live || (isLatest ? latestItem! : item), now)
-        if (value === 'playing' || (value === 'recent' && isLatest)) status.set(item.id, value)
+        if (value === 'playing' || value === 'paused' || (value === 'recent' && isLatest)) status.set(item.id, value)
     }
     for (const key of liveByIdentity.keys()) {
         const row = latestByIdentity.get(key)
@@ -703,19 +688,6 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
     }
     for (const row of liveHistoryRows) evaluate(row)
     return status
-}
-
-export function accountRecentActivity(items: ActivityItem[], now = Date.now()): ActivityItem | undefined {
-    let latest: ActivityItem | undefined
-    const cutoff = now + 60_000
-    for (const item of items) {
-        if (item.backfill) continue
-        const time = itemTimeMs(item.timestamp)
-        if (!Number.isFinite(time) || time <= 0 || time > cutoff) continue
-        const prior = latest ? itemTimeMs(latest.timestamp) : -Infinity
-        if (!latest || time > prior || (time === prior && item.id < latest.id)) latest = item
-    }
-    return latest && activityNowStatus(latest, now) === 'recent' ? latest : undefined
 }
 
 /** Dated resume points compete with every platform's latest item. Only live reports override it. */

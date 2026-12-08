@@ -80,7 +80,7 @@ export function keepNowStatusIdentity<T extends NowStatusMap>(prev: T | undefine
 
 function nowTier(item: ActivityItem, nowStatuses?: NowStatusMap): number {
     const status = nowStatuses?.get(item.id)
-    return status === 'playing' ? 0 : status === 'recent' ? 1 : 2
+    return status === 'playing' ? 0 : status === 'paused' ? 1 : status === 'recent' ? 2 : 3
 }
 
 /** The row's parsed watch date, or null when it is invalid or a pre-1995 placeholder. */

@@ -18,7 +18,7 @@ import { Poster } from '@/components/common/Poster'
 import { PlatformSourceBadge } from '@/components/activity/PlatformSourceBadge'
 import { SwipeActionRow } from '@/components/activity/SwipeActionRow'
 import { isReadOnlyMediaActivity, isTimeApproximate, type ActivityNowStatus } from '@/lib/jellyfin/activity'
-import { formatRelative } from '@/hooks/use-relative-time'
+import { useRelativeTimeValue } from '@/hooks/use-relative-time'
 
 const AVATAR_COLORS = [
   'bg-blue-500/20 text-blue-400',
@@ -121,11 +121,17 @@ export const ActivityItemCard = memo(({
         ? 'Saved watch history'
         : (itemDate ? formatDistanceToNow(itemDate, { addSuffix: true }) : 'Unknown date')
     const approximate = !savedState && !!itemDate && isTimeApproximate(item)
-    const shortDateLabel = itemDate ? formatRelative(itemDate) ?? dateLabel : dateLabel
+    const relativeLabel = useRelativeTimeValue(itemDate)
+    const shortDateLabel = itemDate ? relativeLabel ?? dateLabel : dateLabel
 
     const readOnly = isReadOnlyMediaActivity(item)
     const isLive = !!nowStatus
-    const nowDescription = nowStatus === 'playing' ? 'Playing now' : 'Latest unfinished activity updated within the last 5 minutes'
+    const isPaused = nowStatus === 'paused'
+    const nowDescription = nowStatus === 'playing'
+        ? 'Playing now'
+        : isPaused
+            ? 'Playback paused'
+            : 'Latest unfinished activity updated within the last 5 minutes'
 
     const remainingMinutes = useMemo(() => item.duration && item.watched
         ? Math.max(0, Math.round((item.duration - item.watched) / 60000))
@@ -214,8 +220,13 @@ export const ActivityItemCard = memo(({
                     {isLive && (
                         <div className="absolute top-2 right-2 z-20">
                             <Tooltip content={nowDescription} side="top">
-                                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/65 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-white shadow-xl">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-success" /> Now
+                                <span className={cn(
+                                    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide shadow-xl",
+                                    isPaused
+                                        ? "border-amber-400/25 bg-black/65 text-amber-300"
+                                        : "border-white/15 bg-black/65 text-white"
+                                )}>
+                                    <span className={cn("h-1.5 w-1.5 rounded-full", isPaused ? "bg-amber-400" : "bg-success")} /> {isPaused ? 'Paused' : 'Now'}
                                 </span>
                             </Tooltip>
                         </div>
@@ -351,7 +362,12 @@ export const ActivityItemCard = memo(({
                 {item.source && <PlatformSourceBadge source={item.source} label={item.mediaObservation?.productName} mediaSources={item.mediaSources} />}
                 {isLive && (
                     <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                        <div className={`w-2 h-2 rounded-full bg-success animate-pulse ${isLight ? 'shadow-lg shadow-success/50' : 'shadow-sm shadow-success/20'}`} />
+                        <div className={cn(
+                            "w-2 h-2 rounded-full",
+                            isPaused
+                                ? "bg-amber-400 shadow-sm shadow-amber-400/40"
+                                : `bg-success animate-pulse ${isLight ? 'shadow-lg shadow-success/50' : 'shadow-sm shadow-success/20'}`
+                        )} />
                     </div>
                 )}
                 {item.progress > 0 && (
@@ -368,8 +384,13 @@ export const ActivityItemCard = memo(({
                     <h4 className="min-w-0 line-clamp-2 break-words text-base font-bold leading-tight tracking-tight md:line-clamp-1 md:text-lg" title={item.name}>{item.name}</h4>
                     {isLive && (
                         <Tooltip content={nowDescription} side="top">
-                            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-success/20 bg-success/10 px-2 py-0.5 text-xs font-semibold uppercase text-success">
-                                <span className="h-1.5 w-1.5 rounded-full bg-success" /> Now
+                            <span className={cn(
+                                "shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold uppercase",
+                                isPaused
+                                    ? "border-amber-400/25 bg-amber-400/10 text-amber-500"
+                                    : "border-success/20 bg-success/10 text-success"
+                            )}>
+                                <span className={cn("h-1.5 w-1.5 rounded-full", isPaused ? "bg-amber-400" : "bg-success")} /> {isPaused ? 'Paused' : 'Now'}
                             </span>
                         </Tooltip>
                     )}
@@ -425,7 +446,7 @@ export const ActivityItemCard = memo(({
                         <span className="min-w-0 truncate text-xs font-semibold text-muted-foreground" title={connectionLabel ? `${userName} · ${connectionLabel}` : undefined}>{userName}</span>
                     </div>
                     <span className="text-xs text-muted-foreground/60 font-mono">
-                        {nowStatus === 'playing' ? 'Watching now' : nowStatus === 'recent' ? 'Recently updated' : dateLabel}
+                        {nowStatus === 'playing' ? 'Watching now' : isPaused ? 'Paused' : nowStatus === 'recent' ? 'Recently updated' : dateLabel}
                     </span>
                 </div>
 

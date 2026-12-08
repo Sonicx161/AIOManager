@@ -1,28 +1,14 @@
 import { useEffect, useState } from 'react'
 import { createSharedTicker } from '@/lib/shared-ticker'
+import { createRelativeSubscriber, formatRelative } from '@/lib/relative-time'
+
+export { formatRelative }
 
 /** Shared 60s ticker so every relative-time label re-renders off one interval, not N. */
 const ticker = createSharedTicker(60_000)
-
-export const formatRelative = (input: number | Date | null | undefined): string | null => {
-    if (input === null || input === undefined) return null
-    const ts = typeof input === 'number' ? input : input.getTime()
-    if (!Number.isFinite(ts)) return null
-    const diffMs = Date.now() - ts
-    if (diffMs < 0) return 'just now'
-    const sec = Math.floor(diffMs / 1000)
-    if (sec < 45) return 'just now'
-    const min = Math.floor(sec / 60)
-    if (min < 60) return `${min}m ago`
-    const hr = Math.floor(min / 60)
-    if (hr < 24) return `${hr}h ago`
-    const day = Math.floor(hr / 24)
-    if (day < 30) return `${day}d ago`
-    const mo = Math.floor(day / 30)
-    if (mo < 12) return `${mo}mo ago`
-    const yr = Math.floor(mo / 12)
-    return `${yr}y ago`
-}
+/** Shared 1s ticker, started only while at least one label is inside the <60s window. */
+const secondTicker = createSharedTicker(1_000)
+const subscribeRelative = createRelativeSubscriber({ minute: ticker, second: secondTicker, now: () => Date.now() })
 
 export function useRelativeTime(): (input: number | Date | null | undefined) => string | null {
     const [, setTick] = useState(0)
@@ -30,6 +16,21 @@ export function useRelativeTime(): (input: number | Date | null | undefined) => 
     useEffect(() => ticker.subscribe(() => setTick(t => (t + 1) % 1_000_000)), [])
 
     return formatRelative
+}
+
+/** Live relative label: derived during render so a recycled card shows the exact
+ * new time on frame 0; the smart subscriber only forces re-renders as time passes. */
+export function useRelativeTimeValue(input: number | Date | null | undefined): string | null {
+    const ts = input === null || input === undefined ? null : typeof input === 'number' ? input : input.getTime()
+    const valid = ts !== null && Number.isFinite(ts)
+    const [, setTick] = useState(0)
+
+    useEffect(() => {
+        if (!valid || ts === null) return
+        return subscribeRelative(ts, () => setTick(t => (t + 1) % 1_000_000))
+    }, [ts, valid])
+
+    return valid && ts !== null ? formatRelative(ts) : null
 }
 
 /** Current time, refreshed on the shared minute ticker so time-derived UI never freezes. */

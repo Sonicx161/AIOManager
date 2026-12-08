@@ -58,15 +58,16 @@ import { encrypt } from '@/lib/crypto'
 import { ProviderSetupDialog } from '@/components/providers/ProviderSetupDialog'
 import { useConnectionStore } from '@/store/connectionStore'
 import type { HydraDriverConfig } from '@/types/provider'
-import { ACCOUNT_COLORS, cn, getTimeAgo } from '@/lib/utils'
+import { ACCOUNT_COLORS, cn } from '@/lib/utils'
 import { EMOJI_GROUPS } from '@/lib/emoji-data'
 import { useShallow } from 'zustand/react/shallow'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useLibraryCache } from '@/store/libraryCache'
 import { activityForAccount } from '@/lib/account-activity-index'
 import { useJellyfinActivity } from '@/hooks/useJellyfinActivity'
-import { accountMediaPlayback, mergeMediaItems } from '@/lib/jellyfin/activity'
+import { accountMediaPlayback, activityNowStatus, mergeMediaItems } from '@/lib/jellyfin/activity'
 import { AccountMediaPlayback, AccountWatchingNow } from './AccountMedia'
+import { RelativeTime } from '@/components/ui/relative-time'
 import { useWatchingNow } from '@/hooks/useWatchingNow'
 import { aggregateAccountPlatforms, accountPlatformSources } from '@/components/addons/platform-source'
 import { toast } from '@/hooks/use-toast'
@@ -1763,12 +1764,12 @@ export function AccountForm() {
                     {!hideLastWatched && (previewPlayback ? (
                       <AccountMediaPlayback playback={previewPlayback} />
                     ) : previewWatchingNow && previewLastWatched ? (
-                      <AccountWatchingNow name={previewWatchingNow.name} />
+                      <AccountWatchingNow name={previewWatchingNow.name} status={activityNowStatus(previewWatchingNow) ?? 'playing'} />
                     ) : previewLastWatched && (
                       <>
                         <Play className="h-3.5 w-3.5 shrink-0 text-muted-foreground/65" aria-hidden="true" />
                         <span className="truncate font-medium text-foreground/80">{previewLastWatched.name}</span>
-                        <time className="ml-0.5 shrink-0 text-[11px] text-muted-foreground">{getTimeAgo(new Date(previewLastWatched.timestamp))}</time>
+                        <RelativeTime timestamp={previewLastWatched.timestamp} className="ml-0.5 shrink-0 text-[11px] text-muted-foreground" />
                       </>
                     ))}
                   </div>
