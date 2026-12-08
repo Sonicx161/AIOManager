@@ -40,6 +40,7 @@ import type { Account, AccountProfile } from '@/types/account'
 import { type Connection, isSyncEligibleConnection } from '@/types/connection'
 import { captureSyncOwnership, SyncOwnershipLostError, type SyncOwnership } from '../sync-store-helpers'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
+import { resolveReinstallAuthKey } from './reinstall-auth'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
@@ -883,7 +884,12 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
         if (!account) throw new Error('Account not found')
 
         const { reinstallAddon: apiReinstallAddon } = await import('@/api/addons')
-        const authKey = await getCachedAuthKey(getStremioAuthKey(account), getEncryptionKey())
+        // Only Stremio needs a decrypted auth key: native accounts (Nuvio, etc.)
+        // reinstall through their platform driver in backgroundSync below.
+        const authKey = await resolveReinstallAuthKey(
+            getStremioAuthKey(account),
+            key => getCachedAuthKey(key, getEncryptionKey()),
+        )
 
         const { updatedAddon } = await apiReinstallAddon(authKey, transportUrl, accountId)
 

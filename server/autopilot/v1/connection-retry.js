@@ -10,7 +10,7 @@ export const connectionRetryBackoffMs = (attempts) =>
 export function createConnectionRetry({ nowMs }) {
     const pending = new Map()
 
-    // connectionIds null means every enabled native connection of the account.
+    // connectionIds null means every enabled target connection of the account.
     const schedule = (ruleId, { accountId, target, connectionIds = null, due = false }) => {
         if (!ruleId) return
         const prev = pending.get(ruleId)
