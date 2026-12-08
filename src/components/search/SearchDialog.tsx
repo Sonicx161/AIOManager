@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo, type KeyboardEvent } from 'react'
 import { motion } from 'framer-motion'
 import { Search, X, Film, Tv, Star, User, ArrowLeft, ChevronRight } from 'lucide-react'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -231,6 +231,13 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
         onOpenChange(false)
     }, [onResultClick, onOpenChange])
 
+    const handleEscape = useCallback((event: KeyboardEvent) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenChange(false)
+    }, [onOpenChange])
+
     const showInitial = !loading && !error && results.length === 0 && !query.trim() && !selectedPerson
     const showPersonView = !!selectedPerson
     const showTitleGrid = !showPersonView && !loading && !error && results.length > 0
@@ -278,7 +285,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0">
+            <DialogContent className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0" onKeyDownCapture={handleEscape}>
                 <div className="relative flex items-center gap-3 border-b border-border/40 px-3 py-2 sm:px-4 sm:py-3">
                     <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <input

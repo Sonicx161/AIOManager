@@ -40,6 +40,41 @@ const isBehindDialogs = (target: EventTarget | null) => {
   return !!document.getElementById('root')?.contains(target) && !target.closest('[aria-live]')
 }
 
+function belongsToDialogLayer(container: HTMLElement, target: Node) {
+  if (!(target instanceof Element) || container.contains(target)) return false
+  if (target.closest('[data-sonner-toaster], [data-radix-toast-viewport], [data-radix-popper-content-wrapper], [data-radix-portal]')) return true
+  const layerIds = new Set<string>()
+  let node: Element | null = target
+  while (node && node !== document.body) {
+    if (node.id) layerIds.add(node.id)
+    node = node.parentElement
+  }
+  if (layerIds.size === 0) return false
+  return Array.from(container.querySelectorAll<HTMLElement>('[aria-controls], [aria-owns], [aria-describedby]'))
+    .some(owner => ['aria-controls', 'aria-owns', 'aria-describedby'].some(attribute =>
+      owner.getAttribute(attribute)?.split(/\s+/).some(id => layerIds.has(id)),
+    ))
+}
+
+// Only a real dismissible popup owns Escape. A combobox (role=listbox) has no
+// Escape handler of its own, so treating it as a layer would trap the key forever.
+const DISMISSIBLE_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [data-radix-popper-content-wrapper], [data-radix-menu-content]'
+
+function isDismissibleNestedLayer(target: EventTarget | null, container: HTMLElement) {
+  if (!(target instanceof Element)) return false
+  const layer = target.matches(DISMISSIBLE_LAYER) ? target : target.closest(DISMISSIBLE_LAYER)
+  if (!layer || layer === container || layer.contains(container)) return false
+  return !layer.matches('[role="tabpanel"]')
+}
+
+function hasOpenDialogLayer(container: HTMLElement) {
+  return Array.from(container.querySelectorAll<HTMLElement>('[aria-controls][aria-expanded="true"]'))
+    .some(owner => owner.getAttribute('aria-controls')?.split(/\s+/).some(id => {
+      const controlled = document.getElementById(id)
+      return !!controlled?.isConnected && isDismissibleNestedLayer(controlled, container)
+    }))
+}
+
 const DialogContext = React.createContext<{ onOpenChange?: (open: boolean) => void; titleId?: string; backStack?: React.MutableRefObject<Array<() => void>>; navStack?: React.MutableRefObject<DialogNavEntry[]>; isTopmost?: () => boolean }>({})
 
 /**
@@ -164,11 +199,14 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
         return
       }
       if (topmostDialogHost() !== host || !isBehindDialogs(target)) return
+      if (target instanceof Node && dialogRef.current && belongsToDialogLayer(dialogRef.current, target)) return
       const back = lastInside?.isConnected ? lastInside : dialogRef.current
       back?.focus({ preventScroll: true })
     }
     const onEscapeBehind = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || topmostDialogHost() !== host || !isBehindDialogs(e.target)) return
+      const container = dialogRef.current
+      if (container && isDismissibleNestedLayer(e.target, container) && hasOpenDialogLayer(container)) return
       e.preventDefault()
       e.stopPropagation()
       escapeRef.current()
@@ -263,12 +301,16 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
   }
 
   const handleKeyDown = React.useCallback((e: React.KeyboardEvent) => {
-    e.stopPropagation()
     if (e.key === 'Escape') {
-      // A menu or popover inside the dialog already handled this Escape.
+      // An inner layer (tooltip, menu) that consumed Escape must not also dismiss this dialog.
       if (e.defaultPrevented) return
+      const container = dialogRef.current
+      if (container && isDismissibleNestedLayer(e.target, container) && hasOpenDialogLayer(container)) return
+      e.stopPropagation()
       escapeRef.current()
+      return
     }
+    e.stopPropagation()
   }, [])
 
   // Capture phase, so a control that stops key propagation cannot let Tab leave the modal.

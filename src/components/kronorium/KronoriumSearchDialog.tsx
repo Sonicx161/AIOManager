@@ -12,7 +12,7 @@ import {
 import { useDocsSearch } from 'fumadocs-core/search/client'
 import { searchDocs } from '@/lib/source'
 import { useNavigate } from 'react-router-dom'
-import { useCallback } from 'react'
+import { useCallback, type KeyboardEvent } from 'react'
 
 export default function KronoriumSearchDialog(props: SharedProps) {
     const { onOpenChange } = props
@@ -32,6 +32,13 @@ export default function KronoriumSearchDialog(props: SharedProps) {
         }
     }, [navigate, onOpenChange])
 
+    const handleEscape = useCallback((e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return
+        e.preventDefault()
+        e.stopPropagation()
+        onOpenChange?.(false)
+    }, [onOpenChange])
+
     return (
         <SearchDialog
             search={search}
@@ -40,7 +47,7 @@ export default function KronoriumSearchDialog(props: SharedProps) {
             {...props}
         >
             <SearchDialogOverlay className="backdrop-blur-none" />
-            <SearchDialogContent onClickCapture={handleContentClick}>
+            <SearchDialogContent onClickCapture={handleContentClick} onKeyDownCapture={handleEscape}>
                 <SearchDialogHeader>
                     <SearchDialogIcon />
                     <SearchDialogInput placeholder="Search the Kronorium..." />
