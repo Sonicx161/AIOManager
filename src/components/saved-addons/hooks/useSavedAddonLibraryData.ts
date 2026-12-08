@@ -48,10 +48,11 @@ export function useSavedAddonLibraryData({
   manifestChangeHints,
 }: UseSavedAddonLibraryDataOptions) {
   const savedAddons = useMemo(() => Object.values(library), [library])
+  const sortedAddons = useMemo(() => sortSavedAddons(savedAddons, 'custom'), [savedAddons])
   const allTags = getAllTags()
 
   const filteredAddons = useMemo(() => {
-    let filtered = savedAddons
+    let filtered = sortedAddons
 
     if (debouncedSearchQuery) {
       const query = debouncedSearchQuery.toLowerCase()
@@ -73,8 +74,8 @@ export function useSavedAddonLibraryData({
       filtered = filtered.filter((addon) => addon.tags.includes(selectedTag))
     }
 
-    return sortSavedAddons(filtered, 'custom')
-  }, [savedAddons, debouncedSearchQuery, selectedTag, selectedProfileId, profiles])
+    return filtered
+  }, [sortedAddons, debouncedSearchQuery, selectedTag, selectedProfileId, profiles])
 
   const healthSummary = useMemo(() => {
     return getHealthSummary(savedAddons)
@@ -201,6 +202,7 @@ export function useSavedAddonLibraryData({
 
   return {
     savedAddons,
+    sortedAddons,
     allTags,
     filteredAddons,
     healthSummary,

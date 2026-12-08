@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { AnimatedTrashIcon } from '../ui/AnimatedIcons'
 import { OperationProgress } from '@/components/ui/operation-progress'
-import { useEffect, useRef, useState, useCallback, useMemo, lazy, Suspense } from 'react'
+import { useEffect, useRef, useState, useCallback, useMemo, useDeferredValue, lazy, Suspense } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 
 const DiscoverPanel = lazy(() => import('@/components/discover/DiscoverPanel').then(m => ({ default: m.DiscoverPanel })))
@@ -86,16 +86,8 @@ export function SavedAddonLibrary() {
   const importAccount = importAccountId ? accounts.find(a => a.id === importAccountId) : undefined
   const { instances: aioStreamsInstances } = useAIOStreamsInstances()
   const [searchQuery, setSearchQuery] = useState('')
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
-  const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const handleSearchChange = (val: string) => {
-    setSearchQuery(val)
-    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
-    searchTimeoutRef.current = setTimeout(() => {
-      setDebouncedSearchQuery(val)
-    }, 150)
-  }
+  const deferredSearchQuery = useDeferredValue(searchQuery)
+  const effectiveSearchQuery = searchQuery === '' ? '' : deferredSearchQuery
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const [showAddDialog, setShowAddDialog] = useState(false)
 
@@ -171,6 +163,7 @@ export function SavedAddonLibrary() {
 
   const {
     savedAddons,
+    sortedAddons,
     allTags,
     filteredAddons,
     healthSummary,
@@ -189,7 +182,7 @@ export function SavedAddonLibrary() {
     accounts,
     selectedProfileId,
     selectedTag,
-    debouncedSearchQuery,
+    debouncedSearchQuery: effectiveSearchQuery,
     latestVersions,
     manifestChangeHints,
   })
@@ -713,7 +706,7 @@ export function SavedAddonLibrary() {
                 selectedProfileId={selectedProfileId}
                 selectedTag={selectedTag}
                 searchQuery={searchQuery}
-                onSearchChange={handleSearchChange}
+                onSearchChange={setSearchQuery}
                 searchRef={librarySearchRef}
                 viewMode={viewMode}
                 onViewModeChange={(mode) => { setViewMode(mode); setCollapsedProfiles(new Set()) }}
@@ -805,13 +798,16 @@ export function SavedAddonLibrary() {
             </Card>
           )}
 
-          {filteredAddons.length > 0 && (
+          {filteredAddons.length > 0 || effectiveSearchQuery !== '' ? (
             <div className={cn(
               "transition-opacity duration-200",
               isUpdatingAddon ? "opacity-70 pointer-events-none" : "opacity-100"
             )}>
               <SavedAddonGrid
                 addons={filteredAddons}
+                windowLargeGrid={savedAddons.length >= 100 && selectedTag === null}
+                fullGridAddons={sortedAddons}
+                hasSearch={effectiveSearchQuery !== ''}
                 profiles={profiles}
                 selectedProfileId={selectedProfileId}
                 collapsedProfiles={collapsedProfiles}
@@ -830,10 +826,10 @@ export function SavedAddonLibrary() {
                   const title = sectionId === '__unassigned__' ? 'Unassigned' : profiles.find(p => p.id === sectionId)?.name || 'Profile'
                   setReorderSection({ key: sectionId, title })
                 }}
-                highlight={debouncedSearchQuery}
+                highlight={effectiveSearchQuery}
               />
             </div>
-          )}
+          ) : null}
 
           <LibraryReorderDialog
             sectionTitle={reorderSection?.title || ''}

@@ -1,4 +1,5 @@
-import { useCallback } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { defaultRangeExtractor, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
 import { StaggerContainer, StaggerItem } from '@/components/ui/stagger'
 import { Button } from '@/components/ui/button'
 import { StatusChip } from '@/components/ui/status-chip'
@@ -10,9 +11,13 @@ import { ChevronDown, GripVertical, Package, User } from 'lucide-react'
 import { SavedAddonCard } from './SavedAddonCard'
 import { SavedAddonListRow } from './SavedAddonListRow'
 import type { SavedAddonDeploymentSummary } from './hooks/useSavedAddonLibraryData'
+import { appendFocusedRow, rowCount, rowKey, rowSlice, showUnassignedGroup } from './grid-window'
 
 interface SavedAddonGridProps {
   addons: SavedAddon[]
+  windowLargeGrid: boolean
+  fullGridAddons: SavedAddon[]
+  hasSearch: boolean
   profiles: Profile[]
   selectedProfileId: string | null
   collapsedProfiles: Set<string>
@@ -31,10 +36,87 @@ interface SavedAddonGridProps {
   highlight?: string
 }
 
+const GRID_GAP = 12
+const ESTIMATED_ROW_HEIGHT = 200
+
+const WindowedAddonRows = memo(function WindowedAddonRows({
+  addons,
+  renderAddon,
+}: {
+  addons: SavedAddon[]
+  renderAddon: (addon: SavedAddon) => ReactNode
+}) {
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
+  const [focusedRow, setFocusedRow] = useState<number | null>(null)
+  const totalRows = rowCount(addons.length)
+  const rangeExtractor = useCallback((range: Range) => {
+    return appendFocusedRow(defaultRangeExtractor(range), focusedRow, totalRows)
+  }, [focusedRow, totalRows])
+  const virtualizer = useWindowVirtualizer({
+    count: totalRows,
+    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    gap: GRID_GAP,
+    overscan: 2,
+    scrollMargin,
+    getItemKey: (index) => rowKey(addons, index),
+    rangeExtractor,
+  })
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    let raf = 0
+    const measureOffset = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const element = gridRef.current
+        if (!element) return
+        const next = element.getBoundingClientRect().top + window.scrollY
+        setScrollMargin(current => Math.abs(current - next) < 1 ? current : next)
+      })
+    }
+    measureOffset()
+    window.addEventListener('resize', measureOffset)
+    const observer = new ResizeObserver(measureOffset)
+    observer.observe(document.documentElement)
+    if (grid.parentElement) observer.observe(grid.parentElement)
+    return () => {
+      window.removeEventListener('resize', measureOffset)
+      observer.disconnect()
+      cancelAnimationFrame(raf)
+    }
+  }, [])
+
+  return (
+    <div ref={gridRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map(row => (
+        <div
+          key={row.key}
+          ref={virtualizer.measureElement}
+          data-index={row.index}
+          className="absolute inset-x-0 top-0 grid grid-cols-3 gap-3"
+          style={{ transform: `translateY(${row.start - scrollMargin}px)` }}
+          onFocus={() => setFocusedRow(row.index)}
+          onBlur={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+            setFocusedRow(current => current === row.index ? null : current)
+          }}
+        >
+          {rowSlice(addons, row.index).map(renderAddon)}
+        </div>
+      ))}
+    </div>
+  )
+})
+
 const EMPTY_DEPLOYED_ACCOUNTS: SavedAddonDeploymentSummary['deployedAccounts'] = []
 
 export function SavedAddonGrid({
   addons,
+  windowLargeGrid,
+  fullGridAddons,
+  hasSearch,
   profiles,
   selectedProfileId,
   collapsedProfiles,
@@ -57,7 +139,35 @@ export function SavedAddonGrid({
     onToggleSelect(id)
   }, [onEnterSelectionMode, onToggleSelect])
 
-  const renderAddon = (addon: SavedAddon, profileName?: string, showHighlight = false) => {
+  const savedScrollRef = useRef(0)
+  const searchActiveRef = useRef(hasSearch)
+  useLayoutEffect(() => {
+    if (searchActiveRef.current && !hasSearch) {
+      const target = savedScrollRef.current
+      requestAnimationFrame(() => window.scrollTo(0, target))
+    }
+    searchActiveRef.current = hasSearch
+  }, [hasSearch])
+  useEffect(() => {
+    const record = () => {
+      if (!searchActiveRef.current) savedScrollRef.current = window.scrollY
+    }
+    record()
+    window.addEventListener('scroll', record, { passive: true })
+    return () => window.removeEventListener('scroll', record)
+  }, [])
+
+  const [isWide, setIsWide] = useState(() => window.matchMedia('(min-width: 1024px)').matches)
+  useLayoutEffect(() => {
+    const query = window.matchMedia('(min-width: 1024px)')
+    const update = () => setIsWide(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  const useWindowedRows = isWide && windowLargeGrid && viewMode === 'grid' && selectedProfileId === null && profiles.length === 0
+
+  const cardHighlight = selectedProfileId === null ? undefined : highlight
+  const renderAddon = useCallback((addon: SavedAddon, profileName?: string, showHighlight = false) => {
     if (viewMode === 'list') {
       return (
         <StaggerItem key={addon.id}>
@@ -81,8 +191,7 @@ export function SavedAddonGrid({
       )
     }
 
-    return (
-      <StaggerItem key={addon.id}>
+    const card = (
         <SavedAddonCard
           savedAddon={addon}
           latestVersion={getLatestAddonVersion(latestVersions, {
@@ -98,11 +207,16 @@ export function SavedAddonGrid({
           onLongPress={onLongPress}
           profileName={profileName}
           deployedAccounts={deploymentSummaryByAddonId[addon.id]?.deployedAccounts ?? EMPTY_DEPLOYED_ACCOUNTS}
-          highlight={showHighlight ? highlight : undefined}
+          highlight={showHighlight ? cardHighlight : undefined}
         />
-      </StaggerItem>
     )
-  }
+    return useWindowedRows
+      ? <div key={addon.id} className="h-full">{card}</div>
+      : <StaggerItem key={addon.id}>{card}</StaggerItem>
+  }, [viewMode, latestVersions, manifestChangeHints, onUpdate, onDeploy, isSelectionMode,
+    selectedIds, onToggleSelect, onLongPress, deploymentSummaryByAddonId,
+    cardHighlight, useWindowedRows])
+  const renderUnassignedAddon = useCallback((addon: SavedAddon) => renderAddon(addon), [renderAddon])
 
   const reorderButton = (sectionId: string, count: number) =>
     onReorderSection ? (
@@ -183,7 +297,7 @@ export function SavedAddonGrid({
 
       {(() => {
         const unassigned = addons.filter(a => !a.profileId || !profiles.some(p => p.id === a.profileId))
-        if (unassigned.length === 0) return null
+        if (!showUnassignedGroup(unassigned.length)) return null
         const isExpanded = !collapsedProfiles.has('unassigned')
 
         return (
@@ -214,7 +328,22 @@ export function SavedAddonGrid({
               </div>
             </div>
 
-            {isExpanded && (
+            {isExpanded && useWindowedRows && (
+              <>
+                <div
+                  inert={hasSearch}
+                  aria-hidden={hasSearch || undefined}
+                  className={hasSearch ? 'overflow-hidden h-0 pointer-events-none' : undefined}
+                >
+                  <WindowedAddonRows addons={fullGridAddons} renderAddon={renderUnassignedAddon} />
+                </div>
+                {hasSearch && (unassigned.length > 12
+                  ? <WindowedAddonRows addons={unassigned} renderAddon={renderUnassignedAddon} />
+                  : <div className="grid grid-cols-3 gap-3">{unassigned.map(renderUnassignedAddon)}</div>
+                )}
+              </>
+            )}
+            {isExpanded && !useWindowedRows && (
               <StaggerContainer className={cn(
                 viewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3' : 'flex flex-col gap-2'
               )}>
