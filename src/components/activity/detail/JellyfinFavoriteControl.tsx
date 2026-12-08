@@ -635,7 +635,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
                         type="button"
                         variant="outline"
                         onClick={() => { for (const failed of singleView.failed) runRetry(failed.conn, failed.phase.retry) }}
-                        className="h-8 gap-1.5 rounded-full border-destructive/40 bg-transparent px-2.5 text-[11px] font-bold text-destructive shadow-none hover:bg-destructive/15 hover:text-destructive"
+                        className="h-8 gap-1.5 rounded-full px-2.5 text-xs font-bold text-destructive hover:text-destructive"
                     >
                         <RefreshCw className="h-3 w-3" />
                         Retry
