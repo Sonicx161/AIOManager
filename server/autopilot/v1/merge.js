@@ -3,7 +3,7 @@ import { maskContext, truncateUrl } from '../../utils/log-helpers.js'
 import { urlRef } from './url-ref.js'
 import { preserveLiveMembers } from '../one-active.js'
 
-export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans = null, runtimeState = null, loadStremioExcludedUrls = null, cycleCache = null }) {
+export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans = null, runtimeState = null, loadStremioExcludedUrls = null, loadExcludedUrls = null, cycleCache = null }) {
     // retainedUrls: chain members owned by other rules of the account (sibling plans),
     // preserved/contested URLs, and URLs deliberately excluded from Stremio by destination
     // policy. They are legitimately absent from a live Stremio read and must never be pruned.
@@ -108,9 +108,13 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
             }
         }
         const remoteAddons = await liveRead
-        const stremioExcluded = loadStremioExcludedUrls
-            ? [...(await loadStremioExcludedUrls(accountId, ownerSyncUser, authKey, connectionId) || [])]
-            : []
+        // The platform-neutral loader takes a connection object; the legacy Stremio
+        // loader keeps its exact `(accountId, syncUser, authKey, connectionId)` signature.
+        const stremioExcluded = loadExcludedUrls
+            ? [...(await loadExcludedUrls(accountId, ownerSyncUser, { platform: 'stremio', id: connectionId, credentials: { authKey } }) || [])]
+            : loadStremioExcludedUrls
+                ? [...(await loadStremioExcludedUrls(accountId, ownerSyncUser, authKey, connectionId) || [])]
+                : []
 
         const plans = siblingChainPlans ? await siblingChainPlans(accountId, ruleId, chain, ownerSyncUser, null, storedAddonList) : []
         if (plans.readFailed) throw new Error('Sibling rule state could not be read safely. Enforcement will retry.')
@@ -130,9 +134,11 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
         const normalizedChainSet = new Set(normalizedChain);
         const normalizedActive = normalizeAddonUrl(activeUrl).toLowerCase();
 
+        // Canonical list is the authoritative base whenever it has content: the live
+        // read only verifies, repairs and prunes genuinely user-removed non-chain addons.
         const baseAddonList = (storedAddonList && storedAddonList.length > 0)
             ? [...storedAddonList]
-            : [...remoteAddons];
+            : [...remoteAddons]; // empty canonical: the live collection seeds the order
 
         // Indexes preserve first-match order; baseNormSet must grow with every push below.
         const remoteByNormUrl = new Map();

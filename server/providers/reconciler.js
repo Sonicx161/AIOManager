@@ -1031,10 +1031,10 @@ export function createReconciler(fastify) {
                     chainGuardSkipped = true
                     continue
                 }
-                // A client-side Stremio writer takes priority; without one the server driver
-                // writes Stremio itself (it holds the authKey), so an API-driven enforce —
-                // e.g. an AIOMetadata "sync to all" push — can never silently skip Stremio.
+                // Stremio is one target among enabled connections, never a privileged axis:
+                // an explicit writer is honored when given, otherwise it writes like any platform.
                 if (connection.platform === 'stremio' && !isHydraOutbound(connection) && stremioWriter) {
+                    if (canon.length === 0) continue
                     if (opts.canWrite && !await opts.canWrite()) { chainGuardSkipped = true; continue }
                     try {
                         await stremioWriter(connection)
@@ -1042,7 +1042,7 @@ export function createReconciler(fastify) {
                         if (err?.code === 'contested_by_other_writer') {
                             conflictHolds[connId] = err.conflict
                             chainGuardSkipped = true
-                            break
+                            continue
                         }
                         throw err
                     }
@@ -1090,7 +1090,6 @@ export function createReconciler(fastify) {
                     }, opts.workerFence, opts.platformRead)
                     if (outcome && outcome.skipped) {
                         chainGuardSkipped = true
-                        if (conflictHolds[connId]) break
                         continue
                     }
                     if (pruneState) pruneStates.set(connId, pruneState)

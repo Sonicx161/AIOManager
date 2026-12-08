@@ -29,11 +29,38 @@ export const resolveStremioConnectionId = async (accountId, syncUser, authKey, c
     return identity.ambiguous || identity.legacy ? undefined : identity.connectionId
 }
 
-export const stremioExcludedUrlsFromPolicy = (byUrl, connectionId) => {
+// Per-target identity: a native connection carries its stable id; a Stremio target
+// resolves its login (explicit connection id or the legacy `${accountId}:stremio`).
+export const resolveConnectionDestinationId = async (accountId, syncUser, connection, cache = null) => {
+    const platform = connection?.platform || 'stremio'
+    if (platform !== 'stremio') return connection?.id
+    return resolveStremioConnectionId(accountId, syncUser, connection?.credentials?.authKey, connection?.id, cache)
+}
+
+// The URLs one target connection's policy removes (platform-wide or exact login id).
+// A connection-scoped exclusion with no identity is a data error for that target only.
+export const excludedUrlsForConnection = (byUrl, connection) => {
+    const platform = connection?.platform || 'stremio'
+    const connectionId = connection?.id
+    // The legacy Stremio login id is the only identity an unresolved target can claim.
+    const legacyId = connection?.legacyId
     const out = new Set()
     for (const [url, destinations] of (byUrl || new Map())) {
-        if (!connectionId && destinations?.excludedConnections?.length) throw new Error('Could not identify the Stremio login for its destination rules')
-        if (isExcludedFromDestinations(destinations, { platform: 'stremio', connectionId })) out.add(url)
+        // An unresolved login only fails closed when an exclusion can target it: a
+        // platform entry for THIS platform or a connection entry naming its legacy id.
+        if (!connectionId) {
+            const platformTargeted = (destinations?.excludedPlatforms || [])
+                .some(p => String(p || '').trim().toLowerCase() === String(platform).toLowerCase())
+            const connectionTargeted = !!legacyId && (destinations?.excludedConnections || []).includes(legacyId)
+            if (platformTargeted || connectionTargeted) {
+                const label = platform === 'stremio' ? 'Stremio' : platform
+                throw new Error(`Could not identify the ${label} login for its destination rules`)
+            }
+        }
+        if (isExcludedFromDestinations(destinations, { platform, connectionId })) out.add(url)
     }
     return out
 }
+
+// Backwards-compatible Stremio wrapper: legacy callers only hold a connection id.
+export const stremioExcludedUrlsFromPolicy = (byUrl, connectionId) => excludedUrlsForConnection(byUrl, { platform: 'stremio', id: connectionId })

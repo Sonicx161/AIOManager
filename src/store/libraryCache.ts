@@ -19,6 +19,7 @@ import { platformName } from '@/components/addons/PlatformSourceChip'
 import { keepStaleNuvioItems } from '@/lib/nuvio-stale-items'
 import { pointerListOf } from '@/lib/pointer-in-watched-list'
 import { newestLibraryRows } from '@/lib/stremio-library-rows'
+import { canonicalConnectionIdOf, enabledConnectionsOf, hasRealWatchTime, libraryMtimeKey, libraryScopeKey as watchContextKey, mtimeItemId, requiredCoverageKeys as platformCoverageKeys, resolveItemMtime } from '@/lib/library-source'
 
 // v4: v3-era blobs persist transformed ActivityItems from before imported-saved-state
 // tagging; the fresh-TTL restore and identical-meta skip would keep serving that old
@@ -129,36 +130,18 @@ const bumpCacheGeneration = () => {
 // The canonical Stremio login covers the bare account key; every enabled secondary
 // login needs its own mtime entry or a freshly bound login would ride the account's
 // still-fresh cache and never load its history. Canonical resolution is primary-aware
-// (the primary-pointed login, else the first stored) — the same rule as
-// resolvePrimaryStremio, kept local to avoid a store import cycle here.
-const canonicalStremioIdOf = (account: Account): string | undefined => {
-    const nativeLogins = getStremioConnections(account)
-    return nativeLogins.find(c => c.id === account.primaryConnectionId)?.id ?? nativeLogins[0]?.id
-}
+// (the primary-pointed login, else the first stored), shared with every platform now.
+const canonicalStremioIdOf = (account: Account): string | undefined => canonicalConnectionIdOf(account, 'stremio')
 
 const readableCanonicalKey = (account: Account): string =>
     getStremioConnection(account)?.enabled === false ? '' : getStremioAuthKey(account)
-
-const requiredCoverageKeys = (accounts: Account[]): string[] => {
-    const keys: string[] = []
-    for (const account of accounts) {
-        keys.push(account.id)
-        const canonicalId = canonicalStremioIdOf(account)
-        for (const conn of getStremioConnections(account)) {
-            if (!conn.enabled || conn.id === canonicalId) continue
-            if (!conn.credentials?.authKey) continue
-            keys.push(watchContextKey(account.id, conn.id))
-        }
-    }
-    return keys
-}
 
 const hasAccountCoverage = (
     lastMtimeByAccount: Record<string, string> | undefined,
     accounts: Account[]
 ) => {
     const mtimes = lastMtimeByAccount || {}
-    return requiredCoverageKeys(accounts).every(key => Object.prototype.hasOwnProperty.call(mtimes, key))
+    return platformCoverageKeys(accounts).every(key => Object.prototype.hasOwnProperty.call(mtimes, key))
 }
 
 const PROJECTION_VERSION = 2
@@ -202,7 +185,7 @@ interface LibraryCacheState {
     deletedItemIds: Set<string>
 }
 
-import { isActuallyWatched, transformLibraryItemToActivityItem, transformNuvioWatchedItemToActivityItem, transformNuvioProgressToActivityItem, createCinemetaMemo, watchContextKey } from '@/lib/activity-utils'
+import { isActuallyWatched, transformLibraryItemToActivityItem, transformNuvioWatchedItemToActivityItem, transformNuvioProgressToActivityItem, createCinemetaMemo } from '@/lib/activity-utils'
 import { isPlausibleWatchDateString, normalizeWatchTimestamp } from '@/lib/watch-time'
 import { canonicalIds, registerKnownTmdbAliases, tmdbAliasVersion } from '@/lib/activity-id-alias'
 import { isLiveLibraryRow } from '@/lib/stremio-liveness'
@@ -800,6 +783,8 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                             let maxMs = 0
                             for (const [itemId, mtimeMs] of uniqueMeta) {
                                 metaMap[itemId] = mtimeMs
+                                const originConnectionId = login.connectionId ?? login.ownerConnectionId
+                                allMtimes.set(libraryMtimeKey('stremio', account.id, originConnectionId, itemId), mtimeMs)
                                 allMtimes.set(`${login.ctx}:${itemId}`, mtimeMs)
                                 if (mtimeMs > maxMs) maxMs = mtimeMs
                             }
@@ -877,14 +862,15 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     newMtimes[login.ctx] = latestMtime
                 }
 
-                const nuvioConnsFor = (account: Account) => (account.connections || []).filter(c => c.enabled && c.platform === 'nuvio')
+                // Every native platform is read the same way; nothing is Nuvio-only.
+                const enabledConnsFor = (account: Account, platform: string) => enabledConnectionsOf(account, platform)
 
                 // Bounded parallel hydration: accounts are independent, and connection-level
                 // reads share one upstream limiter, so real fan-out stays UPSTREAM_READ_CONCURRENCY.
                 let completedCount = 0
                 await mapConcurrent(accounts, LIBRARY_FETCH_CONCURRENCY, async (account) => {
                         const accountItems: ActivityItem[] = []
-                        const nuvioConns = nuvioConnsFor(account)
+                        const nuvioConns = enabledConnsFor(account, 'nuvio')
                         try {
                             const stremioAuthKey = readableCanonicalKey(account)
                             if (stremioAuthKey) {
@@ -1195,8 +1181,27 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                     }
                                 }
                             }))
+                            // Coverage is per login on every platform: the context key exists
+                            // after the read (success, failure or partial), so no loop.
+                            for (const conn of nuvioConns) {
+                                const connCtx = watchContextKey(account.id, conn.id)
+                                newMtimes[connCtx] = newMtimes[connCtx] ?? '0'
+                            }
                         }
                         accountItems.push(...currentItems.filter(item => item.accountId === account.id && item.source === 'realstream'))
+                        // Record mtimes for non-Stremio sources; source-qualified keys keep
+                        // the restore check equal across platforms without id collisions.
+                        for (const item of accountItems) {
+                            if (!item.source || item.source === 'stremio') continue
+                            // Only a real upstream watch time may restore a deleted row, keyed
+                            // per episode: an observation stamp or newer sibling must never resurrect.
+                            if (!hasRealWatchTime(item)) continue
+                            const ts = item.timestamp instanceof Date ? item.timestamp.getTime() : Number.NaN
+                            if (!Number.isFinite(ts)) continue
+                            const key = libraryMtimeKey(item.source, item.accountId, item.sourceConnectionId, mtimeItemId(item))
+                            const prev = allMtimes.get(key)
+                            if (prev === undefined || ts > prev) allMtimes.set(key, ts)
+                        }
                         if (!fetchedByAccount.has(account.id)) {
                             fetchedByAccount.set(account.id, accountItems)
                         }
@@ -1228,15 +1233,9 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                     if (!entry) return true
                     if (item.removedFromLibrary) return false
 
-                    // If Stremio shows a newer _mtime than when we deleted it,
-                    // the user watched it again - remove from blacklist and show it.
-                    // allMtimes holds Stremio library mtimes only, so the restore check
-                    // is limited to Stremio-source items; an external item's _id collision
-                    // with a Stremio library entry must not resurrect it.
-                    const itemMtimeKey = `${watchContextKey(item.accountId, item.sourceConnectionId)}:${item.itemId}`
-                    const itemMtime = item.source && item.source !== 'stremio'
-                        ? 0
-                        : (allMtimes.get(itemMtimeKey) || 0)
+                    // A newer mtime than the deletion means it was watched again: restore it.
+                    // Qualified keys keep an external id collision from resurrecting a row.
+                    const itemMtime = resolveItemMtime(allMtimes, item)
 
                     if (itemMtime > entry.deletedAt) {
                         delete deletedEntries[item.id]

@@ -4,7 +4,7 @@ import { maskContext } from '../../utils/log-helpers.js'
 import { ownerPredicate } from './owner-scope.js'
 import { nextRuleVersion } from './rule-version.js'
 import { urlRef, scrubUrls } from './url-ref.js'
-import { loadCanonicalDestinations, withCurrentDestinations, resolveStremioConnectionId, stremioExcludedUrlsFromPolicy } from './destinations.js'
+import { loadCanonicalDestinations, withCurrentDestinations, resolveConnectionDestinationId, excludedUrlsForConnection } from './destinations.js'
 import { preserveLiveMembers } from '../one-active.js'
 import { invalidateCanonicalAddons, invalidateCanonicalByAuthKey } from '../../hydra/canonical-cache.js'
 import { invalidateAccountCaches, invalidateAccountLiveRead } from './cycle-cache.js'
@@ -65,8 +65,9 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         // Filter after flag overlays and merges, for this exact login as well
         // as its platform. A sibling login's exclusion never changes this one.
         const policyByUrl = await loadCanonicalDestinations(accountId, syncUser, cycleCache)
-        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId, cycleCache)
-        const stremioExcluded = stremioExcludedUrlsFromPolicy(policyByUrl, targetId)
+        const target = { platform: 'stremio', id: connectionId, credentials: { authKey } }
+        const targetId = await resolveConnectionDestinationId(accountId, syncUser, target, cycleCache)
+        const stremioExcluded = excludedUrlsForConnection(policyByUrl, { platform: 'stremio', id: targetId, legacyId: `${accountId}:stremio` })
         const policyFiltered = stremioExcluded.size > 0
             ? refreshedMerged.filter(a => !stremioExcluded.has(normalizeAddonUrl(a.transportUrl || '').toLowerCase()))
             : refreshedMerged

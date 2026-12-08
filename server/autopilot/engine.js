@@ -5,7 +5,7 @@ import { createRuleCache } from './v1/rule-cache.js'
 import { createRuntimeState } from './v1/runtime-state.js'
 import { createManifests } from './v1/manifests.js'
 import { createMerge } from './v1/merge.js'
-import { loadCanonicalDestinations, resolveStremioConnectionId, stremioExcludedUrlsFromPolicy } from './v1/destinations.js'
+import { loadCanonicalDestinations, resolveConnectionDestinationId, excludedUrlsForConnection } from './v1/destinations.js'
 import { createSiblings } from './v1/siblings.js'
 import { createNotify, guardedWebhookFetch } from './v1/notify.js'
 import { createWorkerLock } from './worker-lock.js'
@@ -78,12 +78,20 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     runtimeState.conflicts.setRecorder?.(recordFailoverHistory)
     const cycleTargets = runtimeState.cycleTargets
     const { siblingKey, prefetchSiblingRows, siblingChainPlans } = createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts: runtimeState.conflicts, cycleCache })
-    const loadStremioExcludedUrls = async (accountId, syncUser, authKey, connectionId) => {
+    // One destination projection per target connection: the Stremio adapter resolves its
+    // login identity, every native target already carries its stable connection id.
+    const loadExcludedUrls = async (accountId, syncUser, connection) => {
         const policyByUrl = await loadCanonicalDestinations(accountId, syncUser, cycleCache)
-        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId, cycleCache)
-        return stremioExcludedUrlsFromPolicy(policyByUrl, targetId)
+        const targetId = await resolveConnectionDestinationId(accountId, syncUser, connection, cycleCache)
+        const platform = connection?.platform || 'stremio'
+        return excludedUrlsForConnection(policyByUrl, {
+            platform,
+            id: targetId,
+            // An unresolved Stremio target can still be attributed to its legacy login id.
+            legacyId: platform === 'stremio' ? `${accountId}:stremio` : undefined,
+        })
     }
-    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState, loadStremioExcludedUrls, cycleCache })
+    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState, loadExcludedUrls, cycleCache })
 
     const { writeStremioCollection, enforceConnectionOnly, syncStremioLive } = createWriters({
         fastify, nowMs, reconciler, stremioDriver, siblingChainPlans, buildReconciledList,
