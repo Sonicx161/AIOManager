@@ -42,12 +42,14 @@ import {
     tryAcquireSyncMutex,
     getStremioAuthKey,
     getStremioConnection,
+    hasPlatformConnection,
     setAccountLoading,
     clearAccountLoading,
     setAccountsLoading,
     clearAllAccountLoading,
 } from '../accountStore'
 import type { AccountStore } from '../accountStore'
+import { needsAddonRefresh } from './refreshWork'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
@@ -727,7 +729,14 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
         await hydrateManifestCache()
 
         store.setState({ error: null })
-        const accounts = store.getState().accounts
+        const accounts = store.getState().accounts.filter(account => needsAddonRefresh({
+            hasPlatformConnection: hasPlatformConnection(account),
+            deletedAddons: account.deletedAddons,
+        }))
+        if (accounts.length === 0) {
+            deferCanonicalFold()
+            return true
+        }
         setAccountsLoading(accounts.map(a => a.id))
         let hasAnyChange = false
 
