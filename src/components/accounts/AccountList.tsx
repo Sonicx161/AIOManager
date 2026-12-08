@@ -7,7 +7,8 @@ import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
 import { AlertCircle, Search, Trash2, RefreshCw, RefreshCcw, Users, GripHorizontal, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
 import { Input } from '@/components/ui/input'
-import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect } from 'react'
+import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { defaultRangeExtractor, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
 import { useSearchParams } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { AccountCard } from './AccountCard'
@@ -45,8 +46,105 @@ import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AccountListRow } from './AccountListRow'
 import { AccountReorderDialog } from './AccountReorderDialog'
+import {
+  accountGridColumns,
+  accountRowCount,
+  accountRowKey,
+  accountRowSlice,
+  appendFocusedRow,
+  focusedRowIndex,
+  shouldWindowAccountGrid,
+} from './account-grid-window'
 
 const ACCOUNT_CARD_CHUNK = 4
+const ACCOUNT_GRID_GAP = 16
+const ESTIMATED_ACCOUNT_ROW_HEIGHT = 260
+
+// Windowed accounts grid: only rows near the viewport mount, with the focused
+// row pinned so keyboard focus never unmounts. Row geometry is measured.
+function WindowedAccountGrid<T extends { id: string }>({
+  accounts,
+  columns,
+  renderAccount,
+}: {
+  accounts: T[]
+  columns: number
+  renderAccount: (account: T) => ReactNode
+}) {
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
+  const [focusedAccountId, setFocusedAccountId] = useState<string | null>(null)
+  const totalRows = accountRowCount(accounts.length, columns)
+  // The focused account id, not a row index: filtering, reordering or deleting
+  // can move it, and a stale index would pin an unrelated row.
+  const focusedRow = useMemo(() => focusedRowIndex(accounts, focusedAccountId, columns), [accounts, focusedAccountId, columns])
+  const rangeExtractor = useCallback((range: Range) => {
+    return appendFocusedRow(defaultRangeExtractor(range), focusedRow, totalRows)
+  }, [focusedRow, totalRows])
+  const estimateSize = useCallback(() => ESTIMATED_ACCOUNT_ROW_HEIGHT, [])
+  const getItemKey = useCallback((index: number) => accountRowKey(accounts, index, columns), [accounts, columns])
+  const virtualizer = useWindowVirtualizer({
+    count: totalRows,
+    estimateSize,
+    gap: ACCOUNT_GRID_GAP,
+    overscan: 2,
+    scrollMargin,
+    getItemKey,
+    rangeExtractor,
+  })
+
+  // scrollMargin follows every layout shift above the grid (progress bars,
+  // toolbars, error panels), not just viewport resizes, or rows drift.
+  useLayoutEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    let raf = 0
+    const measureOffset = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const element = gridRef.current
+        if (!element) return
+        const next = element.getBoundingClientRect().top + window.scrollY
+        setScrollMargin(current => Math.abs(current - next) < 1 ? current : next)
+      })
+    }
+    measureOffset()
+    window.addEventListener('resize', measureOffset)
+    const observer = new ResizeObserver(measureOffset)
+    observer.observe(document.documentElement)
+    if (grid.parentElement) observer.observe(grid.parentElement)
+    return () => {
+      window.removeEventListener('resize', measureOffset)
+      observer.disconnect()
+      cancelAnimationFrame(raf)
+    }
+  }, [])
+
+  return (
+    <div ref={gridRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map(row => (
+        <div
+          key={row.key}
+          ref={virtualizer.measureElement}
+          data-index={row.index}
+          className="absolute inset-x-0 top-0 grid gap-4"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, transform: `translateY(${row.start - scrollMargin}px)` }}
+          onFocus={() => setFocusedAccountId(accountRowSlice(accounts, row.index, columns)[0]?.id ?? null)}
+          onBlur={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+            setFocusedAccountId(null)
+          }}
+        >
+          {accountRowSlice(accounts, row.index, columns).map(account => (
+            <div key={account.id} className="min-w-0">
+              {renderAccount(account)}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
 
 function initialAccountCardLimit(view: string): number {
   try {
@@ -352,8 +450,19 @@ export function AccountList() {
 
   const [cardLimit, setCardLimit] = useState(() => initialAccountCardLimit(accountsView))
   const accountCount = filteredAccounts.length
+  const [gridColumns, setGridColumns] = useState(() => accountGridColumns(typeof window === 'undefined' ? 1440 : window.innerWidth))
+  useEffect(() => {
+    const update = () => setGridColumns(accountGridColumns(window.innerWidth))
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  const windowAccountsGrid = shouldWindowAccountGrid(accountsView, accountCount, gridColumns)
   const pullCertified = useSyncStore(state => state.isInitialSyncCompleted)
   useEffect(() => {
+    // A windowed grid mounts rows on demand; growing a card limit underneath it
+    // would only mount the whole list again.
+    if (windowAccountsGrid) return
     if (cardLimit >= accountCount) return
     const grow = () => setCardLimit(limit => limit + ACCOUNT_CARD_CHUNK)
     if (pullCertified) {
@@ -366,7 +475,7 @@ export function AccountList() {
     }
     const timer = setTimeout(grow, 16)
     return () => clearTimeout(timer)
-  }, [cardLimit, accountCount, pullCertified])
+  }, [cardLimit, accountCount, pullCertified, windowAccountsGrid])
   const renderedAccounts = cardLimit >= accountCount ? filteredAccounts : filteredAccounts.slice(0, cardLimit)
 
   const checkRules = useFailoverStore((state) => state.checkRules)
@@ -739,6 +848,22 @@ export function AccountList() {
             ))
           )}
         </div>
+      ) : windowAccountsGrid ? (
+        <WindowedAccountGrid
+          accounts={filteredAccounts}
+          columns={gridColumns}
+          renderAccount={(account) => (
+            <AccountCard
+              account={account}
+              isSelected={selectedAccountIds.has(account.id)}
+              onToggleSelect={toggleAccountSelection}
+              onLongPress={toggleAccountSelection}
+              onDelete={handleDeleteSingle}
+              isSelectionMode={isSelectionActive}
+              isPrivacyMode={isPrivacyModeEnabled}
+            />
+          )}
+        />
       ) : (
         <StaggerContainer className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredAccounts.length === 0 && searchQuery ? (
@@ -756,7 +881,7 @@ export function AccountList() {
           ) : (
             <>
               {renderedAccounts.map((account) => (
-                <StaggerItem key={account.id}>
+                <StaggerItem key={account.id} animate={!debouncedSearchQuery.trim()}>
                   <AccountCard
                     account={account}
                     isSelected={selectedAccountIds.has(account.id)}

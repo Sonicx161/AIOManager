@@ -39,15 +39,18 @@ function StaggerContainer({
 function StaggerItem({
   children,
   className,
+  animate = true,
   'data-theme-part': themePart,
 }: {
   children: React.ReactNode
   className?: string
+  /** Filtered results mount fresh: skip the entrance fade so they render at full opacity. */
+  animate?: boolean
   'data-theme-part'?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(() => !appBootSettled)
-  const [settled, setSettled] = useState(() => !appBootSettled)
+  const [visible, setVisible] = useState(() => !animate || !appBootSettled)
+  const [settled, setSettled] = useState(() => !animate || !appBootSettled)
   const { delay, nextIndex } = useContext(StaggerContext)
   const indexRef = useRef<number | null>(null)
   if (indexRef.current === null) {
@@ -58,6 +61,11 @@ function StaggerItem({
   const animDelay = cascadeRef.current === false ? 0 : index * delay
 
   useEffect(() => {
+    if (!animate) {
+      setVisible(true)
+      setSettled(true)
+      return
+    }
     const el = ref.current
     if (!el) return
 
@@ -78,7 +86,7 @@ function StaggerItem({
 
     cascadeRef.current = false
     setVisible(true)
-  }, [])
+  }, [animate])
 
   useEffect(() => {
     if (visible) {

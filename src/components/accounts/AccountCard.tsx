@@ -85,6 +85,16 @@ export const AccountCard = memo(function AccountCard({
   const noteLimitExceeded = noteLength > STICKY_NOTE_MAX_LENGTH
   const noteNearLimit = noteLength >= STICKY_NOTE_MAX_LENGTH - 20
   const noteCountLabel = `${noteLength} / ${STICKY_NOTE_MAX_LENGTH}`
+  // A virtualized row can unmount with the editor still open: keep the draft
+  // reachable from an unmount-only cleanup so the note is saved, never lost.
+  const noteDraftRef = useRef({ open: false, editing: false, value: '', accountId: account.id, skip: false })
+  noteDraftRef.current = { open: noteOpen, editing: noteIsEditing, value: noteValue, accountId: account.id, skip: skipNoteAutoSaveRef.current }
+  useEffect(() => () => {
+    const draft = noteDraftRef.current
+    if (draft.open && draft.editing && !draft.skip) {
+      useAccountStore.getState().updateAccountNote(draft.accountId, draft.value)
+    }
+  }, [])
 
   const pushNoteHistory = useCallback((val: string) => {
     setNoteHistory(prev => {
