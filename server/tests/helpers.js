@@ -164,6 +164,14 @@ CREATE TABLE IF NOT EXISTS activity_events (
 CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_events_account_ts ON activity_events (account_id, event_ts DESC);
 
+CREATE TABLE IF NOT EXISTS activity_counts (
+  sync_user TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  total BIGINT NOT NULL DEFAULT 0,
+  seeded INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (sync_user, kind)
+);
+
 CREATE TABLE IF NOT EXISTS activity_snapshots (
   sync_user TEXT NOT NULL DEFAULT '',
   account_id TEXT NOT NULL DEFAULT '',

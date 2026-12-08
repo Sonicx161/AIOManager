@@ -254,6 +254,25 @@ export async function initializeDatabase(fastify) {
         }
     }
 
+    // Activity reads are scoped by sync_user and ordered by event_ts; the type
+    // filter rides the same key order, so PostgreSQL keeps those three scans.
+    const activityEventIndexes = db.type === 'postgres'
+        ? [
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_type ON activity_events (sync_user, event_type, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
+        ]
+        : [
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_account_ts ON activity_events (account_id, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_type ON activity_events (sync_user, event_type, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_type_ts ON activity_events (sync_user, account_id, event_type, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_source ON activity_events (sync_user, source, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
+        ]
+
     await ensureTable('activity_events', `
       CREATE TABLE IF NOT EXISTS activity_events (
         id TEXT PRIMARY KEY,
@@ -279,17 +298,7 @@ export async function initializeDatabase(fastify) {
         metadata TEXT,
         source TEXT NOT NULL DEFAULT 'stremio'
       );
-    `, [
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC)`,
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_account_ts ON activity_events (account_id, event_ts DESC)`,
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_type ON activity_events (sync_user, event_type, event_ts DESC)`,
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_type_ts ON activity_events (sync_user, account_id, event_type, event_ts DESC)`,
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_source ON activity_events (sync_user, source, event_ts DESC)`,
-        // Keyset paging ORDER BY event_ts DESC, id DESC: the id tiebreak makes deep pages
-        // an index range scan instead of an OFFSET walk over the user's whole history.
-        `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
-    ], ['id', 'sync_user', 'account_id', 'item_id', 'event_type', 'event_ts'], {
+    `, activityEventIndexes, ['id', 'sync_user', 'account_id', 'item_id', 'event_type', 'event_ts'], {
         sync_user: 'ALTER TABLE activity_events ADD COLUMN sync_user TEXT NOT NULL DEFAULT \'\'',
         account_id: 'ALTER TABLE activity_events ADD COLUMN account_id TEXT NOT NULL DEFAULT \'\'',
         item_id: 'ALTER TABLE activity_events ADD COLUMN item_id TEXT NOT NULL DEFAULT \'\'',
@@ -321,6 +330,16 @@ export async function initializeDatabase(fastify) {
         } catch (e) {
             fastify.log.warn({ category: 'Database' }, `activity_events account pattern index setup failed: ${e.message}`)
         }
+        // Existing deployments created more; idx_activity_events_type, keyset and pattern stay.
+        for (const indexName of [
+            'idx_activity_events_account_ts',
+            'idx_activity_events_user_account_type_ts',
+            'idx_activity_events_source',
+            'idx_activity_events_item_id',
+            'idx_activity_events_user_only',
+        ]) {
+            await db.exec(`DROP INDEX IF EXISTS ${indexName}`)
+        }
     }
 
     // Maintained per-user totals for the activity status poll (exact, transactional,
@@ -334,7 +353,6 @@ export async function initializeDatabase(fastify) {
         PRIMARY KEY (sync_user, kind)
       );
     `, [], ['sync_user', 'kind', 'total', 'seeded'], null, ['sync_user', 'kind'])
-
     await ensureTable('activity_snapshots', `
       CREATE TABLE IF NOT EXISTS activity_snapshots (
         sync_user TEXT NOT NULL,

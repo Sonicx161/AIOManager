@@ -15,6 +15,7 @@ import { resolveRuleSkipReason } from '../autopilot/engine.js'
 import { getGlobalWebhook, setGlobalWebhook, maskWebhookUrl } from '../autopilot/global-webhook.js'
 import { autopilotDb, autopilotTripwire, autopilotOwnerBudget, ownerSaveDb, runAsOwner } from '../autopilot/write-tripwire.js'
 import { ACCOUNT_DELETED_ERROR, deleteAccountActivity, isAccountTombstoned, liftAccountTombstone, recordAccountTombstone, withAccountWriteLock } from '../lib/account-tombstones.js'
+import { invalidateAccountMetaState } from '../activity/engine.js'
 import { findNewRuleOverlap, RULE_OVERLAP_MESSAGE } from '../lib/rule-overlap.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { autopilotWorkerEnabled } from '../lib/autopilot-worker.js'
@@ -1211,6 +1212,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             const { invalidateConnectionCache } = await import('../providers/reconciler.js')
             invalidateConnectionCache(authUser)
         }
+        invalidateAccountMetaState(authUser, [accountId])
         trace('autopilot', 'server-state.delete', { accountId: maskContext(accountId), rules: counts.rules, credentials: counts.credentials, canonical: counts.canonical, timing: Date.now() - start })
         return { success: true, ...counts }
     })
@@ -1222,6 +1224,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
         assertWritablePrimary()
         const lifted = await liftAccountTombstone(authUser, accountId)
+        invalidateAccountMetaState(authUser, [accountId])
         trace('autopilot', 'server-tombstone.lift', { accountId: maskContext(accountId), lifted })
         return { success: true, lifted }
     })
@@ -1252,6 +1255,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         if (credentials > 0) {
             const { invalidateConnectionCache } = await import('../providers/reconciler.js')
             invalidateConnectionCache(authUser)
+            invalidateAccountMetaState(authUser, [accountId])
         }
         trace('autopilot', 'stremio-credentials.delete', { accountId: maskContext(accountId), credentials, kept })
         return { success: true, credentials, kept }

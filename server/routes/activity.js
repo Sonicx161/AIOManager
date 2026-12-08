@@ -797,6 +797,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
 
             const { invalidateConnectionCache } = await import('../providers/reconciler.js')
             invalidateConnectionCache(syncUser)
+            // A rotated or removed credential must not keep an old meta fingerprint.
+            activityEngine.invalidateMetaState?.(syncUser, requestedAccountIds)
 
             return { synced: upserted, skipped, pruned, ...(rejected.length > 0 ? { rejected } : {}), serverStremioCredentialedAccounts: await listStremioCredentialedAccountIds(syncUser, conn) }
         })
