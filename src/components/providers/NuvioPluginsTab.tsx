@@ -11,6 +11,7 @@ import { useConnectionStore } from '@/store/connectionStore'
 import { useAccountStore } from '@/store/accountStore'
 import { AccountPickerDialog } from '@/components/accounts/AccountPickerDialog'
 import { readNuvioPlugins, writeNuvioPlugins } from '@/lib/nuvio-plugins'
+import { groupNuvioCloneTargets, runNuvioCloneGroups } from '@/lib/nuvio-clone'
 import type { Connection, NuvioPluginDescriptor } from '@/types/connection'
 import { connectionLabel } from './ConnectionPrimitives'
 
@@ -33,17 +34,20 @@ export function NuvioPluginsPanel({ accountId, connection }: { accountId: string
     const dirty = !sameList(plugins, baseline)
 
     const cloneToAccounts = async (targetIds: string[]) => {
-        let ok = 0, skipped = 0, failed = 0
+        let skipped = 0
+        const targets = []
         for (const tid of targetIds) {
             const target = accounts.find(a => a.id === tid)
             const tconn = (target?.connections || []).find(c => c.enabled && c.platform === 'nuvio')
             if (tid === accountId || !tconn) { skipped++; continue }
-            try {
-                await writeNuvioPlugins(tid, tconn, baseline)
-                updateConnection(tid, tconn.id, { pluginList: baseline })
-                ok++
-            } catch { failed++ }
+            targets.push({ accountId: tid, connectionId: tconn.id, baseUrl: tconn.credentials?.baseUrl, connection: tconn })
         }
+        // One write per backend origin at a time, a few independent backends in parallel.
+        const groups = groupNuvioCloneTargets(targets)
+        const { ok, failed } = await runNuvioCloneGroups(groups, 4, async target => {
+            await writeNuvioPlugins(target.accountId, target.connection, baseline)
+            updateConnection(target.accountId, target.connectionId, { pluginList: baseline })
+        })
         setCloneOpen(false)
         toast({
             title: ok > 0 ? 'Plugins cloned' : 'Nothing cloned',

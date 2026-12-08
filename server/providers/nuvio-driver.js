@@ -102,6 +102,20 @@ export function resolveProfileIndexFallback(profiles, stringId, rosterFailed, ro
     return 1
 }
 
+// A shared-primary profile must not be written: it would clobber the primary
+// list. An unreadable roster is not evidence of sharing (self-hosted has none).
+export function assertProfileWritable(profiles, index, kind) {
+    if (!Array.isArray(profiles) || !(index > 0)) return
+    const row = profiles.find(p => Number(p.profile_index ?? p.profileIndex) === index)
+    if (!row) return
+    const shared = kind === 'addons' ? row.uses_primary_addons === true : row.uses_primary_plugins === true
+    if (!shared) return
+    const err = new Error(`Nuvio profile ${index} uses the primary profile's ${kind}; refusing to overwrite it`)
+    err.status = 409
+    err.code = 'nuvio_shared_profile'
+    throw err
+}
+
 // GoTrue answers 400 (not 401) for a wrong password or a revoked refresh token.
 const AUTH_REJECTION_CODES = /^(invalid_credentials|invalid_grant|refresh_token_not_found|refresh_token_already_used|session_not_found|session_expired)$/
 export function parseRetryAfterSeconds(value, now = Date.now()) {
@@ -374,6 +388,8 @@ export function createNuvioDriver(options = {}) {
         async writeAddons(accessToken, addons, profileId) {
             return traced('nuvioServerDriver', 'writeAddons', { count: addons.length, urls: addons.map(a => a.transportUrl || '') }, async () => {
                 const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+                const cachedProfiles = await pullProfilesCached(accessToken)
+                assertProfileWritable(cachedProfiles.profiles, idx, 'addons')
                 const seen = new Set()
                 const deduped = addons.filter(a => {
                     const url = a.transportUrl || ''
@@ -414,6 +430,8 @@ export function createNuvioDriver(options = {}) {
 
         async writePlugins(accessToken, plugins, profileId) {
             const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            const cachedProfiles = await pullProfilesCached(accessToken)
+            assertProfileWritable(cachedProfiles.profiles, idx, 'plugins')
             return rpc('sync_push_plugins', {
                 p_profile_id: idx,
                 p_plugins: plugins.map((p, i) => ({

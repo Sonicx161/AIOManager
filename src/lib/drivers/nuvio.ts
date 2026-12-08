@@ -16,6 +16,8 @@ import { NUVIO_READ_LIMIT, NuvioIncompleteReadError, contentRangeTotal, newestFi
 import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
 import { DELTA_PAGE_SIZE, NuvioDeltaUnsupportedError, isDeltaSupported, isDeltaUnsupportedError, markDeltaUnsupported } from '../nuvio-delta.ts'
 import type { NuvioDeltaKind } from '../nuvio-delta.ts'
+import { noteRateLimited, parseRetryAfterMs, waitForOrigin } from '../nuvio-rate-limit.ts'
+import { assertProfileWritable } from '../nuvio-profile-guard.ts'
 import type { NuvioAvatar } from '../nuvio-avatars.ts'
 
 export interface NuvioWatchedRow {
@@ -103,6 +105,7 @@ function profileCacheKey(scope: string, accessToken: string, fresh: boolean): st
 interface NuvioError extends Error {
     status?: number
     isAuthError?: boolean
+    retryAfterSec?: number
     data?: unknown
 }
 
@@ -136,6 +139,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
     const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
     const publishableKey = options.publishableKey || DEFAULT_PUBLISHABLE_KEY
     const profileScope = `${normalizeNuvioOrigin(baseUrl)}|${publishableKey}`
+    const origin = normalizeNuvioOrigin(baseUrl)
 
     const makeHeaders = (accessToken?: string): Record<string, string> => ({
         'Content-Type': 'application/json',
@@ -143,67 +147,89 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     })
 
-    const rpc = async (fn: string, body: unknown, accessToken: string, opts: { retries?: number } = {}) => {
-        const retries = opts.retries ?? 2
+    const backoff = (attempt: number) => new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+
+    // Every request waits out the origin's shared cooldown; a 429 or a transient
+    // 5xx with Retry-After extends that cooldown for every caller on the origin.
+    const rpcFetch = async (url: string, init: RequestInit, retries: number): Promise<Response> => {
+        const externalSignal = init.signal ?? undefined
         let lastErr: unknown
         for (let attempt = 0; attempt <= retries; attempt++) {
+            await waitForOrigin(origin, externalSignal)
+            // A fresh timeout per attempt so a long Retry-After cooldown cannot
+            // expire the retry before its request is even sent.
+            const timeoutSignal = AbortSignal.timeout(RPC_TIMEOUT_MS)
+            const attemptSignal = externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal
             let res: Response
             try {
-                res = await fetch(`${baseUrl}${RPC_PATH}/${fn}`, {
-                    method: 'POST',
-                    headers: makeHeaders(accessToken),
-                    body: JSON.stringify(body),
-                    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
-                })
+                res = await fetch(url, { ...init, signal: attemptSignal })
             } catch (err) {
                 lastErr = err
-                if (attempt < retries) { await new Promise(r => setTimeout(r, 400 * (attempt + 1))); continue }
+                if (attempt < retries) { await backoff(attempt); continue }
                 throw err
             }
-            if (!res.ok) {
-                const err: NuvioError = new Error(`Nuvio RPC ${fn} returned ${res.status}`)
-                err.status = res.status
-                err.isAuthError = res.status === 401
-                try { err.data = await res.json() } catch {}
-                if (res.status >= 500 && attempt < retries) { lastErr = err; await new Promise(r => setTimeout(r, 400 * (attempt + 1))); continue }
-                throw err
+            const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'))
+            const transient = res.status === 502 || res.status === 503 || res.status === 504
+            if (res.status === 429 || (transient && retryAfter !== null)) {
+                noteRateLimited(origin, retryAfter)
+                lastErr = new Error(`Nuvio request returned ${res.status}`)
+                // The next iteration's waitForOrigin honours the cooldown.
+                if (attempt < retries) {
+                    try { await res.body?.cancel() } catch {}
+                    continue
+                }
+                return res
             }
-            if (res.status === 204) return null
-            return res.json()
+            if (res.status >= 500 && attempt < retries) {
+                lastErr = new Error(`Nuvio request returned ${res.status}`)
+                try { await res.body?.cancel() } catch {}
+                await backoff(attempt)
+                continue
+            }
+            return res
         }
         throw lastErr
     }
 
+    const rpcError = (fn: string, res: Response): NuvioError => {
+        const err: NuvioError = new Error(`Nuvio RPC ${fn} returned ${res.status}`)
+        err.status = res.status
+        err.isAuthError = res.status === 401
+        const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'))
+        if (res.status === 429 && retryAfter !== null) err.retryAfterSec = Math.ceil(retryAfter / 1000)
+        return err
+    }
+
+    const rpc = async (fn: string, body: unknown, accessToken: string, opts: { retries?: number } = {}) => {
+        const res = await rpcFetch(`${baseUrl}${RPC_PATH}/${fn}`, {
+            method: 'POST',
+            headers: makeHeaders(accessToken),
+            body: JSON.stringify(body),
+        }, opts.retries ?? 2)
+        if (!res.ok) {
+            const err = rpcError(fn, res)
+            try { err.data = await res.json() } catch {}
+            throw err
+        }
+        if (res.status === 204) return null
+        return res.json()
+    }
+
     // History reads only: one page of a pull RPC keyed by row id; the count is asked on page one.
     const rpcPage = async (fn: string, body: unknown, accessToken: string, page: NuvioPageRequest, filter = ''): Promise<NuvioPageResult> => {
-        let lastErr: unknown
-        for (let attempt = 0; attempt <= 2; attempt++) {
-            let res: Response
-            try {
-                res = await fetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}${filter}`, {
-                    method: 'POST',
-                    headers: { ...makeHeaders(accessToken), ...(page.after === null ? { Prefer: 'count=exact' } : {}) },
-                    body: JSON.stringify(body),
-                    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
-                })
-            } catch (err) {
-                lastErr = err
-                if (attempt < 2) { await new Promise(r => setTimeout(r, 400 * (attempt + 1))); continue }
-                throw err
-            }
-            if (!res.ok) {
-                const err: NuvioError = new Error(`Nuvio RPC ${fn} returned ${res.status}`)
-                err.status = res.status
-                err.isAuthError = res.status === 401
-                try { err.data = await res.json() } catch {}
-                if (res.status >= 500 && attempt < 2) { lastErr = err; await new Promise(r => setTimeout(r, 400 * (attempt + 1))); continue }
-                throw err
-            }
-            let rows: unknown
-            try { rows = await res.json() } catch { throw new NuvioIncompleteReadError(`Nuvio RPC ${fn} answered a page that could not be decoded; refusing an incomplete snapshot`) }
-            return { rows, total: contentRangeTotal(res.headers.get('content-range')) }
+        const res = await rpcFetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}${filter}`, {
+            method: 'POST',
+            headers: { ...makeHeaders(accessToken), ...(page.after === null ? { Prefer: 'count=exact' } : {}) },
+            body: JSON.stringify(body),
+        }, 2)
+        if (!res.ok) {
+            const err = rpcError(fn, res)
+            try { err.data = await res.json() } catch {}
+            throw err
         }
-        throw lastErr
+        let rows: unknown
+        try { rows = await res.json() } catch { throw new NuvioIncompleteReadError(`Nuvio RPC ${fn} answered a page that could not be decoded; refusing an incomplete snapshot`) }
+        return { rows, total: contentRangeTotal(res.headers.get('content-range')) }
     }
 
     const readAllPages = async <T extends object>(fn: string, body: unknown, accessToken: string, keyOf: (row: Record<string, unknown>) => string, timeField: string, filter = ''): Promise<T[]> => {
@@ -242,6 +268,14 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
     const getProfiles = async (accessToken: string, fresh = false) =>
         getNuvioProfiles(profileCacheKey(profileScope, accessToken, fresh), () => rpc('sync_pull_profiles', {}, accessToken))
 
+    // A shared-primary profile must not be written: it would clobber the primary
+    // list. An unreadable roster is not evidence of sharing (self-hosted has none).
+    const assertWritableProfile = async (accessToken: string, index: number, kind: 'addons' | 'plugins') => {
+        let profiles: Array<Record<string, unknown>> | null = null
+        try { profiles = await getProfiles(accessToken) } catch { profiles = null }
+        assertProfileWritable(profiles, index, kind)
+    }
+
     const resolveProfileIndex = async (accessToken: string, profileId?: string | number, opts: { strict?: boolean } = {}): Promise<number> => {
         const { index } = await resolveProfileIndexWith(
             () => getProfiles(accessToken),
@@ -270,6 +304,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
             trace('nuvioDriver', 'writeAddons.start', { count: addons.length, urls: addons.map(a => a.transportUrl || '') })
             try {
                 const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+                await assertWritableProfile(accessToken, idx, 'addons')
                 const result = await rpc('sync_push_addons', {
                     p_profile_id: idx,
                     p_addons: addons.map((a, i) => ({
@@ -372,6 +407,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
 
         async writePlugins(accessToken: string, plugins: DriverPlugin[], profileId?: string | number) {
             const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            await assertWritableProfile(accessToken, idx, 'plugins')
             return rpc('sync_push_plugins', {
                 p_profile_id: idx,
                 p_plugins: plugins.map((p, i) => ({
