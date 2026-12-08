@@ -94,6 +94,13 @@ export async function initializeDatabase(fastify) {
       );
       CREATE INDEX IF NOT EXISTS idx_kv_store_history_key ON kv_store_history (key, archived_at DESC);
 
+      CREATE TABLE IF NOT EXISTS sync_checkpoint_watch_sections (
+        workspace TEXT NOT NULL REFERENCES kv_store(key) ON DELETE CASCADE,
+        revision TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (workspace, revision)
+      );
+
       CREATE TABLE IF NOT EXISTS autopilot_rules (
         id TEXT PRIMARY KEY,
         account_id TEXT,

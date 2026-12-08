@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-import { useAccountStore, getStremioAuthKey, getStremioConnections } from './accountStore'
+import { applyVerifiedCloudAccountNote, useAccountStore, getStremioAuthKey, getStremioConnections } from './accountStore'
 import type { AddonDescriptor } from '@/types/addon'
 import { useAddonStore } from './addonStore'
 import { useProfileStore } from './profileStore'
@@ -46,11 +46,12 @@ import { createSafeStorage } from './safe-storage'
 import { wipeAllData } from '@/lib/storage-reset'
 import { resetAllStores } from '@/lib/store-coordinator'
 import { trace } from '@/lib/trace'
+import { registerNotePublisher } from '@/lib/sync-trigger'
 import {
     computeHash,
     serializeStateForPush,
-    payloadBytesIfOver,
     acquireSyncLock,
+    tryAcquireSyncLock,
     readIdentityProfile,
     writeIdentityProfile,
     getSyncApiPath,
@@ -64,6 +65,9 @@ import {
     syncRuntime,
     armSyncPushDebounce,
     flushSyncPushDebounce,
+    pushDebounceDelayMs,
+    SYNC_DEBOUNCE_BASE_MS,
+    SYNC_IDLE_SMALL_BODY_BYTES,
     resolveCloudIdentity,
     captureSyncOwnership,
     type SyncOwnership,
@@ -75,8 +79,193 @@ import {
     saveSessionSyncToken,
 } from '@/lib/session-sync-token'
 import { exportAvatarValue } from '@/lib/avatar-export'
+import type { useWatchEventStore } from '@/store/watchEventStore'
+import { createSyncChangeListener } from './sync-change-listener'
+import { accountNoteProjection, singleAccountNoteChange } from './sync-account-note'
+import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY_CACHE_LIMIT, publishEditedPrimary, type AccountNoteEdit, type SavedPrimary } from './sync-primary-publish'
+import { readCommittedNote, readNoteNotice } from './sync-direct-note'
+import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
+
+let queuedAutoPush: { accountId: string; workspace: string } | null = null
+type WatchExport = ReturnType<ReturnType<typeof useWatchEventStore.getState>['export']>
+type FastRetainedPush = { startedAt: number; originalDeadline: number }
+type PullContext = { kind: 'notification' } | { kind: 'recovery'; ownership: SyncOwnership; priorWorkspace: string }
+const WATCH_REPLY_MAX_BYTES = 4 * 1024 * 1024
+let certifiedWatchReply: { scope: string; salt: string; blob: string; digest: string } | null = null
+let savedPrimary: SavedPrimary | null = null
+type NoteProjection = NonNullable<Awaited<ReturnType<typeof accountNoteProjection>>>
+let certifiedNoteBase: {
+    scope: string
+    salt: string
+    etag: string
+    avatar: string | undefined
+    hasWatchBlob: boolean
+    projection: NoteProjection
+    accounts: ReturnType<typeof useAccountStore.getState>['accounts']
+    localSlices: readonly unknown[]
+} | null = null
+
+let syncWatchStore: typeof useWatchEventStore | undefined
+
+async function loadSyncWatchStore() {
+    const { useWatchEventStore } = await import('@/store/watchEventStore')
+    syncWatchStore = useWatchEventStore
+    return useWatchEventStore
+}
+
+async function captureNotePullSlices() {
+    const [{ useNotesStore }, watchStore] = await Promise.all([
+        import('@/store/notesStore'), syncWatchStore ?? loadSyncWatchStore(),
+    ])
+    const account = useAccountStore.getState()
+    const addon = useAddonStore.getState()
+    const failover = useFailoverStore.getState()
+    const vault = useVaultStore.getState()
+    const notes = useNotesStore.getState()
+    const watch = watchStore.getState()
+    return [
+        useAuthStore.getState().encryptionKey,
+        account.deletedAccounts, account.restoredAccounts, account.changelog,
+        addon.library, addon.accountStates, failover.rules, failover.webhook,
+        useProfileStore.getState().profiles, vault.keys, vault.tombstones,
+        notes.notes, notes.trash, watch.events, watch.snapshot, watch.snapshotOwners,
+        watch.deletedEventKeys, watch.rollups, JSON.stringify(readSyncedSettings()),
+        localStorage.getItem('aio-custom-themes'), localStorage.getItem('aio-discover-favorites'),
+        localStorage.getItem('aio-discover-prefs'),
+    ]
+}
+
+function sameNotePullSlices(before: readonly unknown[], after: readonly unknown[]) {
+    return before.every((item, index) => Object.is(item, after[index]))
+}
+
+async function capturePrimarySlices() {
+    const local = await captureNotePullSlices()
+    const { auth, lastSeenVersion } = useSyncStore.getState()
+    return [
+        ...local, auth.name, auth.avatar, auth.password, lastSeenVersion,
+        JSON.stringify(readIdentityProfile()),
+        syncRuntime.lastPulledCloudAvatar, syncRuntime.lastPulledVaultTombstones,
+        syncRuntime.lastPulledDeletedWatchEvents,
+    ]
+}
+
+function notifyBrowserTabs() {
+    try {
+        const channel = new BroadcastChannel('aio-sync')
+        channel.postMessage({ type: 'sync-complete', timestamp: Date.now() })
+        channel.close()
+    } catch (e) { if (import.meta.env.DEV) console.error(e) }
+}
+
+async function applyCommittedNote(value: unknown, signal: AbortSignal): Promise<boolean> {
+    const notice = readNoteNotice(value)
+    const base = certifiedNoteBase
+    const start = Date.now()
+    const live = useSyncStore.getState()
+    if (!notice || !base || !live.auth.isAuthenticated || live.isSyncing || !live.isInitialSyncCompleted
+        || live.pendingConflictAccountId || syncRuntime.syncDebounceTimer !== null || signal.aborted
+        || notice.base !== live.lastSyncedCloudEtag || base.etag !== notice.base
+        || base.salt !== live.syncSaltB64 || base.accounts !== useAccountStore.getState().accounts
+        || !syncRuntime.vaultImportReady || syncRuntime.vaultImportAccount !== live.auth.id
+        || syncRuntime.vaultImportWorkspace !== getActiveWorkspaceId()) return false
+
+    const owner = captureSyncOwnership()
+    const scope = (state: typeof live) => JSON.stringify([getSyncApiPath(state.serverUrl), state.auth.id, getActiveWorkspaceId()])
+    if (base.scope !== scope(live)) return false
+    const currentSession = () => owner.current() && scope(useSyncStore.getState()) === base.scope
+        && useSyncStore.getState().auth.isAuthenticated
+    const ownership = {
+        ...owner,
+        current: () => currentSession() && !signal.aborted && !useAuthStore.getState().isLocked,
+        assert: () => {
+            if (!ownership.current()) throw new Error('Note delivery session changed')
+        },
+    }
+    const lock = createSyncLock(
+        () => useSyncStore.getState().isSyncing,
+        value => useSyncStore.setState({ isSyncing: value }),
+    )
+    if (!lock.acquire()) return false
+    try {
+        const { deriveSyncEncryptionKey, importSyncKey } = await import('@/lib/crypto')
+        const savedKey = getSessionSyncCredential(live.auth.id)?.syncKey
+        const key = await getActiveDeviceSyncKey() ?? (savedKey
+            ? await importSyncKey(Uint8Array.from(atob(savedKey), c => c.charCodeAt(0)))
+            : live.auth.password ? await deriveSyncEncryptionKey(live.auth.password, Uint8Array.from(atob(base.salt), c => c.charCodeAt(0))) : null)
+        const change = key ? await readCommittedNote(notice.ciphertext, key) : null
+        const slicesMatch = !!change && sameNotePullSlices(base.localSlices, await captureNotePullSlices())
+        if (!committedNoteAccepted({
+            change,
+            workspace: live.auth.id,
+            noticeBase: notice.base,
+            liveEtag: useSyncStore.getState().lastSyncedCloudEtag,
+            baseEtag: base.etag,
+            baseFingerprint: base.projection.fingerprint,
+            baseRows: base.projection.rows,
+            slicesMatch,
+        })) return false
+        if (!change) return false
+        ownership.assert()
+        if (!await applyVerifiedCloudAccountNote({ accounts: base.accounts, ...change, ownership })) return false
+        if (!sameNotePullSlices(base.localSlices, await captureNotePullSlices())) return false
+        ownership.assert()
+        if (useSyncStore.getState().lastSyncedCloudEtag !== notice.base) return false
+
+        certifiedNoteBase = {
+            ...base, etag: notice.revision, accounts: useAccountStore.getState().accounts,
+            projection: {
+                ...base.projection,
+                rows: base.projection.rows.map(row => row.id === change.id ? { ...row, note: change.note } : row),
+            },
+        }
+        useSyncStore.setState({
+            lastSyncedCloudEtag: notice.revision,
+            lastSyncedAccountIdsEtag: notice.revision,
+            lastSyncedAt: notice.syncedAt,
+            lastSyncCheckedAt: new Date().toISOString(),
+        })
+        trace('sync', 'pull.delivered-account-note', { accountId: live.auth.id, timing: Date.now() - start })
+        return true
+    } catch {
+        return false
+    } finally {
+        // Always clear the flag this call set, even after a mid-apply session switch.
+        lock.release()
+    }
+}
+let retainedWatch: {
+    scope: string
+    salt: string
+    revision: string
+    digest: string
+    credentialProof: string
+    watch: WatchExport
+    remoteDeleted: typeof syncRuntime.lastPulledDeletedWatchEvents
+    primaryBytes: number
+    watchBytes: number
+} | null = null
+
+// Random per-session identity for retained-watch reuse. It is never derived
+// from the password, so no password verifier is held in memory.
+let credentialProofNonce: string | null = null
+function currentCredentialProof(): string {
+    if (!credentialProofNonce) credentialProofNonce = crypto.randomUUID()
+    return credentialProofNonce
+}
+
+function sameWatchInputs(left: WatchExport, right: WatchExport): boolean {
+    return left.events === right.events && left.snapshot === right.snapshot
+        && left.deletedEvents === right.deletedEvents && left.rollups === right.rollups
+}
 
 function clearVaultSyncRuntime() {
+    queuedAutoPush = null
+    retainedWatch = null
+    credentialProofNonce = null
+    savedPrimary = null
+    certifiedWatchReply = null
+    certifiedNoteBase = null
     syncRuntime.lastPulledVaultTombstones = null
     syncRuntime.vaultImportAccount = null
     syncRuntime.vaultImportWorkspace = null
@@ -160,10 +349,11 @@ interface SyncState {
     setLastSeenVersion: (version: string) => void
     addLogEntry: (data: Omit<SyncHistoryEntry, 'id' | 'timestamp'>) => void
     register: (password: string, name?: string) => Promise<void>
-    login: (id: string, password: string, isSilent?: boolean, bypassGuard?: boolean, deviceUnlock?: { syncKey: CryptoKey }) => Promise<void>
+    login: (id: string, password: string, isSilent?: boolean, bypassGuard?: boolean, deviceUnlock?: { syncKey: CryptoKey }, context?: PullContext) => Promise<void>
     logout: () => void
-    syncToRemote: (isAuto?: boolean, isDebounced?: boolean, forceFull?: boolean, forcePush?: boolean) => Promise<boolean>
-    syncFromRemote: (isSilent?: boolean) => Promise<void>
+    syncToRemote: (isAuto?: boolean, isDebounced?: boolean, forceFull?: boolean, forcePush?: boolean,
+        fastRetained?: FastRetainedPush, noteEdit?: AccountNoteEdit) => Promise<boolean>
+    syncFromRemote: (isSilent?: boolean, context?: { kind: 'notification' }) => Promise<void>
     refreshFromCloud: () => Promise<void>
     forcePushState: () => Promise<void>
     forceMirrorState: () => Promise<void>
@@ -238,11 +428,11 @@ export const useSyncStore = create<SyncState>()(
                 get().syncToRemote(true).catch(e => { if (import.meta.env.DEV) console.error(e) })
             },
 
-            syncFromRemote: async (isSilent: boolean = true) => {
+            syncFromRemote: async (isSilent: boolean = true, context) => {
                 const { auth } = get()
                 if (!auth.isAuthenticated) return
                 if (!auth.password && !(await isDeviceSessionActive())) return
-                await get().login(auth.id, auth.password, isSilent, undefined, await deviceUnlockFromSession())
+                await get().login(auth.id, auth.password, isSilent, undefined, await deviceUnlockFromSession(), context)
             },
 
             /**
@@ -407,8 +597,9 @@ export const useSyncStore = create<SyncState>()(
                 isSilent: boolean = false,
                 bypassGuard: boolean = false,
                 deviceUnlock?: { syncKey: CryptoKey },
-                recovery?: { ownership: SyncOwnership; priorWorkspace: string },
+                context?: PullContext,
             ) {
+                const recovery = context?.kind === 'recovery' ? context : undefined
                 if (recovery) recovery.ownership.assert()
                 else if (get().isSyncing && !bypassGuard) return
                 // Select the target persistence namespace before importing any state.
@@ -517,10 +708,19 @@ export const useSyncStore = create<SyncState>()(
                         trace('sync', 'pull.force-full-empty-local', { accountId: id, isSilent })
                     }
                     if (sendPullEtag && storedEtag) pullHeaders['If-None-Match'] = storedEtag
+                    const captureWatchReply = import.meta.env.VITE_HILLCLIMB_RETAINED_REPLY !== '0'
+                    const watchReplyScope = JSON.stringify([apiPath, id, ownership.workspace])
+                    const knownWatch = captureWatchReply && sendPullEtag
+                        && certifiedWatchReply?.scope === watchReplyScope
+                        && certifiedWatchReply.salt === get().syncSaltB64 ? certifiedWatchReply : null
+                    if (knownWatch) pullHeaders['x-sync-known-watch'] = knownWatch.digest
                     // Avatar out-of-band blob: captured from the response at parse time,
                     // restored after the inner state applies (function-scope on purpose).
                     let avatarBlobWire: string | undefined
                     let watchBlobWire: string | undefined
+                    let watchBlobSalt: string | null = null
+                    let projection: NoteProjection | null = null
+                    let retainedWatchOnWire = false
                     // Seed and backfill only after this pull certifies its session.
                     let pendingFollowUpPush = false
                     const fireFollowUpPush = () => {
@@ -640,6 +840,7 @@ export const useSyncStore = create<SyncState>()(
                     syncRuntime.hydration = { seq: pullToken, id, status: 'pending', kind: 'pull' }
 
                     let data: unknown
+                    let rawEncryptedCloudState = false
                     let responseSyncedAt: string | null = null
                     // The salt this response was sealed under, hoisted so the blob
                     // decode and salt adoption below share one value.
@@ -649,6 +850,15 @@ export const useSyncStore = create<SyncState>()(
                         responseSyncedAt = readServerSyncTimestamp(raw.syncedAt)
                         avatarBlobWire = typeof raw.avatarBlob === 'string' ? raw.avatarBlob : undefined
                         watchBlobWire = typeof raw.watchBlob === 'string' ? raw.watchBlob : undefined
+                        watchBlobSalt = typeof raw.syncSalt === 'string' ? raw.syncSalt : null
+                        if (raw.retainedWatchBlob !== undefined) {
+                            if (!knownWatch || raw.retainedWatchBlob !== knownWatch.digest || raw.isEncrypted !== true
+                                || watchBlobWire || watchBlobSalt !== knownWatch.salt) {
+                                throw new Error('The saved watch snapshot did not match the cloud response. Pull again to reload it.')
+                            }
+                            watchBlobWire = knownWatch.blob
+                            retainedWatchOnWire = true
+                        }
                         if (raw.isEncrypted && raw.data) {
                             const { decryptSyncPayload } = await import('@/lib/crypto')
                             let decryptedStr: string
@@ -687,6 +897,11 @@ export const useSyncStore = create<SyncState>()(
 
                             try {
                                 data = JSON.parse(payloadStr)
+                                rawEncryptedCloudState = !!data && typeof data === 'object' && !Array.isArray(data)
+                                if (import.meta.env.VITE_HILLCLIMB_NOTE_APPLY !== '0' && payloadStr.length <= 256 * 1024) {
+                                    projection = await accountNoteProjection(data)
+                                    ownership.assert()
+                                }
 
                                 // Post-Parse Check: If it PARSED into a literal string "[object Object]", then it's bad.
                                 // But if it's a valid object that happens to CONTAIN that string somewhere, we keep it.
@@ -761,6 +976,34 @@ export const useSyncStore = create<SyncState>()(
                         throw new Error("Failed to decrypt cloud data. Verify your password.")
                     }
 
+                    const noteBase = certifiedNoteBase
+                    if (context?.kind === 'notification' && projection && responseEtag && responseSyncedAt && sendPullEtag && watchBlobSalt
+                        && noteBase?.scope === watchReplyScope && noteBase.etag === storedEtag
+                        && noteBase.salt === watchBlobSalt && noteBase.avatar === avatarBlobWire
+                        && (noteBase.hasWatchBlob ? retainedWatchOnWire : !watchBlobWire)) {
+                        const change = singleAccountNoteChange(noteBase.projection, projection)
+                        const local = change ? await captureNotePullSlices() : null
+                        ownership.assert()
+                        if (change && local && sameNotePullSlices(noteBase.localSlices, local)
+                            && await applyVerifiedCloudAccountNote({ accounts: noteBase.accounts, ...change, ownership }).catch(() => false)
+                            && sameNotePullSlices(local, await captureNotePullSlices())) {
+                            ownership.assert()
+                            certifiedNoteBase = { ...noteBase, etag: responseEtag, projection, accounts: useAccountStore.getState().accounts }
+                            syncRuntime.hydration = { seq: pullToken, id, status: 'ok', kind: 'pull' }
+                            scheduleAccountServerCleanup(get().lastSyncedAccountIds)
+                            set({
+                                isInitialSyncCompleted: true,
+                                lastSyncedCloudEtag: responseEtag,
+                                lastSyncedAccountIdsEtag: responseEtag,
+                                lastSyncedAt: responseSyncedAt,
+                                lastSyncCheckedAt: new Date().toISOString(),
+                            })
+                            trace('sync', 'pull.applied-account-note', { accountId: id, timing: Date.now() - pullStart })
+                            return
+                        }
+                        trace('sync', 'pull.note-fallback', { accountId: id, hasNoteChange: !!change, localMatch: local ? sameNotePullSlices(noteBase.localSlices, local) : null })
+                    }
+
                     // Identity restore must precede the vault unlock: an unlock failure can never skip it.
                     {
                         const pre = resolveCloudIdentity(data as Record<string, unknown>, id, get().auth)
@@ -824,9 +1067,14 @@ export const useSyncStore = create<SyncState>()(
                         // Keep the unlocked vault key; deriving from an empty session password would replace it.
                         unlockOk = true
                     } else {
+                        ownership.assert()
                         try {
                             const allowGen = saltPolicy.allowGenerate || (saltPolicy.refuse && bypassGuard)
-                            await useAuthStore.getState().unlockFromSync(password, saltPolicy.saltToUse, { allowGenerate: allowGen, keepEqualKey: priorWorkspace === id && get().auth.isAuthenticated && get().auth.id === id })
+                            await useAuthStore.getState().unlockFromSync(password, saltPolicy.saltToUse, {
+                                allowGenerate: allowGen,
+                                keepEqualKey: priorWorkspace === id && get().auth.isAuthenticated && get().auth.id === id,
+                                keySource: rawEncryptedCloudState ? { workspaceId: id, token: syncToken } : undefined,
+                            })
                             unlockOk = true
                         } catch (e) {
                             if (import.meta.env.DEV) console.error("Failed to restore session from sync:", e)
@@ -894,6 +1142,8 @@ export const useSyncStore = create<SyncState>()(
                     let authInstalled = false
                     let hydrationOk = false
                     let pullCompleted = false
+                    let nextWatchReply: typeof certifiedWatchReply = null
+                    let noteLocalSlices: readonly unknown[] | null = null
                     syncRuntime.vaultImportReady = false
                     syncRuntime.vaultCloudKnownEmpty = false
                     // Avatar decode failure keeps push trust closed.
@@ -909,6 +1159,12 @@ export const useSyncStore = create<SyncState>()(
                         if (pullCompleted || !authInstalled || !hydrationOk || avatarIncomplete
                             || !pullCurrent() || get().auth.id !== id || !get().auth.isAuthenticated) return
                         pullCompleted = true
+                        if (captureWatchReply) certifiedWatchReply = nextWatchReply
+                        certifiedNoteBase = responseEtag && watchBlobSalt && projection && noteLocalSlices ? {
+                            scope: watchReplyScope, salt: watchBlobSalt, etag: responseEtag, avatar: avatarBlobWire,
+                            hasWatchBlob: !!watchBlobWire, projection, accounts: useAccountStore.getState().accounts,
+                            localSlices: noteLocalSlices,
+                        } : null
                         scheduleAccountServerCleanup(blobAccountIds)
                         // Publish the ETag only after every response slice has applied.
                         set({
@@ -1076,6 +1332,15 @@ export const useSyncStore = create<SyncState>()(
 
                     // Unreadable expected blobs keep the pull incomplete and pushes disabled.
                     if (pullIncomplete) throw new Error(pullIncomplete)
+                    if (captureWatchReply && watchBlobWire && watchBlobSalt && watchBlobWire.length <= WATCH_REPLY_MAX_BYTES) {
+                        const digest = knownWatch?.blob === watchBlobWire ? knownWatch.digest : await computeHash(watchBlobWire)
+                        fence()
+                        nextWatchReply = { scope: watchReplyScope, salt: watchBlobSalt, blob: watchBlobWire, digest }
+                    }
+                    if (projection) {
+                        noteLocalSlices = await captureNotePullSlices().catch(() => null)
+                        fence()
+                    }
                     } // end applySecondarySlices
                     // Deferred hydration controls push trust; a partial restore must never overwrite cloud state.
                     applySecondarySlices()
@@ -1235,7 +1500,7 @@ export const useSyncStore = create<SyncState>()(
                                 // Recovery continues this login attempt under the same ownership.
                                 syncRuntime.corruptRestoreInFlight = true
                                 try {
-                                    return await login(id, password, isSilent, bypassGuard, deviceUnlock, { ownership, priorWorkspace })
+                                    return await login(id, password, isSilent, bypassGuard, deviceUnlock, { kind: 'recovery', ownership, priorWorkspace })
                                 } finally {
                                     syncRuntime.corruptRestoreInFlight = false
                                 }
@@ -1349,13 +1614,18 @@ export const useSyncStore = create<SyncState>()(
                 toast({ title: "Logged Out", description: "See you next time." })
             },
 
-            syncToRemote: async (isAuto: boolean = false, isDebounced: boolean = false, forceFull: boolean = false, forcePush: boolean = false): Promise<boolean> => {
+            syncToRemote: async (isAuto: boolean = false, isDebounced: boolean = false, forceFull: boolean = false,
+                forcePush: boolean = false, fastRetained?: FastRetainedPush, noteEdit?: AccountNoteEdit): Promise<boolean> => {
+                const markSender = (name: string) => {
+                    if (noteEdit && import.meta.env.DEV) performance.mark(`hillclimb:${name}`)
+                }
+                markSender('sync-entry')
                 const ownership = captureSyncOwnership()
                 if (!useAccountStore.getState().hydrated) {
                     await useAccountStore.getState().initialize()
                 }
                 if (!ownership.current()) return false
-                const { auth, serverUrl, isSyncing, isInitialSyncCompleted } = get()
+                const { auth, serverUrl, isInitialSyncCompleted } = get()
                 const pushCurrent = () => ownership.current() && get().auth.isAuthenticated && get().auth.id === auth.id
                 const { isLocked } = useAuthStore.getState()
                 // Bug #52: a password-session that refreshed keeps its derived session credential,
@@ -1363,8 +1633,13 @@ export const useSyncStore = create<SyncState>()(
                 const sessionCred = auth.isAuthenticated ? getSessionSyncCredential(auth.id) : null
                 const hasSessionCredentials = !!auth.password || !!sessionCred || (await isDeviceSessionActive())
                 if (!ownership.current()) return false
-                if (!auth.isAuthenticated || isSyncing || isLocked || !useAccountStore.getState().hydrated || !hasSessionCredentials || !isInitialSyncCompleted) {
-                    const reason = !auth.isAuthenticated ? 'not signed in' : isSyncing ? 'a sync is in progress' : isLocked ? 'vault is locked' : !hasSessionCredentials ? 'no in-session credentials' : !isInitialSyncCompleted ? 'initial pull still applying' : 'account state not hydrated'
+                const syncInProgress = get().isSyncing
+                if ((isAuto || isDebounced) && syncInProgress && auth.isAuthenticated && isInitialSyncCompleted && hasSessionCredentials && !isLocked) {
+                    queuedAutoPush = { accountId: auth.id, workspace: ownership.workspace }
+                    return false
+                }
+                if (!auth.isAuthenticated || syncInProgress || isLocked || !useAccountStore.getState().hydrated || !hasSessionCredentials || !isInitialSyncCompleted) {
+                    const reason = !auth.isAuthenticated ? 'not signed in' : syncInProgress ? 'a sync is in progress' : isLocked ? 'vault is locked' : !hasSessionCredentials ? 'no in-session credentials' : !isInitialSyncCompleted ? 'initial pull still applying' : 'account state not hydrated'
                     // Credentialless-but-otherwise-operational is the corpse state of the refresh
                     // bug: skipping silently kept it invisible. Raise the re-auth state so the
                     // dashboard banners the stopped sync (live bug #51, part 2).
@@ -1418,7 +1693,8 @@ export const useSyncStore = create<SyncState>()(
                     return false
                 }
 
-                const { useWatchEventStore } = await import('@/store/watchEventStore')
+                markSender('sync-vault-ready')
+                const useWatchEventStore = syncWatchStore ?? await loadSyncWatchStore()
                 if (!pushCurrent()) return false
                 if (!useWatchEventStore.getState().initialized) {
                     await useWatchEventStore.getState().load()
@@ -1446,13 +1722,101 @@ export const useSyncStore = create<SyncState>()(
                     return false
                 }
 
+                const base = savedPrimary
+                markSender('sync-watch-ready')
+                const editedBefore = primaryPublishEnabled && noteEdit ? noteEdit.before.find(account => account.id === noteEdit.id) : null
+                const primaryScope = JSON.stringify([getSyncApiPath(serverUrl), auth.id, ownership.workspace])
+                const primarySessionCurrent = () => pushCurrent()
+                    && getSyncApiPath(get().serverUrl) === getSyncApiPath(serverUrl)
+                const mayPublishPrimary = () => !!base && !!noteEdit
+                    && primarySessionCurrent()
+                    && base.scope === primaryScope && base.revision === get().lastSyncedCloudEtag
+                    && base.salt === get().syncSaltB64 && base.accounts === noteEdit.before
+                    && noteEdit.after === useAccountStore.getState().accounts
+                    && !get().pendingConflictAccountId && !consumeForceFlag()
+                if (primaryPublishEnabled && isAuto && !forceFull && !forcePush && base && noteEdit
+                    && editedBefore && editedBefore.note !== noteEdit.note
+                    && mayPublishPrimary() && !syncRuntime.pendingRetry && !syncRuntime.pendingVaultRetry
+                    && syncRuntime.syncDebounceTimer === null
+                    && Date.now() - get().lastActionTimestamp >= SYNC_DEBOUNCE_BASE_MS) {
+                    const primaryStarted = Date.now()
+                    set({ isSyncing: true })
+                    markSender('sync-lock-wait')
+                    const release = tryAcquireSyncLock() ?? await acquireSyncLock()
+                    try {
+                        markSender('sync-lock-acquired')
+                        const stillCurrent = async () => {
+                            markSender('sync-slice-capture-start')
+                            const slices = await capturePrimarySlices()
+                            markSender('sync-slice-capture-end')
+                            return mayPublishPrimary() && sameNotePullSlices(base.slices, slices)
+                        }
+                        if (await stillCurrent()) {
+                            const { deriveSyncEncryptionKey, importSyncKey } = await import('@/lib/crypto')
+                            const salt = Uint8Array.from(atob(base.salt), c => c.charCodeAt(0))
+                            const key = auth.password ? await deriveSyncEncryptionKey(auth.password, salt)
+                                : sessionCred ? await importSyncKey(Uint8Array.from(atob(sessionCred.syncKey), c => c.charCodeAt(0)))
+                                    : await getActiveDeviceSyncKey()
+                            const receipt = key ? await publishEditedPrimary({
+                                apiPath: getSyncApiPath(serverUrl), user: auth.id, token: await getSyncPasswordHeader(auth),
+                                key, saved: base, edit: noteEdit, stillCurrent,
+                            }) : null
+                            if (!primarySessionCurrent()) return false
+                            if (receipt) {
+                                const current = await stillCurrent().catch(() => false)
+                                if (!primarySessionCurrent()) return false
+                                if (base.revision !== get().lastSyncedCloudEtag) return false
+                                syncRuntime.lastPushedHash = null
+                                savedPrimary = current ? { ...base, revision: receipt.revision, payload: receipt.payload, accounts: noteEdit.after } : null
+                                if (retainedWatch?.revision === base.revision) retainedWatch = { ...retainedWatch, revision: receipt.revision }
+                                set({
+                                    lastActionTimestamp: primaryStarted,
+                                    lastSyncedCloudEtag: receipt.revision,
+                                    lastSyncedAccountIdsEtag: receipt.revision,
+                                    lastSyncedAt: readServerSyncTimestamp(receipt.syncedAt) ?? get().lastSyncedAt,
+                                })
+                                if (current) noteConfirmedPush(ownership.workspace)
+                                else queuedAutoPush = { accountId: auth.id, workspace: ownership.workspace }
+                                get().addLogEntry({ type: 'push', status: 'success', message: 'Sync successful', isAuto: true })
+                                trace('sync', 'push.primary-confirmed', { accountId: auth.id, bytes: receipt.bytes, timing: Date.now() - primaryStarted })
+                                notifyBrowserTabs()
+                                return true
+                            }
+                        }
+                    } catch {
+                        // The existing full push handles auth, conflicts and retry.
+                    } finally {
+                        release()
+                        if (pushCurrent()) set({ isSyncing: false })
+                    }
+                    if (!primarySessionCurrent()) return false
+                    savedPrimary = null
+                    trace('sync', 'push.primary-fallback', { accountId: auth.id })
+                }
+
                 // Server Protection: Strict Debounce check for auto-syncs
                 // Instead of dropping, we defer the sync so the *last* change always pushes.
                 // The window scales with the last measured envelope (SYNC-PERF #3) and the
                 // max-wait cap inside armSyncPushDebounce bounds the hold; explicit syncs
                 // (isAuto=false) push immediately, unchanged.
                 if (isAuto) {
-                    armSyncPushDebounce(syncRuntime, () => { get().syncToRemote(false, true) })
+                    const now = Date.now()
+                    const { lastActionTimestamp, lastSyncedCloudEtag, syncSaltB64 } = get()
+                    const previous = retainedWatch
+                    const scope = JSON.stringify([getSyncApiPath(serverUrl), auth.id, ownership.workspace])
+                    const corroborated = lastActionTimestamp > 0 && now - lastActionTimestamp >= SYNC_DEBOUNCE_BASE_MS
+                        && syncRuntime.syncDebounceFirstAt === null && previous?.scope === scope
+                        && previous.salt === syncSaltB64 && previous.revision === lastSyncedCloudEtag
+                        && previous.remoteDeleted === syncRuntime.lastPulledDeletedWatchEvents
+                        && previous.primaryBytes <= SYNC_IDLE_SMALL_BODY_BYTES
+                        && sameWatchInputs(previous.watch, useWatchEventStore.getState().export())
+                    const probe = corroborated ? {
+                        startedAt: now,
+                        originalDeadline: now + pushDebounceDelayMs(syncRuntime.lastPushedEnvelopeBytes, now, null),
+                    } : undefined
+                    armSyncPushDebounce(syncRuntime, () => {
+                        if (pushCurrent()) void get().syncToRemote(false, true, false, false, probe)
+                    }, now, lastActionTimestamp, probe && previous ? previous.primaryBytes : syncRuntime.lastPushedEnvelopeBytes)
                     return false
                 }
 
@@ -1484,6 +1848,8 @@ export const useSyncStore = create<SyncState>()(
 
                 try {
                     trace('sync', 'push.start', { accountId: auth.id, isAuto })
+                    const publishAccounts = useAccountStore.getState().accounts
+                    const publishSlices = primaryPublishEnabled ? await capturePrimarySlices().catch(() => null) : null
                     const { loadSalt } = await import('@/lib/crypto')
                     ownership.assert()
                     const salt = loadSalt()
@@ -1549,6 +1915,7 @@ export const useSyncStore = create<SyncState>()(
                     const identityAvatarFallback = identityFallback.id === auth.id ? identityFallback.avatar : null
 
                     const watchExport = useWatchEventStore.getState().export()
+                    const remoteDeleted = syncRuntime.lastPulledDeletedWatchEvents
                     const rawAvatarValue = auth.avatar ?? identityAvatarFallback ?? syncRuntime.lastPulledCloudAvatar ?? null
                     // Hard ceiling: an oversized avatar data URI must not ride (or block) the push.
                     const avatarExport = exportAvatarValue(rawAvatarValue)
@@ -1578,7 +1945,7 @@ export const useSyncStore = create<SyncState>()(
                         watchEvents: watchExport.events,
                         watchSnapshot: watchExport.snapshot,
                         watchEventRollups: watchExport.rollups,
-                        deletedWatchEvents: mergeDeletedEventMaps(watchExport.deletedEvents, syncRuntime.lastPulledDeletedWatchEvents ?? {}),
+                        deletedWatchEvents: mergeDeletedEventMaps(watchExport.deletedEvents, remoteDeleted ?? {}),
                         salt: saltBase64,
                         name: auth.name,
 
@@ -1595,14 +1962,24 @@ export const useSyncStore = create<SyncState>()(
 
                     const { encryptSyncPayload } = await import('@/lib/crypto')
                     ownership.assert()
-                    const { full: stringifiedState, skipInput } = serializeStateForPush(state)
-
-                    if (stringifiedState === '[object Object]') {
-                        throw new Error('Sync corruption detected: State is not an object.')
+                    const { syncSaltB64 } = get()
+                    const splitSalt = import.meta.env.VITE_HILLCLIMB_RETAINED_WATCH !== '0'
+                        && watchExport.events.length >= 2000 ? syncSaltB64 : null
+                    const splitInput = splitSalt ? (() => {
+                        const { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents, ...primary } = state
+                        return { primary, watchJson: JSON.stringify({ watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }) }
+                    })() : null
+                    const { full: serializedPrimary, skipInput } = serializeStateForPush(splitInput?.primary ?? state)
+                    // Joining two JSON objects with a comma drops one interior brace byte.
+                    const logicalByteLength = () => {
+                        const encoder = new TextEncoder()
+                        const primaryBytes = encoder.encode(serializedPrimary).length
+                        return splitInput ? primaryBytes + encoder.encode(splitInput.watchJson).length - 1 : primaryBytes
                     }
-
-                    const payloadBytes = payloadBytesIfOver(stringifiedState, 100 * 1024 * 1024)
-                    if (payloadBytes !== null) {
+                    const limit = 100 * 1024 * 1024
+                    const maxPayloadBytes = (serializedPrimary.length + (splitInput?.watchJson.length ?? 0)) * 3
+                    const payloadBytes = maxPayloadBytes > limit ? logicalByteLength() : 0
+                    if (payloadBytes > limit) {
                         const mb = (payloadBytes / 1024 / 1024).toFixed(1)
                         console.error(`[Sync] Payload is ${mb}MB - exceeds safe threshold (100MB). Aborting push.`)
                         throw new Error(`Sync payload too large (${mb}MB). Remove some accounts or data.`)
@@ -1611,7 +1988,8 @@ export const useSyncStore = create<SyncState>()(
                     forceCanonicalRepublish = consumeForceFlag()
                     // Skip hash over the normalized state: volatile observation stamps
                     // (accountStates lastSync, rule lastCheck) must not defeat it.
-                    const stateHash = await computeHash(skipInput)
+                    const watchDigest = splitInput ? await computeHash(splitInput.watchJson) : null
+                    const stateHash = await computeHash(watchDigest ? `split-watch-v1:${watchDigest}:${skipInput}` : skipInput)
                     ownership.assert()
                     if (!forceCanonicalRepublish && !forceFull && get().pendingConflictAccountId !== auth.id && syncRuntime.lastPushedHash !== null && stateHash === syncRuntime.lastPushedHash) {
                         trace('sync', 'push.skip-unchanged', { accountId: auth.id, isAuto })
@@ -1625,36 +2003,48 @@ export const useSyncStore = create<SyncState>()(
                         return true
                     }
 
-                    const syncedAtJson = JSON.stringify(new Date().toISOString())
-                    const stampedState = stringifiedState === '{}'
+                    const syncedAt = new Date().toISOString()
+                    const syncedAtJson = JSON.stringify(syncedAt)
+                    const stampFullState = (json: string) => json === '{}'
                         ? `{"syncedAt":${syncedAtJson}}`
-                        : `${stringifiedState.slice(0, -1)},"syncedAt":${syncedAtJson}}`
+                        : `${json.slice(0, -1)},"syncedAt":${syncedAtJson}}`
 
-                    const { syncSaltB64 } = get()
                     const syncSalt = syncSaltB64 ? Uint8Array.from(atob(syncSaltB64), c => c.charCodeAt(0)) : undefined
-                    const shouldCompress = stampedState.length > 51200
-                    let compressedPayload: string = stampedState
-                    let isCompressed = false
-                    if (shouldCompress) {
-                        try {
-                            compressedPayload = await compressSyncPayload(stampedState)
-                            isCompressed = true
-                        } catch {}
-                    }
-                    let encryptedState: string
-                    if (auth.password) {
-                        encryptedState = await encryptSyncPayload(compressedPayload, auth.password, syncSalt)
-                    } else if (sessionCred) {
-                        // Refreshed password-session: encrypt with the session-stored sync key
-                        // (exported at login under the same syncSalt) — identical key material
-                        // to the password path, and NOT a PBKDF2 of the empty password.
+                    const seal = async (payload: string) => {
+                        let compressed = false
+                        if (payload.length > 51200) {
+                            try {
+                                payload = await compressSyncPayload(payload)
+                                compressed = true
+                            } catch {}
+                        }
+                        if (auth.password) {
+                            return { data: await encryptSyncPayload(payload, auth.password, syncSalt), compressed }
+                        }
                         const { importSyncKey, encryptSyncPayloadWithKey } = await import('@/lib/crypto')
-                        const sessionSyncKey = await importSyncKey(Uint8Array.from(atob(sessionCred.syncKey), c => c.charCodeAt(0)))
-                        encryptedState = await encryptSyncPayloadWithKey(compressedPayload, sessionSyncKey)
+                        const key = sessionCred
+                            ? await importSyncKey(Uint8Array.from(atob(sessionCred.syncKey), c => c.charCodeAt(0)))
+                            : await getActiveDeviceSyncKey()
+                        if (!key) throw new Error('Remembered session lost its sync key. Sign in again.')
+                        return { data: await encryptSyncPayloadWithKey(payload, key), compressed }
+                    }
+                    const scope = JSON.stringify([apiPath, auth.id, ownership.workspace])
+                    const credentialProof = splitSalt && (auth.password || sessionCred)
+                        ? currentCredentialProof()
+                        : null
+                    let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } } | null = null
+                    let encrypted: { data: string; compressed: boolean }
+                    if (splitInput && watchDigest) {
+                        const previous = retainedWatch
+                        const reuse = !forcePush && credentialProof && previous?.credentialProof === credentialProof
+                            && previous.scope === scope && previous.salt === splitSalt
+                            && previous.revision === get().lastSyncedCloudEtag && previous.digest === watchDigest
+                        encrypted = await seal(JSON.stringify({ ...splitInput.primary, syncedAt }))
+                        splitWatch = { digest: watchDigest, body: reuse
+                            ? { retainWatchBlob: true }
+                            : { watchBlob: (await seal(splitInput.watchJson)).data } }
                     } else {
-                        const deviceSyncKey = await getActiveDeviceSyncKey()
-                        if (!deviceSyncKey) throw new Error('Remembered session lost its sync key. Sign in again.')
-                        encryptedState = await import('@/lib/crypto').then(m => m.encryptSyncPayloadWithKey(compressedPayload, deviceSyncKey))
+                        encrypted = await seal(stampFullState(serializedPrimary))
                     }
 
                     // Canonical addon lists for accounts the server can't read itself. A
@@ -1695,9 +2085,9 @@ export const useSyncStore = create<SyncState>()(
                     }
                     const useCanonicalV2 = hasCanonicalEntries && capability.canonicalV2Decision(syncRuntime.serverCanonicalAddonsV2, canonicalV2Scope, Date.now()) === 'v2'
                     const buildPushBody = async (canonicalV2: boolean, revision: { baseContentHash?: string; syncedAt?: string | null; contentHint?: string }) => JSON.stringify({
-                        data: encryptedState,
+                        ...encrypted,
+                        ...splitWatch?.body,
                         isEncrypted: true,
-                        compressed: isCompressed,
                         syncSalt: syncSaltB64,
                         syncedAt: revision.syncedAt,
                         baseContentHash: revision.baseContentHash,
@@ -1721,13 +2111,17 @@ export const useSyncStore = create<SyncState>()(
                     })
                     const sendPush = async (pushBody: string): Promise<Record<string, unknown> | null> => {
                         if (!pushCurrent()) return null
-                        // Debounce sizing input: the wire size this push actually uploads.
-                        syncRuntime.lastPushedEnvelopeBytes = pushBody.length
-                        const res = await resilientFetch(`${apiPath}/sync/${auth.id}`, {
+                        // Size the debounce for a full upload unless the retained write is corroborated.
+                        const omittedWatchBytes = splitWatch && 'retainWatchBlob' in splitWatch.body
+                            ? retainedWatch?.watchBytes ?? 0 : 0
+                        syncRuntime.lastPushedEnvelopeBytes = pushBody.length + omittedWatchBytes
+                        const res = await resilientFetch(`${apiPath}/sync/${auth.id}${splitWatch ? '/retained-watch' : ''}`, {
                             method: 'POST',
                             headers: {
                                 'Content-Type': 'application/json',
-                                'x-sync-password': syncToken
+                                'x-sync-password': syncToken,
+                                ...(publishSlices && serializedPrimary.length <= PRIMARY_CACHE_LIMIT
+                                    && !lockedAccounts.length && !forcePush && !forceFull ? { 'x-sync-capture-primary': '1' } : {}),
                             },
                             body: pushBody,
                             // Multi-MB envelopes need minutes, not the 10 s default, on a slow uplink.
@@ -1735,6 +2129,7 @@ export const useSyncStore = create<SyncState>()(
                             shouldRetry: pushCurrent,
                         })
                         if (!pushCurrent()) return null
+                        if (splitWatch && res.status === 404) return { splitWatchUnavailable: true }
 
                         if (res.status === 401) {
                             const profile = readIdentityProfile()
@@ -1762,11 +2157,42 @@ export const useSyncStore = create<SyncState>()(
                         return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
                     }
 
-                    let resData = await sendPush(await buildPushBody(useCanonicalV2, {
+                    const revision = {
                         syncedAt: get().lastSyncedAt,
                         baseContentHash: get().lastSyncedCloudEtag ?? undefined,
                         contentHint: (forceCanonicalRepublish || forceFull) ? undefined : stateHash,
-                    }))
+                    }
+                    const restoreOriginalPacing = (probe: FastRetainedPush) => {
+                        if (!pushCurrent()) return
+                        syncRuntime.syncDebounceFirstAt = probe.startedAt
+                        syncRuntime.syncDebounceTimer = setTimeout(() => {
+                            syncRuntime.syncDebounceTimer = null
+                            syncRuntime.syncDebounceFirstAt = null
+                            if (pushCurrent()) void get().syncToRemote(false, true)
+                        }, Math.max(0, probe.originalDeadline - Date.now()))
+                    }
+                    let pushBody = await buildPushBody(useCanonicalV2, revision)
+                    if (fastRetained && !(splitWatch && 'retainWatchBlob' in splitWatch.body
+                        && new TextEncoder().encode(pushBody).byteLength <= SYNC_IDLE_SMALL_BODY_BYTES)) {
+                        // Preserve the original pacing if an intervening edit invalidated our estimate.
+                        restoreOriginalPacing(fastRetained)
+                        return false
+                    }
+                    let resData = await sendPush(pushBody)
+                    if (resData?.splitWatchUnavailable === true) {
+                        splitWatch = null
+                        retainedWatch = null
+                        if (fastRetained) {
+                            restoreOriginalPacing(fastRetained)
+                            return false
+                        }
+                        const fallback = serializeStateForPush(state)
+                        revision.contentHint = (forceCanonicalRepublish || forceFull)
+                            ? undefined : await computeHash(fallback.skipInput)
+                        encrypted = await seal(stampFullState(fallback.full))
+                        pushBody = await buildPushBody(useCanonicalV2, revision)
+                        resData = await sendPush(pushBody)
+                    }
                     if (!resData) return false
                     if (capability.canonicalV2PushOutcome(useCanonicalV2, resData) === 'retry-legacy') {
                         // The blob landed but the server ignored the V2 canonical field (a
@@ -1821,6 +2247,15 @@ export const useSyncStore = create<SyncState>()(
                     })
                     if (typeof resData.contentHash === 'string') {
                         set({ lastSyncedCloudEtag: resData.contentHash })
+                        if (splitWatch && splitSalt && credentialProof && resData.skipped !== true) {
+                            const sentWatchBytes = 'watchBlob' in splitWatch.body ? splitWatch.body.watchBlob.length : 0
+                            retainedWatch = {
+                                scope, salt: splitSalt, revision: resData.contentHash, digest: splitWatch.digest,
+                                credentialProof, watch: watchExport, remoteDeleted,
+                                primaryBytes: pushBody.length - sentWatchBytes,
+                                watchBytes: sentWatchBytes || retainedWatch?.watchBytes || 0,
+                            }
+                        }
                     }
                     adoptPushResponseCredentials(forceCanonicalRepublish, resData.serverStremioCredentialedAccounts)
                     for (const hubId of emptiedHubs) clearFoldedHub(hubId)
@@ -1868,6 +2303,22 @@ export const useSyncStore = create<SyncState>()(
 
                     if (get().pendingConflictAccountId === auth.id) set({ pendingConflictAccountId: null })
                     set({ lastSyncedAt: readServerSyncTimestamp(resData.syncedAt) ?? get().lastSyncedAt, needsReauth: false, lastAppliedAccountCount: accountCount, lastAppliedAddonCount: addonCount, lastSyncedNotesCount: notesToPush.length })
+                    if (primaryPublishEnabled) {
+                        savedPrimary = null
+                        if (publishSlices && publishAccounts === useAccountStore.getState().accounts
+                            && syncSaltB64 && !forcePush && !forceFull && !lockedAccounts.length && !rejectedHubs.length
+                            && serializedPrimary.length <= PRIMARY_CACHE_LIMIT
+                            && isCheckpointRevision(resData.contentHash) && isCheckpointRevision(resData.checkpointDependencies)) {
+                            const current = await capturePrimarySlices().catch(() => null)
+                            if (!pushCurrent()) return false
+                            if (current && sameNotePullSlices(publishSlices, current) && publishAccounts === useAccountStore.getState().accounts) {
+                                savedPrimary = {
+                                    scope, salt: syncSaltB64, revision: resData.contentHash, dependencies: resData.checkpointDependencies,
+                                    payload: encrypted, accounts: publishAccounts, slices: current,
+                                }
+                            }
+                        }
+                    }
 
                     get().addLogEntry({
                         type: 'push',
@@ -1882,18 +2333,14 @@ export const useSyncStore = create<SyncState>()(
                         ].filter(Boolean).join(' '),
                         isAuto
                     })
-                    trace('sync', 'push.success', { accountId: auth.id, isAuto, bytes: new TextEncoder().encode(stringifiedState).length, compressed: isCompressed, timing: Date.now() - pushStart })
+                    trace('sync', 'push.success', { accountId: auth.id, isAuto, bytes: logicalByteLength(), compressed: encrypted.compressed, timing: Date.now() - pushStart })
                     syncRuntime.pendingRetry = false
                     syncRuntime.pendingVaultRetry = false
                     resetRepublishAttempts()
                     // Confirmed delivery retires any pending-push marker for this workspace.
                     noteConfirmedPush(getActiveWorkspaceId())
 
-                    try {
-                        const bc = new BroadcastChannel('aio-sync')
-                        bc.postMessage({ type: 'sync-complete', timestamp: Date.now() })
-                        bc.close()
-                    } catch (e) { if (import.meta.env.DEV) console.error(e) }
+                    notifyBrowserTabs()
                     return true
                 } catch (e) {
                     if (!pushCurrent()) return false
@@ -2355,10 +2802,46 @@ function retryPendingVaultPush() {
         current.syncToRemote(true).catch(() => {})
     }, 0)
 }
+if (primaryPublishEnabled) {
+    registerNotePublisher(edit => useSyncStore.getState().syncToRemote(true, false, false, false, undefined, edit))
+}
 useVaultStore.subscribe(retryPendingVaultPush)
 useSyncStore.subscribe(retryPendingVaultPush)
+useSyncStore.subscribe((state, previous) => {
+    if (!previous.isSyncing || state.isSyncing || !queuedAutoPush) return
+    const queued = queuedAutoPush
+    queuedAutoPush = null
+    if (state.auth.id === queued.accountId && getActiveWorkspaceId() === queued.workspace) {
+        state.syncToRemote(true).catch(() => {})
+    }
+})
 
 if (typeof window !== 'undefined') {
+    if (import.meta.env.VITE_HILLCLIMB_AUTO_SYNC !== '0') {
+        const listen = createSyncChangeListener({
+            workspace: () => {
+                const { auth, needsReauth, serverUrl } = useSyncStore.getState()
+                if (!auth.isAuthenticated || needsReauth || useAuthStore.getState().isLocked
+                    || getActiveWorkspaceId() !== auth.id || document.hidden) return null
+                return { id: auth.id, apiPath: getSyncApiPath(serverUrl) }
+            },
+            revision: () => {
+                const sync = useSyncStore.getState()
+                if (!sync.isInitialSyncCompleted || sync.isSyncing || syncRuntime.syncDebounceTimer !== null) return null
+                return sync.lastSyncedCloudEtag
+            },
+            headers: async () => (await import('@/lib/device-session')).getDeviceAwareAuthHeaders(),
+            directNote: directNoteEnabled,
+            pull: async (note, signal) => {
+                if (directNoteEnabled && await applyCommittedNote(note, signal)) return
+                if (!signal.aborted) await useSyncStore.getState().syncFromRemote(true, { kind: 'notification' })
+            },
+        })
+        useSyncStore.subscribe(listen)
+        useAuthStore.subscribe(listen)
+        document.addEventListener('visibilitychange', listen)
+        listen()
+    }
     // Migration: stop storing the raw password (pre-remembered-device sessions).
     try { sessionStorage.removeItem(LEGACY_SYNC_PASSWORD_KEY) } catch {}
     localStorage.removeItem('aio-pending-sync')

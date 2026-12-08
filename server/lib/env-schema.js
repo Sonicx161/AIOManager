@@ -288,6 +288,22 @@ export const FIELDS = {
     AUTOPILOT_TRIPWIRE_WEBHOOK_URL: optionalString(
         'Optional hoster alert: when the write tripwire trips, one short JSON message (Discord content / Slack text compatible, no user data) is POSTed here through the SSRF-guarded fetch. Sent once per process.'),
 
+    // --- Sync delivery ---
+    HILLCLIMB_WATCH_SECTIONS: bool(true,
+        'Store the watch history as a separate content-addressed section so a note edit does not resend it. Set to 0 to stop creating new sections; existing sections are still read and served.'),
+    HILLCLIMB_RETAINED_WATCH: bool(true,
+        'Reuse the stored watch section when a push carries a primary-only edit, instead of resending the watch history. Set to 0 to always send the full watch blob.'),
+    HILLCLIMB_PRIMARY_PUBLISH: bool(true,
+        'Serve the primary-checkpoint route and return checkpoint dependencies, so a note edit can publish without a full push. Set to 0 to disable it.'),
+    HILLCLIMB_DIRECT_NOTE: bool(true,
+        'Deliver an encrypted account-note notice over the changed long-poll for instant note apply. Set to 0 to deliver only the change signal.'),
+    HILLCLIMB_RETAINED_REPLY: bool(true,
+        'Let a pull that already holds the watch blob ask the server to omit it (x-sync-known-watch). Set to 0 to always return the watch blob.'),
+    HILLCLIMB_AUTO_SYNC: bool(true,
+        'Serve the /api/sync/:id/changed long-poll used for automatic changed-wait delivery. Set to 0 to disable the route.'),
+    HILLCLIMB_CHANGE_MAX_WAITERS: int(512, { min: 1 },
+        'Maximum concurrent changed long-poll waiters per process. At the cap the route answers 204 with Retry-After so clients back off instead of retrying. Each workspace holds at most 8.'),
+
     // --- Internal / debug ---
     SQLITE_DB_PATH: optionalString(
         'INTERNAL: set programmatically by database/setup.js at boot (defaults to DATA_DIR/aio.db). Do not set manually.'),
@@ -305,7 +321,8 @@ export const ENV_GROUPS = [
     { title: 'LOGGING', vars: ['LOG_LEVEL', 'LOG_PRETTY_PRINT'] },
     { title: 'PROXY & IMAGE CACHING', vars: ['PROXY_CONCURRENCY_LIMIT', 'AIOSTREAMS_USER_API_THROTTLE_MS', 'IMAGE_PROXY_TIMEOUT_MS', 'IMAGE_PROXY_QUEUE_LIMIT', 'IMAGE_PROXY_THROTTLE_MS', 'IMAGE_CACHE_TTL_MS', 'IMAGE_CACHE_MAX_BYTES', 'IMAGE_CACHE_MAX_ITEM_BYTES', 'CINEMETA_CACHE_MAX_ROWS', 'DATASTORE_META_BATCH_MAX', 'DATASTORE_META_BATCH_CONCURRENCY', 'DATASTORE_META_BATCH_ENTRY_TIMEOUT_MS'] },
     { title: 'ACTIVITY ENGINE (OPT-IN)', note: 'Safe defaults shown. Only relevant when you explicitly opt into server-side activity capture via ACTIVITY_ENGINE_ENABLED. Events are kept permanently so Activity can behave like Replay.', vars: ['ACTIVITY_ENGINE_ENABLED', 'ACTIVITY_SCAN_INTERVAL_MS', 'ACTIVITY_SCAN_JITTER_MS', 'ACTIVITY_INITIAL_DELAY_MS', 'ACTIVITY_CYCLE_BUDGET_MS', 'ACTIVITY_MAX_ACCOUNTS_PER_CYCLE', 'ACTIVITY_MAX_EVENTS_PER_CYCLE', 'ACTIVITY_MAX_SNAPSHOT_WRITES_PER_CYCLE', 'ACTIVITY_BATCH_SIZE', 'ACTIVITY_FETCH_TIMEOUT_MS', 'ACTIVITY_HASH_CACHE_TTL_MS', 'ACTIVITY_HASH_CACHE_MAX', 'ACTIVITY_SCAN_CONCURRENCY', 'ACTIVITY_BREAKER_THRESHOLD', 'ACTIVITY_BREAKER_BASE_MS', 'ACTIVITY_BREAKER_MAX_MS'] },
-    { title: 'AUTOPILOT ENGINE', vars: ['AUTOPILOT_SCAN_CHUNK_SIZE', 'AUTOPILOT_MAX_RULES_PER_CYCLE', 'AUTOPILOT_CYCLE_BUDGET_MS', 'AUTOPILOT_HEALTH_CACHE_TTL_MS', 'AUTOPILOT_MANIFEST_PROBES_PER_HOST', 'AUTOPILOT_HEALTH_TARGETS_MAX', 'AUTOPILOT_RULE_CONCURRENCY', 'AUTOPILOT_RULE_RECHECK_MS', 'AUTOPILOT_RULE_CACHE_MAX_BYTES', 'AUTOPILOT_RULE_CACHE_TTL_MS', 'AUTOPILOT_WRITE_TRIPWIRE', 'AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR', 'AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR', 'AUTOPILOT_OWNER_WRITES_PER_HOUR', 'AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR', 'AUTOPILOT_TRIPWIRE_WEBHOOK_URL'] },
+    { title: 'AUTOPILOT ENGINE', vars: ['AUTOPILOT_SCAN_CHUNK_SIZE', 'AUTOPILOT_MAX_RULES_PER_CYCLE', 'AUTOPILOT_CYCLE_BUDGET_MS', 'AUTOPILOT_HEALTH_CACHE_TTL_MS', 'AUTOPILOT_MANIFEST_PROBES_PER_HOST', 'AUTOPILOT_HEALTH_TARGETS_MAX', 'AUTOPILOT_RULE_CONCURRENCY', 'AUTOPILOT_RULE_RECHECK_MS', 'AUTOPILOT_RULE_CACHE_MAX_BYTES', 'AUTOPILOT_RULE_CACHE_TTL_MS', 'AUTOPILOT_WORKER', 'AUTOPILOT_WRITE_TRIPWIRE', 'AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR', 'AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR', 'AUTOPILOT_OWNER_WRITES_PER_HOUR', 'AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR', 'AUTOPILOT_TRIPWIRE_WEBHOOK_URL'] },
+    { title: 'SYNC DELIVERY', note: 'Server side of the automatic sync delivery. Client builds mirror these with VITE_ prefixed names.', vars: ['HILLCLIMB_WATCH_SECTIONS', 'HILLCLIMB_RETAINED_WATCH', 'HILLCLIMB_PRIMARY_PUBLISH', 'HILLCLIMB_DIRECT_NOTE', 'HILLCLIMB_RETAINED_REPLY', 'HILLCLIMB_AUTO_SYNC', 'HILLCLIMB_CHANGE_MAX_WAITERS'] },
     { title: 'INTERNAL / DEBUG', note: 'Do not set these manually.', vars: ['SQLITE_DB_PATH', 'AIOMAN_TRACE'] },
 ]
 

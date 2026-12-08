@@ -74,10 +74,11 @@ export const AccountCard = memo(function AccountCard({
   }, [])
   const [noteOpen, setNoteOpen] = useState(false)
   const [noteMounted, setNoteMounted] = useState(false)
-  const [noteValue, setNoteValue] = useState(account.note || '')
+  const [noteDraft, setNoteValue] = useState<string | null>(null)
+  const noteValue = noteDraft ?? account.note ?? ''
+  const noteIsEditing = noteDraft !== null || !account.note?.trim()
   const [noteHistory, setNoteHistory] = useState<string[]>([account.note || ''])
   const [noteHistoryIdx, setNoteHistoryIdx] = useState(0)
-  const [noteIsEditing, setNoteIsEditing] = useState(false)
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null)
   const skipNoteAutoSaveRef = useRef(false)
   const noteLength = noteValue.length
@@ -131,30 +132,38 @@ export const AccountCard = memo(function AccountCard({
   const handleNoteOpen = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
     preventNavRef.current = true
-    setNoteValue(account.note || '')
+    setNoteValue(null)
     setNoteHistory([account.note || ''])
     setNoteHistoryIdx(0)
-    setNoteIsEditing(!account.note?.trim())
     setNoteMounted(true)
     setNoteOpen(true)
   }, [account.note])
 
   const handleNoteClose = useCallback((open: boolean) => {
     if (!open) {
-      if (noteIsEditing && !skipNoteAutoSaveRef.current) {
-        useAccountStore.getState().updateAccountNote(account.id, noteValue)
+      if (noteDraft !== null && !skipNoteAutoSaveRef.current) {
+        useAccountStore.getState().updateAccountNote(account.id, noteDraft)
       }
       skipNoteAutoSaveRef.current = false
       preventNavRef.current = true
       setTimeout(() => { preventNavRef.current = false }, 400)
     }
     setNoteOpen(open)
-  }, [account.id, noteIsEditing, noteValue])
+  }, [account.id, noteDraft])
 
   const handleNoteSave = useCallback(() => {
-    useAccountStore.getState().updateAccountNote(account.id, noteValue)
-    if (noteValue.trim()) { setNoteIsEditing(false) } else { handleNoteClose(false) }
-  }, [account.id, noteValue, handleNoteClose])
+    if (!noteValue.trim()) {
+      handleNoteClose(false)
+      return
+    }
+    if (noteDraft !== null) {
+      void useAccountStore.getState().updateAccountNote(account.id, noteDraft).then(() => {
+        setNoteValue(current => current === noteDraft ? null : current)
+      })
+    } else {
+      handleNoteClose(false)
+    }
+  }, [account.id, noteDraft, noteValue, handleNoteClose])
 
   const handleNoteClear = useCallback(() => {
     skipNoteAutoSaveRef.current = true
@@ -672,8 +681,8 @@ export const AccountCard = memo(function AccountCard({
                     if ((e.ctrlKey || e.metaKey) && e.key === 'y') { e.preventDefault(); noteRedo() }
                     if ((e.ctrlKey || e.metaKey) && e.key === 'b') { e.preventDefault(); noteWrapSel('**', '**') }
                     if ((e.ctrlKey || e.metaKey) && e.key === 'i') { e.preventDefault(); noteWrapSel('*', '*') }
-                    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); handleNoteSave() }
-                    if (e.key === 'Escape') { handleNoteSave() }
+                    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); e.stopPropagation(); handleNoteSave() }
+                    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); handleNoteSave() }
                     if (e.key === 'Enter') {
                       const textarea = e.currentTarget
                       const pos = textarea.selectionStart
@@ -722,7 +731,7 @@ export const AccountCard = memo(function AccountCard({
                   {noteLength > 0 ? `${noteCountLabel} chars` : `${noteCountLabel} · Auto-saves when closed`}
                 </span>
                 <div className="flex items-center justify-end gap-2">
-                  <Button size="sm" onClick={() => { handleNoteSave(); handleNoteClose(false) }} className="h-9 rounded-full px-4 text-xs font-semibold gap-1.5">
+                  <Button size="sm" onClick={() => handleNoteClose(false)} className="h-9 rounded-full px-4 text-xs font-semibold gap-1.5">
                     <Check className="h-3 w-3" /> Save & Close
                   </Button>
                 </div>
@@ -737,7 +746,12 @@ export const AccountCard = memo(function AccountCard({
                 {account.note ? (
                   <Button onClick={handleNoteClear} variant="ghost" size="sm" className="text-xs text-muted-foreground/70 hover:text-destructive">Clear</Button>
                 ) : <span />}
-                <Button variant="subtle" size="sm" onClick={() => { setNoteIsEditing(true); setTimeout(() => noteTextareaRef.current?.focus(), 50) }} className="h-9 rounded-full gap-1.5 px-4">
+                <Button variant="subtle" size="sm" onClick={() => {
+                    setNoteValue(noteValue)
+                    setNoteHistory([noteValue])
+                    setNoteHistoryIdx(0)
+                    setTimeout(() => noteTextareaRef.current?.focus(), 50)
+                  }} className="h-9 rounded-full gap-1.5 px-4">
                   <Pencil className="h-3 w-3" /> Edit
                 </Button>
               </div>

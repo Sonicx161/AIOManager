@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS kv_store_history (
 );
 CREATE INDEX IF NOT EXISTS idx_kv_store_history_key ON kv_store_history (key, archived_at DESC);
 
+CREATE TABLE IF NOT EXISTS sync_checkpoint_watch_sections (
+  workspace TEXT NOT NULL REFERENCES kv_store(key) ON DELETE CASCADE,
+  revision TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (workspace, revision)
+);
+
 CREATE TABLE IF NOT EXISTS autopilot_rules (
   id TEXT PRIMARY KEY,
   account_id TEXT,
@@ -289,6 +296,28 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 CREATE INDEX IF NOT EXISTS idx_commands_user_updated ON commands (sync_user, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_commands_status ON commands (status);
+
+CREATE TABLE IF NOT EXISTS stremio_catalog (user_id TEXT);
+CREATE TABLE IF NOT EXISTS catalog_configs (sync_user TEXT);
+CREATE TABLE IF NOT EXISTS watchlist_items (sync_user TEXT);
+CREATE TABLE IF NOT EXISTS recommendation_cache (sync_user TEXT);
+CREATE TABLE IF NOT EXISTS discovery_prefs (sync_user TEXT);
+CREATE TABLE IF NOT EXISTS metadata_keys (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  encrypted_key TEXT NOT NULL,
+  key_format TEXT DEFAULT 'unknown',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE(user_id, provider)
+);
+CREATE TABLE IF NOT EXISTS metadata_cache (
+  key TEXT PRIMARY KEY,
+  response TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
+);
 `
 
 export async function setupTestEnv() {

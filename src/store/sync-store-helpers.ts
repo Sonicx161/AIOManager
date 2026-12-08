@@ -50,6 +50,7 @@ export const SYNC_DEBOUNCE_BASE_MS = 1500
 export const SYNC_DEBOUNCE_MAX_MS = 10_000
 export const SYNC_DEBOUNCE_MAX_WAIT_MS = 30_000
 export const SYNC_DEBOUNCE_FULL_SCALE_BYTES = 4 * 1024 * 1024
+export const SYNC_IDLE_SMALL_BODY_BYTES = 64 * 1024
 
 export function pushDebounceDelayMs(lastEnvelopeBytes: number | null, now: number, firstDeferredAt: number | null): number {
     const sized = lastEnvelopeBytes && lastEnvelopeBytes > 0
@@ -67,10 +68,15 @@ export interface SyncDebounceRuntime {
 
 // Supersede any armed timer and schedule the deferred push; the callback resets the
 // deferral window so the next change gets a fresh max-wait budget.
-export function armSyncPushDebounce(runtime: SyncDebounceRuntime, fire: () => void, now: number = Date.now()): void {
+export function armSyncPushDebounce(runtime: SyncDebounceRuntime, fire: () => void, now: number = Date.now(),
+    lastPushAt = 0, corroboratedBytes: number | null = runtime.lastPushedEnvelopeBytes): void {
+    const knownSmallEnvelope = corroboratedBytes !== null
+        && corroboratedBytes > 0 && corroboratedBytes <= SYNC_IDLE_SMALL_BODY_BYTES
+    const idleSmallEdit = lastPushAt > 0 && now - lastPushAt >= SYNC_DEBOUNCE_BASE_MS
+        && runtime.syncDebounceFirstAt === null && knownSmallEnvelope
     if (runtime.syncDebounceTimer) clearTimeout(runtime.syncDebounceTimer)
     if (runtime.syncDebounceFirstAt === null) runtime.syncDebounceFirstAt = now
-    const delayMs = pushDebounceDelayMs(runtime.lastPushedEnvelopeBytes, now, runtime.syncDebounceFirstAt)
+    const delayMs = idleSmallEdit ? 50 : pushDebounceDelayMs(runtime.lastPushedEnvelopeBytes, now, runtime.syncDebounceFirstAt)
     runtime.syncDebounceTimer = setTimeout(() => {
         runtime.syncDebounceTimer = null
         runtime.syncDebounceFirstAt = null
@@ -188,6 +194,14 @@ export async function acquireSyncLock(): Promise<() => void> {
     while (_syncLock) {
         await _syncLock
     }
+    return claimSyncLock()
+}
+
+export function tryAcquireSyncLock(): (() => void) | null {
+    return _syncLock ? null : claimSyncLock()
+}
+
+function claimSyncLock(): () => void {
     let resolve!: () => void
     _syncLock = new Promise<void>(r => { resolve = r })
     let released = false

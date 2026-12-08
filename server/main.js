@@ -15,6 +15,7 @@ import { initializeEncryptionKeys } from './keys.js'
 import { proxyQueue, serverState } from './state.js'
 import { initializeDatabase } from './database/setup.js'
 import { registerSyncRoutes } from './routes/sync.js'
+import { createSyncWatchSections } from './lib/sync-watch-sections.js'
 import { registerProxyRoutes } from './routes/proxy.js'
 import { registerAutopilotRoutes } from './routes/autopilot.js'
 import { createAutopilotEngine } from './autopilot/engine.js'
@@ -318,7 +319,10 @@ fastify.post('/api/debug/trace', { bodyLimit: 1024 * 1024, config: { rateLimit: 
     return null
 })
 
-registerSyncRoutes(fastify, { autopilotEngine: () => autopilotEngine })
+// Always available: reads must resolve stored watch sections even when
+// HILLCLIMB_WATCH_SECTIONS disables creating new ones.
+const watchSections = await createSyncWatchSections(db)
+registerSyncRoutes(fastify, { autopilotEngine: () => autopilotEngine, watchSections })
 registerAccountNoticeRoutes(fastify)
 
 const reconciler = createReconciler(fastify)

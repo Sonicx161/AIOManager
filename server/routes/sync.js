@@ -4,7 +4,7 @@ import { kvHeadIndexed, kvHeadSource } from '../lib/kv-head.js'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { getCachedAuth, getCachedAuthBound, setCachedAuth, invalidateCachedAuth, hashAuthPassword, passwordCacheKey } from '../state.js'
-import { timingSafeEqual } from '../auth.js'
+import { authenticateDeviceCredential, timingSafeEqual, verifyAuth } from '../auth.js'
 import { hashApiKey } from '../api-keys.js'
 import { isSessionDevice } from '../lib/session-key.js'
 import { invalidateCanonicalAddons } from './hydra.js'
@@ -23,6 +23,7 @@ import { maskContext } from '../utils/log-helpers.js'
 import { globalWebhookKey } from '../autopilot/global-webhook.js'
 import { isAcceptableNewId } from '../lib/ids.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
+import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
 async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
@@ -75,6 +76,51 @@ function buildMultiRowPlaceholders(numRows, numCols) {
 }
 
 const KV_HISTORY_KEEP = 3
+const REVISION_HASH = /^[a-f0-9]{64}$/
+const PRIMARY_DATA_LIMIT = 256 * 1024
+const NOTE_NOTICE_LIMIT = 12 * 1024
+const KNOWN_WATCH_WINDOW_MS = 60_000
+const KNOWN_WATCH_MAX = 30
+const knownWatchRequests = new Map()
+
+const disabled = name => ['0', 'false', 'no', 'off'].includes(String(process.env[name] ?? '').toLowerCase())
+
+// The known-watch header skips the response cache, so it is honored only with a
+// revision ETag and a per-workspace budget; otherwise it is a cheap CPU amplifier.
+function knownWatchAllowed(id) {
+    const now = Date.now()
+    const entry = knownWatchRequests.get(id)
+    if (!entry || now - entry.start >= KNOWN_WATCH_WINDOW_MS) {
+        if (knownWatchRequests.size >= 10_000) {
+            for (const [key, value] of knownWatchRequests) {
+                if (now - value.start >= KNOWN_WATCH_WINDOW_MS) knownWatchRequests.delete(key)
+            }
+            if (knownWatchRequests.size >= 10_000) knownWatchRequests.delete(knownWatchRequests.keys().next().value)
+        }
+        knownWatchRequests.set(id, { start: now, count: 1 })
+        return true
+    }
+    if (entry.count >= KNOWN_WATCH_MAX) return false
+    entry.count++
+    return true
+}
+
+async function checkpointDependencies(tx, id) {
+    const canonical = await tx.query(
+        'SELECT account_id, addon_list FROM account_canonical_addons WHERE sync_user = $1 ORDER BY account_id',
+        [id],
+    )
+    const credentials = (await listStremioCredentialedAccountIds(id, tx)).sort()
+    const keys = await tx.query(
+        'SELECT account_id, api_key_hash FROM account_api_keys WHERE sync_user = $1 ORDER BY account_id',
+        [id],
+    )
+    const destinations = await tx.query(
+        'SELECT account_id, updated_at FROM account_addon_destinations WHERE sync_user = $1 ORDER BY account_id',
+        [id],
+    )
+    return { credentials, version: crypto.createHash('sha256').update(JSON.stringify([canonical, credentials, keys, destinations])).digest('hex') }
+}
 
 function readApiKeys(db, id) {
     return db.query('SELECT account_id, api_key_hash FROM account_api_keys WHERE sync_user = $1', [id])
@@ -267,7 +313,50 @@ function rememberLivePull(key, bytes) {
     livePullRegistry.register(bytes, key)
 }
 
-export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
+export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSections = null, changeWaiters = null } = {}) {
+    const changeMaxWaiters = Number.parseInt(process.env.HILLCLIMB_CHANGE_MAX_WAITERS ?? '', 10)
+    const changes = disabled('HILLCLIMB_AUTO_SYNC')
+        ? null
+        : changeWaiters ?? createSyncChangeWaiters({ maxWaiters: Number.isFinite(changeMaxWaiters) && changeMaxWaiters > 0 ? changeMaxWaiters : undefined })
+    if (changes) {
+        fastify.addHook('preClose', async () => changes.close())
+        fastify.get('/api/sync/:id/changed', {
+            config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+        }, async (request, reply) => {
+            const { id } = request.params
+            const { after } = request.query
+            reply.header('Cache-Control', 'private, no-store')
+            if (typeof after !== 'string' || !/^[a-f0-9]{64}$/.test(after)) return reply.code(400).send()
+            if (await verifyAuth(request) !== id) return reply.code(401).send()
+            const waiter = changes.wait(id, reply.raw)
+            // Saturation answers like a timeout: the client backs off instead of
+            // retrying a 503 in a storm. Other processes fall back to the same poll.
+            if (!waiter) return reply.code(204).header('Retry-After', '5').send()
+            try {
+                const read = conn => conn.get(`SELECT content_hash FROM ${kvHeadSource()} WHERE key = $1`, [id])
+                const current = db.type === 'sqlite' ? await db.tx(read) : await read(db)
+                const changed = current?.content_hash !== after || await waiter.promise
+                if (reply.raw.destroyed) return reply
+                if (!changed) return reply.code(204).send()
+                await assertAccountActive(id)
+                if (request.headers['x-sync-direct-note'] === '1' && typeof changed === 'object' && changed.base === after) {
+                    const device = request.headers['x-sync-device']
+                    const authorized = device
+                        ? (await authenticateDeviceCredential(id, device, request.headers['x-sync-password'])).ok
+                        : await verifyAuth(request) === id
+                    if (!authorized) return reply.code(401).send()
+                    const head = db.type === 'sqlite' ? await db.tx(read) : await read(db)
+                    if (head?.content_hash === changed.revision) {
+                        reply.header('X-Sync-Note-Delivery', '1')
+                        return { changed: true, note: changed }
+                    }
+                }
+                return { changed: true }
+            } finally {
+                waiter.cancel()
+            }
+        })
+    }
     fastify.get('/api/sync/:id', {
         config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
         schema: {
@@ -303,6 +392,12 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             // column is suppressed only when the request etag or the warm cache can answer
             // without it, so a cached or 304 pull never reads the stored value.
             const ifNoneMatch = request.headers['if-none-match'] || null
+            const proposedWatch = request.headers['x-sync-known-watch']
+            const knownWatch = !disabled('HILLCLIMB_RETAINED_REPLY')
+                && typeof proposedWatch === 'string' && REVISION_HASH.test(proposedWatch)
+                && typeof ifNoneMatch === 'string' && REVISION_HASH.test(ifNoneMatch)
+                && knownWatchAllowed(id) ? proposedWatch : null
+            if (knownWatch) reply.header('Cache-Control', 'private, no-store')
             // With the head index the blob is left out here and read by the refetch below only when it is served.
             // The auth head only answers a matching conditional pull; a pull that needs the body reads the current row.
             const authHead = request.deviceAuth?.accountUuid === id ? request.deviceAuth.head : null
@@ -312,7 +407,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     ? await db.get(`SELECT password, content_hash, NULL AS value FROM ${kvHeadSource()} WHERE key = $1`, [id])
                     : await db.get(
                         'SELECT password, content_hash, CASE WHEN content_hash = $1 OR content_hash = $2 THEN NULL ELSE value END AS value FROM kv_store WHERE key = $3',
-                        [ifNoneMatch, peekSyncResponseCacheHash(id), id]
+                        [ifNoneMatch, knownWatch ? null : peekSyncResponseCacheHash(id), id]
                     )
 
             if (!row) {
@@ -346,7 +441,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 return reply.send()
             }
 
-            let cachedResponse = row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
+            let cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             if (!cachedResponse && row.value == null) {
                 // Suppressed blob with no cache entry (evicted mid-request): refetch plain,
                 // still bound to the authenticated credential and this request's etag.
@@ -363,7 +458,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     reply.header('ETag', row.content_hash)
                     return reply.send()
                 }
-                cachedResponse = row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
+                cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             }
             if (cachedResponse) {
                 const encoding = negotiateSyncResponseEncoding(request)
@@ -384,7 +479,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
 
             // An oversize blob skips the response cache, so share one buffer across parallel pulls of the same revision.
             const liveKey = row.content_hash ? `${id}:${row.content_hash}` : null
-            const live = liveKey ? livePullBuffers.get(liveKey)?.deref() : undefined
+            const live = !knownWatch && liveKey ? livePullBuffers.get(liveKey)?.deref() : undefined
             if (live) {
                 trace('syncRoute', 'pull.success', { accountId: id, bytes: live.length, cache: 'live', timing: Date.now() - start })
                 reply.header('ETag', row.content_hash)
@@ -422,6 +517,30 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             // Omit push-only canonical metadata while preserving legacy payload shapes.
             if (syncData && typeof syncData === 'object' && !Array.isArray(syncData)) {
                 delete syncData.canonicalAddons
+                delete syncData.retainedWatchBlob
+                if (typeof syncData.watchSectionRef === 'string') {
+                    const revision = syncData.watchSectionRef
+                    delete syncData.watchSectionRef
+                    if (!watchSections || !REVISION_HASH.test(revision) || typeof syncData.watchBlob !== 'undefined') {
+                        throw new Error('Invalid stored watch section reference')
+                    }
+                    if (revision === knownWatch && row.content_hash && syncData.isEncrypted === true
+                        && typeof syncData.syncSalt === 'string' && await watchSections.exists(db, id, revision)) {
+                        syncData.retainedWatchBlob = revision
+                        reply.header('ETag', row.content_hash)
+                        return syncData
+                    }
+                    syncData.watchBlob = await watchSections.load(id, revision)
+                }
+                if (knownWatch && row.content_hash && syncData.isEncrypted === true
+                    && typeof syncData.syncSalt === 'string' && typeof syncData.watchBlob === 'string'
+                    && crypto.createHash('sha256').update(syncData.watchBlob).digest('hex') === knownWatch) {
+                    delete syncData.watchBlob
+                    syncData.retainedWatchBlob = knownWatch
+                    reply.header('ETag', row.content_hash)
+                    trace('syncRoute', 'pull.retained-watch', { accountId: id, timing: Date.now() - start })
+                    return syncData
+                }
             }
             if (syncData && typeof syncData === 'object' && !Array.isArray(syncData) && row.content_hash) {
                 // Serialize once with the route's own serializer; a later hit returns
@@ -447,7 +566,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         }
     })
 
-    fastify.post('/api/sync/:id', {
+    const pushOptions = {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
         schema: {
             params: {
@@ -459,8 +578,17 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 additionalProperties: true
             }
         }
-    }, async (request, reply) => {
+    }
+    const pushSync = async (request, reply, splitWatch = false, primaryOnly = false) => {
         const postStart = Date.now()
+        const primaryTiming = primaryOnly && process.env.AIOMAN_TRACE === '1' ? [] : null
+        let phaseStart = primaryTiming ? performance.now() : 0
+        const markPrimary = name => {
+            if (!primaryTiming) return
+            const end = performance.now()
+            primaryTiming.push(`${name};dur=${(end - phaseStart).toFixed(3)}`)
+            phaseStart = end
+        }
         // Account state gate ahead of the transaction; outside the try below.
         await assertAccountActive(request.params.id)
         await assertWritablePrimary()
@@ -475,8 +603,19 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             reply.status(400);
             return { error: 'Missing ID or Password header' }
         }
+        if (Object.hasOwn(data, 'watchSectionRef')) return reply.code(400).send({ error: 'Reserved checkpoint field' })
 
-        const serverStremioCredentialedAccounts = await listStremioCredentialedAccountIds(id)
+        if (primaryOnly && (typeof data.data !== 'string' || !data.data || data.data.length > PRIMARY_DATA_LIMIT
+            || typeof data.compressed !== 'boolean' || typeof data.syncSalt !== 'string' || !data.syncSalt
+            || typeof data.baseContentHash !== 'string' || !REVISION_HASH.test(data.baseContentHash)
+            || typeof data.checkpointDependencies !== 'string' || !REVISION_HASH.test(data.checkpointDependencies)
+            || (data.noteNotice !== undefined && (typeof data.noteNotice !== 'string' || !data.noteNotice || data.noteNotice.length > NOTE_NOTICE_LIMIT))
+            || Object.keys(data).some(key => !['data', 'compressed', 'syncSalt', 'baseContentHash', 'checkpointDependencies', 'noteNotice'].includes(key)))) {
+            return reply.code(400).send({ error: 'Invalid primary checkpoint' })
+        }
+        const capturePrimary = !primaryOnly && !disabled('HILLCLIMB_PRIMARY_PUBLISH')
+            && request.headers['x-sync-capture-primary'] === '1'
+        const serverStremioCredentialedAccounts = primaryOnly ? [] : await listStremioCredentialedAccountIds(id)
 
         const pushedKeyHashes = new Set()
         if (data.apiKeys && typeof data.apiKeys === 'object') {
@@ -485,7 +624,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             }
         }
         const storedKeyHashes = new Set(
-            (await db.query('SELECT api_key_hash FROM account_api_keys WHERE sync_user = $1', [id])).map(r => r.api_key_hash),
+            primaryOnly ? [] : (await db.query('SELECT api_key_hash FROM account_api_keys WHERE sync_user = $1', [id])).map(r => r.api_key_hash),
         )
         let keysChanged = false
         for (const h of pushedKeyHashes) { if (!storedKeyHashes.has(h)) { keysChanged = true; break } }
@@ -561,10 +700,21 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         // still conflict via hash mismatch. Null for first pushes / legacy
         // snapshots: those fall back to the timestamp guard below.
         const clientBase = typeof data.baseContentHash === 'string' && data.baseContentHash ? data.baseContentHash : null
+        const retainingWatch = splitWatch && data.retainWatchBlob === true
+        if (splitWatch && (
+            data.isEncrypted !== true || typeof data.data !== 'string' || !data.data ||
+            typeof data.syncSalt !== 'string' || !data.syncSalt ||
+            (retainingWatch
+                ? (!clientBase || !/^[a-f0-9]{64}$/.test(clientBase) || force || data.watchBlob !== undefined)
+                : (typeof data.watchBlob !== 'string' || !data.watchBlob))
+        )) {
+            reply.code(400)
+            return { error: 'Invalid split watch envelope' }
+        }
 
         // Postgres only: on SQLite a read outside the tx shares its connection and can see uncommitted writes.
         const head = deviceSameAccount ? request.deviceAuth.head : preTxRow
-        if (db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
+        if (!retainingWatch && db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
             && (deviceSameAccount || timingSafeEqual(getCachedAuthBound(passwordCacheKey(id), head.password), hashAuthPassword(password)))) {
             const serverUpdated = head.updated_at || 0
             const hasRevisionBase = clientBase !== null && head.content_hash != null
@@ -632,7 +782,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         delete storedData.emptiedHubs
         delete storedData.baseContentHash
         delete storedData.contentHint
+        delete storedData.retainWatchBlob
         const storedStr = JSON.stringify(storedData)
+        let writtenLength = storedStr.length
 
         const runPushTx = () => db.tx(async (tx) => {
             const row = await tx.get(
@@ -705,7 +857,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 const hasRevisionBase = clientBase !== null && row.content_hash != null
                 const revisionConflict = hasRevisionBase && clientBase !== row.content_hash
                 const clockConflict = clientSyncedAt > 0 && serverUpdated > 0 && clientSyncedAt < serverUpdated - 5000
-                if (!force && (hasRevisionBase ? revisionConflict : clockConflict)) {
+                if (((primaryOnly || retainingWatch) && clientBase !== row.content_hash) ||
+                    (!force && (hasRevisionBase ? revisionConflict : clockConflict))) {
                     const detail = hasRevisionBase
                         ? 'cloud revision changed since the client pull'
                         : 'legacy client timestamp predates server state'
@@ -713,6 +866,40 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'conflict', keysChanged, timing: Date.now() - postStart })
                     // A rejected snapshot cannot replace the winner's key registry.
                     return { success: true, conflict: true, syncedAt: currentSyncedAt, contentHash: row.content_hash ?? null, serverStremioCredentialedAccounts }
+                }
+
+                if (primaryOnly) {
+                    markPrimary('before_checkpoint')
+                    const dependencies = await checkpointDependencies(tx, id)
+                    markPrimary('dependencies')
+                    if (dependencies.version !== data.checkpointDependencies) {
+                        reply.code(409)
+                        return { error: 'Workspace dependencies changed' }
+                    }
+                    const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
+                    markPrimary('read_checkpoint')
+                    let previous
+                    try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
+                    if (previous?.isEncrypted !== true || previous.syncSalt !== data.syncSalt || typeof previous.data !== 'string') {
+                        reply.code(409)
+                        return { error: 'Workspace checkpoint changed' }
+                    }
+                    const changed = JSON.stringify({
+                        ...previous, data: data.data, compressed: data.compressed, syncedAt: serverTime,
+                    })
+                    const sealed = encrypt(changed, PRIMARY_KEY)
+                    markPrimary('assemble_checkpoint')
+                    if (primaryTiming) reply.header('X-Hillclimb-Checkpoint-Bytes', `${current.value.length}:${sealed.length}`)
+                    await archiveCurrentKV(tx, id, id)
+                    markPrimary('archive_checkpoint')
+                    await tx.run(
+                        'UPDATE kv_store SET value = $1, updated_at = $2, content_hash = $3, content_hint = NULL WHERE key = $4',
+                        [sealed, Date.now(), contentHash, id],
+                    )
+                    await watchSections?.prune(tx, id)
+                    markPrimary('write_checkpoint')
+                    writtenLength = changed.length
+                    return { success: true, syncedAt: serverTime, contentHash, checkpointDependencies: dependencies.version }
                 }
 
                 if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device']) && apiKeys && typeof apiKeys === 'object') {
@@ -748,9 +935,32 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     }
                 }
 
+                let persisted = storedStr
+                if (retainingWatch) {
+                    const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
+                    let previous = null
+                    try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
+                    const previousRef = watchSections && typeof previous?.watchSectionRef === 'string' ? previous.watchSectionRef : null
+                    if (previous?.syncSalt !== storedData.syncSalt
+                        || (!previousRef && (typeof previous?.watchBlob !== 'string' || !previous.watchBlob))) {
+                        return { success: true, conflict: true, syncedAt: currentSyncedAt,
+                            contentHash: row.content_hash, serverStremioCredentialedAccounts }
+                    }
+                    persisted = JSON.stringify(previousRef
+                        ? { ...storedData, watchSectionRef: previousRef }
+                        : { ...storedData, watchBlob: previous.watchBlob })
+                    writtenLength = persisted.length
+                } else if (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string') {
+                    const { watchBlob, ...otherFields } = storedData
+                    const watchSectionRef = await watchSections.store(tx, id, watchBlob)
+                    persisted = JSON.stringify({ ...otherFields, watchSectionRef })
+                    // This transaction also writes the separate watch ciphertext.
+                    writtenLength = persisted.length + watchBlob.length
+                }
+
                 await archiveCurrentKV(tx, id, id)
 
-                const encryptedVal = encrypt(storedStr, PRIMARY_KEY)
+                const encryptedVal = encrypt(persisted, PRIMARY_KEY)
                 // Device-authed pushes carry a token in x-sync-password; it must never become the stored account password.
                 // An existing row keeps its verified scrypt hash (no re-salt churn per push).
                 const hashedPass = request.deviceAuth ? storedPassword : (precomputedHashedPass ?? storedPassword)
@@ -759,11 +969,16 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     SET value = $1, password = $2, updated_at = $3, content_hash = $4, content_hint = $5
                     WHERE key = $6
                 `, [encryptedVal, hashedPass, Date.now(), contentHash, clientHint, id])
+                await watchSections?.prune(tx, id)
             } else {
                 // Device auth requires an existing account row; an INSERT here means the row vanished mid-request, so fail closed.
                 if (request.deviceAuth) {
                     reply.status(401);
                     return { error: 'Unauthorized: Password mismatch' }
+                }
+                if (primaryOnly || retainingWatch) {
+                    reply.status(409)
+                    return { error: primaryOnly ? 'No existing checkpoint to retain' : 'No watch snapshot to retain' }
                 }
                 // Race guard: the pre-tx existence check saw a row but the tx does not
                 // (account deleted mid-request). Never INSERT a null password hash —
@@ -953,12 +1168,14 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                 invalidateCanonicalAddons(accountId, id)
             }
             trace('syncRoute', 'push.success', { accountId: id, bytes: storedStr.length, timing: Date.now() - postStart })
+            const dependencies = capturePrimary ? await checkpointDependencies(tx, id) : null
             return {
                 success: true,
                 syncedAt: serverTime,
                 contentHash,
                 serverStremioCredentialedAccounts,
                 canonical: canonicalReceipts,
+                ...(dependencies ? { checkpointDependencies: dependencies.version } : {}),
                 ...canonicalV2Ack,
                 ...(Object.keys(canonicalVersions).length > 0 ? { canonicalVersions } : {}),
                 ...(Object.keys(canonicalReasons).length > 0 ? { canonicalReasons } : {}),
@@ -981,8 +1198,15 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         }
         // Bounded WAL checkpoint after a real write only (skip/conflict return inside the
         // tx): an archive plus rewrite moves roughly twice the envelope into the WAL.
-        if (db.type === 'sqlite' && pushOutcome?.success && !pushOutcome.skipped && !pushOutcome.conflict) {
-            noteSyncWrite(storedStr.length * 2)
+        if (pushOutcome?.success && !pushOutcome.skipped && !pushOutcome.conflict) {
+            markPrimary('commit')
+            if (primaryTiming) reply.header('X-Hillclimb-Checkpoint-Timing', primaryTiming.join(', '))
+            if (primaryOnly) invalidateSyncResponseCache(id)
+            if (db.type === 'sqlite') noteSyncWrite(writtenLength * 2)
+            const edit = primaryOnly && !disabled('HILLCLIMB_DIRECT_NOTE') && data.noteNotice
+                ? { base: clientBase, revision: pushOutcome.contentHash, syncedAt: pushOutcome.syncedAt, ciphertext: data.noteNotice }
+                : true
+            changes?.notify(id, edit)
         }
         return pushOutcome
         } catch (err) {
@@ -991,7 +1215,14 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             reply.status(500)
             return { error: 'Internal sync error' }
         }
-    })
+    }
+    fastify.post('/api/sync/:id', pushOptions, (request, reply) => pushSync(request, reply))
+    if (!disabled('HILLCLIMB_PRIMARY_PUBLISH')) {
+        fastify.post('/api/sync/:id/checkpoint-primary', pushOptions, (request, reply) => pushSync(request, reply, false, true))
+    }
+    if (!disabled('HILLCLIMB_RETAINED_WATCH')) {
+        fastify.post('/api/sync/:id/retained-watch', pushOptions, (request, reply) => pushSync(request, reply, true))
+    }
 
     fastify.post('/api/sync/:id/restore', {
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
@@ -1046,11 +1277,15 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
                     `UPDATE kv_store SET value = $1, password = $2, updated_at = $3, content_hash = $4, content_hint = NULL WHERE key = $5 AND password IS NOT NULL`,
                     [archived.value, archived.password, archived.updated_at, archived.content_hash, id]
                 )
+                if (restored?.changes) await watchSections?.prune(tx, id)
                 return { restored: Boolean(restored?.changes) }
             })
 
             invalidateCachedAuth(passwordCacheKey(id))
-            if (result?.restored) invalidateSyncResponseCache(id)
+            if (result?.restored) {
+                invalidateSyncResponseCache(id)
+                changes?.notify(id)
+            }
             trace('syncRoute', 'restore.done', { accountId: id, restored: result?.restored, timing: Date.now() - restoreStart })
             if (!result?.restored) {
                 reply.status(404)
@@ -1151,6 +1386,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
             }
             await tx.run('DELETE FROM account_admin_state WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM account_notices WHERE sync_user = $1', [id])
+            // SQLite may run without PRAGMA foreign_keys, so never rely on the cascade.
+            await watchSections?.remove(tx, id)
             await tx.run('DELETE FROM kv_store WHERE key = $1', [id])
             await tx.run('DELETE FROM kv_store_history WHERE key = $1', [id])
             await tx.run('DELETE FROM kv_store WHERE key = $1 AND password IS NULL', [globalWebhookKey(id)])
@@ -1167,6 +1404,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null } = {}) {
         invalidateUserKeys(id)
         invalidateCanonicalForOwner(id)
         invalidateSyncResponseCache(id)
+        changes?.notify(id)
         // The cascade cleared any admin state and notices for the user; pick that up now.
         await refreshAccountAdminState().catch(() => {})
         const { invalidateConnectionCache } = await import('../providers/reconciler.js')

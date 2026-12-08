@@ -67,20 +67,22 @@ export const protectAccountsForWrite = (accounts: Account[]): Account[] => {
 }
 
 // Recheck ownership when the deferred write actually runs.
-export const persistAccounts = (accounts: Account[], ownership?: { current: () => boolean }) => {
+export const persistAccounts = (accounts: Account[], options?: { current?: () => boolean; immediate?: boolean }) => {
     const workspace = getActiveWorkspaceId()
     // Local edits remain durable if an unrelated pull starts and fails. Imports
     // pass their stricter generation fence; all writes stay workspace-scoped.
-    const current = ownership?.current ?? (() => getActiveWorkspaceId() === workspace)
+    const current = options?.current ?? (() => getActiveWorkspaceId() === workspace)
     if (accountPersist.timer) clearTimeout(accountPersist.timer)
-    accountPersist.timer = setTimeout(async () => {
+    const enqueue = () => {
         accountPersist.timer = null
         if (!current()) return
         accountPersist.queue = accountPersist.queue.then(async () => {
             if (!current()) return
             await localforage.setItem(STORAGE_KEY, protectAccountsForWrite(accounts))
         }).catch(e => { if (import.meta.env.DEV) console.error('[persistAccounts] Failed to save accounts:', e) })
-    }, 300)
+    }
+    if (options?.immediate) enqueue()
+    else accountPersist.timer = setTimeout(enqueue, 300)
 }
 
 // Deletion intent reaches disk before the list. If a tab closes between writes,
@@ -96,6 +98,45 @@ export async function persistAccountMembership(accounts: Account[], membership: 
     })
     accountPersist.queue = write.catch(() => {})
     await write
+}
+
+export async function applyVerifiedCloudAccountNote(args: {
+    accounts: Account[]
+    id: string
+    before: string | undefined
+    note: string
+    ownership: SyncOwnership
+}): Promise<boolean> {
+    const { accounts, id, before, note, ownership } = args
+    const releases: Array<() => void> = []
+    try {
+        for (const key of [ACCOUNT_MEMBERSHIP_MUTEX, ...accounts.map(account => account.id)]) {
+            const release = tryAcquireSyncMutex(key)
+            if (!release) return false
+            releases.push(release)
+        }
+        const write = accountPersist.queue.then(async () => {
+            ownership.assert()
+            if (accountPersist.timer !== null || accounts !== useAccountStore.getState().accounts) return false
+            const account = getAccountById(accounts, id)
+            if (!account || account.note !== before) return false
+            const updated = accounts.map(row => row === account ? { ...row, note } : row)
+            const previousDisk = await localforage.getItem<Account[]>(STORAGE_KEY)
+            ownership.assert()
+            if (accounts !== useAccountStore.getState().accounts) return false
+            if (previousDisk?.length) await localforage.setItem(BACKUP_KEY, previousDisk)
+            ownership.assert()
+            await localforage.setItem(STORAGE_KEY, protectAccountsForWrite(updated))
+            ownership.assert()
+            if (accounts !== useAccountStore.getState().accounts) return false
+            useAccountStore.setState({ accounts: updated })
+            return true
+        })
+        accountPersist.queue = write.then(() => {}, () => {})
+        return await write
+    } finally {
+        releases.forEach(release => release())
+    }
 }
 
 // Flush a pending debounced account persist now instead of waiting out the 300 ms
@@ -1200,16 +1241,21 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
       },
 
       updateAccountNote: async (accountId: string, note: string) => {
+            if (import.meta.env.DEV) performance.mark('hillclimb:account-note-enter')
             // Serialize with addon ops: without the mutex, an addon op that snapshotted this account
             // before its await would clobber this note on resume.
             const releaseMutex = await acquireSyncMutex(accountId)
             try {
-                  const accounts = get().accounts.map(acc =>
-                        acc.id === accountId ? { ...acc, note: note.trim() || undefined } : acc
+                  if (import.meta.env.DEV) performance.mark('hillclimb:account-mutex-acquired')
+                  const before = get().accounts
+                  const updatedNote = note.trim() || undefined
+                  const accounts = before.map(acc =>
+                        acc.id === accountId ? { ...acc, note: updatedNote } : acc
                   )
                   set({ accounts })
-                  persistAccounts(accounts)
-                  triggerSync()
+                  persistAccounts(accounts, { immediate: true })
+                  if (import.meta.env.DEV) performance.mark('hillclimb:account-publish-trigger')
+                  triggerSync({ id: accountId, before, after: accounts, note: updatedNote })
             } finally {
                   releaseMutex()
             }
