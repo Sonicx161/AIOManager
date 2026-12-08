@@ -242,8 +242,11 @@ CREATE TABLE IF NOT EXISTS hydra_subscribers (
   created_at BIGINT NOT NULL,
   last_seen_at BIGINT,
   last_pull_at BIGINT,
-  last_push_at BIGINT
+  last_push_at BIGINT,
+  subscriber_id TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hydra_subs_subscriber_id ON hydra_subscribers (account_id, sync_user, subscriber_id) WHERE subscriber_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS hydra_push_senders (
   id TEXT PRIMARY KEY,

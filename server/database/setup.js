@@ -437,16 +437,19 @@ export async function initializeDatabase(fastify) {
         created_at BIGINT NOT NULL,
         last_seen_at BIGINT,
         last_pull_at BIGINT,
-        last_push_at BIGINT
+        last_push_at BIGINT,
+        subscriber_id TEXT
       );
     `, [
         `CREATE INDEX IF NOT EXISTS idx_hydra_subs_account ON hydra_subscribers (account_id, sync_user)`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_hydra_subs_subscriber_id ON hydra_subscribers (account_id, sync_user, subscriber_id) WHERE subscriber_id IS NOT NULL`,
     ], ['id', 'account_id', 'sync_user', 'created_at'], {
         name: 'ALTER TABLE hydra_subscribers ADD COLUMN name TEXT',
         logo: 'ALTER TABLE hydra_subscribers ADD COLUMN logo TEXT',
         last_seen_at: 'ALTER TABLE hydra_subscribers ADD COLUMN last_seen_at BIGINT',
         last_pull_at: 'ALTER TABLE hydra_subscribers ADD COLUMN last_pull_at BIGINT',
         last_push_at: 'ALTER TABLE hydra_subscribers ADD COLUMN last_push_at BIGINT',
+        subscriber_id: 'ALTER TABLE hydra_subscribers ADD COLUMN subscriber_id TEXT',
     }, ['id'])
 
     const metadataKeysCreateDdl = db.type === 'postgres'

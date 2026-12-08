@@ -17,6 +17,7 @@ import { urlRef, scrubUrls } from './url-ref.js'
 import { switchReason, platformResults } from './history-detail.js'
 import { PROBE_TIMEOUT_MS } from '../health-checks.js'
 import { assertAccountActive, ownerCanWrite, accountBlockedInSnapshot, gateCode, AuthStateError, StateUnavailableError } from '../../admin/account-state.js'
+import { withStremioWriteLock } from '../../lib/stremio-write-lock.js'
 
 // Reconcile outcomes that mean the push did not happen and should be retried.
 const RETRYABLE_RECONCILE = new Set(['failed', 'skipped:backoff', 'skipped:auth-cooldown'])
@@ -475,26 +476,28 @@ export function createProcessRule({
                         fastify.log.info({ category: 'Autopilot', fmt: 'ap.push', n: reconciledList?.length ?? updatedAddonList?.length, acct: rule.account_id, ref: urlRef(normalizedTarget), platforms: synced }, `[${maskContext(rule.account_id)}] Synced ${urlRef(normalizedTarget)} to ${synced.join(', ')}.`)
                     }
                 } else if (isUnifiedEnforcement() && reconciler?.enforceAccount) {
-                    const built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id)
-                    built.canonical = await withCurrentDestinations(built.canonical, rule.account_id, rule.owner_sync_user)
-                    reconciledList = built.canonical
-
                     const stremioConn = ruleStremioConnection(rule, decryptedAuthKey)
                     const connectionTargets = hasChanged ? (await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user)).filter(c => c.enabled && c.platform !== 'stremio') : []
-                    const stremioWriter = async (conn) => {
-                        try {
-                            await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, healthSwap: hasChanged, heldSwap, preserveUrls: built.preserveUrls || [] })
-                        } catch (err) {
-                            if (err.status === 401) {
-                                fastify.log.error({ category: 'Autopilot', fmt: 'ap.auth_expired', acct: rule.account_id }, `[${maskContext(rule.account_id)}] Auth Key Expired (401). Disabling rule.`)
-                                const [ownerSql, ownerParams] = ownerPredicate(rule.owner_sync_user, 4)
-                                await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), rule.id, rule.account_id, ...ownerParams])
+                    // Same lock Hydra mutations take: the unified read-modify-write must not
+                    // interleave with a Hydra collection write. Nothing inside re-acquires it.
+                    const result = await withStremioWriteLock({ accountId: rule.account_id, authKey: decryptedAuthKey }, async () => {
+                        const built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id)
+                        built.canonical = await withCurrentDestinations(built.canonical, rule.account_id, rule.owner_sync_user)
+                        reconciledList = built.canonical
+                        const stremioWriter = async (conn) => {
+                            try {
+                                await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, healthSwap: hasChanged, heldSwap, preserveUrls: built.preserveUrls || [] })
+                            } catch (err) {
+                                if (err.status === 401) {
+                                    fastify.log.error({ category: 'Autopilot', fmt: 'ap.auth_expired', acct: rule.account_id }, `[${maskContext(rule.account_id)}] Auth Key Expired (401). Disabling rule.`)
+                                    const [ownerSql, ownerParams] = ownerPredicate(rule.owner_sync_user, 4)
+                                    await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), rule.id, rule.account_id, ...ownerParams])
+                                }
+                                throw err
                             }
-                            throw err
                         }
-                    }
-
-                    const result = await reconciler.enforceAccount(rule.account_id, [stremioConn, ...connectionTargets], built.canonical, { stremioWriter, canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                        return reconciler.enforceAccount(rule.account_id, [stremioConn, ...connectionTargets], built.canonical, { stremioWriter, canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                    })
                     await ensureWorkerFence()
                     const heldFromWrite = Object.values(result.conflictHolds || {})[0]
                     if (heldFromWrite) {
@@ -512,7 +515,7 @@ export function createProcessRule({
                     pushedPlatforms = platformResults([stremioConn, ...connectionTargets], { okIds: confirmedScopes.map(id => (id === 'stremio' ? stremioConn.id : id)), states: result.connectionStates, since: pushStartedAt })
                     const failedPlatforms = connectionTargets.filter(c => unreached.has(c.id)).map(c => c.platform)
                     const failedNote = failedPlatforms.length > 0 ? ` (push failed: ${failedPlatforms.join(', ')})` : ''
-                    fastify.log.info({ category: 'Autopilot', fmt: 'ap.push', n: built.canonical.length, acct: rule.account_id, ref: urlRef(normalizedTarget), platforms: result.synced, failnote: failedPlatforms.length > 0 ? failedPlatforms : null }, `[${maskContext(rule.account_id)}] Synced ${urlRef(normalizedTarget)} to ${syncedPlatforms.join(', ')}.${failedNote}`)
+                    fastify.log.info({ category: 'Autopilot', fmt: 'ap.push', n: reconciledList?.length ?? 0, acct: rule.account_id, ref: urlRef(normalizedTarget), platforms: result.synced, failnote: failedPlatforms.length > 0 ? failedPlatforms : null }, `[${maskContext(rule.account_id)}] Synced ${urlRef(normalizedTarget)} to ${syncedPlatforms.join(', ')}.${failedNote}`)
                 } else {
                     reconciledList = await syncStremioLive(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, { healthSwap: hasChanged, heldSwap })
                     await ensureWorkerFence()

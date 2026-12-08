@@ -17,6 +17,7 @@ import { loadAccountDestinations } from '../lib/addon-destination-store.js'
 import { getLatestStremioCredential, resolveStremioConnectionIdentity } from '../lib/stremio-credentials.js'
 import { invalidateCanonicalAddons, readCanonicalCached, rememberCanonicalAuthKey } from '../hydra/canonical-cache.js'
 import { addonActionUrlKey, recordAddonActions, withHydraAccountLock, withHydraFanoutLock } from '../lib/addon-actions.js'
+import { withStremioWriteLock } from '../lib/stremio-write-lock.js'
 import { isReadOnlyReplica } from '../config.js'
 import { assertAccountActive, assertWritablePrimary, ownerCanWriteOrFail, AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
 
@@ -26,6 +27,11 @@ const MAX_ADDONS_IN_COLLECTION = 500
 const LAST_USED_COALESCE_MS = 60_000
 
 let logger = console
+
+function isUniqueViolation(err) {
+    const code = String(err?.code || '')
+    return code === '23505' || code.startsWith('SQLITE_CONSTRAINT')
+}
 
 function aiostreamsIdentity(raw) {
     try {
@@ -554,22 +560,77 @@ export function registerHydraRoutes(fastify, reconciler = null) {
         const logo = isValidLogoUrl(request.body?.logo) ? request.body.logo : null
         const syncUser = account.sync_user || ''
         const now = Date.now()
+        // A stable client id lets one app own its row; absent, identity stays name-based.
+        // Long ids are hashed in full so ids differing past the cutoff never collide.
+        const rawSubscriberId = typeof request.body?.subscriberId === 'string' && request.body.subscriberId.trim()
+            ? request.body.subscriberId.trim()
+            : null
+        const subscriberId = rawSubscriberId === null
+            ? null
+            : rawSubscriberId.length > 200
+                ? `sha256:${createHash('sha256').update(rawSubscriberId).digest('hex')}`
+                : rawSubscriberId
 
-        // Scoped to the key owner: another user's row for the same accountId is never
-        // updated, and the owner-qualified id cannot collide with (or be squatted by) it.
-        const updated = await db.run(
-            'UPDATE hydra_subscribers SET logo = $1, last_seen_at = $2 WHERE account_id = $3 AND sync_user = $4 AND name = $5',
-            [logo, now, account.account_id, syncUser, name]
-        )
-        if (!updated?.changes) {
-            await db.run(
-                `INSERT INTO hydra_subscribers (id, account_id, sync_user, name, logo, created_at, last_seen_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 ON CONFLICT (id) DO NOTHING`,
-                [JSON.stringify([syncUser, account.account_id, name]), account.account_id, syncUser, name, logo, now, now]
+        // One transaction per register: the read-modify-write below can never race
+        // another register with the same subscriberId into duplicate rows.
+        return await db.tx(async tx => {
+            if (subscriberId) {
+                const existing = await tx.get(
+                    'SELECT id FROM hydra_subscribers WHERE account_id = $1 AND sync_user = $2 AND subscriber_id = $3 LIMIT 1',
+                    [account.account_id, syncUser, subscriberId]
+                )
+                if (existing) {
+                    await tx.run('UPDATE hydra_subscribers SET name = $1, logo = $2, last_seen_at = $3 WHERE id = $4', [name, logo, now, existing.id])
+                } else {
+                    // One-time adoption of a name-only row so an upgraded app keeps its card;
+                    // a row already owned by another id is never touched.
+                    const legacy = await tx.get(
+                        'SELECT id FROM hydra_subscribers WHERE account_id = $1 AND sync_user = $2 AND name = $3 AND subscriber_id IS NULL ORDER BY created_at ASC LIMIT 1',
+                        [account.account_id, syncUser, name]
+                    )
+                    let adopted = null
+                    if (legacy) {
+                        try {
+                            adopted = await tx.bestEffort(() => tx.run('UPDATE hydra_subscribers SET subscriber_id = $1, logo = $2, last_seen_at = $3 WHERE id = $4 AND subscriber_id IS NULL', [subscriberId, logo, now, legacy.id]))
+                        } catch (err) {
+                            if (!isUniqueViolation(err)) throw err
+                        }
+                    }
+                    if (!adopted?.changes) {
+                        // The unique index makes this the last writer for a subscriberId; DO NOTHING
+                        // covers every conflict, then the winner row is updated below.
+                        await tx.run(
+                            `INSERT INTO hydra_subscribers (id, account_id, sync_user, name, logo, created_at, last_seen_at, subscriber_id)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                             ON CONFLICT DO NOTHING`,
+                            [JSON.stringify([syncUser, account.account_id, 'sid', subscriberId]), account.account_id, syncUser, name, logo, now, now, subscriberId]
+                        )
+                        const winner = await tx.get(
+                            'SELECT id FROM hydra_subscribers WHERE account_id = $1 AND sync_user = $2 AND subscriber_id = $3 LIMIT 1',
+                            [account.account_id, syncUser, subscriberId]
+                        )
+                        if (winner) await tx.run('UPDATE hydra_subscribers SET name = $1, logo = $2, last_seen_at = $3 WHERE id = $4', [name, logo, now, winner.id])
+                    }
+                }
+                return { ok: true, subscriberId }
+            }
+
+            // Scoped to the key owner: another user's row for the same accountId is never
+            // updated. Rows claimed by a stable id belong to that app and are left alone.
+            const updated = await tx.run(
+                'UPDATE hydra_subscribers SET logo = $1, last_seen_at = $2 WHERE account_id = $3 AND sync_user = $4 AND name = $5 AND subscriber_id IS NULL',
+                [logo, now, account.account_id, syncUser, name]
             )
-        }
-        return { ok: true }
+            if (!updated?.changes) {
+                await tx.run(
+                    `INSERT INTO hydra_subscribers (id, account_id, sync_user, name, logo, created_at, last_seen_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [JSON.stringify([syncUser, account.account_id, name]), account.account_id, syncUser, name, logo, now, now]
+                )
+            }
+            return { ok: true }
+        })
     })
 
     fastify.get('/hydra/version', {
@@ -888,7 +949,14 @@ export function registerHydraRoutes(fastify, reconciler = null) {
                         if (targets.length > 0) {
                             const live = await getCanonicalAddons(account.account_id, account.sync_user)
                             const enforced = graftStoredDestinations(live, await loadCanonicalDestinations(account.account_id, account.sync_user))
-                            await reconciler.enforceAccount(account.account_id, targets, enforced, { canWrite: () => ownerCanWriteOrFail(account.sync_user) })
+                            const enforce = () => reconciler.enforceAccount(account.account_id, targets, enforced, { canWrite: () => ownerCanWriteOrFail(account.sync_user) })
+                            // The outer Hydra account lock is already released here, so taking the
+                            // shared Stremio lock around the fan-out write cannot self-deadlock.
+                            if (targets.some(c => c.platform === 'stremio')) {
+                                await withStremioWriteLock({ accountId: account.account_id }, enforce)
+                            } else {
+                                await enforce()
+                            }
                         }
                     })
                 } catch (e) {

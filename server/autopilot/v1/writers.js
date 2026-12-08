@@ -8,6 +8,7 @@ import { loadCanonicalDestinations, withCurrentDestinations, resolveStremioConne
 import { preserveLiveMembers } from '../one-active.js'
 import { invalidateCanonicalAddons, invalidateCanonicalByAuthKey } from '../../hydra/canonical-cache.js'
 import { ownerCanWrite } from '../../admin/account-state.js'
+import { withStremioWriteLock } from '../../lib/stremio-write-lock.js'
 
 async function mapConcurrent(items, limit, worker) {
     const results = new Array(items.length)
@@ -240,11 +241,13 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         let owner = descriptor.ownerSyncUser !== undefined ? descriptor.ownerSyncUser : ownerSyncUser
         try {
             owner = descriptor.ownerSyncUser ?? owner ?? (await db.get('SELECT owner_sync_user FROM autopilot_rules WHERE id = $1 AND account_id = $2', [ruleId, accountId]))?.owner_sync_user
-            const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId)
-            built.canonical = await withCurrentDestinations(built.canonical, accountId, owner)
-            await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, preserveUrls: built.preserveUrls || [] })
-            runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])
-            return built.canonical
+            return await withStremioWriteLock({ syncUser: owner, accountId, authKey }, async () => {
+                const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId)
+                built.canonical = await withCurrentDestinations(built.canonical, accountId, owner)
+                await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, preserveUrls: built.preserveUrls || [] })
+                runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])
+                return built.canonical
+            })
         } catch (err) {
             if (err.status === 401) {
                 fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId)}] Auth Key Expired (401). Disabling rule.`)
