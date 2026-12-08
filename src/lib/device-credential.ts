@@ -38,12 +38,6 @@ export interface DeviceSecretSource {
     create(accountUUID: string): Promise<DeviceSecretEnrollmentResult>
 }
 
-export const idbDeviceSecretSource: DeviceSecretSource = {
-    tier: 'idb',
-    async create() {
-        return { deviceSecret: generateDeviceSecret() }
-    },
-}
 
 export function generateDeviceSecret(): Uint8Array {
     return crypto.getRandomValues(new Uint8Array(SECRET_LENGTH))

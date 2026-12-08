@@ -68,11 +68,8 @@ export function createLegacyStore(): LF {
 }
 
 type StoreFactory = (dbName: string) => AsyncKV
-let storeFactory: StoreFactory = dbName => kvFromLocalforage(localforage.createInstance({ name: dbName, storeName: 'keyvaluepairs' }))
+const storeFactory: StoreFactory = dbName => kvFromLocalforage(localforage.createInstance({ name: dbName, storeName: 'keyvaluepairs' }))
 
-export function setWorkspaceStoreFactory(factory: StoreFactory): void {
-    storeFactory = factory
-}
 
 let activeWorkspaceId = ANON_WORKSPACE_ID
 const workspaceStores = new Map<string, AsyncKV>()

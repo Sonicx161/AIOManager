@@ -112,7 +112,6 @@ export function breakerSummaryForOwner(syncUser) {
     return { entries: owned.length, inBackoff, longestBackoffMs: longestMs }
 }
 
-export const _fetchBreakerForTests = fetchBreaker
 // Local (gitignored) integration tests drive one account at a time and need the
 // in-memory caches to start empty between cases.
 export const _scanAccountForTests = scanAccount

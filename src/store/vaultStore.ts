@@ -31,7 +31,6 @@ interface VaultStore extends VaultState {
     resetRuntime: () => void
     importVault: (keys: VaultKey[], tombstones?: VaultTombstone[], ownership?: SyncOwnership) => Promise<void>
     saveFailed: boolean
-    resetSaveFailed: () => void
 }
 
 function normalizeTombstones(tombstones: unknown): VaultTombstone[] {
@@ -68,7 +67,6 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
     loading: false,
     error: null,
     saveFailed: false,
-    resetSaveFailed: () => set({ saveFailed: false }),
 
     initialize: async (ownership?: SyncOwnership) => {
         // Capture ownership before the first read, including non-hydration callers.

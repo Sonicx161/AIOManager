@@ -580,10 +580,6 @@ function bindLockReset(): void {
     })
 }
 
-/** Cache-shape introspection for tests: whether the retained inputs root is live. */
-export function nowStatusCacheStatsForTests(): { retained: number } {
-    return { retained: lastNowStatusInputs ? 1 : 0 }
-}
 
 const itemTimeMs = (t: ActivityItem['timestamp']): number => (t instanceof Date ? t.getTime() : new Date(t).getTime())
 

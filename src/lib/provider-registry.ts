@@ -86,9 +86,6 @@ export const PROVIDER_REGISTRY: RegistryProvider[] = [AIOSTREAMS_ENTRY, ...catal
 
 export const PICKER_PROVIDERS: RegistryProvider[] = PROVIDER_REGISTRY.filter((p) => p !== AIOSTREAMS_ENTRY)
 
-export const PROVIDER_REGISTRY_BY_ID: Record<string, RegistryProvider> = Object.fromEntries(
-    PROVIDER_REGISTRY.map((p) => [p.id, p])
-)
 
 export function registryForKey(key: {
     catalogId?: string

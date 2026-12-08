@@ -43,10 +43,6 @@ export interface TasteProfile {
 
 const ERA_KEYS = ['1980s', '1990s', '2000s', '2010s', '2020s', '2030s'] as const
 
-const SIMILARITY_THRESHOLD = 0.3
-const MIN_COMMON_GENRES = 3
-const GENRE_WEIGHT_OVERLAP = 0.05
-const DEFAULT_TOP_K = 3
 const ABANDON_RECENT_DAYS = 7
 
 interface ItemEngagement {
@@ -330,71 +326,6 @@ export function buildTasteProfile(accountId: string, items: ActivityItem[], exte
     topDirectors: topDirectors.length > 0 ? topDirectors : undefined,
     vector,
   }
-}
-
-function buildAlignedVectors(target: TasteProfile, other: TasteProfile): [number[], number[]] {
-  const genreSet = new Set<string>()
-  for (const k of Object.keys(target.genres)) genreSet.add(k)
-  for (const k of Object.keys(other.genres)) genreSet.add(k)
-  const sortedGenres = Array.from(genreSet).sort()
-
-  const a: number[] = [
-    ...sortedGenres.map(g => target.genres[g]?.weight ?? 0),
-    ...ERA_KEYS.map(e => target.eras[e] ?? 0),
-    target.types.movie,
-    target.types.series,
-  ]
-  const b: number[] = [
-    ...sortedGenres.map(g => other.genres[g]?.weight ?? 0),
-    ...ERA_KEYS.map(e => other.eras[e] ?? 0),
-    other.types.movie,
-    other.types.series,
-  ]
-  return [l2Normalize(a), l2Normalize(b)]
-}
-
-function weightedGenreSet(profile: TasteProfile): Set<string> {
-  const out = new Set<string>()
-  for (const [g, v] of Object.entries(profile.genres)) {
-    if (v.weight > GENRE_WEIGHT_OVERLAP) out.add(g)
-  }
-  return out
-}
-
-export function findSimilarAccounts(
-  target: TasteProfile,
-  others: TasteProfile[],
-  minSharedItems?: number
-): Array<{ profile: TasteProfile; similarity: number }> {
-  const targetGenres = weightedGenreSet(target)
-  const targetItems = new Set(target.topItems.map(t => t.itemId))
-
-  const scored: Array<{ profile: TasteProfile; similarity: number }> = []
-
-  for (const other of others) {
-    if (other.accountId === target.accountId) continue
-
-    const otherGenres = weightedGenreSet(other)
-    let common = 0
-    for (const g of targetGenres) if (otherGenres.has(g)) common++
-    if (common < MIN_COMMON_GENRES) continue
-
-    if (minSharedItems !== undefined && minSharedItems > 0) {
-      const otherItems = new Set(other.topItems.map(t => t.itemId))
-      let shared = 0
-      for (const id of targetItems) if (otherItems.has(id)) shared++
-      if (shared < minSharedItems) continue
-    }
-
-    const [va, vb] = buildAlignedVectors(target, other)
-    const sim = cosineSimilarity(va, vb)
-    if (sim < SIMILARITY_THRESHOLD) continue
-
-    scored.push({ profile: other, similarity: sim })
-  }
-
-  scored.sort((x, y) => y.similarity - x.similarity)
-  return scored.slice(0, DEFAULT_TOP_K)
 }
 
 export function computeHouseholdPopularity(

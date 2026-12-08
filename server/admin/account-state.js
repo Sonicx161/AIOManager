@@ -242,7 +242,6 @@ export const assertAccountActive = (syncUser) => defaultView.assertAccountActive
 export const refreshAccountAdminState = () => defaultView.refresh()
 export const loadAccountAdminStateNow = () => defaultView.refresh()
 export const patchLocalAccountState = (syncUser, state) => defaultView.patchLocal(syncUser, state)
-export const accountStateLoaded = () => defaultView.loaded
 // Pure snapshot lookup, no refresh: background cycles use it for post-write
 // rechecks and commit filtering without adding per-cycle DB reads.
 export const accountBlockedInSnapshot = (syncUser) => {
@@ -251,8 +250,6 @@ export const accountBlockedInSnapshot = (syncUser) => {
     return Boolean(entry && (entry.deletedAt || entry.disabledAt))
 }
 export function resetAccountAdminStateForTest(opts) { readerOverride = null; defaultView.resetForTest(opts) }
-export function setAccountStateReaderForTest(fn) { readerOverride = fn }
-export const createAccountStateViewForTest = createAccountStateView
 
 // Boot preload, mirroring lib/settings-boot.js: its own pre-pool connection, the
 // settings retry budget, and a missing table counting as not loaded. Never throws:

@@ -474,14 +474,3 @@ export async function checkPmdbKeyConfigured(): Promise<boolean> {
     }
 }
 
-export function clearRegistry(scope?: string): void {
-    if (!scope) {
-        try { localStorage.removeItem(REGISTRY_KEY) } catch {}
-        return
-    }
-    const registry = loadRegistry()
-    for (const key of Object.keys(registry)) {
-        if (key.startsWith(`${scope}:`)) delete registry[key]
-    }
-    saveRegistry(registry)
-}

@@ -122,9 +122,3 @@ export function aliasDeletedAt(deleted: Record<string, number>, scope: string, i
     return at
 }
 
-export function resetTmdbAliasesForTest(): void {
-    version++
-    tmdbToImdb.clear()
-    imdbToTmdb.clear()
-    conflicted.clear()
-}

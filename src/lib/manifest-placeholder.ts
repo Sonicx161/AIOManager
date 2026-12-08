@@ -25,9 +25,6 @@ export function isPlaceholderManifest(manifest: ManifestLike): boolean {
     return !hasShape
 }
 
-export function isPlaceholderAddon(addon: Pick<ManifestHolder, 'manifest'>): boolean {
-    return isPlaceholderManifest(addon.manifest)
-}
 
 export function rememberKnownManifests(addons: ManifestHolder[] | undefined): void {
     for (const addon of addons || []) {
@@ -76,9 +73,6 @@ export function clearManifestUnreachable(url: string): void {
     unreachable.delete(manifestKey(url))
 }
 
-export function isManifestUnreachable(url: string): boolean {
-    return unreachable.has(manifestKey(url))
-}
 
 export interface HealOptions<T extends ManifestHolder> {
     fetchManifest: (transportUrl: string) => Promise<AddonManifest>

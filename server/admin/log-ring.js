@@ -402,11 +402,6 @@ export function subscribeLogs(fn) {
 
 export const logListenerCount = () => listeners.size
 
-export function resetLogRing() {
-    ring.length = 0
-    seq = 0
-    listeners.clear()
-}
 
 // Wraps the logger destination so every line is also offered to the ring.
 export function teeLogStream(destination) {

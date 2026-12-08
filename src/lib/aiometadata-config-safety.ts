@@ -55,14 +55,6 @@ export class AIOMetadataConfigConflictError extends Error {
     }
 }
 
-export interface AIOMetadataUpdateOptions {
-    /**
-     * The configVersion the caller loaded. The instance rejects the write with
-     * 409 CONFIG_CHANGED when it has since moved on. There is deliberately no
-     * `force` escape hatch here: stale writes must be reloaded and reapplied.
-     */
-    baseVersion?: number
-}
 
 export interface AIOMetadataUpstreamResponse {
     success?: boolean

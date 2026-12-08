@@ -722,7 +722,6 @@ export async function fetchSeasonsList(tmdbId: number, signal?: AbortSignal): Pr
         .sort((a, b) => b.seasonNumber - a.seasonNumber)
 }
 
-export const TMDB_GENRE_MAP = TMDB_GENRES
 
 export interface SearchResult {
     id: string
@@ -1059,20 +1058,3 @@ export async function fetchTmdbDetailsAsMeta(
     }
 }
 
-// Test-only export surface — do not consume in app code
-export const __testing = {
-    genresFromIds,
-    extractYear,
-    pickTrailerKey,
-    ageNegativeCacheEntries(ms: number) {
-        for (const [key, expiresAt] of tmdbNegativeExpiry) {
-            const aged = expiresAt - ms
-            if (aged <= Date.now()) {
-                tmdbNegativeExpiry.delete(key)
-                if (tmdbIdCache.get(key) === null) tmdbIdCache.delete(key)
-            } else {
-                tmdbNegativeExpiry.set(key, aged)
-            }
-        }
-    },
-}

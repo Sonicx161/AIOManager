@@ -33,9 +33,6 @@ export function detectKeyFormat(value: string): MetadataKeyFormat {
     return 'unknown'
 }
 
-export function maskKeyValue(): string {
-    return `${'\u00B7'.repeat(8)}${'*'.repeat(20)}${'\u00B7'.repeat(4)}`
-}
 
 export async function listMetadataKeys(): Promise<ConfiguredProvider[]> {
     const { data: json, error, response } = await typedClient.GET('/api/metadata-keys')

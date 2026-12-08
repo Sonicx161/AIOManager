@@ -21,11 +21,6 @@ export function proxyImageUrl(url: string, width?: number): string {
 
 export const isRemoteAvatar = (avatar: string): boolean => /^https?:\/\//i.test(avatar)
 
-// Unsigned form. The server rejects it for remote avatars; render through getSignedAvatarSrc instead.
-export function avatarImageSrc(avatar: string): string {
-    if (!isRemoteAvatar(avatar)) return avatar
-    return `${PROXY_PATH}?kind=avatar&url=${encodeURIComponent(avatar)}`
-}
 
 export interface SignedAvatar { src: string; exp: number }
 export type AvatarSignTransport = (urls: string[]) => Promise<Array<SignedAvatar | null> | null>

@@ -37,7 +37,3 @@ export function beginCredentialHealAttempt(scope: string, connectionId: string):
     return true
 }
 
-export function resetCredentialHealAttemptsForTest(): void {
-    healScope = ''
-    healAttempted.clear()
-}

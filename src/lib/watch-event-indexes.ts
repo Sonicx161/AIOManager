@@ -305,35 +305,8 @@ function indexEntryFor(events: WatchEvent[]): ScopeIndexEntry {
     return buildScopePartitionedIndexes(events)
 }
 
-/**
- * Canonical cached partitions (scope -> sessions/identities) for exactly this
- * array, built on miss. A timezone change since the cached build discards it
- * and rebuilds under the new zone, so session day-keys can never go stale
- * against the system timezone of a long-lived page.
- */
-export function scopePartitionsFor(events: WatchEvent[]): Map<string, WatchEventScopePartition> {
-    return indexEntryFor(events).scopes
-}
 
-/** Seed for a single diff pass: global-id overlay plus this scope's session winners. */
-export function diffSeedIndexes(events: WatchEvent[], scope: string): { ids: SeedIdIndex; sessions: Map<string, WatchEvent> } {
-    const entry = indexEntryFor(events)
-    const partition = entry.scopes.get(scope)
-    return {
-        ids: new SeedIdIndex(entry.globalIds),
-        sessions: new Map(partition?.sessions ?? emptySessions),
-    }
-}
 
-/** Seed for a single backfill pass: global-id overlay plus this scope's identities. */
-export function backfillSeedIndexes(events: WatchEvent[], scope: string): { ids: SeedIdIndex; identities: Set<string> } {
-    const entry = indexEntryFor(events)
-    const partition = entry.scopes.get(scope)
-    return {
-        ids: new SeedIdIndex(entry.globalIds),
-        identities: new Set(partition?.identities ?? emptyIdentities),
-    }
-}
 
 const emptySessions = new Map<string, WatchEvent>()
 const emptyIdentities = new Set<string>()

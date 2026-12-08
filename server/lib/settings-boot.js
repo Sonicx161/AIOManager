@@ -40,7 +40,6 @@ export function captureBootState(env = process.env, { fromStore = new Set(), ski
     }
 }
 
-export const settingDigest = digest
 
 function readSqlite(env) {
     const file = path.join(env.DATA_DIR || DEFAULT_DATA_DIR, 'aio.db')

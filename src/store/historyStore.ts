@@ -27,7 +27,6 @@ interface HistoryStore {
     logs: HistoryLog[]
     loading: boolean
     initialize: (accountIds?: string[]) => Promise<void>
-    addLog: (log: Omit<HistoryLog, 'id' | 'timestamp'>) => Promise<void>
     clearLogs: (accountId: string) => Promise<void>
 }
 
@@ -102,19 +101,6 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
         }
     },
 
-    addLog: async (logInfo) => {
-        const newLog: HistoryLog = {
-            id: crypto.randomUUID(),
-            timestamp: new Date(),
-            ...logInfo
-        }
-
-        const currentLogs = get().logs
-        const newLogs = [newLog, ...currentLogs].slice(0, MAX_LOGS)
-
-        set({ logs: newLogs })
-        await localforage.setItem(STORAGE_KEY, newLogs)
-    },
 
     clearLogs: async (accountId) => {
         const { useSyncStore } = await import('@/store/syncStore')

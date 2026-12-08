@@ -8,12 +8,6 @@ export interface CloneOptions {
   overwrite?: boolean
 }
 
-export function getDefaultCloneOptions(): CloneOptions {
-  return {
-    mode: 'full-mirror',
-    overwrite: false
-  }
-}
 
 function getAddonUrlKey(url: string): string {
   return normalizeAddonUrl(url)

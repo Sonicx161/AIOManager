@@ -2,16 +2,6 @@ import { applyAccountStateErrorMapping } from '../admin/account-state.js'
 
 export const GENERIC_SERVER_ERROR = 'Internal Server Error'
 
-// Explicit marker for application errors whose 5xx message is deliberately
-// client-facing (approved upstream-failure copy and the like). An HTTP status
-// alone is not evidence that a message is public: Fastify attaches
-// statusCode 500 to its own internal errors (e.g. invalid payload type), and
-// library/driver errors can carry any status. Code that throws a 5xx and
-// wants its text shown to the client must opt in through this helper.
-export function markPublicError(error) {
-    if (error && typeof error === 'object') error.isPublicError = true
-    return error
-}
 
 const isMarkedPublicError = (error) => error?.isPublicError === true
 

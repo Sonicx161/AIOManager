@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { FileDown, RefreshCw, Check, Zap, Trash2, ShieldCheck, Settings, Heart } from 'lucide-react'
+import { FileDown, RefreshCw, Trash2, ShieldCheck, Settings, Heart } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface AnimatedIconProps {
@@ -59,37 +59,7 @@ export const AnimatedRefreshIcon = ({ className, isAnimating = false }: Animated
     )
 }
 
-export const AnimatedCheckIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
-    return (
-        <motion.div
-            initial={false}
-            animate={isAnimating ? { scale: [1, 1.2, 1] } : {}}
-            transition={{ duration: 0.3 }}
-            className={cn("flex items-center justify-center", className)}
-        >
-            <Check className="h-full w-full" />
-        </motion.div>
-    )
-}
 
-export const AnimatedZapIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
-    return (
-        <motion.div
-            animate={isAnimating ? {
-                scale: [1, 1.1, 1],
-                filter: ["brightness(1)", "brightness(1.5)", "brightness(1)"]
-            } : {}}
-            transition={{
-                duration: 0.8,
-                repeat: Infinity,
-                ease: "easeInOut",
-            }}
-            className={cn("flex items-center justify-center", className)}
-        >
-            <Zap className="h-full w-full" />
-        </motion.div>
-    )
-}
 
 export const AnimatedTrashIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (

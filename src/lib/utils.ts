@@ -46,12 +46,6 @@ export function getSyncScopeLabel(syncAccountIds: string[] | null | undefined): 
   return `${syncAccountIds.length} account${syncAccountIds.length !== 1 ? 's' : ''}`
 }
 
-export function maskEmail(email: string): string {
-  if (!email || !email.includes('@')) return email
-  const [local, domain] = email.split('@')
-  if (local.length <= 3) return `***@${domain}`
-  return `${local.substring(0, 3)}***@${domain}`
-}
 
 export function maskEmailLevel(email: string, level: number): string {
   if (level <= 0 || !email || !email.includes('@')) return email

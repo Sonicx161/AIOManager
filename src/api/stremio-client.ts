@@ -45,10 +45,6 @@ export interface LoginResponse {
   }
 }
 
-export interface AddonCollectionResponse {
-  addons: AddonDescriptor[]
-  lastModified: number
-}
 
 interface SetAddonCollectionOptions {
   allowCollectionShrink?: boolean

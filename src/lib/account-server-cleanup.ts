@@ -58,11 +58,8 @@ const localforageStore = (key: string): PendingCleanupStore => ({
 })
 
 const defaultPendingStore = localforageStore(PENDING_KEY)
-let pendingStore: PendingCleanupStore = defaultPendingStore
+const pendingStore: PendingCleanupStore = defaultPendingStore
 
-export function setPendingAccountServerCleanupStore(store: PendingCleanupStore | null) {
-    pendingStore = store ?? defaultPendingStore
-}
 
 export async function queuePendingAccountServerCleanup(id: string, now = Date.now()): Promise<void> {
     const entries = await pendingStore.load()
@@ -125,9 +122,6 @@ export interface AccountServerCleanupCall {
 
 let lastReconcileAt = 0
 
-export function resetAccountServerCleanupThrottle() {
-    lastReconcileAt = 0
-}
 
 export async function reconcileAccountServerCleanup(options: {
     call: AccountServerCleanupCall
@@ -175,11 +169,8 @@ export async function reconcileAccountServerCleanup(options: {
 // Stremio credential rows left behind when an account's last Stremio login was removed
 // while the server was unreachable.
 const defaultStremioPendingStore = localforageStore(STREMIO_PENDING_KEY)
-let stremioPendingStore: PendingCleanupStore = defaultStremioPendingStore
+const stremioPendingStore: PendingCleanupStore = defaultStremioPendingStore
 
-export function setPendingStremioCredentialCleanupStore(store: PendingCleanupStore | null) {
-    stremioPendingStore = store ?? defaultStremioPendingStore
-}
 
 export async function queuePendingStremioCredentialCleanup(id: string, now = Date.now()): Promise<void> {
     const entries = await stremioPendingStore.load()
@@ -274,11 +265,8 @@ const defaultConnectionCleanupStore: PendingConnectionCleanupStore = {
         }
     },
 }
-let connectionCleanupStore: PendingConnectionCleanupStore = defaultConnectionCleanupStore
+const connectionCleanupStore: PendingConnectionCleanupStore = defaultConnectionCleanupStore
 
-export function setPendingConnectionServerCleanupStore(store: PendingConnectionCleanupStore | null) {
-    connectionCleanupStore = store ?? defaultConnectionCleanupStore
-}
 
 // One shared mutex for every read-modify-write on the queue array (SOL-R1-BETA-07): a
 // drain waiting on its DELETE never holds this, so an enqueue during that wait lands
@@ -425,11 +413,8 @@ const defaultLiftReporter: TombstoneLiftReporter = async (_accountId, status) =>
         isAuto: true,
     })
 }
-let liftReporter: TombstoneLiftReporter = defaultLiftReporter
+const liftReporter: TombstoneLiftReporter = defaultLiftReporter
 
-export function setTombstoneLiftReporter(reporter: TombstoneLiftReporter | null) {
-    liftReporter = reporter ?? defaultLiftReporter
-}
 
 export interface PendingTombstoneLiftStore {
     load(): Promise<unknown>
@@ -454,11 +439,8 @@ const defaultLiftStore: PendingTombstoneLiftStore = {
         }
     },
 }
-let liftStore: PendingTombstoneLiftStore = defaultLiftStore
+const liftStore: PendingTombstoneLiftStore = defaultLiftStore
 
-export function setPendingAccountTombstoneLiftStore(store: PendingTombstoneLiftStore | null) {
-    liftStore = store ?? defaultLiftStore
-}
 
 const readLifts = (value: unknown): PendingTombstoneLift[] => (Array.isArray(value) ? value : []).flatMap(item =>
     item && typeof item === 'object' && typeof (item as PendingTombstoneLift).id === 'string' && (item as PendingTombstoneLift).id

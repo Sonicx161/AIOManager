@@ -31,36 +31,6 @@ export function Tip({ children }: { children: React.ReactNode }) {
     )
 }
 
-export function CodeBlock({ children, language }: { children: string; language?: string }) {
-    const [copied, setCopied] = useState(false)
-    const copy = () => {
-        navigator.clipboard.writeText(children)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2000)
-    }
-    return (
-        <div className="relative group my-4 rounded-lg border border-border overflow-hidden">
-            {language && (
-                <div className="flex items-center justify-between px-4 py-2 bg-muted/50 border-b border-border">
-                    <span className="text-xs uppercase text-muted-foreground/60 font-mono">{language}</span>
-                    <Button onClick={copy} variant="ghost" size="sm" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-                        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                        {copied ? 'Copied' : 'Copy'}
-                    </Button>
-                </div>
-            )}
-            {!language && (
-                <Button onClick={copy} variant="outline" size="sm" className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-                    {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                    {copied ? 'Copied' : 'Copy'}
-                </Button>
-            )}
-            <pre className="p-4 text-xs font-mono overflow-x-auto text-muted-foreground bg-muted/20 leading-relaxed">
-                <code>{children}</code>
-            </pre>
-        </div>
-    )
-}
 
 export function Steps({ children }: { children: React.ReactNode }) {
     return <ol className="space-y-4 my-4 list-none pl-0">{children}</ol>
@@ -82,14 +52,6 @@ export function Step({ n, title, children }: { n: number; title: string; childre
     )
 }
 
-export function PageTitle({ title, description }: { title: string; description: string }) {
-    return (
-        <div className="mb-8 pb-6 border-b border-border">
-            <h1 className="text-3xl font-bold tracking-tight mb-2">{title}</h1>
-            <p className="text-muted-foreground">{description}</p>
-        </div>
-    )
-}
 
 export function SectionHeading({ id, level = 2, children }: { id: string; level?: 2 | 3; children: React.ReactNode }) {
     const Tag = `h${level}` as 'h2' | 'h3'

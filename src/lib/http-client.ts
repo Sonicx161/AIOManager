@@ -68,12 +68,4 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T |
     return result.data
 }
 
-export async function apiPost<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T | null> {
-    const result = await apiFetch<T>(path, { method: 'POST', body, signal })
-    return result.data
-}
 
-export async function apiDelete(path: string): Promise<boolean> {
-    const result = await apiFetch(path, { method: 'DELETE' })
-    return result.ok
-}

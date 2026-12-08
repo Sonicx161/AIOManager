@@ -10,9 +10,6 @@ import { trustPrivateNetworks } from '../admin/config.js'
 // every recognised setup is zero-setup and never sees this warning.
 let unpinnedPeer = null
 
-export function resetProxyTrustWarnings() {
-    unpinnedPeer = null
-}
 
 // Fires once, on the first request that reveals an unrecognised public proxy: either it
 // connects directly (its forwarded headers are ignored, so it is both peer and client) or

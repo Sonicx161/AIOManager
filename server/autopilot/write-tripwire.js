@@ -311,10 +311,6 @@ export const autopilotOwnerBudget = {
     snapshot: (owner) => ownerBudget.snapshot(owner),
 }
 
-export const resetAutopilotOwnerBudget = (opts) => {
-    ownerBudget = createOwnerBudget(opts)
-    return autopilotOwnerBudget
-}
 
 const ownerScope = new AsyncLocalStorage()
 

@@ -68,11 +68,6 @@ if (typeof window !== 'undefined') {
     })
 }
 
-/** The recorded base for an account, or null if none has been committed yet. */
-export function getCanonicalBase(accountId: string): AddonDescriptor[] | null {
-    const map = load()
-    return Object.prototype.hasOwnProperty.call(map, accountId) ? structuredClone(map[accountId].addons) : null
-}
 
 /** The recorded base entry (addons plus the server-reported hash) or null. */
 export function getCanonicalBaseEntry(accountId: string): CanonicalBaseEntry | null {

@@ -40,12 +40,6 @@ export function tokenExpiry(connection: Connection): TokenExpiry {
     return { state: 'ok', daysLeft: days, label: `Session valid for ${days} days` }
 }
 
-// Connections that expose a refreshable server-side session token we can probe with a "Test"
-// action via the token endpoint. Stremio reconciles through the account authKey and Hydra uses a
-// static API key (tested at setup), so neither has a per-connection token to probe here.
-export function canTestConnection(connection: Connection): boolean {
-    return connection.platform === 'nuvio'
-}
 
 export type DisplayStatus = ConnectionStatus | 'expiring'
 
@@ -107,12 +101,3 @@ export function connectionStatusParts({ name, identity, addonCount, enabled, pla
     }
 }
 
-/**
- * The ONE status line under a connection row: signed-in identity, addon count,
- * sync freshness. Platform details (profiles, hints, expiry wording) live behind
- * the chevron in the edit panel instead.
- */
-export function connectionStatusLine(parts: ConnectionStatusLineParts): string {
-    const { identity, activity } = connectionStatusParts(parts)
-    return [identity, activity].filter(Boolean).join(' \u00b7 ')
-}

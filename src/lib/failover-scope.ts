@@ -15,11 +15,6 @@ export interface ScopeValidationError {
 const normChainUrls = (chain: string[]): string[] =>
     chain.filter(url => !!url).map(normalizeAddonUrlForMatch)
 
-export function isUrlInChain(addonUrl: string, chain: string[]): boolean {
-    if (!addonUrl) return false
-    const normalized = normalizeAddonUrlForMatch(addonUrl)
-    return normChainUrls(chain).includes(normalized)
-}
 
 export function findStaleScopeEntries(chain: string[], appliesTo: string[]): string[] {
     const normalizedChain = normChainUrls(chain)

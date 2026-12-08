@@ -61,17 +61,6 @@ export async function proxyFetchJson<T>(path: string, signal?: AbortSignal): Pro
     }
 }
 
-export async function requireJson<T>(url: string, options?: RequestInit): Promise<T> {
-    const res = await authedFetch(url, options)
-    if (!res.ok) {
-        const body = await res.text().catch(() => '')
-        const err = new Error(`Request failed: ${res.status} ${res.statusText} ${truncUrl(url)}`) as Error & { status: number; body: string }
-        err.status = res.status
-        err.body = body
-        throw err
-    }
-    return res.json() as Promise<T>
-}
 
 export async function traceAsync<T>(name: string, fn: () => Promise<T>): Promise<T> {
     if (!DEV) return fn()

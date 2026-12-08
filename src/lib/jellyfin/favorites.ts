@@ -137,9 +137,6 @@ export function favoriteCacheInvalidateConnection(connectionId: string): void {
     }
 }
 
-export function favoriteCacheClear(): void {
-    favoriteCache.clear()
-}
 
 function assertCapable(product: JellyfinProduct | undefined): void {
     if (!jellyfinFavoritesCapable(product)) {

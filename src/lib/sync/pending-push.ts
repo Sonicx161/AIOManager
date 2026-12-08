@@ -54,9 +54,6 @@ export function getAllPendingPush(): ReadonlyArray<readonly [string, readonly Pe
     return allSnapshot
 }
 
-export function clearPendingPush(accountId: string): void {
-    setPendingPush(accountId, [])
-}
 
 export function subscribePendingPush(listener: () => void): () => void {
     listeners.add(listener)

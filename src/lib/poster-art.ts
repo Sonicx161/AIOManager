@@ -109,9 +109,3 @@ export function clearArtFailures(): void {
     keys.forEach(bump)
 }
 
-export function resetArtRegistryForTests(): void {
-    failedAt.clear()
-    published.clear()
-    versions.clear()
-    listeners.clear()
-}

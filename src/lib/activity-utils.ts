@@ -111,12 +111,8 @@ export {
     fetchCinemetaDetail,
     getCachedCinemetaName,
     type CinemetaCastMember,
-    type CinemetaCrewMember,
-    type CinemetaDirectorMember,
     type CinemetaMeta,
-    type CinemetaRelatedItem,
     type CinemetaReview,
-    type CinemetaVideo,
 } from './cinemeta-cache.ts'
 
 export function isActuallyWatched(item: LibraryItem): boolean {

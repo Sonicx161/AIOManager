@@ -19,37 +19,9 @@ function loadFromStorage() {
     }
 }
 
-function persist() {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(cache))
-        localStorage.setItem(VERSION_KEY, '1')
-    } catch {
-    }
-}
-
 loadFromStorage()
 
-function notify() {
-    for (const fn of listeners) fn()
-}
 
-export function cacheExternalRatings(source: 'trakt' | 'pmdb', ratings: ExternalRating[]) {
-    const tagged = ratings.map(r => ({ ...r, source }))
-    cache = cache.filter(r => r.source !== source)
-    cache = [...cache, ...tagged]
-    persist()
-    notify()
-}
-
-export function clearExternalRatings(source?: 'trakt' | 'pmdb') {
-    if (source) {
-        cache = cache.filter(r => r.source !== source)
-    } else {
-        cache = []
-    }
-    persist()
-    notify()
-}
 
 export function getExternalRatings(): ExternalRating[] {
     return cache

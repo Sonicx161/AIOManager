@@ -68,10 +68,3 @@ export function appendTailLine(prev: LogLine[], line: LogLine, cap = 200): LogLi
     return next.length > cap ? next.slice(next.length - cap) : next
 }
 
-/**
- * The tail runs once the buffer has loaded at least once. A later failed
- * buffer refetch keeps the cached data and must not close the stream.
- */
-export function logTailEnabled(live: boolean, query: { data: unknown }): boolean {
-    return live && query.data !== undefined
-}

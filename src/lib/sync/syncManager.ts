@@ -6,12 +6,6 @@
 
 export type OperationType = 'remove' | 'add' | 'update'
 
-export interface PendingOperation {
-    accountId: string
-    targetId: string
-    type: OperationType
-    timestamp: number
-}
 
 class SyncManager {
     private pendingRemovals: Map<string, Map<string, number>> = new Map()

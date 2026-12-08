@@ -1,4 +1,4 @@
-import { generateDeviceSecret, type DeviceSecretSource } from './device-credential.ts'
+import { generateDeviceSecret } from './device-credential.ts'
 
 const PRF_SALT_PREFIX = 'aiomanager-device-secret-v1:'
 
@@ -89,13 +89,6 @@ export async function unlockPrfDeviceSecret(accountUUID: string, credentialId: U
     return evaluatePrf(accountUUID, credentialId)
 }
 
-export const prfDeviceSecretSource: DeviceSecretSource = {
-    tier: 'prf',
-    async create(accountUUID) {
-        const enrolled = await enrollPrfDeviceSecret(accountUUID)
-        return { deviceSecret: enrolled.deviceSecret, credentialId: enrolled.credentialId }
-    },
-}
 
 export type PrfUnlockFailure = 'cancelled' | 'credential-gone'
 

@@ -65,9 +65,6 @@ export function classifyConnectionPush(
     return { kind: 'skipped' }
 }
 
-export function resetPushOutcomeMemory(): void {
-    lastSeen.clear()
-}
 
 export function normalizeFailedConnectionState(
     explicit: ReconcileConnectionOutcome | undefined | null,

@@ -502,7 +502,6 @@ export interface AccountStore {
             },
             targetIndex?: number
       ) => Promise<void>
-      moveAccount: (id: string, direction: 'up' | 'down') => Promise<void>
       reorderAccounts: (newOrder: string[]) => Promise<void>
       bulkProtectAddons: (accountId: string, isProtected: boolean) => Promise<number>
       bulkProtectSelectedAddons: (accountId: string, transportUrls: string[], isProtected: boolean) => Promise<number>
@@ -1331,18 +1330,6 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
             return replaceTransportUrl(oldUrl, newUrl, accountId, freshManifest, metadata)
       },
 
-      moveAccount: async (id: string, direction: 'up' | 'down') => {
-            const accounts = [...get().accounts]
-            const idx = accounts.findIndex((a) => a.id === id)
-            if (idx === -1) return
-            if (direction === 'up' && idx > 0)
-                  [accounts[idx], accounts[idx - 1]] = [accounts[idx - 1], accounts[idx]]
-            else if (direction === 'down' && idx < accounts.length - 1)
-                  [accounts[idx], accounts[idx + 1]] = [accounts[idx + 1], accounts[idx]]
-            set({ accounts })
-            persistAccounts(accounts)
-            triggerSync()
-      },
 
       reorderAccounts: async (newOrder: string[]) => {
             const accounts = newOrder

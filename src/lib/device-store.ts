@@ -17,12 +17,8 @@ const LOCK_PREFIX = 'aio-device:'
 export type DeviceDbFactory = Pick<typeof indexedDB, 'open'>
 
 let dbPromise: Promise<IDBDatabase> | null = null
-let dbFactory: DeviceDbFactory | null = null
+const dbFactory: DeviceDbFactory | null = null
 
-export function setDeviceDbFactoryForTests(factory: DeviceDbFactory | null): void {
-    dbFactory = factory
-    dbPromise = null
-}
 
 function resolveFactory(): DeviceDbFactory | null {
     if (dbFactory) return dbFactory
@@ -129,10 +125,6 @@ export async function saveRecord(record: DeviceRecord): Promise<void> {
     })
 }
 
-export async function getRecord(accountUUID: string): Promise<DeviceRecord | null> {
-    const stored = await withStore('readonly', (store) => requestToPromise(store.get(accountUUID)))
-    return toRecord(stored)
-}
 
 export async function getAnyRecord(): Promise<DeviceRecord | null> {
     const stored = await withStore('readonly', async (store) => {

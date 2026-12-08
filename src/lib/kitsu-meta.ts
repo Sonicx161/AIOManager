@@ -172,12 +172,3 @@ export async function fetchKitsuMeta(kitsuIdOrRaw: string): Promise<KitsuMeta | 
     return flight
 }
 
-/** Synchronous cache probe for surfaces that only need a previously resolved name. */
-export function getCachedKitsuName(kitsuIdOrRaw: string): string | null {
-    const id = normalizeKitsuId(kitsuIdOrRaw)
-    if (!id) return null
-    const cached = kitsuCache.get(id)
-    if (!cached || !cached.meta) return null
-    if (Date.now() - cached.fetchedAt > KITSU_TTL_MS) return null
-    return cached.meta.name.trim() || null
-}

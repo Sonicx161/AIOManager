@@ -270,7 +270,6 @@ export function createNoticesSession({ getIdentity, fetchNotices, canRequest = (
     }
 }
 
-export type NoticesSession = ReturnType<typeof createNoticesSession>
 
 export function revealOnThisVisit(visibleCount: number, mountedAt: number, now: number, windowMs = NOTICE_REVEAL_WINDOW_MS): boolean {
     return visibleCount > 0 && now - mountedAt <= windowMs

@@ -10,9 +10,6 @@ export interface ScrollLockView {
 
 let openDialogs = 0
 
-export function scrollLockCount(): number {
-  return openDialogs
-}
 
 export function acquireScrollLock(view: ScrollLockView): void {
   openDialogs++

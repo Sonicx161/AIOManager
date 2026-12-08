@@ -199,9 +199,6 @@ export const SERVICE_VAULT_MAP: Record<string, string> = {
     pikpak: 'other',
 }
 
-export function getVaultProviderForService(serviceId: string): string | null {
-    return SERVICE_VAULT_MAP[serviceId.toLowerCase()] ?? null
-}
 
 const SYSTEM_KEYS = new Set([
     ...AIOSTREAMS_RUNTIME_CONFIG_KEYS,

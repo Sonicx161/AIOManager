@@ -211,15 +211,6 @@ export async function saveAIOMetadataPassword(baseUrl: string, uuid: string, pas
     }
 }
 
-export async function removeAIOMetadataPassword(baseUrl: string, uuid: string): Promise<void> {
-    const lookupName = vaultEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
-    const entry = keys.find(k =>
-        k.provider === 'aiometadata' &&
-        (k.addonUuid === uuid || k.name === lookupName)
-    )
-    if (entry) await useVaultStore.getState().removeKey(entry.id)
-}
 
 // Instance addon password storage (connection pictures, scope change 2026-11-05).
 //

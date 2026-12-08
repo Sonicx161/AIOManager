@@ -111,10 +111,6 @@ function forcedRefreshPlan(key, bundle, rejectedTokenHash) {
     return failed === tokenHash ? 'reject' : 'plain'
 }
 
-export function resetForceCooldownsForTest() {
-    forcedAt.clear()
-    failedRenewals.clear()
-}
 
 // The upstream refresh token is already consumed here, so retrying this save is the only recovery.
 const PERSIST_RETRY_WINDOW_MS = 30 * 1000

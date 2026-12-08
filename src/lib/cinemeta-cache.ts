@@ -151,9 +151,6 @@ export interface CinemetaSlimPersistence {
 let slimPersistence: CinemetaSlimPersistence | null = null
 let slimPersistenceLoad: Promise<void> | null = null
 
-export function setCinemetaSlimPersistence(next: CinemetaSlimPersistence | null) {
-    slimPersistence = next
-}
 
 async function resolveSlimPersistence(): Promise<CinemetaSlimPersistence | null> {
     if (slimPersistence) return slimPersistence
@@ -551,8 +548,3 @@ export function getCachedCinemetaTmdbId(imdbId: string): number | undefined {
     return liteEntry(imdbId)?.tmdbId
 }
 
-/** Runtime from the in-memory lookup index only (the slim store keeps none); never fetches. */
-export function getCachedCinemetaRuntimeMs(imdbId: string): number | undefined {
-    if (!imdbId || !imdbId.startsWith('tt')) return undefined
-    return liteEntry(imdbId)?.runtimeMs
-}

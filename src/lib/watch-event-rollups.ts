@@ -189,6 +189,3 @@ export function mergeRollups(local: EventRollups, remote: EventRollups): EventRo
     return { byMonth, daysByAccount, foldedThrough }
 }
 
-export function hasRollupData(rollups: EventRollups | undefined): rollups is EventRollups {
-    return !!rollups && (Object.keys(rollups.byMonth).length > 0 || Object.keys(rollups.daysByAccount).length > 0)
-}

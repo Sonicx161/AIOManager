@@ -439,10 +439,6 @@ export function resetActivityRowCaches(): void {
 // HMR dispose keeps superseded module generations from stacking listeners.
 const workspaceSubscription = createWorkspaceResetSubscription(resetActivityRowCaches, import.meta.hot)
 
-/** Cache-shape introspection for tests: the latest feed's retained variant slots. */
-export function activityRowCacheStatsForTests(): { lastFeedStatusSlots: number } {
-    return { lastFeedStatusSlots: lastSortedFeed && sortedFeedCache.get(lastSortedFeed.items) ? (sortedFeedCache.get(lastSortedFeed.items) as SortedFeedEntry).slots : 0 }
-}
 
 export function detectGridColumns(matches: (query: string) => boolean, fallback = 2): number {
     for (const breakpoint of GRID_BREAKPOINT_COLUMNS) {
@@ -478,6 +474,3 @@ export function estimateRowHeight(
     return 24 + 20 + 12 + body + 16
 }
 
-export function findRowIndexByKey(rows: FeedRow[], key: string): number {
-    return rows.findIndex(row => row.key === key)
-}

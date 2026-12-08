@@ -39,17 +39,13 @@ let pbkdf2RequestId = 0
 const PBKDF2_WORKER_FIRST_TIMEOUT_MS = 30_000
 let pbkdf2WorkerDelivered = false
 let pbkdf2WorkerLastMs = 0
-let pbkdf2FirstTimeoutMs = PBKDF2_WORKER_FIRST_TIMEOUT_MS
+const pbkdf2FirstTimeoutMs = PBKDF2_WORKER_FIRST_TIMEOUT_MS
 
 function pbkdf2WorkerTimeoutMs(): number {
     if (!pbkdf2WorkerDelivered) return pbkdf2FirstTimeoutMs
     return Math.max(pbkdf2FirstTimeoutMs, pbkdf2WorkerLastMs * 6)
 }
 
-/** Test-only knob: shrinks the first-request watchdog so orchestration tests run fast. */
-export function setPbkdf2WorkerFirstTimeoutForTests(ms: number): void {
-    pbkdf2FirstTimeoutMs = ms
-}
 
 interface Pbkdf2WorkerRequest {
   id: number

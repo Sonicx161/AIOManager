@@ -85,21 +85,4 @@ export function platformSupports(platformId: string, feature: PlatformFeature): 
     return getPlatformEntry(platformId)?.features.includes(feature) ?? false
 }
 
-// A platform-exclusive section is surfaced in the account workspace only when an enabled
-// connection whose platform declares the feature is present (the account's connections are its
-// workspace). Static (registry) rather than runtime capabilities so read-only surfaces outside
-// the v2.0 sync scope still appear.
-export function accountSupportsFeature(
-    connections: ReadonlyArray<{ enabled: boolean; platform: string }> | undefined,
-    feature: PlatformFeature,
-): boolean {
-    return (connections || []).some(c => c.enabled && platformSupports(c.platform, feature))
-}
 
-export function getConnectionTypeLabel(type: ConnectionType): string {
-    switch (type) {
-        case 'native': return 'Native'
-        case 'hydra-inbound': return 'Inbound'
-        case 'hydra-outbound': return 'Outbound'
-    }
-}

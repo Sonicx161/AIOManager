@@ -1,6 +1,6 @@
 // Routing predicates for Activity deletions: which entries may attempt a surgical
 // per-episode Stremio delete, and which must remove the whole library row instead.
-import type { ActivityItem, LibraryItem } from '../types/activity.ts'
+import type { ActivityItem } from '../types/activity.ts'
 
 export function isEpisodeScopedDelete(item: Pick<ActivityItem, 'type' | 'itemId' | 'uniqueItemId' | 'season' | 'episode'>): boolean {
     if (item.uniqueItemId && item.uniqueItemId !== item.itemId) return true
@@ -8,12 +8,6 @@ export function isEpisodeScopedDelete(item: Pick<ActivityItem, 'type' | 'itemId'
     return isSeries && item.season != null && item.episode != null
 }
 
-// A part-watched episode (video_id anchored, no watched bitfield) is the row's ONLY watch
-// state: there is nothing to rewrite, so deleting the entry means removing the whole row.
-export function isBareAnchoredEpisode(row: LibraryItem | undefined, targetUniqueId: string | undefined): boolean {
-    if (!row || !targetUniqueId) return false
-    return !(row.state?.watched || '').trim() && row.state?.video_id === targetUniqueId
-}
 
 // The retry prompt is only honest while an entry is still kept because its remote delete failed.
 export function hasPendingRemoteDelete(outcome: { failed: boolean; keptIds: ReadonlySet<string> }): boolean {

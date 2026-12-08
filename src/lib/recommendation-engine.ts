@@ -37,36 +37,6 @@ export interface AdapterRoute {
     match: (seed: CanonicalItem) => boolean
 }
 
-export function createMultiProviderAdapter(
-    routes: AdapterRoute[],
-    fallback: RecommendationAdapter
-): RecommendationAdapter {
-    return {
-        async *getRecommendations(seed, signal) {
-            let matched = false
-            for (const route of routes) {
-                if (route.match(seed) && route.adapter.getRecommendations) {
-                    matched = true
-                    yield* route.adapter.getRecommendations.call(route.adapter, seed, signal)
-                }
-            }
-            if (!matched && fallback.getRecommendations) {
-                yield* fallback.getRecommendations.call(fallback, seed, signal)
-            }
-        },
-        async *getSimilar(seed, signal) {
-            for (const route of routes) {
-                if (route.match(seed) && route.adapter.getSimilar) {
-                    yield* route.adapter.getSimilar.call(route.adapter, seed, signal)
-                    return
-                }
-            }
-            if (fallback.getSimilar) {
-                yield* fallback.getSimilar.call(fallback, seed, signal)
-            }
-        },
-    }
-}
 
 export interface DiscoveryFilters {
     obscurity?: 'popular' | 'balanced' | 'hidden' | 'gems' | 'obscure' | 'all'

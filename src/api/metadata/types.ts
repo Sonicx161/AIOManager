@@ -40,11 +40,6 @@ export interface MetadataSource {
   getEpisodes?(id: CanonicalId, season: number, signal?: AbortSignal): Promise<Episode[]>;
 }
 
-export interface ScoredItem extends CanonicalItem {
-  score: number;
-  source: string;
-  reason?: string;
-}
 
 export interface Episode {
   id: string;

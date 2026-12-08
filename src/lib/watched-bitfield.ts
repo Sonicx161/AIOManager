@@ -21,30 +21,6 @@ export type BitfieldInterpretation =
     | { kind: 'bits'; decoded: DecodedBitfield; indices: number[] }
     | { kind: 'unprovable'; reason: 'no-bitfield' | 'decode' | 'anchor' | 'index' | 'anchor-order' | 'count' }
 
-/**
- * Shared read/write-adjacent interpretation. Readers may tolerate a legacy
- * anchor that exists but is not the highest set bit; writers must require the
- * canonical max-bit anchor before treating the state as authoritative.
- */
-export async function interpretWatchedBitfield(
-    watchedStr: string | null | undefined,
-    videos: { id: string }[],
-    options: { anchorPolicy?: 'exists' | 'max'; timesWatched?: number | null } = {},
-): Promise<BitfieldInterpretation> {
-    const decoded = await decodeWatchedBitfield(watchedStr)
-    if (!decoded || decoded.watchedIndices.length === 0) return { kind: 'unprovable', reason: decoded ? 'no-bitfield' : 'decode' }
-    const anchorIndex = videos.findIndex(video => video.id === decoded.videoId)
-    if (anchorIndex < 0) return { kind: 'unprovable', reason: 'anchor' }
-    if (decoded.watchedIndices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= videos.length)) {
-        return { kind: 'unprovable', reason: 'index' }
-    }
-    const maxIndex = Math.max(...decoded.watchedIndices)
-    if (options.anchorPolicy === 'max' && anchorIndex !== maxIndex) return { kind: 'unprovable', reason: 'anchor-order' }
-    if (options.timesWatched != null && options.timesWatched > 0 && options.timesWatched !== decoded.watchedIndices.length) {
-        return { kind: 'unprovable', reason: 'count' }
-    }
-    return { kind: 'bits', decoded, indices: decoded.watchedIndices }
-}
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
     const bin = atob(b64)
@@ -159,32 +135,11 @@ export async function hasNoWatchedBits(watchedStr: string | null | undefined): P
     return (await readCompleteWatchedField(watchedStr))?.buf.every(byte => byte === 0) ?? false
 }
 
-export async function hasNoVisibleWatchedBits(watchedStr: string | null | undefined): Promise<boolean> {
-    const token = String(watchedStr || '').split(':').slice(-2, -1)[0] ?? ''
-    if (!/^[1-9][0-9]*$/.test(token) || !Number.isSafeInteger(Number(token))) return false
-    const field = await readWatchedField(watchedStr)
-    return !!field?.buf && !!field.videoId && field.length === Number(token) && field.buf.every(byte => byte === 0)
-}
 
 export type ResolvedWatchedBits =
     | { kind: 'bits'; videoId: string; anchorIndex: number; offset: number; indices: number[] }
     | { kind: 'unprovable'; reason: 'no-bitfield' | 'decode' | 'anchor' | 'index' }
 
-/**
- * Decodes against the CURRENT video list the way stremio-core's
- * WatchedBitField::construct_with_videos does: locate the anchor video, then bit i of the
- * list is stored bit (i + anchorLength - anchorIndex - 1). Stremio silently drops a bitfield
- * whose anchor is missing and any bit shifted out of range; a writer must never do either, so
- * those cases are unprovable instead of guessed.
- */
-export async function resolveWatchedBitsAgainstVideos(
-    watchedStr: string | null | undefined,
-    videos: readonly { id: string }[],
-): Promise<ResolvedWatchedBits> {
-    const field = await readCompleteWatchedField(watchedStr)
-    if (!field) return { kind: 'unprovable', reason: 'decode' }
-    return alignWatchedField(field, videos)
-}
 
 function alignWatchedField(
     field: NonNullable<Awaited<ReturnType<typeof readCompleteWatchedField>>>,

@@ -135,8 +135,3 @@ export function dataUrlToJellyfinImage(dataUrl: string): { base64: string; mime:
     return { mime: match[1].toLowerCase(), base64: match[2] }
 }
 
-/** Decodes stored undo bytes back to an upload payload. */
-export function undoBytesToJellyfinImage(previousBase64: string | null, previousMime: string | null): { base64: string; mime: string } | null {
-    if (!previousBase64) return null
-    return { base64: previousBase64, mime: previousMime || 'image/png' }
-}

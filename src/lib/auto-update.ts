@@ -142,11 +142,3 @@ export function planAutoUpdateRun(
     return { checkOnly: false, targets }
 }
 
-export function planAutoUpdate(
-    settings: AutoUpdateSettings,
-    accounts: AutoUpdatePlanAccount[],
-    latestByUrl: Map<string, string>,
-    pendingRemovalIds: Iterable<string> = [],
-): AutoUpdateTarget[] {
-    return planAutoUpdateRun(settings, accounts, latestByUrl, pendingRemovalIds).targets
-}

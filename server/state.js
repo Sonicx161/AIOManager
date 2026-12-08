@@ -63,8 +63,6 @@ export const globalHealthCache = new Map()
 export const healthCheckInFlight = new Map()
 export const proxyQueueKeyCounts = new Map()
 
-export const connectionHealthCache = new Map()
-export const driverRegistry = new Map()
 
 export const serverState = {
     activeProxyRequests: 0,

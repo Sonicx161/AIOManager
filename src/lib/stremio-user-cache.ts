@@ -3,7 +3,7 @@
 // key, never logged and never shared between logins; only its SHA-256 digest
 // is. Failures are not cached. Cleared on vault lock and logout with the rest
 // of the display read cache.
-import { cachedRead, clearDisplayReadCache } from './display-read-cache.ts'
+import { cachedRead } from './display-read-cache.ts'
 
 const USER_TTL_MS = 60 * 1000
 const KEY_PREFIX = 'stremio:user:'
@@ -30,6 +30,3 @@ export function getUserCached(authKey: string, load: (authKey: string) => Promis
     return authKeyDigest(authKey).then(digest => cachedRead(`${KEY_PREFIX}${digest}`, () => load(authKey), { ttlMs: USER_TTL_MS }))
 }
 
-export function clearStremioUserCache() {
-    clearDisplayReadCache(KEY_PREFIX)
-}

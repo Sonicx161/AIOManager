@@ -223,20 +223,6 @@ export async function deleteSubscriber(accountId: string, name: string): Promise
     }
 }
 
-export async function deleteConnectionCredential(
-    _accountId: string,
-    connectionId: string,
-): Promise<void> {
-    const base = getSyncApiPath(useSyncStore.getState().serverUrl)
-    const res = await resilientFetch(`${base}/providers/connections/${connectionId}/credentials`, {
-        method: 'DELETE',
-        headers: await getAuthHeaders({ jsonBody: false }),
-        timeout: 10000,
-    })
-    if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
-    }
-}
 
 // The removal-time server cleanup for a connection: the Autopilot rules bound to it
 // (stored addon_list and priority chain included), their stats and history, and its

@@ -6,7 +6,6 @@
 // only when profiles were enumerated and the stored id matches none: that's a genuine
 // wrong-target write.
 
-export type ConnectionStatusLite = 'active' | 'expired' | 'error' | 'degraded' | 'pending'
 
 export interface ProfileResolutionOptions {
     strict?: boolean

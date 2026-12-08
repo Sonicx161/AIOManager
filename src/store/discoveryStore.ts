@@ -35,7 +35,6 @@ interface DiscoveryStore {
     contexts: Record<string, DiscoveryPreferences>
     household: HouseholdSettings
 
-    getPrefs: (context: string) => DiscoveryPreferences
     updatePrefs: (context: string, updates: Partial<DiscoveryPreferences>) => void
     setObscurity: (context: string, v: DiscoveryPreferences['obscurity']) => void
     setMinRating: (context: string, v: number) => void
@@ -67,7 +66,6 @@ export const useDiscoveryStore = create<DiscoveryStore>()(
                 mergeMode: 'union',
             },
 
-            getPrefs: (context) => prefsForContext(get().contexts, context),
 
             updatePrefs: (context, updates) => set((state) => ({
                 contexts: {

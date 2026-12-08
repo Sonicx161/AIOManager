@@ -187,8 +187,6 @@ export interface JellyfinUserDataUpdate {
     IsFavorite?: boolean
 }
 
-/** Backward-compatible alias for the played-history result. */
-export type JellyfinPlayedResult = JellyfinItemResult
 
 /** Raw now-playing item DTO from /Sessions. */
 export interface JellyfinNowPlayingItem {

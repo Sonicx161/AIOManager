@@ -37,8 +37,3 @@ export function mapAvatarRows(rows: unknown): NuvioAvatar[] {
         .map(e => e.avatar)
 }
 
-export function avatarImageUrl(baseUrl: string, storagePath: string): string {
-    const base = (baseUrl || '').trim().replace(/\/+$/, '')
-    const path = (storagePath || '').trim().replace(/^\/+/, '')
-    return `${base}/storage/v1/object/public/avatars/${path}`
-}

@@ -88,19 +88,6 @@ export const SETTINGS_TAB_SHORT_LABELS: Record<SettingsPageId, string> = {
     'danger-zone': 'Danger zone',
 }
 
-/**
- * The data-settings-anchor sections each page renders, in order. Must match
- * the section stacks in SettingsPage; install-app only renders when the
- * browser can install and sync-connections is empty-hidden when nothing mirrors.
- */
-export const PAGE_SECTION_ANCHORS: Record<SettingsPageId, readonly string[]> = {
-    'account-sync': ['sync-identity', 'sync-connections', 'backup-restore', 'about'],
-    'appearance-privacy': ['themes', 'privacy-mode', 'install-app'],
-    keys: ['metadata-integrations', 'api-keys'],
-    'updates-activity': ['auto-update', 'live-activity', 'monitoring-alerts', 'history-cache'],
-    'devices-maintenance': ['remembered-devices', 'sync-diagnostics', 'repair-recovery'],
-    'danger-zone': ['danger-zone'],
-}
 
 /** Old tab and page hashes also name the section they used to open. */
 export const LEGACY_HASH_TO_ANCHOR: Readonly<Record<string, string>> = {

@@ -124,9 +124,6 @@ export function subscribe(callback: () => void): () => void {
     return () => listeners.delete(callback)
 }
 
-export function getDiscoveryPrefs(): DiscoveryPrefs {
-    return cache
-}
 
 export function setRailSize(size: number): void {
     const next = clampRailSize(size)
@@ -168,23 +165,6 @@ export function useRailSize(accountId?: string): number {
     return prefs.railSize
 }
 
-export function getLastModifiedAt(): number {
-    return lastModifiedAt
-}
 
-export function _setLastModifiedForTest(ts: number): void {
-    lastModifiedAt = ts
-}
 
-export function _resetPrefsStoreForTest(): void {
-    cache = {
-        railSize: DEFAULT_PREFS.railSize,
-        accountOverrides: { ...DEFAULT_PREFS.accountOverrides },
-        catalogs: DEFAULT_CATALOGS.map(c => ({ ...c })),
-    }
-    lastModifiedAt = 0
-}
 
-export function _loadFromStorageForTest(): void {
-    loadFromStorage()
-}

@@ -39,7 +39,6 @@ interface AuthStore {
   setupMasterPassword: (password: string, saltOverride?: Uint8Array, options?: { resetSyncStore?: boolean }) => Promise<void>
   unlock: (password: string) => Promise<boolean>
   lock: () => void
-  resetMasterPassword: (password: string) => Promise<void>
   unlockFromSync: (password: string, saltBase64?: string, options?: SyncUnlockOptions) => Promise<void>
 }
 
@@ -181,17 +180,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
    * Reset master password and wipe all data
    * This is a destructive operation - all accounts and addons will be lost
    */
-  resetMasterPassword: async (password: string) => {
-    if (password.length < 8) {
-      throw new Error('Password must be at least 8 characters')
-    }
-
-    await wipeAllData()
-
-    await resetAllStores()
-
-    await get().setupMasterPassword(password)
-  },
 
   unlockFromSync: async (password: string, saltBase64?: string, options?: SyncUnlockOptions) => {
     let salt: Uint8Array | null = null

@@ -163,7 +163,6 @@ export interface AddonStore {
 
   updateLatestVersions: (versions: Record<string, string>) => void
   updateManifestChangeHints: (hints: Record<string, SavedAddonManifestChangeSummary>) => void
-  getLatestVersion: (manifestId: string) => string | undefined
 
   createSavedAddon: (
     name: string,
@@ -192,7 +191,6 @@ export interface AddonStore {
   reorderSavedAddons: (orderedIds: string[]) => Promise<void>
   deleteSavedAddon: (id: string) => Promise<void>
   deleteSavedAddonsByProfile: (profileId: string) => Promise<void>
-  getSavedAddon: (id: string) => SavedAddon | null
 
   getSavedAddonsByTag: (tag: string) => SavedAddon[]
   getAllTags: () => string[]
@@ -270,7 +268,6 @@ export interface AddonStore {
 
   syncAccountState: (accountId: string, accountAuthKey: string, addons?: AddonDescriptor[]) => Promise<void>
   syncAllAccountStates: (accounts: Account[]) => Promise<void>
-  toggleAutoRestore: (id: string, enabled: boolean) => Promise<void>
   lastHealthCheck?: number
 
   exportLibrary: (forSync?: boolean) => string | Record<string, unknown>
@@ -282,8 +279,6 @@ export interface AddonStore {
   clearError: () => void
   reset: () => Promise<void>
   deleteAccountState: (accountId: string) => Promise<void>
-  repairLibrary: () => Promise<void>
-  setAddonSyncToLibrary: (accountId: string, transportUrl: string, value: boolean) => Promise<void>
   replaceTransportUrlUniversally: (savedAddonId: string | null, oldUrl: string, newUrl: string, accountId?: string, descriptor?: AddonDescriptor) => Promise<ReplaceTransportUrlResult>
 }
 
@@ -405,81 +400,7 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     }
   },
 
-  repairLibrary: async () => {
-    const library = { ...get().library }
-    let hasChanges = false
-    let fixedCount = 0
 
-    for (const id in library) {
-      const addon = { ...library[id] }
-      if (typeof addon.profileId === 'object' && addon.profileId !== null) {
-        if (import.meta.env.DEV) console.warn(`[Rescue] Found corrupted profileId for addon ${addon.name}. Removing it.`)
-        delete (addon as unknown as Record<string, unknown>).profileId
-        library[id] = addon
-        hasChanges = true
-        fixedCount++
-      }
-    }
-
-    if (hasChanges) {
-      set({ library })
-      _saveLibraryDebounced(get)
-      if (import.meta.env.DEV) console.log(`[Rescue] Successfully rescued ${fixedCount} addons from the abyss!`)
-      triggerSync()
-    }
-  },
-
-  setAddonSyncToLibrary: async (accountId, transportUrl, value) => {
-    const { accountStates } = get()
-    const newAccountStates = { ...accountStates }
-    const accountState = newAccountStates[accountId]
-
-    if (!accountState) return
-
-    let targetFound = false
-    const updatedInstalledAddons = accountState.installedAddons.map(addon => {
-      if (addon.installUrl === transportUrl) {
-        targetFound = true
-        return { ...addon, syncToLibrary: value }
-      }
-      return addon
-    })
-
-    if (!targetFound) return
-
-    newAccountStates[accountId] = {
-      ...accountState,
-      installedAddons: updatedInstalledAddons,
-      lastSync: new Date()
-    }
-
-    if (value) {
-      Object.keys(newAccountStates).forEach(otherAccountId => {
-        if (otherAccountId === accountId) return
-
-        const otherState = newAccountStates[otherAccountId]
-        let otherChanged = false
-        const otherUpdatedAddons = otherState.installedAddons.map(addon => {
-          if (addon.installUrl === transportUrl && addon.syncToLibrary) {
-            otherChanged = true
-            return { ...addon, syncToLibrary: false }
-          }
-          return addon
-        })
-
-        if (otherChanged) {
-          newAccountStates[otherAccountId] = {
-            ...otherState,
-            installedAddons: otherUpdatedAddons,
-            lastSync: new Date()
-          }
-        }
-      })
-    }
-
-    set({ accountStates: newAccountStates })
-    await saveAccountAddonStates(newAccountStates)
-  },
 
   updateLatestVersions: (versions) => {
     const merged = { ...get().latestVersions, ...versions }
@@ -519,9 +440,6 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     set({ manifestChangeHints: hints })
   },
 
-  getLatestVersion: (manifestId) => {
-    return get().latestVersions[manifestId]
-  },
 
   createSavedAddon: async (name, installUrl, tags = [], profileId, existingManifest, metadata, catalogOverrides) => {
     set({ loading: true, error: null })
@@ -864,28 +782,6 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     }
   },
 
-  toggleAutoRestore: async (id, enabled) => {
-    try {
-      const savedAddon = get().library[id]
-      if (!savedAddon) throw new Error('Saved addon not found')
-
-      const updatedSavedAddon = {
-        ...savedAddon,
-        autoRestore: enabled,
-        updatedAt: new Date()
-      }
-
-      const library = { ...get().library, [id]: updatedSavedAddon }
-      set({ library })
-      _saveLibraryDebounced(get)
-
-      triggerSync()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to toggle auto-restore'
-      set({ error: message })
-      throw error
-    }
-  },
 
   deleteSavedAddon: async (id) => {
     const library = { ...get().library }
@@ -951,9 +847,6 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     }
   },
 
-  getSavedAddon: (id) => {
-    return get().library[id] || null
-  },
 
   getSavedAddonsByTag: (tag) => {
     const normalizedTag = normalizeTagName(tag)

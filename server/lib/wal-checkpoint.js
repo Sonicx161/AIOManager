@@ -20,11 +20,6 @@ export function shouldCheckpointWal({ now, lastCheckpointAt, bytesSinceCheckpoin
     return now - lastCheckpointAt >= WAL_CHECKPOINT_MIN_INTERVAL_MS
 }
 
-export function resetWalCheckpointState() {
-    state.lastCheckpointAt = Date.now()
-    state.bytesSinceCheckpoint = 0
-    state.checkpointScheduled = false
-}
 
 // Accrue bytes written by a successful sync push; maybe schedule one bounded checkpoint.
 export function noteSyncWrite(bytes) {

@@ -47,14 +47,6 @@ export interface NuvioPluginDescriptor {
     repo_type?: string
 }
 
-export interface PlatformDriver {
-    testConnection(credentials: Record<string, string>): Promise<{ ok: boolean; capabilities: string[] }>
-    readAddons(credentials: Record<string, string>, options?: { profileId?: string }): Promise<unknown[]>
-    writeAddons(credentials: Record<string, string>, addons: unknown[], options?: { profileId?: string }): Promise<void>
-    installAddon(credentials: Record<string, string>, addonUrl: string, options?: { profileId?: string }): Promise<void>
-    removeAddon(credentials: Record<string, string>, addonUrl: string, options?: { profileId?: string }): Promise<void>
-    healthCheck?(addonUrl?: string): Promise<{ healthy: boolean; latencyMs: number }>
-}
 
 // Media connections have their own API contract; they are never addon sources or targets.
 // Retain legacy addon platforms whose stored records predate runtime capabilities.

@@ -262,20 +262,6 @@ export function observedArchiveRead(read: MediaRead<JellyfinItemResult>): MediaC
         : undefined
 }
 
-/**
- * Section-wise merge for read-modify-write persistence: the new sections win,
- * sections the writer did not touch survive from the previous observation.
- * Null when nothing would remain.
- */
-export function mergeMediaObservations(previous: MediaCacheObservation | undefined, next: MediaCacheObservationSections): MediaCacheObservation | null {
-    const merged: MediaCacheObservation = {
-        resume: next.resume ?? previous?.resume,
-        played: next.played ?? previous?.played,
-        archive: next.archive ?? previous?.archive,
-        savedAt: next.savedAt ?? Date.now(),
-    }
-    return merged.resume || merged.played || merged.archive ? merged : null
-}
 
 /** Trailing-edge debounce for coalesced observation writes. */
 export const MEDIA_CACHE_WRITE_DELAY_MS = 300

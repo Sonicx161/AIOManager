@@ -79,9 +79,6 @@ export function isDeltaSupported(origin?: string | null): boolean {
     return !unsupportedOrigins.has(normalizeDeltaOrigin(origin))
 }
 
-export function resetDeltaCapabilityCache() {
-    unsupportedOrigins.clear()
-}
 
 export function deltaStateKey(origin: string | null | undefined, connectionId: string, profileId: string | number | null | undefined, kind: NuvioDeltaKind): string {
     return `${normalizeDeltaOrigin(origin)}|${connectionId}|${profileId ?? ''}|${kind}`
@@ -259,6 +256,7 @@ export function applyWatchedItemsDelta<T extends DeltaRow>(cached: readonly T[],
 export function applyLibraryDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
     return applyDelta(cached, page, { afterEventId, limit, keyOf: libraryKey, identityFields: ['content_type'] })
 }
+
 
 // Reads pages from the stored cursor; any malformed page throws so the caller can fall back.
 export async function pullNuvioDeltaPages<T extends DeltaRow>(options: {

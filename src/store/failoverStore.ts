@@ -110,7 +110,6 @@ interface FailoverStore {
     checkRules: () => Promise<void>
     pullServerState: (opts?: { skipRuleSync?: boolean }) => Promise<void>
     pulse: () => Promise<void>
-    testRule: (ruleId: string) => Promise<{ primary: unknown, backup: unknown }>
     startAutomation: () => void
     stopAutomation: () => void
     importRules: (data: unknown, strategy?: 'merge' | 'mirror', isSilent?: boolean, ownership?: SyncOwnership) => Promise<void>
@@ -754,26 +753,6 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
     lastCompletePullAt: 0,
     restoreIssues: {},
 
-    testRule: async (ruleId) => {
-        const rule = get().rules.find(r => r.id === ruleId)
-        if (!rule) throw new Error("Rule not found")
-
-        const chain = rule.priorityChain || []
-        if (chain.length === 0) throw new Error("Chain is empty")
-
-        const primaryUrl = chain[0]
-        const backupUrl = chain[1]
-
-        const { checkAddonFunctionality } = await import('@/lib/addon-health')
-
-        const primaryHealth = await checkAddonFunctionality(primaryUrl)
-        const backupHealth = backupUrl ? await checkAddonFunctionality(backupUrl) : { status: 'offline', message: 'No backup configured' }
-
-        return {
-            primary: { name: 'Primary Addon', ...primaryHealth },
-            backup: { name: backupUrl ? 'Backup Addon' : 'None', ...backupHealth }
-        }
-    },
 
     initialize: async () => {
         try {

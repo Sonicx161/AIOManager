@@ -56,14 +56,6 @@ export function commandHaystack(fields: CommandSearchFields): string {
     return normalizeCommandText(parts.filter(Boolean).join(' '))
 }
 
-/** True when every query token is contained in the item haystack. */
-export function commandMatchesQuery(query: string, fields: CommandSearchFields): boolean {
-    const tokens = tokenizeCommandQuery(query)
-    if (tokens.length === 0) return true
-    const haystack = commandHaystack(fields)
-    if (haystack.length === 0) return false
-    return tokens.every((token) => haystack.includes(token))
-}
 
 // Haystacks are pure functions of the item's own matchable fields. Palette items
 // are rebuilt only when their sources change and are never mutated in place, so

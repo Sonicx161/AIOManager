@@ -7,9 +7,6 @@ const PERMANENT_TTL = 10 * 365 * 24 * 60 * 60 * 1000
 
 let logger = console
 
-export function setLogger(instance) {
-    logger = instance || console
-}
 
 export function jitteredTtl(baseTtl) {
     if (!Number.isFinite(baseTtl) || baseTtl <= 0) return baseTtl

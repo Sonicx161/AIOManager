@@ -193,7 +193,6 @@ interface NotesStore {
     activeNote: Note | null
     initialize: () => Promise<void>
     loadNoteContent: (id: string) => Promise<Note | null>
-    setActiveNote: (note: Note | null) => void
     createNote: (title: string, content: string) => Promise<Note>
     updateNote: (id: string, data: Partial<Pick<Note, 'title' | 'content' | 'pinned'>>) => Promise<void>
     deleteNote: (id: string) => Promise<void>
@@ -369,9 +368,6 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         return null
     },
 
-    setActiveNote: (note) => {
-        set({ activeNote: note })
-    },
 
     createNote: async (title, content) => {
         const trimmedContent = content.slice(0, MAX_NOTE_CONTENT)

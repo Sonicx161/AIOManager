@@ -3,9 +3,6 @@ export const PHONE_MAX_WIDTH = 639
 
 export type MenuPresentation = 'popover' | 'sheet'
 
-export function isPhoneWidth(viewportWidth: number): boolean {
-  return viewportWidth <= PHONE_MAX_WIDTH
-}
 
 /** Panels without selectable items (custom content) always stay popovers. */
 export function pickMenuPresentation(phone: boolean, hasMenuItems: boolean): MenuPresentation {

@@ -48,10 +48,6 @@ export async function loadUserKey(userId, provider, binding = null) {
     return null
 }
 
-export function setUserKey(userId, provider, value, binding = null) {
-    const cacheKey = `${userId}:${provider}`
-    remember(cacheKey, value, binding)
-}
 
 export function invalidateUserKey(userId, provider) {
     _keyCache.delete(`${userId}:${provider}`)

@@ -1020,14 +1020,6 @@ const transport: AdminTransport = {
 
 let installed = false
 
-/**
- * Dev-seam test hook: appends one line to the mock ring exactly like the
- * ticker does, so tests can seed past the page caps. No-op outside dev/test.
- */
-export function pushMockLogLine(level: LogLineRaw['level'], module: string, message: string): void {
-    if (!adminSeamAllowed()) return
-    pushLogLine(level, module, message)
-}
 
 /** Install the mock transport. Dev + explicit localStorage flag only. */
 export function installAdminMock(): void {

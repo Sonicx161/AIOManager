@@ -11,17 +11,12 @@
 // Pure leaf module: relative imports only, importable under node:test.
 
 import type { PictureRowState } from './types.ts'
-import { syncedMarkerFor, CONNECTION_PICTURES_SYNCED_MARKER_MAX_LENGTH } from './synced-marker.ts'
+import { syncedMarkerFor } from './synced-marker.ts'
 
 export const CONNECTION_PICTURES_SCHEMA_VERSION = 3
 /** Hard caps for the synced picture state (CP-R2-004). */
 export const CONNECTION_PICTURES_MAX_ROWS = 256
 export const CONNECTION_PICTURES_ROW_ID_MAX_LENGTH = 128
-/**
- * CP-R3-002: markers at or under this length travel verbatim, anything longer
- * is stored as a SHA-256 digest, so image data never rides the sync blob.
- */
-export const CONNECTION_PICTURES_MARKER_MAX_LENGTH = CONNECTION_PICTURES_SYNCED_MARKER_MAX_LENGTH
 export const CONNECTION_PICTURES_LOCK_REASON_MAX_LENGTH = 200
 
 /** Row-id prefixes of platforms removed from the feature (schema 3). */

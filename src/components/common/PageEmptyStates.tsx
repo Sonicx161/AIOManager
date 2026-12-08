@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { BarChart3, CheckCircle2, Clock3, FilePenLine, Lock, Plus, Send, Shield } from 'lucide-react'
+import { BarChart3, CheckCircle2, FilePenLine, Lock, Plus, Send, Shield } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -208,25 +208,6 @@ export function FailoverEmptyState({
   )
 }
 
-export function ReplayEmptyState({ year = new Date().getFullYear() }: { year?: number }) {
-  return (
-    <EmptyShell className="min-h-[28rem] rounded-2xl bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.16),transparent_55%),linear-gradient(180deg,hsl(var(--card)/0.85),hsl(var(--background)/0.55))]">
-      <div className="max-w-md">
-        <div className="mb-4 font-mono text-xs font-bold uppercase tracking-[0.22em] text-primary">
-          <Clock3 className="mr-2 inline h-3.5 w-3.5" />
-          Replay {year}
-        </div>
-        <div className="mb-4 bg-gradient-to-br from-primary via-warning to-destructive bg-clip-text text-8xl font-black leading-none tracking-[-0.06em] text-transparent">
-          0h
-        </div>
-        <h3 className="text-2xl font-bold tracking-tight">The reel is still empty.</h3>
-        <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-          Replay lights up once we log your first watch of the year. Press play on something and the recap will start building.
-        </p>
-      </div>
-    </EmptyShell>
-  )
-}
 
 export function MetricsEmptyState() {
   return (

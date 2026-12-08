@@ -61,7 +61,6 @@ interface ConnectionStore {
     addConnection: (accountId: string, connection: Omit<Connection, 'id' | 'lastSync' | 'lastKnownAddonCount' | 'consecutiveFailures'>, options?: { assertCurrent?: () => void }) => Promise<void>
     removeConnection: (accountId: string, connectionId: string, options?: ConnectionRemovalOptions) => Promise<void>
     updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession) => Promise<void>
-    setPrimaryConnection: (accountId: string, connectionId: string) => Promise<void>
     toggleConnection: (accountId: string, connectionId: string) => Promise<void>
     syncConnections: (accountId: string) => Promise<void>
     refreshConnectionStates: (accountId: string) => Promise<void>
@@ -584,25 +583,6 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
         if (matched && touchesEnvelope(updates)) triggerSync()
     },
 
-    setPrimaryConnection: async (accountId, connectionId) => {
-        let changed = false
-        const accountBefore = useAccountStore.getState().accounts.find(a => a.id === accountId)
-        let demotedId: string | undefined
-        await updateAccount(accountId, account => {
-            const primaryConnectionId = account.connections?.some(c => c.id === connectionId && isAddonConnection(c))
-                ? connectionId : account.primaryConnectionId
-            changed = primaryConnectionId !== account.primaryConnectionId
-            return { ...account, primaryConnectionId }
-        })
-        if (changed && accountBefore && accountBefore.primaryConnectionId !== connectionId) {
-            // Primary switched: if the stremio canonical moved to a different stored
-            // login, migrate the demoted login's bare-scope history and notify the server.
-            demotedId = demotedStremioCanonical(accountBefore, connectionId)
-            const promotedIsStremio = stremioConnectionsOf(accountBefore.connections).some(c => c.id === connectionId)
-            if (demotedId) applyStremioCanonicalTransition(accountId, demotedId, promotedIsStremio ? connectionId : undefined, stremioConnectionsOf(accountBefore.connections).length)
-        }
-        if (changed) triggerSync()
-    },
 
     toggleConnection: async (accountId, connectionId) => {
         let wasEnabled: boolean | undefined

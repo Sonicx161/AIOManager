@@ -21,9 +21,6 @@ let _rejectedHubs: string[] = []
 
 const MAX_ATTEMPTS = 5
 
-export function _republishStateForTest() {
-    return { pending: _pending, attempts: _attempts, timerArmed: _timer !== null }
-}
 
 function armRepublishTimer(delayMs: number) {
     if (_timer !== null) return

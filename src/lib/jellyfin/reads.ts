@@ -1,6 +1,5 @@
 import { JellyfinError } from './client.ts'
-import type { JellyfinClient, JellyfinItemResult, JellyfinSession } from './types.ts'
-import type { JellyfinSecret } from './connection-data.ts'
+import type { JellyfinItemResult, JellyfinSession } from './types.ts'
 
 export type MediaReadCauseCode =
     | 'auth-expired' | 'denied' | 'not-found' | 'unsupported' | 'server' | 'rate-limited'
@@ -118,12 +117,3 @@ export async function retryOnceOnTransient<T>(read: () => Promise<T>, signal: Ab
     }
 }
 
-export async function readJellyfinMedia(client: JellyfinClient, secret: JellyfinSecret, signal: AbortSignal): Promise<JellyfinMediaReads> {
-    const context = { baseUrl: secret.baseUrl }
-    const [resume, played, sessions] = await Promise.all([
-        captureMediaRead(() => client.readResume(secret.accessToken, secret.userId, signal), signal, context),
-        captureMediaRead(() => client.readPlayed(secret.accessToken, secret.userId, signal), signal, context),
-        captureMediaRead(() => client.readSessions(secret.accessToken, secret.userId, signal), signal, context),
-    ])
-    return { resume, played, sessions }
-}
