@@ -6,7 +6,7 @@ import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { isSafeUrlResolved } from '../utils/ssrf.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { applyOneActiveFlags } from '../autopilot/one-active.js'
-import { listStremioCredentialedAccountIds, stremioCredentialVersion } from '../lib/stremio-credentials.js'
+import { listStremioCredentialedAccountIds, listServerCredentialSummary, platformCredentialFingerprint } from '../lib/stremio-credentials.js'
 import { mapNuvioLoginError, nuvioDriverFrom } from './nuvio-route-helpers.js'
 import { ACCOUNT_DELETED_ERROR, isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
 import { assertWritablePrimary, ownerCanWriteOrFail, AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
@@ -807,14 +807,10 @@ export function registerProviderRoutes(fastify, reconciler) {
             'SELECT COUNT(*) AS n, MAX(updated_at) AS max_ts FROM account_canonical_addons WHERE sync_user = $1',
             [authUser]
         )
-        // The response also tells the client which accounts the server can read via a
-        // server-side Stremio credential (those are excluded from client canonical pushes),
-        // so the ETag must cover credential changes too or a 304 would pin a stale set.
-        // Deliberately Stremio-scoped: Nuvio/RealStream credentials never gate canonical
-        // membership, and their access tokens are auto-refreshed server-side — including
-        // them would bust every client's cache on each token rotation for no semantic change.
-        const credVersion = await stremioCredentialVersion(authUser)
-        const etag = `canonical:${authUser}:${version?.n || 0}:${version?.max_ts || 0}:${credVersion?.n || 0}:${credVersion?.max_ts || 0}`
+        // The ETag covers credential identity, not update stamps: add/remove/re-type
+        // invalidates a 304, a routine Nuvio token rotation does not.
+        const credentialFingerprint = await platformCredentialFingerprint(authUser)
+        const etag = `canonical:${authUser}:${version?.n || 0}:${version?.max_ts || 0}:${credentialFingerprint}`
         if (request.headers['if-none-match'] === etag) {
             reply.status(304)
             reply.header('ETag', etag)
@@ -844,6 +840,12 @@ export function registerProviderRoutes(fastify, reconciler) {
             canonical[row.account_id] = { addons, updatedAt: row.updated_at || 0, ...(hash ? { hash } : {}) }
         }
         reply.header('ETag', etag)
-        return { canonical, serverStremioCredentialedAccounts: await listStremioCredentialedAccountIds(authUser) }
+        return {
+            canonical,
+            // Legacy Stremio-only field: older clients still read it.
+            serverStremioCredentialedAccounts: await listStremioCredentialedAccountIds(authUser),
+            // Per-platform readable map; clients that understand it use it first.
+            serverCredentialedPlatforms: await listServerCredentialSummary(authUser),
+        }
     })
 }

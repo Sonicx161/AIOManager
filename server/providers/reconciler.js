@@ -1300,9 +1300,29 @@ export function createReconciler(fastify) {
         return cleared
     }
 
+    // Live-read fallback for Hydra inbound reads: cold start has no canonical row,
+    // so read the first enabled native connection. Null lets the caller fall through.
+    const readAccountAddons = async (accountId, syncUser, opts = {}) => {
+        const connections = await resolveConnections(accountId, syncUser, opts.readCache || null)
+        const targets = (connections || []).filter(c => c.enabled && c.platform !== 'realstream' && c.platform !== 'stremio')
+        for (const connection of targets) {
+            try {
+                const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
+                if (!driver) continue
+                const addons = await readPlatformAddons(driver, connection, opts.platformRead)
+                if (Array.isArray(addons)) return { platform: connection.platform, connectionId: connection.id, addons }
+            } catch (err) {
+                if (isStateRefusal(err)) throw err
+                fastify.log.warn({ category: 'Reconciler' }, `[${accountId}] ${connection.platform} read for Hydra failed: ${err.message}`)
+            }
+        }
+        return null
+    }
+
     return {
         reconcileAccount,
         enforceAccount,
+        readAccountAddons,
         reconcilePlugins,
         auditConnections,
         resolveConnections,

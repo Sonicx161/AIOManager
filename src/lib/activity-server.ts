@@ -325,7 +325,7 @@ export async function syncCredentialsToServer(): Promise<number> {
         // Publish side effects (learned accounts, consumed transition notes) only while
         // STILL on the exact ownership that captured them.
         if (!ownershipValid()) return data.synced || 0
-        learnServerCredentialedAccounts(data.serverStremioCredentialedAccounts)
+        learnServerCredentialedAccounts(data.serverStremioCredentialedAccounts, data.serverCredentialedPlatforms)
         const acknowledged = new Set(acknowledgedTransitionAccounts(Object.keys(pending), data))
         for (const [accountId, note] of Object.entries(pending)) {
             if (acknowledged.has(accountId)) clearPendingStremioRepoint(accountId, note)

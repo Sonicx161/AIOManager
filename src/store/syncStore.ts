@@ -343,6 +343,7 @@ interface SyncState {
     lastSyncedAccountIdsEtag: string | null
     lastAppliedAddonCount: number | null
     serverStremioCredentialedAccounts: string[] | null
+    serverCredentialedPlatforms: Record<string, string[]> | null
     // True only when an authenticated+unlocked session has NO usable server credential
     // (no in-memory password, no active device session): pushes are impossible and the
     // dashboard must banner it instead of skipping silently. Session-only; never persisted.
@@ -393,6 +394,7 @@ export const useSyncStore = create<SyncState>()(
             lastSyncedAccountIdsEtag: null,
             lastAppliedAddonCount: null,
             serverStremioCredentialedAccounts: null,
+            serverCredentialedPlatforms: null,
             needsReauth: false,
             history: [],
 
@@ -1599,6 +1601,7 @@ export const useSyncStore = create<SyncState>()(
                     lastSyncedAccountIdsEtag: null,
                     lastAppliedAddonCount: null,
                     serverStremioCredentialedAccounts: null,
+                    serverCredentialedPlatforms: null,
                     needsReauth: false
                 })
                 syncRuntime.lastSyncedAccountCount = null
@@ -2049,18 +2052,15 @@ export const useSyncStore = create<SyncState>()(
                         encrypted = await seal(stampFullState(serializedPrimary))
                     }
 
-                    // Canonical addon lists for accounts the server can't read itself. A
-                    // server-side Stremio credential (serverStremioCredentialedAccounts, learned
-                    // from push/canonical responses) means the server reads Stremio directly;
-                    // a client-side-only key does NOT — assuming it does strands the account
-                    // in a server-side canonical island. Null = never learned: legacy
-                    // assumption. Captured to become the merge base on a CONFIRMED push.
+                    // Canonical lists for accounts the server can't read itself. Only
+                    // a Stremio credential means server-owned live sync; Nuvio reads canonical.
                     const knownServerAccounts = get().serverStremioCredentialedAccounts
+                    const knownServerPlatforms = get().serverCredentialedPlatforms
                     const { isFoldedHub, clearFoldedHub } = await import('@/lib/folded-hubs')
                     ownership.assert()
                     const emptiedHubs: string[] = []
                     const canonicalPayload = useAccountStore.getState().accounts.reduce<Record<string, AddonDescriptor[]>>((map, a) => {
-                        if (!serverHasStremioCredential(a.id, knownServerAccounts, !!getStremioAuthKey(a))) {
+                        if (!serverHasStremioCredential(a.id, knownServerAccounts, !!getStremioAuthKey(a), knownServerPlatforms)) {
                             map[a.id] = a.addons || []
                             if (map[a.id].length === 0 && isFoldedHub(a.id)) emptiedHubs.push(a.id)
                         }
@@ -2258,7 +2258,7 @@ export const useSyncStore = create<SyncState>()(
                             }
                         }
                     }
-                    adoptPushResponseCredentials(forceCanonicalRepublish, resData.serverStremioCredentialedAccounts)
+                    adoptPushResponseCredentials(forceCanonicalRepublish, resData.serverStremioCredentialedAccounts, resData.serverCredentialedPlatforms)
                     for (const hubId of emptiedHubs) clearFoldedHub(hubId)
 
                     // Credential auto-heal: the response's serverStremioCredentialedAccounts
@@ -2733,6 +2733,7 @@ export const useSyncStore = create<SyncState>()(
                     lastSyncedAccountIdsEtag: null,
                     lastAppliedAddonCount: null,
                     serverStremioCredentialedAccounts: null,
+                    serverCredentialedPlatforms: null,
                     needsReauth: false
                 })
                 clearRepublishState()
@@ -2763,6 +2764,7 @@ export const useSyncStore = create<SyncState>()(
                 lastSyncedAccountIdsEtag: state.lastSyncedAccountIdsEtag,
                 lastAppliedAddonCount: state.lastAppliedAddonCount,
                 serverStremioCredentialedAccounts: state.serverStremioCredentialedAccounts,
+                serverCredentialedPlatforms: state.serverCredentialedPlatforms,
             }),
             merge: (persistedState, currentState) => ({
                 ...currentState,
@@ -2909,6 +2911,8 @@ bindRepublishHost({
     runRepublish: () => useSyncStore.getState().syncToRemote(false, true),
     getPrevSet: () => useSyncStore.getState().serverStremioCredentialedAccounts,
     setPrevSet: next => useSyncStore.setState({ serverStremioCredentialedAccounts: next }),
+    getPrevPlatforms: () => useSyncStore.getState().serverCredentialedPlatforms,
+    setPrevPlatforms: next => useSyncStore.setState({ serverCredentialedPlatforms: next }),
     membershipChanged: (prev, next) => canonicalMembershipChanged(useAccountStore.getState().accounts, a => !!getStremioAuthKey(a), prev, next),
     schedule: (fn, delayMs) => setTimeout(fn, delayMs),
     cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),

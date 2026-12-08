@@ -82,17 +82,18 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
         const result = await fetchCanonicalShared(ownership, useSyncStore.getState())
         ownership.assert()
         remote = result.canonical
-        learnServerCredentialedAccounts(result.serverStremioCredentialedAccounts)
+        learnServerCredentialedAccounts(result.serverStremioCredentialedAccounts, result.serverCredentialedPlatforms)
     } catch {
         return false // best-effort; never block the push on it
     }
     const serverCredentialed = useSyncStore.getState().serverStremioCredentialedAccounts
+    const serverPlatforms = useSyncStore.getState().serverCredentialedPlatforms
 
     let anyChanged = false
     let walked = 0
 
     for (const account of targets) {
-        if (serverHasStremioCredential(account.id, serverCredentialed, !!getStremioAuthKey(account))) continue
+        if (serverHasStremioCredential(account.id, serverCredentialed, !!getStremioAuthKey(account), serverPlatforms)) continue
         if (walked > 0 && walked % RECONCILE_SLICE_ACCOUNTS === 0) await yieldToMain()
         walked++
         const remoteEntry = remote[account.id]

@@ -11,7 +11,8 @@ import { invalidateCanonicalAddons } from './hydra.js'
 import { invalidateCanonicalForOwner } from '../hydra/canonical-cache.js'
 import { invalidateUserKeys } from '../lib/user-key-cache.js'
 import { metadataCache } from '../lib/metadata-cache.js'
-import { listStremioCredentialedAccountIds } from '../lib/stremio-credentials.js'
+import { listStremioCredentialedAccountIds, listServerCredentialSummary } from '../lib/stremio-credentials.js'
+import { checkpointDependencies } from '../lib/checkpoint-dependencies.js'
 import { hashSyncPassword, isScryptHash, verifySyncPassword, upgradeLegacyPasswordHash, prepareLegacyPasswordUpgrade, applyLegacyPasswordUpgrade } from '../lib/sync-password.js'
 import { isRegistrationsClosed, isReadOnlyReplica } from '../config.js'
 import { assertAccountActive, assertWritablePrimary, refreshAccountAdminState } from '../admin/account-state.js'
@@ -157,23 +158,6 @@ function knownWatchAllowed(id) {
     if (entry.count >= KNOWN_WATCH_MAX) return false
     entry.count++
     return true
-}
-
-async function checkpointDependencies(tx, id) {
-    const canonical = await tx.query(
-        'SELECT account_id, addon_list FROM account_canonical_addons WHERE sync_user = $1 ORDER BY account_id',
-        [id],
-    )
-    const credentials = (await listStremioCredentialedAccountIds(id, tx)).sort()
-    const keys = await tx.query(
-        'SELECT account_id, api_key_hash FROM account_api_keys WHERE sync_user = $1 ORDER BY account_id',
-        [id],
-    )
-    const destinations = await tx.query(
-        'SELECT account_id, updated_at FROM account_addon_destinations WHERE sync_user = $1 ORDER BY account_id',
-        [id],
-    )
-    return { credentials, version: crypto.createHash('sha256').update(JSON.stringify([canonical, credentials, keys, destinations])).digest('hex') }
 }
 
 function readApiKeys(db, id) {
@@ -670,6 +654,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         const capturePrimary = !primaryOnly && !disabled('HILLCLIMB_PRIMARY_PUBLISH')
             && request.headers['x-sync-capture-primary'] === '1'
         const serverStremioCredentialedAccounts = primaryOnly ? [] : await listStremioCredentialedAccountIds(id)
+        // Backwards compatible alongside the Stremio-only set: which platforms the
+        // server can read each account with. Null (not {}) for checkpoint-only pushes
+        // so it can never be mistaken for an authoritative empty summary.
+        const serverCredentialedPlatforms = primaryOnly ? null : await listServerCredentialSummary(id)
 
         const pushedKeyHashes = new Set()
         if (data.apiKeys && typeof data.apiKeys === 'object') {
@@ -792,6 +780,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         skipped: true,
                         contentHash: head.content_hash,
                         serverStremioCredentialedAccounts,
+                        serverCredentialedPlatforms,
                         canonical: skipCanonical.receipts,
                         ...(expanded ? { canonicalAddonsV2: 'accepted' } : {}),
                         ...(Object.keys(skipCanonical.versions).length > 0 ? { canonicalVersions: skipCanonical.versions } : {}),
@@ -919,7 +908,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     fastify.log.info({ category: 'Server' }, 'Overlap for ID ' + id + ': ' + detail + ', content-hash gates the write')
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'conflict', keysChanged, timing: Date.now() - postStart })
                     // A rejected snapshot cannot replace the winner's key registry.
-                    return { success: true, conflict: true, syncedAt: currentSyncedAt, contentHash: row.content_hash ?? null, serverStremioCredentialedAccounts }
+                    return { success: true, conflict: true, syncedAt: currentSyncedAt, contentHash: row.content_hash ?? null, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
                 }
 
                 if (primaryOnly) {
@@ -982,6 +971,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         skipped: true,
                         contentHash: row.content_hash,
                         serverStremioCredentialedAccounts,
+                        serverCredentialedPlatforms,
                         canonical: skipCanonical.receipts,
                         ...canonicalV2Ack,
                         ...(Object.keys(skipCanonical.versions).length > 0 ? { canonicalVersions: skipCanonical.versions } : {}),
@@ -998,7 +988,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     if (previous?.syncSalt !== storedData.syncSalt
                         || (!previousRef && (typeof previous?.watchBlob !== 'string' || !previous.watchBlob))) {
                         return { success: true, conflict: true, syncedAt: currentSyncedAt,
-                            contentHash: row.content_hash, serverStremioCredentialedAccounts }
+                            contentHash: row.content_hash, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
                     }
                     persisted = JSON.stringify(previousRef
                         ? { ...storedData, watchSectionRef: previousRef }
@@ -1228,6 +1218,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 syncedAt: serverTime,
                 contentHash,
                 serverStremioCredentialedAccounts,
+                serverCredentialedPlatforms,
                 canonical: canonicalReceipts,
                 ...(dependencies ? { checkpointDependencies: dependencies.version } : {}),
                 ...canonicalV2Ack,

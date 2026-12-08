@@ -152,7 +152,7 @@ export async function nuvioSignup(
     return res.json()
 }
 
-let canonicalCache: { owner: string; canonical: Record<string, CanonicalEntry>; serverStremioCredentialedAccounts: string[] | null; etag: string | null } | null = null
+let canonicalCache: { owner: string; canonical: Record<string, CanonicalEntry>; serverStremioCredentialedAccounts: string[] | null; serverCredentialedPlatforms: Record<string, string[]> | null; etag: string | null } | null = null
 
 export function _clearCanonicalCache() {
     canonicalCache = null
@@ -161,6 +161,7 @@ export function _clearCanonicalCache() {
 export interface CanonicalFetchResult {
     canonical: Record<string, CanonicalEntry>
     serverStremioCredentialedAccounts: string[] | null
+    serverCredentialedPlatforms: Record<string, string[]> | null
 }
 
 /**
@@ -180,14 +181,17 @@ export async function fetchCanonical(): Promise<CanonicalFetchResult> {
         timeout: 10000,
     })
     if (res.status === 304 && ownCache) {
-        return { canonical: ownCache.canonical, serverStremioCredentialedAccounts: ownCache.serverStremioCredentialedAccounts }
+        return { canonical: ownCache.canonical, serverStremioCredentialedAccounts: ownCache.serverStremioCredentialedAccounts, serverCredentialedPlatforms: ownCache.serverCredentialedPlatforms }
     }
-    if (!res.ok) return { canonical: {}, serverStremioCredentialedAccounts: null }
+    if (!res.ok) return { canonical: {}, serverStremioCredentialedAccounts: null, serverCredentialedPlatforms: null }
     const body = await res.json().catch(() => ({}))
     const canonical = (body.canonical || {}) as Record<string, CanonicalEntry>
     const serverStremioCredentialedAccounts = Array.isArray(body.serverStremioCredentialedAccounts) ? body.serverStremioCredentialedAccounts as string[] : null
-    canonicalCache = { owner, canonical, serverStremioCredentialedAccounts, etag: res.headers.get('etag') }
-    return { canonical, serverStremioCredentialedAccounts }
+    const serverCredentialedPlatforms = body.serverCredentialedPlatforms && typeof body.serverCredentialedPlatforms === 'object' && !Array.isArray(body.serverCredentialedPlatforms)
+        ? body.serverCredentialedPlatforms as Record<string, string[]>
+        : null
+    canonicalCache = { owner, canonical, serverStremioCredentialedAccounts, serverCredentialedPlatforms, etag: res.headers.get('etag') }
+    return { canonical, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
 }
 
 export interface HydraSubscriber {
