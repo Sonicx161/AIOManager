@@ -24,6 +24,7 @@ import { globalWebhookKey } from '../autopilot/global-webhook.js'
 import { isAcceptableNewId } from '../lib/ids.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
+import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
 // Like the canonical store: claim blank-owner legacy rows, never overwrite a row held by
@@ -109,6 +110,8 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log =
         const params = changed.flatMap(([accountId, owner, plaintext]) => [accountId, owner, encrypt(plaintext, PRIMARY_KEY), now])
         await tx.run(`INSERT INTO account_addon_destinations (account_id, sync_user, policy, updated_at) VALUES ${placeholders}
             ON CONFLICT (account_id, sync_user) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at`, params)
+        // The cycle memoizes destination policy per account: a push that changed it must retire them.
+        for (const [accountId] of changed) invalidateAccountDestinations(accountId)
     }
     return [...foreignIds]
 }

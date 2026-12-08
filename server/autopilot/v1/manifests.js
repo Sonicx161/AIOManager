@@ -12,7 +12,7 @@ const MANIFEST_MAX_BYTES = 5 * 1024 * 1024
 const guardedManifestFetch = (url, { method, headers, signal, redirect = 'manual', timeoutMs = MANIFEST_TIMEOUT_MS } = {}) =>
     guardedWebFetch(url, { method, headers, signal, redirect, maxBytes: MANIFEST_MAX_BYTES, connectTimeoutMs: timeoutMs, totalTimeoutMs: timeoutMs + 1000 })
 
-export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFetch }) {
+export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFetch, cycleCache = null }) {
     const sanitizeManifest = (manifest, transportUrl = '') => {
         const isUnknown = !manifest?.name || manifest?.name === 'Unknown Addon' || manifest?.name === 'Restoring Addon...'
         const name = isUnknown && transportUrl ? deriveAddonName(transportUrl) : (manifest?.name || 'Unknown Addon')
@@ -40,7 +40,28 @@ export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFet
     /**
      * Internal manifest fetcher that respects proxy limits
      */
-    async function fetchManifestRaw(url, accountId) {
+    // The account rides the memo key: the request carries x-stremio-account upstream, so a
+    // manifest fetched for one account (or for none) must never be replayed for another.
+    const manifestMemoKey = (url, accountId) => `${accountId || ''}\0${normalizeAddonUrl(url).toLowerCase()}`
+
+    async function fetchManifestRaw(url, accountId, { force = false } = {}) {
+        const memoKey = manifestMemoKey(url, accountId)
+        const memo = cycleCache?.manifest
+        if (!force) {
+            const cached = memo?.get(memoKey)
+            if (cached) return cached
+        }
+        const pending = fetchManifestUncached(url, accountId)
+        if (memo) {
+            memo.set(memoKey, pending)
+            const manifest = await pending
+            if (!manifest && memo.get(memoKey) === pending) memo.delete(memoKey)
+            return manifest
+        }
+        return pending
+    }
+
+    async function fetchManifestUncached(url, accountId) {
         try {
             const response = await enqueueProxyRequest(url, async () => {
                 const controller = new AbortController()
@@ -123,8 +144,13 @@ export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFet
      * This is used to force Stremio to refresh its catalog cache.
      */
     const fetchAndRefreshManifest = async (url, accountId) => {
+        const memoKey = manifestMemoKey(url, accountId)
+        // First explicit refresh of this key this cycle bypasses the memo; later ones reuse
+        // the value fetched this cycle, which is fresh rather than stale.
+        const force = !cycleCache?.manifest.isRefreshed(memoKey)
         try {
-            const manifest = await fetchManifestRaw(url, accountId)
+            const manifest = await fetchManifestRaw(url, accountId, { force })
+            if (manifest) cycleCache?.manifest.markRefreshed(memoKey)
             return isSubstantial(manifest) ? manifest : null
         } catch (e) {
             return null

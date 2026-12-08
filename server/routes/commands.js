@@ -5,6 +5,7 @@ import { createStremioDriver } from '../providers/stremio-driver.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { resolveStremioAuthKey } from '../lib/stremio-credentials.js'
 import { assertAccountActive, assertWritablePrimary, gateCode } from '../admin/account-state.js'
+import { invalidateAccountLiveRead } from '../autopilot/v1/cycle-cache.js'
 
 // Phase 1b proof commands. Registry ids from src/components/accounts/bulk-actions/registry.ts
 // are the command names; only the subset the server can execute on its own is wired here.
@@ -75,6 +76,8 @@ async function applyProtection(fastify, syncUser, accountId, isProtected) {
     })
     if (changed > 0) {
         await driver.writeAddons(authKey, updatedAddons)
+        // The account's live collection changed outside a cycle: retire its memoized read.
+        invalidateAccountLiveRead(accountId)
     }
     return { accountId, ok: true, changed, total: updatedAddons.length }
 }

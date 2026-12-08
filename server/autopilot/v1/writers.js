@@ -7,6 +7,7 @@ import { urlRef, scrubUrls } from './url-ref.js'
 import { loadCanonicalDestinations, withCurrentDestinations, resolveStremioConnectionId, stremioExcludedUrlsFromPolicy } from './destinations.js'
 import { preserveLiveMembers } from '../one-active.js'
 import { invalidateCanonicalAddons, invalidateCanonicalByAuthKey } from '../../hydra/canonical-cache.js'
+import { invalidateAccountCaches, invalidateAccountLiveRead } from './cycle-cache.js'
 import { ownerCanWrite } from '../../admin/account-state.js'
 import { withStremioWriteLock } from '../../lib/stremio-write-lock.js'
 
@@ -38,7 +39,7 @@ const liveChainOn = (live, chain, ignored = []) => {
         .filter(url => members.has(url)))]
 }
 
-export function createWriters({ fastify, nowMs, reconciler, stremioDriver, siblingChainPlans, buildReconciledList, fetchAndRefreshManifest, prepareAddonsForStremio, areCollectionsDifferent, runtimeState = null, workerFence = null }) {
+export function createWriters({ fastify, nowMs, reconciler, stremioDriver, siblingChainPlans, buildReconciledList, fetchAndRefreshManifest, prepareAddonsForStremio, areCollectionsDifferent, runtimeState = null, workerFence = null, cycleCache = null }) {
     const canWriteRule = async (ruleId, accountId, owner) => {
         if (!ruleId) return true
         // In-memory owner-state check first: a blocked owner behaves like a paused rule.
@@ -63,8 +64,8 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
 
         // Filter after flag overlays and merges, for this exact login as well
         // as its platform. A sibling login's exclusion never changes this one.
-        const policyByUrl = await loadCanonicalDestinations(accountId, syncUser)
-        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId)
+        const policyByUrl = await loadCanonicalDestinations(accountId, syncUser, cycleCache)
+        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId, cycleCache)
         const stremioExcluded = stremioExcludedUrlsFromPolicy(policyByUrl, targetId)
         const policyFiltered = stremioExcluded.size > 0
             ? refreshedMerged.filter(a => !stremioExcluded.has(normalizeAddonUrl(a.transportUrl || '').toLowerCase()))
@@ -119,6 +120,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             } finally {
                 invalidateCanonicalAddons(accountId, syncUser)
                 invalidateCanonicalByAuthKey(authKey)
+                invalidateAccountLiveRead(accountId)
             }
         }
         return finalAddons
@@ -147,7 +149,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         if (held) runtimeState?.setRuleCheckError(rule.id, rule.account_id, 'contested_by_other_writer', 'Another writer keeps changing these addons. Enforcement is paused.', held)
         if (preserveUrls.includes(normalizeAddonUrl(activeUrl))) return { synced: [], syncedIds: [], failedIds: targets.map(c => c.id), chainGuardSkipped: true, recoveredAddons: [] }
         if (!await canWriteRule(rule.id, rule.account_id, rule.owner_sync_user)) return { synced: [], syncedIds: [], failedIds: targets.map(c => c.id), chainGuardSkipped: true, recoveredAddons: [] }
-        const currentAddons = await withCurrentDestinations(reconciledAddons, rule.account_id, rule.owner_sync_user)
+        const currentAddons = await withCurrentDestinations(reconciledAddons, rule.account_id, rule.owner_sync_user, cycleCache)
         const targetNorm = normalizeAddonUrl(activeUrl || '').toLowerCase()
         const carriesEnabledOwnTarget = currentAddons.some(addon =>
             normalizeAddonUrl(addon?.transportUrl || '').toLowerCase() === targetNorm && addon?.flags?.enabled !== false
@@ -243,7 +245,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             owner = descriptor.ownerSyncUser ?? owner ?? (await db.get('SELECT owner_sync_user FROM autopilot_rules WHERE id = $1 AND account_id = $2', [ruleId, accountId]))?.owner_sync_user
             return await withStremioWriteLock({ syncUser: owner, accountId, authKey }, async () => {
                 const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId)
-                built.canonical = await withCurrentDestinations(built.canonical, accountId, owner)
+                built.canonical = await withCurrentDestinations(built.canonical, accountId, owner, cycleCache)
                 await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, preserveUrls: built.preserveUrls || [] })
                 runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])
                 return built.canonical
@@ -253,6 +255,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
                 fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId)}] Auth Key Expired (401). Disabling rule.`)
                 const [ownerSql, ownerParams] = ownerPredicate(owner, 4)
                 await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), ruleId, accountId, ...ownerParams])
+                invalidateAccountCaches(accountId)
             }
             fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId)}] Mirror sync failed: ${scrubUrls(err.message)}`)
             throw err

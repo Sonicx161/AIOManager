@@ -16,6 +16,7 @@ import { createCommit } from './v1/commit.js'
 import { createProcessRule } from './v1/process-rule.js'
 import { createScheduler } from './v1/scheduler.js'
 import { createConnectionRetry } from './v1/connection-retry.js'
+import { createCycleCache } from './v1/cycle-cache.js'
 import { scrubUrls } from './v1/url-ref.js'
 import { autopilotTripwire, guardFetch, guardProvider } from './write-tripwire.js'
 
@@ -50,6 +51,9 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     // Steady-rule heartbeat cadence; keeps persisted last_check fresh well under the client's 15-min staleness threshold
     const RULE_HEARTBEAT_MS = envMs('AUTOPILOT_HEARTBEAT_MS', 300000, 30_000)
     const runtimeState = createRuntimeState({ nowMs, RULE_RUNTIME_TTL_MS, MAX_RULE_RUNTIME_ENTRIES })
+    // Cycle-scoped read caches (sibling prefetch, live Stremio read, manifests, policy reads).
+    // Cleared at every cycle boundary and on every rule commit, so nothing survives a cycle.
+    const cycleCache = createCycleCache()
     const { getRuleRuntimeState, clearRuleRuntimeState, clearAccountRuleRuntimeState, shouldSkipRuleCheck, setRuleRuntimeState } = runtimeState
 
     const RULE_CACHE_MAX_BYTES = Math.max(0, parseInt(globalThis.process?.env?.AUTOPILOT_RULE_CACHE_MAX_BYTES || String(256 * 1024 * 1024), 10) || 0)
@@ -66,24 +70,24 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         ...(deps.healthRetryDelayMs != null ? { retryDelayMs: deps.healthRetryDelayMs } : {}),
     })
 
-    const { isSubstantial, fetchManifestRaw, areCollectionsDifferent, prepareAddonsForStremio, fetchAndRefreshManifest } = createManifests({ fastify, nowMs, fetchImpl: deps.fetch })
+    const { isSubstantial, fetchManifestRaw, areCollectionsDifferent, prepareAddonsForStremio, fetchAndRefreshManifest } = createManifests({ fastify, nowMs, fetchImpl: deps.fetch, cycleCache })
     const { recordFailoverHistory } = createHistory({ fastify, nowMs })
     const workerLock = deps.workerLock !== undefined ? deps.workerLock
         : (autopilotWorkerEnabled() && !['1', 'true', 'yes', 'on'].includes(String(globalThis.process?.env?.READ_ONLY_REPLICA || '').toLowerCase()) ? createWorkerLock({ log: fastify.log, now: nowMs }) : null)
     const workerFence = workerLock?.fence ? () => workerLock.fence() : null
     runtimeState.conflicts.setRecorder?.(recordFailoverHistory)
     const cycleTargets = runtimeState.cycleTargets
-    const { siblingKey, prefetchSiblingRows, siblingChainPlans } = createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts: runtimeState.conflicts })
+    const { siblingKey, prefetchSiblingRows, siblingChainPlans } = createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts: runtimeState.conflicts, cycleCache })
     const loadStremioExcludedUrls = async (accountId, syncUser, authKey, connectionId) => {
-        const policyByUrl = await loadCanonicalDestinations(accountId, syncUser)
-        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId)
+        const policyByUrl = await loadCanonicalDestinations(accountId, syncUser, cycleCache)
+        const targetId = await resolveStremioConnectionId(accountId, syncUser, authKey, connectionId, cycleCache)
         return stremioExcludedUrlsFromPolicy(policyByUrl, targetId)
     }
-    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState, loadStremioExcludedUrls })
+    const { buildReconciledList } = createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans, runtimeState, loadStremioExcludedUrls, cycleCache })
 
     const { writeStremioCollection, enforceConnectionOnly, syncStremioLive } = createWriters({
         fastify, nowMs, reconciler, stremioDriver, siblingChainPlans, buildReconciledList,
-        fetchAndRefreshManifest, prepareAddonsForStremio, areCollectionsDifferent, runtimeState, workerFence,
+        fetchAndRefreshManifest, prepareAddonsForStremio, areCollectionsDifferent, runtimeState, workerFence, cycleCache,
     })
 
     const { sendNotification, notifyTransition } = createNotify({ fastify, nowMs, fetchImpl, decryptRuleField })
@@ -96,7 +100,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
         recordFailoverHistory, notifyTransition, planCommit,
         ruleSnapshots: { get: ruleCache.ruleSnapshotGet, set: ruleCache.ruleSnapshotSet, getList: ruleCache.ruleListGet, holdList: ruleCache.ruleListHold, releaseList: ruleCache.ruleListRelease },
-        connectionRetry, stremioDriver, workerFence,
+        connectionRetry, stremioDriver, workerFence, cycleCache,
     })
     // Safe mode stops new rules mid-cycle; the seen set sizes the derived write limits.
     // A check that throws (proxy queue saturated) still records the attempt and its error, in memory only.
@@ -115,7 +119,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         fastify, nowMs, cycleTargets, ruleCache, shouldSkipRuleCheck, prefetchSiblingRows, siblingKey,
         processAutopilotRule, flushUpdates, AUTOPILOT_SCAN_CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE,
         AUTOPILOT_CYCLE_BUDGET_MS, RULE_RECHECK_MS, AUTOPILOT_CYCLE_WATCHDOG_MS, AUTOPILOT_RULE_CONCURRENCY,
-        probeCycle: { begin: beginProbeCycle, end: endProbeCycle }, workerLock,
+        probeCycle: { begin: beginProbeCycle, end: endProbeCycle }, workerLock, cycleCache,
     })
 
     return {

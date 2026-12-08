@@ -14,6 +14,7 @@ import { deriveAddonName, maskContext, truncateUrl } from '../utils/log-helpers.
 import { trace, keyTag, traceEnabled, hostOf } from '../utils/trace.js'
 import { getAddonUrlKey } from '../utils/addon-url.js'
 import { invalidateCanonicalAddons, invalidateCanonicalByAuthKey } from '../hydra/canonical-cache.js'
+import { clearAllLiveReads, invalidateAccountLiveRead } from '../autopilot/v1/cycle-cache.js'
 import { PRIMARY_KEY } from '../keys.js'
 import { AVATAR_ALLOWED_TYPES, AVATAR_BUDGET_BYTES, AVATAR_CACHE_CONTROL, AVATAR_MAX_BYTES, AVATAR_SIGN_BATCH_MAX, POSTER_CACHE_CONTROL, clampImageWidth, createByteBudget, declaredTypeConflicts, detectImageType, ifNoneMatchSatisfies, keepCachedArtifact, metahubVariantUrl, signAvatarUrl, verifyAvatarSignature } from '../utils/image-variants.js'
 import { recordClientCollectionWrite } from '../lib/client-collection-writes.js'
@@ -21,6 +22,8 @@ import { recordClientCollectionWrite } from '../lib/client-collection-writes.js'
 export const briefAddons = (addons) => (Array.isArray(addons) ? addons.map(a => ({ id: a?.manifest?.id || a?.id || '?', host: a?.transportUrl ? hostOf(a.transportUrl) : '' })) : [])
 
 const SHRINK_GUARD_RATIO = 0.25
+// x-account-context values that name no single account: a write under them retires every live read.
+const ACCOUNT_AGNOSTIC_CONTEXTS = new Set(['', 'Unknown', 'Profile Swap', 'Bulk Op', 'Clear All'])
 const isSuspiciousShrink = (previousCount, nextCount) => (
     previousCount > 0 && nextCount < Math.ceil(previousCount * SHRINK_GUARD_RATIO)
 )
@@ -869,6 +872,10 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             invalidateCanonicalByAuthKey(payload.authKey)
             const syncUser = request.deviceAuth?.accountUuid || request.headers['x-sync-user']
             const accountId = String(accountContext).replace(/: rollback$/, '')
+            // A proxied collection write must never leave a stale live read behind: retire the
+            // named account, or every live read when the context is only a generic label.
+            if (ACCOUNT_AGNOSTIC_CONTEXTS.has(accountId)) clearAllLiveReads()
+            else invalidateAccountLiveRead(accountId)
             if (syncUser && accountId && accountId !== 'Unknown') invalidateCanonicalAddons(accountId, String(syncUser))
         }
 

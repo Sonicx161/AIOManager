@@ -32,7 +32,7 @@ export function createProcessRule({
     memberStatus, getHealthLatency, isSubstantial, fetchManifestRaw,
     buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
     recordFailoverHistory, notifyTransition, planCommit,
-    ruleSnapshots = null, connectionRetry = null, stremioDriver = null, workerFence = null,
+    ruleSnapshots = null, connectionRetry = null, stremioDriver = null, workerFence = null, cycleCache = null,
 }) {
     const { setRuleRuntimeState, getRuleRuntimeState, clearRuleRuntimeState } = runtimeState
     const noteCheckError = runtimeState.setRuleCheckError ?? (() => {})
@@ -62,6 +62,7 @@ export function createProcessRule({
         if (decryptFailures >= 3) {
             const [ownerSql, ownerParams] = ownerPredicate(rule.owner_sync_user, 4)
             await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [now, rule.id, rule.account_id, ...ownerParams])
+            cycleCache?.sibling.invalidateAccount(rule.account_id)
             clearRuleRuntimeState(rule.id)
             fastify.log.error({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Disabled rule ${rule.id} after repeated decrypt failures.`)
         }
@@ -92,7 +93,7 @@ export function createProcessRule({
                 if (connections.length === 0) { connectionRetry.clear(rule.id); return }
                 const live = await stremioDriver.readAddons(decryptedAuthKey)
                 const own = applyOneActiveFlags(live, normalizedChain, normalizedTarget, preserveUrls).list
-                const list = await withCurrentDestinations(own, rule.account_id, rule.owner_sync_user)
+                const list = await withCurrentDestinations(own, rule.account_id, rule.owner_sync_user, cycleCache)
                 const result = await reconciler.enforceAccount(rule.account_id, connections, list, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
                 await ensureWorkerFence()
                 runtimeState.conflicts?.recordWrite(rule, normalizedChain.filter(url => !preserveUrls.includes(url)), normalizedTarget, connections.filter(c => !unpushedConnectionIds(connections, result).includes(c.id)).map(c => c.id))
@@ -482,7 +483,7 @@ export function createProcessRule({
                     // interleave with a Hydra collection write. Nothing inside re-acquires it.
                     const result = await withStremioWriteLock({ accountId: rule.account_id, authKey: decryptedAuthKey }, async () => {
                         const built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id)
-                        built.canonical = await withCurrentDestinations(built.canonical, rule.account_id, rule.owner_sync_user)
+                        built.canonical = await withCurrentDestinations(built.canonical, rule.account_id, rule.owner_sync_user, cycleCache)
                         reconciledList = built.canonical
                         const stremioWriter = async (conn) => {
                             try {
@@ -492,6 +493,7 @@ export function createProcessRule({
                                     fastify.log.error({ category: 'Autopilot', fmt: 'ap.auth_expired', acct: rule.account_id }, `[${maskContext(rule.account_id)}] Auth Key Expired (401). Disabling rule.`)
                                     const [ownerSql, ownerParams] = ownerPredicate(rule.owner_sync_user, 4)
                                     await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), rule.id, rule.account_id, ...ownerParams])
+                                    cycleCache?.sibling.invalidateAccount(rule.account_id)
                                 }
                                 throw err
                             }

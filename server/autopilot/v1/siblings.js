@@ -4,7 +4,7 @@ import { decrypt } from '../../crypto.js'
 import { FALLBACK_KEYS } from '../../keys.js'
 import { maskContext } from '../../utils/log-helpers.js'
 
-export function createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts = null }) {
+export function createSiblings({ fastify, decryptRuleField, cycleTargets, conflicts = null, cycleCache = null }) {
     // Sibling chains of the same account: chain membership is stable (only the active member
     // moves), so reading it from the rule rows is safe; the sibling's *target* is read from
     // the current cycle first (a rule persists active_url only after the whole account batch,
@@ -96,10 +96,25 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
     // The unary plus keeps SQLite on the account index for the sibling probe; Postgres keeps its active-rule index.
     const prefetchSiblingRows = async (rules) => {
         const pairs = new Map()
-        for (const rule of rules) pairs.set(siblingKey(rule.owner_sync_user, rule.account_id), [])
-        const accountIds = [...new Set(rules.map(r => r.account_id).filter(Boolean))]
+        // Keys served from the cycle cache. Their arrays are copied into pairs and never
+        // written back, so a later SQL prefetch cannot mutate or duplicate a cached entry.
+        const uncachedKeys = new Set()
+        const uncached = []
+        for (const rule of rules) {
+            const key = siblingKey(rule.owner_sync_user, rule.account_id)
+            if (pairs.has(key)) continue
+            const cached = cycleCache?.sibling.get(key)
+            if (cached) pairs.set(key, [...cached])
+            else {
+                pairs.set(key, [])
+                uncachedKeys.add(key)
+                uncached.push(rule)
+            }
+        }
+        if (uncached.length === 0) return pairs
+        const accountIds = [...new Set(uncached.map(r => r.account_id).filter(Boolean))]
         if (accountIds.length === 0) return pairs
-        const owners = [...new Set(rules.map(r => r.owner_sync_user || ''))]
+        const owners = [...new Set(uncached.map(r => r.owner_sync_user || ''))]
         const accountPh = accountIds.map((_, i) => `$${i + 1}`).join(',')
         const ownerPh = owners.map((_, i) => `$${accountIds.length + i + 1}`).join(',')
         const activeProbe = db.type === 'postgres' ? 'o.is_active = 1' : '+o.is_active = 1'
@@ -119,17 +134,24 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
             const fieldsById = await siblingFieldsFor(heads)
             if (fieldsById) {
                 for (const head of heads) {
+                    const key = siblingKey(head.owner_sync_user, head.account_id)
+                    if (!uncachedKeys.has(key)) continue
                     const fields = fieldsById.get(head.id)
-                    pairs.get(siblingKey(head.owner_sync_user, head.account_id))?.push({
+                    pairs.get(key)?.push({
                         id: head.id, account_id: head.account_id, owner_sync_user: head.owner_sync_user,
                         priority_chain: fields.priority_chain, active_url: fields.active_url, updated_at: fields.updated_at,
                     })
                 }
+                for (const key of uncachedKeys) cycleCache?.sibling.set(key, pairs.get(key))
                 return pairs
             }
             // The two reads disagreed about a rule: take everything from one scoped read instead.
             const rows = await scopedRead('r.id, r.account_id, r.owner_sync_user, r.priority_chain, r.active_url, r.updated_at')
-            for (const row of rows || []) pairs.get(siblingKey(row.owner_sync_user, row.account_id))?.push(row)
+            for (const row of rows || []) {
+                const key = siblingKey(row.owner_sync_user, row.account_id)
+                if (uncachedKeys.has(key)) pairs.get(key)?.push(row)
+            }
+            for (const key of uncachedKeys) cycleCache?.sibling.set(key, pairs.get(key))
             return pairs
         } catch (err) {
             fastify.log.warn({ category: 'Autopilot' }, `Batched sibling chain read failed, using per-rule reads: ${err.message}`)

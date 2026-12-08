@@ -3,7 +3,7 @@ import { maskContext, truncateUrl } from '../../utils/log-helpers.js'
 import { urlRef } from './url-ref.js'
 import { preserveLiveMembers } from '../one-active.js'
 
-export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans = null, runtimeState = null, loadStremioExcludedUrls = null }) {
+export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans = null, runtimeState = null, loadStremioExcludedUrls = null, cycleCache = null }) {
     // retainedUrls: chain members owned by other rules of the account (sibling plans),
     // preserved/contested URLs, and URLs deliberately excluded from Stremio by destination
     // policy. They are legitimately absent from a live Stremio read and must never be pruned.
@@ -98,7 +98,16 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
      * Behaves exactly like the Manager's toggle buttons.
      */
     const buildReconciledList = async (authKey, chain, activeUrl, accountId, ruleId, storedAddonList = [], forceReinstall = false, ownerSyncUser = undefined, connectionId = undefined) => {
-        const remoteAddons = await stremioDriver.readAddons(authKey)
+        const liveReadKey = `${accountId}\0${connectionId || ''}\0${authKey}`
+        let liveRead = cycleCache?.liveRead.get(liveReadKey)
+        if (!liveRead) {
+            liveRead = Promise.resolve().then(() => stremioDriver.readAddons(authKey))
+            if (cycleCache) {
+                cycleCache.liveRead.set(liveReadKey, liveRead)
+                liveRead.catch(() => cycleCache.liveRead.delete(liveReadKey))
+            }
+        }
+        const remoteAddons = await liveRead
         const stremioExcluded = loadStremioExcludedUrls
             ? [...(await loadStremioExcludedUrls(accountId, ownerSyncUser, authKey, connectionId) || [])]
             : []

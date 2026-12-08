@@ -5,12 +5,15 @@ import { isExcludedFromDestinations } from '../../utils/addon-destinations.js'
 import { loadAccountDestinations } from '../../lib/addon-destination-store.js'
 
 // Read owner-scoped policy per write; null means no stored policy, so callers preserve what they hold.
-export const loadCanonicalDestinations = async (accountId, syncUser) => {
-    return loadAccountDestinations(db, accountId, syncUser)
+// cache (the cycle cache) memoizes the read for one Autopilot cycle; outside a cycle it is a pass-through.
+const fromCache = (cache, name, key, loader) => (cache?.getOrLoad ? cache.getOrLoad(name, key, loader) : loader())
+
+export const loadCanonicalDestinations = async (accountId, syncUser, cache = null) => {
+    return fromCache(cache, 'destinations', `${accountId}\0${syncUser || ''}`, () => loadAccountDestinations(db, accountId, syncUser))
 }
 
-export const withCurrentDestinations = async (addons, accountId, syncUser) => {
-    const policy = await loadCanonicalDestinations(accountId, syncUser)
+export const withCurrentDestinations = async (addons, accountId, syncUser, cache = null) => {
+    const policy = await loadCanonicalDestinations(accountId, syncUser, cache)
     if (!policy) return addons
     return (addons || []).map(addon => {
         const current = policy.get(normalizeAddonUrl(addon?.transportUrl || '').toLowerCase())
@@ -21,8 +24,8 @@ export const withCurrentDestinations = async (addons, accountId, syncUser) => {
     })
 }
 
-export const resolveStremioConnectionId = async (accountId, syncUser, authKey, connectionId) => {
-    const identity = await resolveStremioConnectionIdentity(accountId, syncUser, authKey, connectionId)
+export const resolveStremioConnectionId = async (accountId, syncUser, authKey, connectionId, cache = null) => {
+    const identity = await fromCache(cache, 'connectionIdentity', `${accountId}\0${syncUser || ''}\0${authKey || ''}\0${connectionId || ''}`, () => resolveStremioConnectionIdentity(accountId, syncUser, authKey, connectionId))
     return identity.ambiguous || identity.legacy ? undefined : identity.connectionId
 }
 

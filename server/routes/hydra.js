@@ -6,6 +6,7 @@ import { decrypt, encrypt } from '../crypto.js'
 import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
 import { ownerSaveDb } from '../autopilot/write-tripwire.js'
 import { nextRuleVersion } from '../autopilot/v1/rule-version.js'
+import { invalidateAccountLiveRead } from '../autopilot/v1/cycle-cache.js'
 import { VERSION } from '../config.js'
 import { enqueueProxyRequest } from '../proxy-queue.js'
 import { guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
@@ -436,6 +437,7 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
             } finally {
                 // A failed or timed-out Set may still have landed.
                 invalidateCanonicalAddons(accountId, syncUser)
+                invalidateAccountLiveRead(accountId)
             }
             stremioWriteThrough = true
         }
