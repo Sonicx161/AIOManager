@@ -22,6 +22,7 @@
  */
 
 import { mergeDestinationsPolicy } from './addon-destinations.ts'
+import { tombstoneActive } from './addon-tombstones.ts'
 
 export interface CanonicalAddon {
     transportUrl: string
@@ -48,6 +49,8 @@ export interface ThreeWayMergeOptions {
      * inbound deletion and removed. Default false: inbound writers add/update only.
      */
     inboundDeletesShrink?: boolean
+    /** Deleted addons (normalized URL -> deletedAt): an inbound-only key is a delete, not an add. */
+    tombstones?: Record<string, number> | undefined
 }
 
 export interface ThreeWayMergeResult {
@@ -105,7 +108,8 @@ function sortDeep(value: unknown): unknown {
 
 /**
  * Merge an inbound `remote` canonical list with the client's `local` addons against the
- * `base` (the canonical this client last reconciled to; pass null/[] if none recorded).
+ * `base` (the canonical this client last reconciled to; pass null/undefined if none is
+ * recorded). A recorded empty base (`[]`) is a real ancestor, not a first run.
  *
  * First-run safety: with no recorded base the client has never folded this Hub, so a
  * populated remote is external inbound content (API-key writers) — NOT evidence of the
@@ -122,14 +126,19 @@ export function threeWayMergeCanonical(
 ): ThreeWayMergeResult {
     const inboundDeletesShrink = opts.inboundDeletesShrink ?? false
     const stableOf = memoStable()
-    const hasRecordedBase = !!(base && base.length)
+    const tombstones = opts.tombstones
+    // Same kill switch and TTL rule as filterResurrected: an expired or disabled
+    // tombstone must not suppress an inbound add.
+    const isTombstoned = (key: string) => tombstoneActive(tombstones, key)
+    // Presence, not length: a recorded empty base is a real ancestor.
+    const hasRecordedBase = base !== null && base !== undefined
     if (!hasRecordedBase) {
         const localMap = new Map<string, CanonicalAddon>()
         for (const a of local) { const k = keyOf(a); if (k) localMap.set(k, a) }
         const result: CanonicalAddon[] = [...local]
         for (const a of remote) {
             const k = keyOf(a)
-            if (!k || localMap.has(k)) continue
+            if (!k || localMap.has(k) || isTombstoned(k)) continue
             localMap.set(k, a)
             result.push(a)
         }
@@ -176,6 +185,8 @@ export function threeWayMergeCanonical(
         } else if (!inL && inR) {
             if (inB) {
                 // In base + remote, gone from local → client deleted it → honour (drop).
+            } else if (isTombstoned(k)) {
+                // Inbound-only, but the user deleted this URL locally → a delete, not an add.
             } else {
                 // Not in base, not local → inbound add → take it.
                 result.push(R as CanonicalAddon)

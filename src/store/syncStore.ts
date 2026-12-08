@@ -39,6 +39,8 @@ import {
     consumeForceFlag,
     resetRepublishAttempts,
     clearRepublishState,
+    noteCanonicalRejected,
+    nextPushedHash,
 } from '@/lib/canonical-republish'
 
 export { learnServerCredentialedAccounts }
@@ -2232,7 +2234,6 @@ export const useSyncStore = create<SyncState>()(
                     // Recheck push ownership after loading completion helpers.
                     const canonicalBase = await import('@/lib/canonical-base').catch(() => null)
                     if (!pushCurrent()) return false
-                    syncRuntime.lastPushedHash = stateHash
                     syncRuntime.lastSyncedAccountCount = accountCount
                     // The pushed settings are the cloud copy now: local edits stop counting as unsynced.
                     markSyncedSettingsPushed(sentSettingsValues)
@@ -2273,15 +2274,8 @@ export const useSyncStore = create<SyncState>()(
                         }).catch(() => { })
                     }
 
-                    // Advance the merge base ONLY on a confirmed push; base is "what the
-                    // server confirmed it received," never "what we hoped to send." If the
-                    // push had failed, leaving the base stale would make the next merge
-                    // mistake a just-deleted addon for an inbound add and resurrect it.
-                    // Receipts make that per hub: a rejected canonical (shrink guard,
-                    // other workspace) keeps its old base, and the rejected snapshot is
-                    // not retried; it rides later pushes unchanged and the server
-                    // re-evaluates its guards with no extra writes. Receipt-less replies
-                    // (older servers) keep confirming every entry.
+                    // Advance the merge base only on a confirmed push: base is what the server
+                    // confirmed, never what we sent. A rejected hub keeps it and retries via a forced push.
                     const canonicalReceipts = resData.canonical
                     let rejectedHubs: string[] = []
                     if (canonicalBase) {
@@ -2300,6 +2294,10 @@ export const useSyncStore = create<SyncState>()(
                         rejectedHubs = canonicalBase.rejectedCanonicalEntries(canonicalEntries, canonicalReceipts)
                     }
                     if (rejectedHubs.length > 0) trace('sync', 'push.canonical-rejected', { accountId: auth.id, hubs: rejectedHubs.join(',') })
+                    // A rejected canonical hub is not certified: keep the previous hash and
+                    // force the next push past the skip gate so the canonical write retries.
+                    syncRuntime.lastPushedHash = nextPushedHash(syncRuntime.lastPushedHash, stateHash, rejectedHubs)
+                    if (rejectedHubs.length > 0) noteCanonicalRejected(rejectedHubs)
 
                     if (get().pendingConflictAccountId === auth.id) set({ pendingConflictAccountId: null })
                     set({ lastSyncedAt: readServerSyncTimestamp(resData.syncedAt) ?? get().lastSyncedAt, needsReauth: false, lastAppliedAccountCount: accountCount, lastAppliedAddonCount: addonCount, lastSyncedNotesCount: notesToPush.length })
@@ -2336,7 +2334,7 @@ export const useSyncStore = create<SyncState>()(
                     trace('sync', 'push.success', { accountId: auth.id, isAuto, bytes: logicalByteLength(), compressed: encrypted.compressed, timing: Date.now() - pushStart })
                     syncRuntime.pendingRetry = false
                     syncRuntime.pendingVaultRetry = false
-                    resetRepublishAttempts()
+                    if (rejectedHubs.length === 0) resetRepublishAttempts()
                     // Confirmed delivery retires any pending-push marker for this workspace.
                     noteConfirmedPush(getActiveWorkspaceId())
 

@@ -115,7 +115,7 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                 : filterResurrected(remoteAddons, [], deletionState.deletedAddons)
             const { addons: merged, changed } = remoteMatchesBase
                 ? { addons: local, changed: false }
-                : threeWayMergeCanonical(base, local, survivingRemote)
+                : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons })
             mergedCount = merged.length
             const localSuppressed = local.length !== (current.addons || []).length
             if (!changed && !localSuppressed) continue

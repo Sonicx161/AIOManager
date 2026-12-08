@@ -30,6 +30,15 @@ export function normUrl(url: string | undefined): string {
 
 const key = (url: string | undefined) => normUrl(url)
 
+// Single source of the kill switch and TTL rule for every tombstone consumer.
+export function tombstoneActive(tombstones: Tombstones | undefined, url: string | undefined, now = Date.now(), ttl = DEFAULT_TTL_MS): boolean {
+    if (!TOMBSTONES_ENABLED || !tombstones) return false
+    const k = key(url)
+    if (!k) return false
+    const ts = tombstones[k]
+    return ts !== undefined && now - ts < ttl
+}
+
 export function addTombstones(tombstones: Tombstones | undefined, urls: Array<string | undefined>, now = Date.now(), restored?: Tombstones): Tombstones {
     const out: Tombstones = { ...(tombstones || {}) }
     for (const u of urls) {

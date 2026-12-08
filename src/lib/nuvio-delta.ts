@@ -167,10 +167,30 @@ function operationOf(row: DeltaRow): 'upsert' | 'delete' {
     throw new NuvioDeltaError('Nuvio delta row has an unknown operation; refusing a partial apply')
 }
 
+const specificityFields = ['season', 'episode', 'video_id', 'progress_key'] as const
+
+// A partial delete must pin every identity field the cached row pins.
+function lessSpecificThan(partial: DeltaRow, cached: DeltaRow): boolean {
+    return specificityFields.some(field => cached[field] != null && partial[field] == null)
+}
+
+function identityMatches(row: DeltaRow, cached: DeltaRow, fields: readonly string[]): boolean {
+    if (row.content_id == null || cached.content_id == null) return false
+    if (String(row.content_id) !== String(cached.content_id)) return false
+    for (const field of fields) {
+        const want = row[field]
+        if (want === undefined || want === null) continue
+        const got = cached[field]
+        // A field the delete names but the cached row lacks cannot be proven equal.
+        if (got === undefined || got === null || String(want) !== String(got)) return false
+    }
+    return true
+}
+
 function applyDelta<T extends DeltaRow>(
     cached: readonly T[],
     page: unknown,
-    options: { afterEventId: number, limit: number, keyOf: (row: DeltaRow) => string },
+    options: { afterEventId: number, limit: number, keyOf: (row: DeltaRow) => string, identityFields: readonly string[] },
 ): DeltaApplyResult<T> {
     if (!Array.isArray(page)) throw new NuvioDeltaError('Nuvio delta page is not a list; refusing a partial apply')
     if (page.length > options.limit) throw new NuvioDeltaError('Nuvio delta page is larger than requested; refusing a partial apply')
@@ -185,8 +205,31 @@ function applyDelta<T extends DeltaRow>(
         const key = options.keyOf(row)
         if (!key) throw new NuvioDeltaError('Nuvio delta row has no identity; refusing a partial apply')
         cursorEventId = eventId
-        if (operationOf(row) === 'delete') rows.delete(key)
-        else rows.set(key, row as T)
+        if (operationOf(row) === 'upsert') { rows.set(key, row as T); continue }
+        // Delete: exact key first, then a partial row resolves through its identity fields.
+        // An unresolvable delete is rejected so the caller does a full read instead of leaving a ghost.
+        if (rows.has(key)) { rows.delete(key); continue }
+        // No usable content id and no exact key: the delete names nothing resolvable.
+        if (row.content_id == null) throw new NuvioDeltaError('Nuvio delta delete has no identity; refusing a partial apply')
+        const matches: string[] = []
+        for (const [cachedKey, cachedRow] of rows) {
+            if (identityMatches(row, cachedRow, options.identityFields)) matches.push(cachedKey)
+        }
+        if (matches.length === 1) {
+            // A delete that omits a field the sole match pins cannot prove which row it
+            // means: fail closed instead of evicting the wrong episode.
+            if (lessSpecificThan(row, rows.get(matches[0]) as DeltaRow)) {
+                throw new NuvioDeltaError('Nuvio delta delete does not match a cached episode; refusing a partial apply')
+            }
+            rows.delete(matches[0])
+            continue
+        }
+        if (matches.length > 1) throw new NuvioDeltaError('Nuvio delta delete is ambiguous; refusing a partial apply')
+        const sameContent = row.content_id == null
+            ? false
+            : [...rows.values()].some(cachedRow => cachedRow.content_id != null && String(cachedRow.content_id) === String(row.content_id))
+        if (sameContent) throw new NuvioDeltaError('Nuvio delta delete does not match a cached row; refusing a partial apply')
+        // Nothing refers to it: an idempotent delete of an absent row.
     }
     return { rows: [...rows.values()], cursorEventId, hasMore: page.length >= options.limit }
 }
@@ -206,15 +249,15 @@ function libraryKey(row: DeltaRow): string {
 }
 
 export function applyWatchProgressDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
-    return applyDelta(cached, page, { afterEventId, limit, keyOf: progressKey })
+    return applyDelta(cached, page, { afterEventId, limit, keyOf: progressKey, identityFields: ['progress_key', 'season', 'episode', 'video_id'] })
 }
 
 export function applyWatchedItemsDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
-    return applyDelta(cached, page, { afterEventId, limit, keyOf: watchedKey })
+    return applyDelta(cached, page, { afterEventId, limit, keyOf: watchedKey, identityFields: ['season', 'episode'] })
 }
 
 export function applyLibraryDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
-    return applyDelta(cached, page, { afterEventId, limit, keyOf: libraryKey })
+    return applyDelta(cached, page, { afterEventId, limit, keyOf: libraryKey, identityFields: ['content_type'] })
 }
 
 // Reads pages from the stored cursor; any malformed page throws so the caller can fall back.

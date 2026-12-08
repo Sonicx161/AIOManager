@@ -26,8 +26,10 @@ import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
-async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
-    if (!destinationPolicies || typeof destinationPolicies !== 'object' || Array.isArray(destinationPolicies)) return
+// Like the canonical store: claim blank-owner legacy rows, never overwrite a row held by
+// another workspace (skipped and reported back).
+async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log = null) {
+    if (!destinationPolicies || typeof destinationPolicies !== 'object' || Array.isArray(destinationPolicies)) return []
     const rows = []
     for (const [accountId, policy] of Object.entries(destinationPolicies)) {
         if (!accountId || !policy || typeof policy !== 'object' || Array.isArray(policy)) continue
@@ -40,8 +42,56 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
     }
     const CHUNK = 100
     const now = Date.now()
-    for (let i = 0; i < rows.length; i += CHUNK) {
-        const chunk = rows.slice(i, i + CHUNK)
+    const accountIds = [...new Set(rows.map(r => r[0]))].sort()
+    const foreignIds = new Set()
+    if (accountIds.length > 0) {
+        // Lock canonical rows before destination rows, matching the canonical write
+        // path's order, so ownership cannot change between the check and the claim.
+        if (db.type === 'postgres') {
+            for (let i = 0; i < accountIds.length; i += CHUNK) {
+                const ids = accountIds.slice(i, i + CHUNK)
+                await tx.query(
+                    `SELECT account_id FROM account_canonical_addons WHERE account_id = ANY($1::text[]) ORDER BY account_id FOR UPDATE`,
+                    [ids],
+                )
+                await tx.query(
+                    `SELECT account_id FROM account_addon_destinations WHERE account_id = ANY($1::text[]) ORDER BY account_id FOR UPDATE`,
+                    [ids],
+                )
+            }
+        }
+        // Ownership first: a blank legacy row is only claimable for an account no
+        // foreign workspace owns. Claiming before this check steals the row.
+        for (const table of ['account_addon_destinations', 'account_canonical_addons']) {
+            for (let i = 0; i < accountIds.length; i += CHUNK) {
+                const ids = accountIds.slice(i, i + CHUNK)
+                const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
+                const others = await tx.query(
+                    `SELECT account_id FROM ${table} WHERE sync_user NOT IN ($1, '') AND account_id IN (${inList})`,
+                    [syncUser, ...ids],
+                )
+                for (const r of others) foreignIds.add(r.account_id)
+            }
+        }
+        const claimIds = accountIds.filter(accountId => !foreignIds.has(accountId))
+        for (let i = 0; i < claimIds.length; i += CHUNK) {
+            const ids = claimIds.slice(i, i + CHUNK)
+            const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
+            await tx.run(
+                `UPDATE account_addon_destinations SET sync_user = $1 WHERE sync_user = '' AND account_id IN (${inList})`,
+                [syncUser, ...ids],
+            )
+        }
+    }
+    if (foreignIds.size > 0 && log) {
+        log.warn(
+            { category: 'Sync', fmt: 'sync.destination_skip', accts: [...foreignIds].map(maskContext).join(','), reason: 'other-workspace' },
+            `Destination rules skipped: ${foreignIds.size} account(s) belong to another workspace.`,
+        )
+    }
+    const writable = rows.filter(([accountId]) => !foreignIds.has(accountId))
+    for (let i = 0; i < writable.length; i += CHUNK) {
+        const chunk = writable.slice(i, i + CHUNK)
         const ids = chunk.map(r => r[0])
         const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
         const stored = await tx.query(
@@ -60,6 +110,7 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
         await tx.run(`INSERT INTO account_addon_destinations (account_id, sync_user, policy, updated_at) VALUES ${placeholders}
             ON CONFLICT (account_id, sync_user) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at`, params)
     }
+    return [...foreignIds]
 }
 
 function buildMultiRowPlaceholders(numRows, numCols) {
@@ -730,7 +781,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 const current = await db.get(`SELECT content_hash FROM ${kvHeadSource()} WHERE key = $1`, [id])
                 if (current?.content_hash === head.content_hash) {
                     if (!deviceSameAccount && getCachedAuthBound(passwordCacheKey(id), head.password)) setCachedAuth(passwordCacheKey(id), password, head.password)
-                    await writeDestinationPolicies(db, id, data.destinationPolicies)
+                    await db.tx(tx => writeDestinationPolicies(tx, id, data.destinationPolicies, fastify.log))
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'unchanged', keysChanged, timing: Date.now() - postStart })
                     return {
                         success: true,
@@ -921,7 +972,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     // before this retry may have committed the canonical writes, and
                     // empty receipts here would strand the caller's merge base.
                     const skipCanonical = await skipPathCanonicalReceipts(tx, id, canonicalAddonsSource, fastify.log)
-                    await writeDestinationPolicies(tx, id, data.destinationPolicies)
+                    await writeDestinationPolicies(tx, id, data.destinationPolicies, fastify.log)
                     return {
                         success: true,
                         syncedAt: currentSyncedAt,
@@ -1157,7 +1208,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
             }
 
-            await writeDestinationPolicies(tx, id, data.destinationPolicies)
+            await writeDestinationPolicies(tx, id, data.destinationPolicies, fastify.log)
 
             invalidateSyncResponseCache(id)
             // A successful push does NOT change the account password (it stores the

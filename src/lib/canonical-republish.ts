@@ -17,6 +17,7 @@ export function bindRepublishHost(h: RepublishHost) {
 let _pending = false
 let _timer: unknown = null
 let _attempts = 0
+let _rejectedHubs: string[] = []
 
 const MAX_ATTEMPTS = 5
 
@@ -78,9 +79,26 @@ export function resetRepublishAttempts() {
     _attempts = 0
 }
 
+// Arm the force flag so a rejected canonical hub is retried past the skip gate.
+// The retry budget resets only for a genuinely new hub set.
+export function noteCanonicalRejected(rejectedHubs: readonly string[] = []) {
+    _pending = true
+    const next = [...new Set(rejectedHubs)].sort()
+    const isNew = next.length !== _rejectedHubs.length || next.some((hub, i) => hub !== _rejectedHubs[i])
+    _rejectedHubs = next
+    if (isNew) _attempts = 0
+}
+
+// Only certify a pushed state whose canonical part the server accepted. Advancing the
+// hash after a rejection would make the skip gate suppress the retry.
+export function nextPushedHash(previous: string | null, stateHash: string, rejectedHubs: readonly string[]): string | null {
+    return rejectedHubs.length > 0 ? previous : stateHash
+}
+
 export function clearRepublishState() {
     if (_timer !== null) host.cancel(_timer)
     _timer = null
     _pending = false
     _attempts = 0
+    _rejectedHubs = []
 }

@@ -25,23 +25,66 @@ export function isSyntheticBackfillEvent(event: { id?: unknown; backfill?: unkno
         && (event.time_watched_delta === undefined || event.time_watched_delta === null || event.time_watched_delta === 0)
 }
 
+// Same-id copies combine field-wise with associative max rules, so arrival order can
+// never lower watch time, duration, event_ts or the episode identity fields.
+function finiteNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function canonicalValue(value: unknown): string {
+    if (value === undefined) return ''
+    try {
+        return JSON.stringify(value, (_key, nested) => {
+            if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return nested
+            const sorted: Record<string, unknown> = {}
+            for (const key of Object.keys(nested).sort()) sorted[key] = (nested as Record<string, unknown>)[key]
+            return sorted
+        }) ?? ''
+    } catch {
+        return String(value)
+    }
+}
+
+// Numeric max; a finite number always beats a missing or non-numeric value.
+function maxNumber(a: unknown, b: unknown): unknown {
+    const na = finiteNumber(a), nb = finiteNumber(b)
+    if (na !== null && nb !== null) return Math.max(na, nb)
+    if (na !== null) return na
+    if (nb !== null) return nb
+    return undefined
+}
+
+// Episode identity follows the newer event; equal timestamps break on the larger value.
+function maxByEventTs(before: Record<string, unknown>, after: Record<string, unknown>, field: string): unknown {
+    const ta = finiteNumber(before.event_ts) ?? Number.NEGATIVE_INFINITY
+    const tb = finiteNumber(after.event_ts) ?? Number.NEGATIVE_INFINITY
+    const a = before[field], b = after[field]
+    if (ta !== tb) return ta > tb ? a : b
+    const ca = canonicalValue(a), cb = canonicalValue(b)
+    return ca >= cb ? a : b
+}
+
 export function mergeBackfillEvent<T extends object>(previous: T, next: T): T {
     const before = previous as Record<string, unknown>
     const after = next as Record<string, unknown>
-    if (typeof after.id !== 'string' || !after.id.startsWith('bf:')) return next
-    const keepBefore = (before.backfill === false && after.backfill !== false)
-        || (after.backfill !== false && !isSyntheticBackfillEvent(before) && isSyntheticBackfillEvent(after))
-    const merged: Record<string, unknown> = { ...(keepBefore ? before : after) }
-    if (before.backfill === false || after.backfill === false) merged.backfill = false
-    // Two recovered copies of one episode converge on every device: an undated copy wins over a dated one.
-    if (isSyntheticBackfillEvent(before) && isSyntheticBackfillEvent(after) && (!((before.event_ts as number) > 0) || !((after.event_ts as number) > 0))) {
-        merged.event_ts = !((before.event_ts as number) > 0) ? before.event_ts : after.event_ts
-    }
-    for (const field of ['time_watched', 'time_watched_delta', 'duration', 'bfConfirmedAt']) {
+    if (typeof before.id !== 'string' || typeof after.id !== 'string' || before.id !== after.id) return next
+    const merged: Record<string, unknown> = {}
+    // Sorted union: the merged key order must not depend on arrival order.
+    const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
+    for (const field of fields) {
         const a = before[field], b = after[field]
-        if (typeof a === 'number' && Number.isFinite(a) && typeof b === 'number' && Number.isFinite(b)) merged[field] = Math.max(a, b)
-        else if (typeof a === 'number' && Number.isFinite(a)) merged[field] = a
-        else if (typeof b === 'number' && Number.isFinite(b)) merged[field] = b
+        let value: unknown
+        if (field === 'id') value = before.id
+        else if (field === 'backfill') {
+            value = a === false || b === false ? false : a === true || b === true ? true : undefined
+        } else if (field === 'event_ts' || field === 'time_watched' || field === 'time_watched_delta' || field === 'duration' || field === 'bfConfirmedAt') {
+            value = maxNumber(a, b)
+        } else if (field === 'season' || field === 'episode') {
+            value = maxByEventTs(before, after, field)
+        } else if (a === undefined) value = b
+        else if (b === undefined) value = a
+        else value = canonicalValue(a) >= canonicalValue(b) ? a : b
+        if (value !== undefined) merged[field] = value
     }
     return merged as T
 }
@@ -54,7 +97,8 @@ export function mergeWatchEventsById<T extends object>(events: readonly T[]): T[
         const previous = merged.get(id)
         merged.set(id, previous ? mergeBackfillEvent(previous, event) : event)
     }
-    return Array.from(merged.values())
+    // Stable id order: the merge result must not depend on arrival order.
+    return Array.from(merged.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, event]) => event)
 }
 
 export function mergeBackfillDuplicates<T extends { id: string }>(events: T[]): T[] {
