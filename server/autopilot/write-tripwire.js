@@ -53,6 +53,43 @@ export const classifyStatement = (sql) => {
     return { watched: WATCHED_TABLES.test(text), addonList: /\baddon_list\b/i.test(text) }
 }
 
+// A multi-row VALUES write is one statement but many rows: charge the real row count so
+// a batched runaway loop cannot buy 100x headroom. Only the leading tuple list counts.
+export const valuesRowCount = (sql) => {
+    const text = String(sql ?? '')
+    const match = /\bvalues\b/i.exec(text)
+    if (!match) return 0
+    let i = match.index + match[0].length
+    let rows = 0
+    const skipSpace = () => { while (i < text.length && /\s/.test(text[i])) i++ }
+    const skipTuple = () => {
+        let depth = 0
+        let quote = null
+        for (; i < text.length; i++) {
+            const ch = text[i]
+            if (quote) {
+                if (ch !== quote) continue
+                if (text[i + 1] === quote) i++
+                else quote = null
+                continue
+            }
+            if (ch === "'" || ch === '"') { quote = ch; continue }
+            if (ch === '(') depth++
+            else if (ch === ')' && --depth === 0) { i++; return true }
+        }
+        return false
+    }
+    for (;;) {
+        skipSpace()
+        if (text[i] !== '(' || !skipTuple()) break
+        rows++
+        skipSpace()
+        if (text[i] !== ',') break
+        i++
+    }
+    return rows
+}
+
 export const paramBytes = (params) => {
     if (!Array.isArray(params)) return 0
     let total = 0
@@ -154,14 +191,16 @@ export function createWriteTripwire({ env = process.env, now = () => Date.now(),
         if (!kind.watched) return null
         const t = now()
         const bytes = paramBytes(params)
+        // One batched statement can write many rule rows: charge the real row count.
+        const weight = Math.max(1, valuesRowCount(sql))
         const bucket = bucketFor(t)
-        bucket.statements++
-        totals.statements++
+        bucket.statements += weight
+        totals.statements += weight
         bucket.bytes += bytes
         totals.bytes += bytes
         if (kind.addonList) {
-            bucket.addonListWrites++
-            totals.addonListWrites++
+            bucket.addonListWrites += weight
+            totals.addonListWrites += weight
             bucket.addonListBytes += bytes
             totals.addonListBytes += bytes
         }

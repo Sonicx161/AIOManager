@@ -129,7 +129,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
     // onlyConnectionIds narrows the push to those connections (a retry of earlier failed pushes).
     const enforceConnectionOnly = async (rule, reconciledAddons, chain = [], activeUrl = null, siblingPlans = null, mirrorUrls = null, onlyConnectionIds = null, { healthSwap = false, heldSwap = null, echo = false } = {}) => {
         if (!reconciler?.enforceAccount) return { synced: [] }
-        const connections = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user)
+        const connections = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead)
         const targets = (connections || []).filter(c =>
             c.enabled && c.platform !== 'stremio' && (!rule.connection_id || c.id === rule.connection_id)
             && (!onlyConnectionIds || onlyConnectionIds.includes(c.id))
@@ -169,6 +169,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             ...guardOpts,
             canWrite: () => canWriteRule(rule.id, rule.account_id, rule.owner_sync_user),
             workerFence,
+            platformRead: cycleCache?.platformRead,
             // Connection-only enforcement reconciles the stored snapshot against the
             // provider's live collection: a removed enabled non-chain addon is dropped
             // from the write and reported back so the persisted addon_list shrinks.

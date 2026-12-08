@@ -91,7 +91,7 @@ export function createProcessRule({
         let unreached = entry.connectionIds
         try {
             if (decryptedAuthKey) {
-                const connections = (await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user) || []).filter(c => c.enabled)
+                const connections = (await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead) || []).filter(c => c.enabled)
                 const stremioTargets = connections.filter(c => c.platform === 'stremio' && (!requested || requested.includes(c.id)))
                 const nativeTargets = connections.filter(c => c.platform !== 'stremio' && (!requested || requested.includes(c.id)))
                 if (stremioTargets.length === 0 && nativeTargets.length === 0) { connectionRetry.clear(rule.id); return }
@@ -113,7 +113,7 @@ export function createProcessRule({
                 if (nativeTargets.length > 0) {
                     try {
                         const list = stremioList || await withCurrentDestinations(await ctx.ensureUpdatedAddonList(), rule.account_id, rule.owner_sync_user, cycleCache)
-                        const result = await reconciler.enforceAccount(rule.account_id, nativeTargets, list, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                        const result = await reconciler.enforceAccount(rule.account_id, nativeTargets, list, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
                         await ensureWorkerFence()
                         const missed = new Set(unpushedConnectionIds(nativeTargets, result))
                         for (const c of nativeTargets) if (missed.has(c.id)) failed.add(c.id)
@@ -501,11 +501,11 @@ export function createProcessRule({
                         }
                         syncSucceeded = true
                         pushedPlatforms = result.targets ? platformResults(result.targets, { okIds: result.syncedIds, states: result.connectionStates, since: pushStartedAt }) : null
-                        confirmedScopes = result.syncedIds || (await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user) || []).filter(c => c.enabled && (!rule.connection_id || c.id === rule.connection_id) && result.synced.includes(c.platform) && !(result.failedIds || []).includes(c.id)).map(c => c.id)
+                        confirmedScopes = result.syncedIds || (await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead) || []).filter(c => c.enabled && (!rule.connection_id || c.id === rule.connection_id) && result.synced.includes(c.platform) && !(result.failedIds || []).includes(c.id)).map(c => c.id)
                         fastify.log.info({ category: 'Autopilot', fmt: 'ap.push', n: reconciledList?.length ?? updatedAddonList?.length, acct: rule.account_id, ref: urlRef(normalizedTarget), platforms: synced }, `[${maskContext(rule.account_id)}] Synced ${urlRef(normalizedTarget)} to ${synced.join(', ')}.`)
                     }
                 } else if (isUnifiedEnforcement() && reconciler?.enforceAccount) {
-                    const connections = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user) || []
+                    const connections = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead) || []
                     // Carry the real Stremio connection state into the unified push: a paused
                     // Stremio login on a mixed account must not be force-written.
                     const resolvedStremio = connections.filter(c => c.platform === 'stremio')
@@ -562,7 +562,7 @@ export function createProcessRule({
                                     throw err
                                 }
                             }
-                            return reconciler.enforceAccount(rule.account_id, [stremioTarget], built.canonical, { stremioWriter, canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                            return reconciler.enforceAccount(rule.account_id, [stremioTarget], built.canonical, { stremioWriter, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
                         })
                         await ensureWorkerFence()
                         absorb(outcome, [stremioTarget])
@@ -570,7 +570,7 @@ export function createProcessRule({
                     if (connectionTargets.length > 0) {
                         const canonical = stremioCanonical || await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                         if (!reconciledList) reconciledList = canonical
-                        const outcome = await reconciler.enforceAccount(rule.account_id, connectionTargets, canonical, { canWrite: () => canWriteWithFence(rule), workerFence, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                        const outcome = await reconciler.enforceAccount(rule.account_id, connectionTargets, canonical, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
                         await ensureWorkerFence()
                         absorb(outcome, connectionTargets)
                     }
@@ -630,14 +630,14 @@ export function createProcessRule({
                     if (reconciler && (stremioError || hasChanged)) {
                         let connTargets = []
                         try {
-                            const conns = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user)
+                            const conns = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead)
                             const targets = conns.filter(c => c.enabled && c.platform !== 'stremio')
                             connTargets = targets
                             if (targets.length > 0) {
                                 const baseList = reconciledList ?? updatedAddonList
                                 const outcome = preserveUrls.length > 0
-                                    ? await reconciler.enforceAccount(rule.account_id, targets, baseList, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, preserveUrls, canWrite: () => canWriteWithFence(rule), workerFence })
-                                    : await reconciler.reconcileAccount(rule.account_id, null, conns, baseList, { canWrite: () => canWriteWithFence(rule), workerFence })
+                                    ? await reconciler.enforceAccount(rule.account_id, targets, baseList, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, preserveUrls, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
+                                    : await reconciler.reconcileAccount(rule.account_id, null, conns, baseList, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
                                 await ensureWorkerFence()
                                 const unreachedIds = preserveUrls.length > 0 ? new Set(unpushedConnectionIds(targets, outcome)) : null
                                 const unreached = targets.filter(c => c.enabled && (unreachedIds ? unreachedIds.has(c.id) : RETRYABLE_RECONCILE.has(reconcileOutcomeKey(outcome?.outcomes?.[c.id]))))

@@ -40,18 +40,57 @@ export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFet
     /**
      * Internal manifest fetcher that respects proxy limits
      */
-    // The account rides the memo key: the request carries x-stremio-account upstream, so a
-    // manifest fetched for one account (or for none) must never be replayed for another.
-    const manifestMemoKey = (url, accountId) => `${accountId || ''}\0${normalizeAddonUrl(url).toLowerCase()}`
+    // A manifest URL already identifies a personal config (the token rides the URL),
+    // so one fetch serves every account unless the host is denylisted or the flag is off.
+    const disabledValue = (value) => ['0', 'false', 'no', 'off'].includes(String(value ?? '').trim().toLowerCase())
+    const sharedManifestCacheEnabled = () => !disabledValue(globalThis.process?.env?.AUTOPILOT_SHARED_MANIFEST_CACHE ?? 'true')
+    // Operators write hosts in every shape (bare host, host:port, scheme and path, bracketed
+    // IPv6). Reduce each to a bare lowercase hostname so it matches URL.hostname.
+    const normalizeDenylistEntry = (entry) => {
+        let value = String(entry ?? '').trim().toLowerCase()
+        if (!value) return ''
+        if (/^[a-z][a-z0-9+.-]*:\/\//.test(value)) {
+            try { value = new URL(value).hostname.toLowerCase() } catch { return '' }
+        } else {
+            value = value.replace(/[/?#].*$/, '')
+            const bracket = value.match(/^\[([^\]]+)\]/)
+            if (bracket) value = bracket[1]
+            // Only a single colon can be host:port; more than one is a bare IPv6 address.
+            else if ((value.match(/:/g) || []).length === 1) value = value.replace(/:\d+$/, '')
+        }
+        return value.replace(/^\[|\]$/g, '')
+    }
+    let denylistRaw
+    let denylistSet = new Set()
+    const manifestDenylist = () => {
+        const raw = String(globalThis.process?.env?.AUTOPILOT_SHARED_MANIFEST_DENYLIST || '')
+        if (raw !== denylistRaw) {
+            denylistRaw = raw
+            denylistSet = new Set(raw.split(',').map(normalizeDenylistEntry).filter(Boolean))
+        }
+        return denylistSet
+    }
+    const hostnameOf = (url) => {
+        try { return new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '') } catch { return '' }
+    }
+    const isSharedManifestUrl = (url) => {
+        if (!sharedManifestCacheEnabled()) return false
+        const host = hostnameOf(url)
+        return !host || !manifestDenylist().has(host)
+    }
+    // Shared fetches carry no x-stremio-account header, so the URL alone is the key.
+    // Account-scoped fetches keep the account in the key exactly as before.
+    const manifestMemoKey = (url, accountId, shared) => `${shared ? '' : (accountId || '')}\0${normalizeAddonUrl(url).toLowerCase()}`
 
     async function fetchManifestRaw(url, accountId, { force = false } = {}) {
-        const memoKey = manifestMemoKey(url, accountId)
+        const shared = isSharedManifestUrl(url)
+        const memoKey = manifestMemoKey(url, accountId, shared)
         const memo = cycleCache?.manifest
         if (!force) {
             const cached = memo?.get(memoKey)
             if (cached) return cached
         }
-        const pending = fetchManifestUncached(url, accountId)
+        const pending = fetchManifestUncached(url, shared ? null : accountId)
         if (memo) {
             memo.set(memoKey, pending)
             const manifest = await pending
@@ -70,7 +109,7 @@ export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFet
                     const res = await fetchWithHops(fetchImpl, url, {
                         method: 'GET',
                         signal: controller.signal,
-                        headers: { 'x-stremio-account': accountId || 'autopilot-sync' },
+                        headers: accountId ? { 'x-stremio-account': accountId } : {},
                         timeoutMs: MANIFEST_TIMEOUT_MS,
                     })
                     if (!res) throw new Error(`Manifest redirect to unsafe URL`)
@@ -144,7 +183,7 @@ export function createManifests({ fastify, nowMs, fetchImpl = guardedManifestFet
      * This is used to force Stremio to refresh its catalog cache.
      */
     const fetchAndRefreshManifest = async (url, accountId) => {
-        const memoKey = manifestMemoKey(url, accountId)
+        const memoKey = manifestMemoKey(url, accountId, isSharedManifestUrl(url))
         // First explicit refresh of this key this cycle bypasses the memo; later ones reuse
         // the value fetched this cycle, which is fresh rather than stale.
         const force = !cycleCache?.manifest.isRefreshed(memoKey)
