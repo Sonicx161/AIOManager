@@ -22,6 +22,7 @@ import {
     GRID_BREAKPOINT_COLUMNS,
     resolveFocusTarget,
     SAVED_GROUP_DATE,
+    sortFeedItems,
 } from './feed-rows'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
 import { usePullToRefresh } from '@/hooks/usePullToRefresh'
@@ -159,23 +160,28 @@ export const ActivityFeed = memo(function ActivityFeed({
         [history, importedSummaries],
     )
 
-    const filteredHistory = useMemo(() => {
-        let filtered = combinedHistory
-
-        if (activeTab === 'movies') filtered = filtered.filter(h => h.type === 'movie')
-        else if (activeTab === 'series') filtered = filtered.filter(h => h.type === 'series' || h.type === 'anime' || h.type === 'episode')
-        else if (activeTab === 'now') {
-            filtered = filtered.filter(h => nowStatuses.has(h.id))
+    // One sorted master, then one bucket per tab in a single pass: filtering a
+    // sorted array preserves order, so a tab switch never re-sorts.
+    const sortedHistory = useMemo(() => sortFeedItems(combinedHistory, nowStatuses), [combinedHistory, nowStatuses])
+    const tabBuckets = useMemo(() => {
+        const movies: ActivityItem[] = []
+        const series: ActivityItem[] = []
+        const now: ActivityItem[] = []
+        for (const item of sortedHistory) {
+            if (item.type === 'movie') movies.push(item)
+            if (item.type === 'series' || item.type === 'anime' || item.type === 'episode') series.push(item)
+            if (nowStatuses.has(item.id)) now.push(item)
         }
+        return { all: sortedHistory, now, movies, series }
+    }, [sortedHistory, nowStatuses])
 
-        return filtered
-    }, [combinedHistory, activeTab, nowStatuses])
+    const filteredHistory = tabBuckets[activeTab as keyof typeof tabBuckets] ?? sortedHistory
 
     // Long-history windowing model: exactly `visibleCount` items revealed (cut at
     // item boundaries, never whole date groups), decomposed into rows the
     // virtualizer can window when the feed grows long.
     const feedModel = useMemo(
-        () => buildFeedRows(filteredHistory, visibleCount, { viewMode, columns, nowStatuses }),
+        () => buildFeedRows(filteredHistory, visibleCount, { viewMode, columns, nowStatuses, presorted: true }),
         [filteredHistory, visibleCount, viewMode, columns, nowStatuses],
     )
     const hasMore = feedModel.visibleItemCount < filteredHistory.length

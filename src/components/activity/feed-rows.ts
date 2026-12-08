@@ -52,6 +52,9 @@ export interface BuildFeedRowsOptions {
     virtualizeItemThreshold?: number
     /** NOW statuses; within each calendar day, NOW items sort ahead of the rest. */
     nowStatuses?: NowStatusMap
+    /** `items` is already in feed order (a filtered prefix of a sorted master),
+     *  so sorting is skipped; grouping and day counts keep identical semantics. */
+    presorted?: boolean
 }
 
 export interface FeedRowsResult {
@@ -91,30 +94,26 @@ function dayStart(timestamp: ActivityItem['timestamp']): number {
     return d ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() : -Infinity
 }
 
-function compareNewestFirst(a: ActivityItem, b: ActivityItem, nowStatuses?: NowStatusMap): number {
+function compareNewestFirst(a: ActivityItem, b: ActivityItem, nowStatuses?: NowStatusMap, zone?: string): number {
     // Undated saved state always sorts after dated rows (including invalid
     // timestamps) so it can only ever form the trailing group.
-    const savedA = a.importedSavedState === true
-    const savedB = b.importedSavedState === true
-    if (savedA !== savedB) return savedA ? 1 : -1
+    const keyA = feedSortKey(a)
+    const keyB = feedSortKey(b)
+    if (keyA.saved !== keyB.saved) return keyA.saved ? 1 : -1
     if (nowStatuses && nowStatuses.size > 0) {
-        const dayA = dayStart(a.timestamp)
-        const dayB = dayStart(b.timestamp)
+        const dayZone = zone ?? localTimeZoneKey()
+        const dayA = feedDay(keyA, a, dayZone)
+        const dayB = feedDay(keyB, b, dayZone)
         if (dayA !== dayB) return dayB > dayA ? 1 : -1
         const tier = nowTier(a, nowStatuses) - nowTier(b, nowStatuses)
         if (tier !== 0) return tier
     }
-    const ta = new Date(a.timestamp).getTime()
-    const tb = new Date(b.timestamp).getTime()
-    return (isNaN(tb) ? -Infinity : tb) - (isNaN(ta) ? -Infinity : ta)
+    return keyB.ts - keyA.ts
 }
 
-// The comparator reads exactly (importedSavedState, timestamp, id-tier via the
-// shared statuses map), so a cached key per item object is a complete summary.
-// The overlay replaces items instead of mutating them, so a changed item is a
-// new object and always rekeys. Keys carry no day component, so the runtime
-// zone is not part of this cache.
-interface FeedSortKey { saved: boolean; ts: number }
+// A cached key per item summarizes everything the comparator reads; the day
+// start depends on the runtime zone, so it is cached under that zone.
+interface FeedSortKey { saved: boolean; ts: number; dayZone?: string; day?: number }
 let sortKeyCache = new WeakMap<ActivityItem, FeedSortKey>()
 
 function feedSortKey(item: ActivityItem): FeedSortKey {
@@ -124,6 +123,14 @@ function feedSortKey(item: ActivityItem): FeedSortKey {
     const key = { saved: item.importedSavedState === true, ts: isNaN(time) ? -Infinity : time }
     sortKeyCache.set(item, key)
     return key
+}
+
+function feedDay(key: FeedSortKey, item: ActivityItem, zone: string): number {
+    if (key.dayZone !== zone) {
+        key.day = dayStart(item.timestamp)
+        key.dayZone = zone
+    }
+    return key.day as number
 }
 
 // Sorting and grouping are pure per (items, nowStatuses, zone) triple, and the
@@ -150,7 +157,8 @@ let sortedFeedCache = new WeakMap<ActivityItem[], SortedFeedEntry>()
 let lastSortedFeed: { items: ActivityItem[]; statuses: NowStatusMap | undefined; sorted: ActivityItem[]; zone: string } | null = null
 
 function sortFeedItemsFresh(items: ActivityItem[], nowStatuses?: NowStatusMap): ActivityItem[] {
-    return [...items].sort((a, b) => compareNewestFirst(a, b, nowStatuses))
+    const zone = nowStatuses && nowStatuses.size > 0 ? localTimeZoneKey() : undefined
+    return [...items].sort((a, b) => compareNewestFirst(a, b, nowStatuses, zone))
 }
 
 function sortedFeedOrderReusable(
@@ -282,6 +290,16 @@ function groupSortedByDate(sorted: ActivityItem[], zone: string): DateGroup[] {
     return dates.map(date => ({ date, dateId: dateIdByKey.get(date) ?? '', items: itemsByDate[date], watchCount: itemsByDate[date].length }))
 }
 
+/** Day totals for already-sorted rows: one pass, no group arrays, no second sort. */
+function countDaysByKey(sorted: ActivityItem[], zone: string): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const item of sorted) {
+        const { key } = dayKeyOf(item, zone)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
+}
+
 /**
  * Slice-first row model: exactly `visibleCount` items are revealed (item-boundary
  * cut, mid-group allowed), then grouped and decomposed into windowable rows.
@@ -302,7 +320,9 @@ export function buildFeedRows(items: ActivityItem[], visibleCount: number, optio
     const virtualizeItemThreshold = options.virtualizeItemThreshold ?? 48
 
     const nowStatuses = options.nowStatuses
-    const sorted = sortFeedItems(items, nowStatuses)
+    // A pre-sorted input is a filtered prefix of an already ordered master, so
+    // filtering preserves the exact order the comparator would produce.
+    const sorted = options.presorted ? items : sortFeedItems(items, nowStatuses)
     const visibleItemCount = Math.max(0, Math.min(visibleCount, sorted.length))
     const sliced = visibleItemCount === sorted.length ? sorted : sorted.slice(0, visibleItemCount)
 
@@ -322,7 +342,9 @@ export function buildFeedRows(items: ActivityItem[], visibleCount: number, optio
         fullDayCounts = lastDayCounts.counts
         fullDayCountsCache.set(items, { zone, counts: fullDayCounts })
     } else {
-        fullDayCounts = new Map(groupByDate(items).map(g => [g.date, g.watchCount]))
+        // Counts only need one pass over the sorted rows: no group arrays and no
+        // second sort, which is what made a tab switch walk the whole history.
+        fullDayCounts = countDaysByKey(sorted, zone)
         fullDayCountsCache.set(items, { zone, counts: fullDayCounts })
     }
     lastDayCounts = { items, counts: fullDayCounts, zone }

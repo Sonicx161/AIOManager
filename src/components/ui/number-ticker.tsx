@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useMemo } from 'react'
 import { animate, useInView, useMotionValue, useReducedMotion } from 'framer-motion'
+import { tickerStartValue } from '@/lib/number-ticker'
 import { cn } from '@/lib/utils'
 
 interface NumberTickerProps {
@@ -23,7 +24,7 @@ export function NumberTicker({
 }: NumberTickerProps) {
   const ref = useRef<HTMLSpanElement>(null)
   const prefersReducedMotion = useReducedMotion()
-  const initialValue = useMemo(() => direction === 'down' ? value : startValue, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const initialValue = useMemo(() => tickerStartValue(value, startValue, direction, prefersReducedMotion === true), []) // eslint-disable-line react-hooks/exhaustive-deps
   const motionValue = useMotionValue(initialValue)
   const isInView = useInView(ref, { once: true, margin: '0px' })
   const formatter = useMemo(() => Intl.NumberFormat('en-US', {
