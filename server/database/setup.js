@@ -286,6 +286,9 @@ export async function initializeDatabase(fastify) {
         `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
         `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_type_ts ON activity_events (sync_user, account_id, event_type, event_ts DESC)`,
         `CREATE INDEX IF NOT EXISTS idx_activity_events_source ON activity_events (sync_user, source, event_ts DESC)`,
+        // Keyset paging ORDER BY event_ts DESC, id DESC: the id tiebreak makes deep pages
+        // an index range scan instead of an OFFSET walk over the user's whole history.
+        `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
     ], ['id', 'sync_user', 'account_id', 'item_id', 'event_type', 'event_ts'], {
         sync_user: 'ALTER TABLE activity_events ADD COLUMN sync_user TEXT NOT NULL DEFAULT \'\'',
         account_id: 'ALTER TABLE activity_events ADD COLUMN account_id TEXT NOT NULL DEFAULT \'\'',
@@ -309,6 +312,28 @@ export async function initializeDatabase(fastify) {
         metadata: 'ALTER TABLE activity_events ADD COLUMN metadata TEXT',
         source: 'ALTER TABLE activity_events ADD COLUMN source TEXT NOT NULL DEFAULT \'stremio\'',
     }, ['id'])
+
+    // Postgres text_pattern_ops makes the account prefix LIKE ('acct-7%') indexable under
+    // any locale; SQLite's BINARY collation already uses idx_activity_events_user_account_ts.
+    if (db.type === 'postgres') {
+        try {
+            await db.run(`CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_pattern ON activity_events (sync_user, account_id text_pattern_ops, event_ts DESC, id DESC)`)
+        } catch (e) {
+            fastify.log.warn({ category: 'Database' }, `activity_events account pattern index setup failed: ${e.message}`)
+        }
+    }
+
+    // Maintained per-user totals for the activity status poll (exact, transactional,
+    // seeded on first read after an upgrade). Updated by server/lib/activity-counts.js.
+    await ensureTable('activity_counts', `
+      CREATE TABLE IF NOT EXISTS activity_counts (
+        sync_user TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        total BIGINT NOT NULL DEFAULT 0,
+        seeded INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (sync_user, kind)
+      );
+    `, [], ['sync_user', 'kind', 'total', 'seeded'], null, ['sync_user', 'kind'])
 
     await ensureTable('activity_snapshots', `
       CREATE TABLE IF NOT EXISTS activity_snapshots (

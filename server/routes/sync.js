@@ -1368,6 +1368,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             await tx.run('DELETE FROM account_server_tombstones WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM activity_events WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM activity_snapshots WHERE sync_user = $1', [id])
+            await tx.run('DELETE FROM activity_counts WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM account_canonical_addons WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM account_addon_destinations WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM server_credentials WHERE sync_user = $1', [id])

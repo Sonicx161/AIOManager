@@ -8,6 +8,7 @@ import { timingSafeEqual } from '../auth.js'
 import { listStremioCredentialedAccountIds } from '../lib/stremio-credentials.js'
 import { verifySyncPassword, upgradeLegacyPasswordHash } from '../lib/sync-password.js'
 import { deleteAccountActivity, tombstonedAccountIds, withAccountWriteLock } from '../lib/account-tombstones.js'
+import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount, readActivityCount } from '../lib/activity-counts.js'
 import { assertAccountActive, assertWritablePrimary } from '../admin/account-state.js'
 import { kvHeadSource } from '../lib/kv-head.js'
 
@@ -55,6 +56,25 @@ async function validateSyncAuth(request, reply) {
 
 const EVENT_COLUMNS = 'id, account_id, account_name, item_id, unique_item_id, item_name, item_type, poster, season, episode, video_id, event_type, event_ts, duration, progress, watched, times_watched, is_in_progress, overall_time_watched, metadata'
 
+// Keyset cursor over the exact paging order (event_ts DESC, id DESC). Opaque to
+// clients; offset keeps working for older ones.
+function encodeActivityCursor(ts, id) {
+    return Buffer.from(JSON.stringify({ ts: Number(ts) || 0, id: String(id) }), 'utf8').toString('base64url')
+}
+
+function decodeActivityCursor(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 1024) return null
+    try {
+        const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+        const ts = Number(parsed?.ts)
+        const id = parsed?.id
+        if (!Number.isFinite(ts) || typeof id !== 'string' || !id) return null
+        return { ts, id }
+    } catch {
+        return null
+    }
+}
+
 function readMovieMark(metadata) {
     if (!metadata) return undefined
     try {
@@ -71,7 +91,7 @@ const STATUS_MEMO_TTL_MS = 5000
 const STATUS_MEMO_MAX_ENTRIES = 500
 const statusMemo = new Map()
 
-function buildEventsQuery({ syncUser, accountIdFilter, since, eventType, fetchLimit, fetchOffset }) {
+function buildEventsQuery({ syncUser, accountIdFilter, since, eventType, fetchLimit, fetchOffset, before }) {
     const params = [syncUser]
     const predicates = []
     if (accountIdFilter) predicates.push(accountIdFilter(params))
@@ -83,10 +103,18 @@ function buildEventsQuery({ syncUser, accountIdFilter, since, eventType, fetchLi
         params.push(eventType)
         predicates.push(`event_type = $${params.length}`)
     }
+    if (before) {
+        // Row comparison keeps the predicate indexable on (event_ts, id) and uses
+        // each placeholder once (the db layer expands every $n independently).
+        params.push(before.ts)
+        const tsIdx = params.length
+        params.push(before.id)
+        predicates.push(`(event_ts, id) < ($${tsIdx}, $${params.length})`)
+    }
     params.push(fetchLimit, fetchOffset)
     const where = predicates.length > 0 ? `WHERE sync_user = $1 AND ${predicates.join(' AND ')}` : 'WHERE sync_user = $1'
     return {
-        sql: `SELECT ${EVENT_COLUMNS} FROM activity_events ${where} ORDER BY event_ts DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        sql: `SELECT ${EVENT_COLUMNS} FROM activity_events ${where} ORDER BY event_ts DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params,
     }
 }
@@ -107,6 +135,13 @@ export function registerActivityRoutes(fastify, activityEngine) {
         const since = parseInt(request.query.since || '0', 10)
         const accountId = request.query.accountId
         const eventType = request.query.type
+        const beforeTs = parseInt(request.query.before || '', 10)
+        const before = decodeActivityCursor(request.query.cursor)
+            || (Number.isFinite(beforeTs) && typeof request.query.beforeId === 'string' && request.query.beforeId
+                ? { ts: beforeTs, id: request.query.beforeId }
+                : null)
+        // A keyset cursor already positions the page, so offset is ignored with it.
+        const fetchOffset = before ? 0 : offset
 
         // This db layer expands every $n token to its own bind, so each occurrence
         // carries its own parameter; no predicate may reuse a placeholder index.
@@ -116,7 +151,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 // Postgres databases may use ICU or libc locale collations, where
                 // ['id::', 'id:;') is not a prefix interval, so it keeps the prefix match.
                 const query = buildEventsQuery({
-                    syncUser, since, eventType, fetchLimit: limit, fetchOffset: offset,
+                    syncUser, since, eventType, fetchLimit: limit, fetchOffset, before,
                     accountIdFilter: params => {
                         params.push(accountId)
                         const eqIdx = params.length
@@ -129,15 +164,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 // SQLite compares TEXT with BINARY collation, where ':' precedes ';', so
                 // ['id::', 'id:;') holds exactly the `${accountId}::${connectionId}` rows
                 // and both searches stay on idx_activity_events_user_account_ts.
+                const fetchLimit = limit + fetchOffset
                 const exact = buildEventsQuery({
-                    syncUser, since, eventType, fetchLimit: limit + offset, fetchOffset: 0,
+                    syncUser, since, eventType, fetchLimit, fetchOffset: 0, before,
                     accountIdFilter: params => {
                         params.push(accountId)
                         return `account_id = $${params.length}`
                     },
                 })
                 const scoped = buildEventsQuery({
-                    syncUser, since, eventType, fetchLimit: limit + offset, fetchOffset: 0,
+                    syncUser, since, eventType, fetchLimit, fetchOffset: 0, before,
                     accountIdFilter: params => {
                         params.push(`${accountId}::`)
                         const low = params.length
@@ -150,10 +186,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     db.query(scoped.sql, scoped.params),
                 ])
                 const merged = exactRows.concat(scopedRows)
-                merged.sort((x, y) => (Number(y.event_ts) || 0) - (Number(x.event_ts) || 0))
-                events = merged.slice(offset, offset + limit)
+                merged.sort((x, y) => {
+                    const byTs = (Number(y.event_ts) || 0) - (Number(x.event_ts) || 0)
+                    if (byTs !== 0) return byTs
+                    const xi = String(x.id)
+                    const yi = String(y.id)
+                    return xi < yi ? 1 : xi > yi ? -1 : 0
+                })
+                events = merged.slice(fetchOffset, fetchOffset + limit)
             } else {
-                const query = buildEventsQuery({ syncUser, since, eventType, fetchLimit: limit, fetchOffset: offset, accountIdFilter: null })
+                const query = buildEventsQuery({ syncUser, since, eventType, fetchLimit: limit, fetchOffset, accountIdFilter: null, before })
                 events = await db.query(query.sql, query.params)
             }
         } catch (dbErr) {
@@ -162,6 +204,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
             return { error: 'database_unavailable', events: [], hasMore: false }
         }
 
+        const hasMore = events.length === limit
+        const last = events[events.length - 1]
         return {
             events: events.map(e => ({
                 id: e.id,
@@ -185,7 +229,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 isInProgress: e.is_in_progress === 1,
                 overallTimeWatched: e.overall_time_watched,
             })),
-            hasMore: events.length === limit
+            hasMore,
+            ...(hasMore && last ? { nextCursor: encodeActivityCursor(last.event_ts, last.id) } : {}),
         }
     })
 
@@ -215,16 +260,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
             return memoed.payload
         }
 
-        let eventCount = { count: 0 }
-        let snapshotCount = { count: 0 }
+        let eventCount = 0
+        let snapshotCount = 0
         try {
-            eventCount = await db.get(
-                'SELECT COUNT(*) as count FROM activity_events WHERE sync_user = $1',
-                [syncUser]
+            eventCount = await readActivityCount(
+                syncUser, ACTIVITY_COUNT_EVENTS,
+                'SELECT COUNT(*) as count FROM activity_events WHERE sync_user = $1'
             )
-            snapshotCount = await db.get(
-                'SELECT COUNT(*) as count FROM activity_snapshots WHERE sync_user = $1',
-                [syncUser]
+            snapshotCount = await readActivityCount(
+                syncUser, ACTIVITY_COUNT_SNAPSHOTS,
+                'SELECT COUNT(*) as count FROM activity_snapshots WHERE sync_user = $1'
             )
         } catch (dbErr) {
             statusMemo.delete(syncUser)
@@ -241,8 +286,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
         }
 
         const payload = {
-            totalEvents: Number(eventCount?.count || 0),
-            totalSnapshots: Number(snapshotCount?.count || 0),
+            totalEvents: Number(eventCount || 0),
+            totalSnapshots: Number(snapshotCount || 0),
             engineRunning: activityEngine.isRunning(),
             engineEnabled: activityEngine.isEnabled(),
             engineConfig: activityEngine.getConfig?.()
@@ -291,11 +336,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
         }
 
         try {
-            const result = await db.run(
-                'DELETE FROM activity_events WHERE sync_user = $1 AND id = $2',
-                [syncUser, eventId]
-            )
-            return { deleted: Math.max(0, Number(result?.changes ?? 0)) }
+            const deleted = await db.tx(async (tx) => {
+                const result = await tx.run(
+                    'DELETE FROM activity_events WHERE sync_user = $1 AND id = $2',
+                    [syncUser, eventId]
+                )
+                const changes = Math.max(0, Number(result?.changes ?? 0))
+                await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -changes)
+                return changes
+            })
+            return { deleted }
         } catch (dbErr) {
             fastify.log.error({ category: 'Activity' }, `Event delete failed: ${dbErr.message}`)
             reply.status(503)
@@ -322,11 +372,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
 
         const unique = [...new Set(ids)]
         try {
-            const result = await db.run(
-                `DELETE FROM activity_events WHERE sync_user = $1 AND id IN (${unique.map((_, i) => `$${i + 2}`).join(',')})`,
-                [syncUser, ...unique]
-            )
-            return { deleted: Math.max(0, Number(result?.changes ?? 0)) }
+            const deleted = await db.tx(async (tx) => {
+                const result = await tx.run(
+                    `DELETE FROM activity_events WHERE sync_user = $1 AND id IN (${unique.map((_, i) => `$${i + 2}`).join(',')})`,
+                    [syncUser, ...unique]
+                )
+                const changes = Math.max(0, Number(result?.changes ?? 0))
+                await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -changes)
+                return changes
+            })
+            return { deleted }
         } catch (dbErr) {
             fastify.log.error({ category: 'Activity' }, `Bulk event delete failed: ${dbErr.message}`)
             reply.status(503)
@@ -676,8 +731,10 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     // failure or a disabled login, which cannot produce it.
                     if (removedAccounts.has(accountId) && !reportedStremioAccounts.has(accountId)) {
                         await tx.run('DELETE FROM server_credentials WHERE sync_user = $1 AND account_id = $2 AND connection_id IS NULL', [syncUser, accountId])
-                        await tx.run('DELETE FROM activity_events WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
-                        await tx.run('DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
+                        const ev = await tx.run('DELETE FROM activity_events WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
+                        const sn = await tx.run('DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
+                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -Math.max(0, Number(ev?.changes ?? 0)))
+                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_SNAPSHOTS, -Math.max(0, Number(sn?.changes ?? 0)))
                         pruned++
                         continue
                     }
@@ -723,14 +780,16 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         // Genuine unlink: prune exactly this login's row and its scoped history ;
                         // siblings and the canonical account-level row are untouched.
                         await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
-                        await tx.run(
+                        const ev = await tx.run(
                             'DELETE FROM activity_events WHERE sync_user = $1 AND account_id = $2',
                             [syncUser, `${accountId}::${row.connection_id}`]
                         )
-                        await tx.run(
+                        const sn = await tx.run(
                             'DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2',
                             [syncUser, `${accountId}::${row.connection_id}`]
                         )
+                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -Math.max(0, Number(ev?.changes ?? 0)))
+                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_SNAPSHOTS, -Math.max(0, Number(sn?.changes ?? 0)))
                         pruned++
                     }
                 }

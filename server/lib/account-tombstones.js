@@ -1,4 +1,5 @@
 import db from '../db.js'
+import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount } from './activity-counts.js'
 
 // Accounts whose server state an owner deleted. Rule and credential writes for them are
 // refused until an explicit restore, so a stale device cannot recreate the rows.
@@ -97,8 +98,8 @@ export async function deleteAccountActivity(tx, owner, accountId, liveAccountIds
         for (const r of rows) known.add(String(r.account_id))
     }
     const ownedByOther = (id) => [...known].some(other => id === other || id.startsWith(`${other}::`))
-    for (const table of ['activity_events', 'activity_snapshots']) {
-        await tx.run(`DELETE FROM ${table} WHERE sync_user = $1 AND account_id = $2`, [owner, accountId])
+    for (const [table, kind] of [['activity_events', ACTIVITY_COUNT_EVENTS], ['activity_snapshots', ACTIVITY_COUNT_SNAPSHOTS]]) {
+        let removed = Number((await tx.run(`DELETE FROM ${table} WHERE sync_user = $1 AND account_id = $2`, [owner, accountId]))?.changes ?? 0)
         const scopes = await tx.query(
             `SELECT DISTINCT account_id FROM ${table} WHERE sync_user = $1 AND substr(account_id, 1, length(CAST($2 AS TEXT))) = CAST($3 AS TEXT)`,
             [owner, scoped, scoped]
@@ -106,8 +107,9 @@ export async function deleteAccountActivity(tx, owner, accountId, liveAccountIds
         for (const r of scopes) {
             const id = String(r.account_id)
             if (ownedByOther(id)) continue
-            await tx.run(`DELETE FROM ${table} WHERE sync_user = $1 AND account_id = $2`, [owner, id])
+            removed += Number((await tx.run(`DELETE FROM ${table} WHERE sync_user = $1 AND account_id = $2`, [owner, id]))?.changes ?? 0)
         }
+        await adjustActivityCount(tx, owner, kind, -Math.max(0, removed))
     }
 }
 

@@ -10,6 +10,7 @@ import { createFailureBreaker } from './breaker.js'
 import { runBudgetedScan } from './cycle-runner.js'
 import { assertAccountActive, gateCode } from '../admin/account-state.js'
 import { isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
+import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount } from '../lib/activity-counts.js'
 
 function envBool(name, fallback = false) {
     const value = process.env[name]
@@ -563,16 +564,29 @@ async function batchInsertEvents(events, tx) {
     const runner = tx || db
     let written = 0
 
-    for (const group of chunked(uniqueEvents)) {
-        const placeholders = buildPlaceholders(group.length, EVENT_COLUMNS.length)
-        const params = group.flatMap(event => EVENT_COLUMNS.map(column => event[column]))
-        const verb = db.type === 'postgres' ? 'INSERT INTO' : 'INSERT OR IGNORE INTO'
-        const conflict = db.type === 'postgres' ? ' ON CONFLICT (id) DO NOTHING' : ''
-        const result = await runner.run(
-            `${verb} activity_events (${EVENT_COLUMNS.join(',')}) VALUES ${placeholders}${conflict}`,
-            params
-        )
-        written += Number(result?.changes || 0)
+    // Grouped per owner so the maintained total moves by the rows this owner actually
+    // inserted (ON CONFLICT DO NOTHING / INSERT OR IGNORE report them in `changes`).
+    const byOwner = new Map()
+    for (const event of uniqueEvents) {
+        if (!byOwner.has(event.sync_user)) byOwner.set(event.sync_user, [])
+        byOwner.get(event.sync_user).push(event)
+    }
+
+    for (const [owner, ownerEvents] of byOwner) {
+        let ownerWritten = 0
+        for (const group of chunked(ownerEvents)) {
+            const placeholders = buildPlaceholders(group.length, EVENT_COLUMNS.length)
+            const params = group.flatMap(event => EVENT_COLUMNS.map(column => event[column]))
+            const verb = db.type === 'postgres' ? 'INSERT INTO' : 'INSERT OR IGNORE INTO'
+            const conflict = db.type === 'postgres' ? ' ON CONFLICT (id) DO NOTHING' : ''
+            const result = await runner.run(
+                `${verb} activity_events (${EVENT_COLUMNS.join(',')}) VALUES ${placeholders}${conflict}`,
+                params
+            )
+            ownerWritten += Number(result?.changes || 0)
+        }
+        await adjustActivityCount(runner, owner, ACTIVITY_COUNT_EVENTS, ownerWritten)
+        written += ownerWritten
     }
 
     return written
@@ -590,15 +604,33 @@ async function batchUpsertSnapshots(snapshots, tx) {
     const runner = tx || db
     let written = 0
 
-    for (const group of chunked(uniqueSnapshots)) {
-        const placeholders = buildPlaceholders(group.length, SNAPSHOT_COLUMNS.length)
-        const params = group.flatMap(snapshot => SNAPSHOT_COLUMNS.map(column => snapshot[column]))
-        const result = await runner.run(
-            `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
-             ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET ${updateColumns}`,
-            params
-        )
-        written += Number(result?.changes || 0)
+    const byOwner = new Map()
+    for (const snapshot of uniqueSnapshots) {
+        if (!byOwner.has(snapshot.sync_user)) byOwner.set(snapshot.sync_user, [])
+        byOwner.get(snapshot.sync_user).push(snapshot)
+    }
+
+    for (const [owner, ownerSnapshots] of byOwner) {
+        let inserted = 0
+        for (const group of chunked(ownerSnapshots)) {
+            const placeholders = buildPlaceholders(group.length, SNAPSHOT_COLUMNS.length)
+            const params = group.flatMap(snapshot => SNAPSHOT_COLUMNS.map(column => snapshot[column]))
+            // Insert-only pass first: its `changes` is exactly the number of new rows
+            // (updates report nothing here), so the total never double-counts an upsert.
+            const insertOnly = await runner.run(
+                `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
+                 ON CONFLICT (sync_user, account_id, item_id) DO NOTHING`,
+                params
+            )
+            inserted += Number(insertOnly?.changes || 0)
+            const result = await runner.run(
+                `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
+                 ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET ${updateColumns}`,
+                params
+            )
+            written += Number(result?.changes || 0)
+        }
+        await adjustActivityCount(runner, owner, ACTIVITY_COUNT_SNAPSHOTS, inserted)
     }
 
     return written
@@ -619,14 +651,17 @@ async function deleteSnapshots(keys, tx) {
     let deleted = 0
     for (const group of groups.values()) {
         const itemIds = Array.from(new Set(group.itemIds))
+        let groupDeleted = 0
         for (const chunk of chunked(itemIds)) {
             const placeholders = chunk.map((_, idx) => `$${idx + 3}`).join(',')
             const result = await runner.run(
                 `DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2 AND item_id IN (${placeholders})`,
                 [group.syncUser, group.accountId, ...chunk]
             )
-            deleted += Number(result?.changes || 0)
+            groupDeleted += Number(result?.changes || 0)
         }
+        await adjustActivityCount(runner, group.syncUser, ACTIVITY_COUNT_SNAPSHOTS, -groupDeleted)
+        deleted += groupDeleted
     }
     return deleted
 }
