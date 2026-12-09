@@ -241,6 +241,52 @@ html.theme-light {
   --media-ring: hsl(0 0% 0% / 0.16);
 }
 
+/* Surface recipes for the shared tab bars. They live in the components layer
+   so skin CSS (injected unlayered) and caller utilities both win cleanly. */
+:root {
+  --rx-raised-fill: color-mix(in srgb, hsl(var(--card)) 94.5%, hsl(var(--foreground)));
+  --rx-well-fill: color-mix(in srgb, hsl(var(--card)) 45%, hsl(var(--background)));
+  --rx-raised-shadow: inset 0 0.5px 0 hsl(var(--foreground) / 0.12), 0 1px 2px hsl(0 0% 0% / 0.55);
+  --rx-well-shadow: inset 0 1px 2px hsl(0 0% 0% / 0.5);
+}
+
+html.theme-light {
+  --rx-raised-fill: color-mix(in srgb, hsl(var(--card)) 30%, hsl(0 0% 100%));
+  --rx-well-fill: color-mix(in srgb, hsl(var(--muted)) 98%, hsl(var(--foreground)));
+  --rx-raised-shadow: inset 0 0.5px 0 hsl(0 0% 100% / 0.9), 0 1px 2px hsl(0 0% 0% / 0.14);
+  --rx-well-shadow: inset 0 1px 2px hsl(0 0% 0% / 0.12);
+}
+
+@layer components {
+  .surface-well {
+    border: 1px solid transparent;
+    background-color: var(--rx-well-fill);
+    box-shadow: var(--rx-well-shadow);
+  }
+
+  .surface-raised,
+  [data-theme-part="tabs-list"] > [role="tab"][data-state="active"] {
+    border: 1px solid transparent;
+    background-color: var(--rx-raised-fill);
+    box-shadow: var(--rx-raised-shadow);
+  }
+
+  @media (pointer: coarse) {
+    .hit-area {
+      position: relative;
+    }
+
+    /* Expand sideways only: a taller invisible target would overlap the tab
+       row above or below once the bar wraps. */
+    .hit-area::after {
+      content: '';
+      position: absolute;
+      inset-block: 0;
+      inset-inline: min(0px, calc(50% - 22px));
+    }
+  }
+}
+
 @layer utilities {
   .aio-checkbox-mark {
     opacity: 0;

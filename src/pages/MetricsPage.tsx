@@ -689,7 +689,7 @@ export function MetricsPage() {
             <Tabs defaultValue="overview" className="w-full" aria-busy={isRefreshing}>
                 <div className="relative mb-4 space-y-3">
                     <ToolbarShell contentClassName="gap-2 sm:gap-3">
-                        <TabsList className="w-full justify-start overflow-x-auto bg-muted/35 shadow-none sm:w-auto">
+                        <TabsList className="w-full justify-start bg-muted/35 shadow-none sm:w-auto sm:overflow-x-auto">
                             <TabsTrigger value="overview">Overview</TabsTrigger>
                             <TabsTrigger value="community">Community</TabsTrigger>
                             <TabsTrigger value="insights">Insights</TabsTrigger>

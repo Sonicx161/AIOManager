@@ -26,14 +26,14 @@ export function WorkspaceTabs({ label, tabs, value, onValueChange, header, actio
             <div data-theme-part="tab-workspace-header" className={cn('flex min-w-0 items-center gap-2 border-b border-border/40 bg-card/70 px-2 py-2 sm:px-3', !header && 'rounded-t-2xl')}>
                 <TabsList
                     aria-label={label}
-                    className="w-auto min-w-0 flex-1 flex-nowrap justify-start gap-1 overflow-x-auto rounded-xl border-0 bg-transparent p-0 shadow-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    className="w-full min-w-0 flex-1 flex-nowrap justify-start overflow-x-auto max-sm:[&>[role=tab]]:min-h-11"
                 >
                     {tabs.map(tab => (
                         <TabsTrigger
                             key={tab.id}
                             value={tab.id}
                             disabled={tab.disabled}
-                            className="min-h-11 shrink-0 px-3 text-xs sm:min-h-8"
+                            className="shrink-0 px-3 text-xs sm:min-h-8"
                         >
                             {tab.icon}
                             {tab.label}

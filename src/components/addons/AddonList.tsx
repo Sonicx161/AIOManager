@@ -744,7 +744,7 @@ export function AddonList({ accountId }: AddonListProps) {
           <TabsTrigger value="addons" className="relative">
             Installed Addons
             {addons.length > 0 && (
-              <span data-theme-part="badge" className="ml-2 flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold text-muted-foreground">
+              <span data-theme-part="badge" className="ml-2 flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold text-muted-foreground max-sm:ml-1 max-sm:px-1">
                 {addons.length}
               </span>
             )}
