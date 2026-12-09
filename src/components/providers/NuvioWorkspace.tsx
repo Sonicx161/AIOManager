@@ -10,6 +10,7 @@ import { cn, maskEmailLevel, maskNameLevel, maskProfileLevel } from '@/lib/utils
 import { Poster } from '@/components/common/Poster'
 import { EmptyState } from '@/components/common/EmptyState'
 import { NuvioPluginsPanel } from './NuvioPluginsTab'
+import { NuvioAvatarImage, NuvioAvatarPicker } from './NuvioAvatarPicker'
 import { cachedRead, isDisplayCacheFresh, peekDisplayCache } from '@/lib/display-read-cache'
 import { readNuvioLibrary, readNuvioCollections, readNuvioProfiles, readNuvioAvatars, renameNuvioProfile, createNuvioProfile, deleteNuvioProfile, holdForReadIdentity } from '@/lib/nuvio-data'
 import type { NuvioLibraryItem, NuvioCollection, NuvioProfileRow } from '@/lib/nuvio-data'
@@ -413,7 +414,10 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
         const name = editName.trim()
         if (!name || (name === p.name && editAvatarId === (p.avatar_id || ''))) { setEditId(null); return }
         setBusy(true)
-        try { await renameNuvioProfile(accountId, connection, p.id, name, editAvatarId || undefined); setEditId(null); await reload(); toast({ title: 'Profile renamed' }) }
+        // Only send the avatar when it changed: an untouched row must never
+        // clobber an unknown/custom avatar, while "Default" clears it with null.
+        const avatarId = editAvatarId !== (p.avatar_id || '') ? (editAvatarId || null) : undefined
+        try { await renameNuvioProfile(accountId, connection, p.id, name, avatarId); setEditId(null); await reload(); toast({ title: 'Profile renamed' }) }
         catch (e) { toast({ title: 'Rename failed', description: errMsg(e), variant: 'destructive' }) }
         finally { setBusy(false) }
     }
@@ -502,6 +506,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                 const state = rowState(p)
                                 const claim = state === 'claimed' ? claimedOnRow(p) : undefined
                                 const isTarget = isTargetProfile(p)
+                                const profileAvatar = p.avatar_id ? avatars.find(a => a.id === p.avatar_id) : undefined
                                 const pendingThis = !!pending && pending.id === p.id && pending.index === p.profile_index
                                 return (
                                     <div
@@ -510,32 +515,37 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                         data-is-target={isTarget}
                                         className={cn(
                                             'flex flex-wrap items-center gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors',
-                                            isTarget ? 'border-primary/30 bg-primary/8' : 'border-border/40 bg-card',
+                                            isTarget ? 'border-border/70 bg-muted/35' : 'border-border/40 bg-card',
                                             pendingThis && 'outline outline-1 outline-warning/50',
                                         )}
                                     >
-                                        <span
-                                            aria-hidden="true"
-                                            className={cn(
-                                                'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold',
-                                                !p.avatar_color_hex && 'bg-muted/60 text-muted-foreground',
-                                            )}
-                                            style={p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
-                                        >
-                                            {p.profile_index}
-                                        </span>
+                                        <NuvioAvatarImage
+                                            avatar={profileAvatar}
+                                            baseUrl={connection.credentials?.baseUrl}
+                                            fallback={p.profile_index}
+                                            className="h-7 w-7 rounded-lg text-[11px] font-bold"
+                                            style={!profileAvatar && p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
+                                        />
                                         {editId === p.id ? (
                                             <>
                                                 <Input
                                                     value={editName}
                                                     onChange={e => setEditName(e.target.value)}
-                                                    className="h-7 flex-1 min-w-0 text-xs"
+                                                    style={{ minWidth: 140 }}
+                                                    className="h-7 flex-1 text-xs focus-visible:ring-1 focus-visible:ring-ring"
                                                     onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); doRename(p) } if (e.key === 'Escape') setEditId(null) }}
                                                     autoFocus
                                                     aria-label="New profile name"
                                                 />
-                                                {avatars.length > 0 && <select aria-label="Profile avatar" value={editAvatarId} onChange={e => setEditAvatarId(e.target.value)} className="h-7 max-w-32 rounded-md border border-border/50 bg-background px-1.5 text-xs"><option value="">Avatar</option>{avatars.map(a => <option key={a.id} value={a.id}>{a.displayName || `Avatar ${a.id}`}</option>)}</select>}
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-primary hover:text-primary hover:bg-primary/10" onClick={() => doRename(p)} disabled={busy} aria-label="Save name">
+                                                <NuvioAvatarPicker
+                                                    avatars={avatars}
+                                                    value={editAvatarId}
+                                                    onChange={setEditAvatarId}
+                                                    baseUrl={connection.credentials?.baseUrl}
+                                                    size="sm"
+                                                    ariaLabel="Profile avatar"
+                                                />
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => doRename(p)} disabled={busy} aria-label="Save name">
                                                     <Check className="h-3.5 w-3.5" />
                                                 </Button>
                                                 <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-muted-foreground" onClick={() => setEditId(null)} disabled={busy} aria-label="Cancel">
@@ -557,7 +567,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                                         {isTarget && (
                                                             <>
                                                                 <span aria-hidden="true">·</span>
-                                                                <span className="text-primary">{target.isDefault ? 'receives this account’s addons by default' : 'receives this account’s addons'}</span>
+                                                                <span className="text-foreground/75">{target.isDefault ? 'receives this account’s addons by default' : 'receives this account’s addons'}</span>
                                                             </>
                                                         )}
                                                     </p>
@@ -575,15 +585,15 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                                         aria-hidden="true"
                                                         className={cn(
                                                             'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
-                                                            isTarget ? 'border-primary' : 'border-muted-foreground/40',
+                                                            isTarget ? 'border-foreground' : 'border-muted-foreground/40',
                                                         )}
                                                     >
-                                                        {isTarget && <span className="h-2 w-2 rounded-full bg-primary" />}
+                                                        {isTarget && <span className="h-2 w-2 rounded-full bg-foreground/70" />}
                                                     </span>
                                                     <span className="truncate">{isTarget ? 'Receives these addons' : 'Send addons here'}</span>
                                                 </button>
                                                 {state === 'active-here' && (
-                                                    <span data-theme-part="badge" className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/25 bg-primary/12 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+                                                    <span data-theme-part="badge" className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">
                                                         <Check className="h-3 w-3" />
                                                         Managed here
                                                     </span>
@@ -698,16 +708,23 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                     )}
 
                     {canCreate && (
-                        <div className="flex gap-2 pt-2 border-t border-border/40 mt-2" data-nuvio="create-profile">
+                        <div className="flex flex-wrap gap-2 pt-2 border-t border-border/40 mt-2" data-nuvio="create-profile">
                             <Input
                                 value={newName}
                                 onChange={e => setNewName(e.target.value)}
                                 placeholder={`New profile name (slot ${nextIdx})`}
-                                className="h-8 flex-1 text-xs"
+                                style={{ minWidth: 140 }}
+                                className="h-8 flex-1 text-xs focus-visible:ring-1 focus-visible:ring-ring"
                                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); doCreate() } }}
                                 aria-label="New profile name"
                             />
-                            {avatars.length > 0 && <select aria-label="New profile avatar" value={newAvatarId} onChange={e => setNewAvatarId(e.target.value)} className="h-8 max-w-36 rounded-md border border-border/50 bg-background px-1.5 text-xs"><option value="">Avatar</option>{avatars.map(a => <option key={a.id} value={a.id}>{a.displayName || `Avatar ${a.id}`}</option>)}</select>}
+                            <NuvioAvatarPicker
+                                avatars={avatars}
+                                value={newAvatarId}
+                                onChange={setNewAvatarId}
+                                baseUrl={connection.credentials?.baseUrl}
+                                ariaLabel="New profile avatar"
+                            />
                             <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5 text-xs" onClick={doCreate} disabled={actionsDisabled || !newName.trim()}>
                                 <Plus className="h-3.5 w-3.5" /> Add
                             </Button>

@@ -259,7 +259,7 @@ export function NuvioOverview({ accountId, connection, status, session, membersh
                     }
                 >
                     <div className="flex flex-wrap items-center gap-3">
-                        <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/40', avatarsUnlocked ? 'bg-primary/10 text-primary' : 'bg-muted/40 text-muted-foreground')}>
+                        <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/40', avatarsUnlocked ? 'bg-muted/50 text-foreground/80' : 'bg-muted/40 text-muted-foreground')}>
                             {avatarsUnlocked ? <Smile className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
                         </span>
                         <div className="min-w-0 flex-1">

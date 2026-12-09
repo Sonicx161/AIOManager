@@ -115,7 +115,7 @@ export function readNuvioProfiles(accountId: string, conn: Connection, opts: { f
     })
 }
 
-export function renameNuvioProfile(accountId: string, conn: Connection, profileId: string, name: string, avatarId?: string): Promise<unknown> {
+export function renameNuvioProfile(accountId: string, conn: Connection, profileId: string, name: string, avatarId?: string | null): Promise<unknown> {
     return withNuvio(accountId, conn, (d, t) => d.renameProfile(t, profileId, name, avatarId))
 }
 

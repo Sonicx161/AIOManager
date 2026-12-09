@@ -455,7 +455,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
 
         // Rename via a surgical PostgREST PATCH on the profiles row (by uuid), so it can't touch
         // other profiles the way the sync_push_profiles RPC might.
-        async renameProfile(accessToken: string, profileId: string, name: string, avatarId?: string) {
+        async renameProfile(accessToken: string, profileId: string, name: string, avatarId?: string | null) {
             const res = await fetch(`${baseUrl}${REST_PATH}/profiles?id=eq.${encodeURIComponent(profileId)}`, {
                 method: 'PATCH',
                 headers: { ...makeHeaders(accessToken), Prefer: 'return=minimal' },
