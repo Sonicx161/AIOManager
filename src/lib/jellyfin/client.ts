@@ -1,6 +1,6 @@
 // Browser-direct Jellyfin protocol client, read-only except for three scoped
-// user-data mutations: watched-state writes, the watched-state clear and the
-// favorite mark.
+// user-data mutations (watched-state writes, the watched-state clear and the
+// favorite mark) and explicit user-initiated remote-control commands.
 //
 // Speaks the Jellyfin HTTP API against genuine Jellyfin servers and the
 // AIOStreams / AIOMetadata Jellyfin facades. Key invariants:
@@ -28,6 +28,10 @@ import type {
     JellyfinPagedReadOptions,
     JellyfinProduct,
     JellyfinQuickConnectResult,
+    JellyfinRemoteCommand,
+    JellyfinRemoteDeviceRead,
+    JellyfinRemoteItemMatch,
+    JellyfinRemotePlayItem,
     JellyfinServerDetails,
     JellyfinSession,
     JellyfinSignIn,
@@ -36,6 +40,8 @@ import type {
     JellyfinUser,
 } from './types.ts'
 import { liveObservationFresh } from './now-status.ts'
+import { buildRemoteCommandPath, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
+import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-lookup.ts'
 
 export type * from './types.ts'
 
@@ -1425,6 +1431,94 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return live
     }
 
+    /** Every connected client session for this user, with the server's own reported capabilities. */
+    async function readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead> {
+        // No ActiveWithinSeconds clamp: idle and paused clients must stay discoverable.
+        const res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
+        return parseRemoteDevices(res, userId, deviceId)
+    }
+
+    /** Every episode page of one series, capped so a broken server cannot loop forever. */
+    async function readSeriesEpisodes(accessToken: string, userId: string, seriesId: string, signal: AbortSignal): Promise<JellyfinItem[]> {
+        const episodes: JellyfinItem[] = []
+        const seen = new Set<string>()
+        let startIndex = 0
+        for (let page = 0; page < 10; page++) {
+            const result = await queryUserItemsPage(
+                accessToken,
+                userId,
+                { parentId: seriesId, includeItemTypes: 'Episode', recursive: true, limit: 200, startIndex },
+                signal,
+            )
+            let fresh = 0
+            for (const episode of result.items) {
+                if (seen.has(episode.Id)) continue
+                seen.add(episode.Id)
+                episodes.push(episode)
+                fresh++
+            }
+            startIndex += result.items.length
+            if (result.items.length === 0 || fresh === 0) break
+            if (result.total !== null ? startIndex >= result.total : result.items.length < 200) break
+        }
+        return episodes
+    }
+
+    /** Resolve a library item from provider ids, or null when this server does not have it. */
+    async function resolveItemIdByProvider(
+        accessToken: string,
+        userId: string,
+        item: JellyfinRemotePlayItem,
+        signal?: AbortSignal,
+    ): Promise<JellyfinRemoteItemMatch | null> {
+        const providerValues = remoteProviderValues(item)
+        if (providerValues.length === 0) return null
+        const runSignal = signal ?? new AbortController().signal
+        const lookup = createProviderIdLookup({ queryUserItemsPage }, { accessToken, userId })
+        const wantEpisode = item.type === 'episode'
+        const kind = item.type === 'movie' ? 'Movie' : 'Series'
+        let candidates: JellyfinItem[]
+        try {
+            // Paged provider lookup with its filter-ignored guard, never a lone 25-row page.
+            candidates = (await lookup.find(kind, providerValues, runSignal)) ?? []
+        } catch (error) {
+            if (error instanceof ProviderFilterIgnoredError) return null
+            throw error
+        }
+        const match = pickProviderMatch(candidates, wantEpisode ? { ...item, type: 'series' } : item)
+        if (!wantEpisode) {
+            return match === null ? null : { itemId: match.Id, itemType: match.Type ?? kind, itemName: match.Name }
+        }
+        if (match !== null) {
+            const episode = pickEpisodeMatch(await readSeriesEpisodes(accessToken, userId, match.Id, runSignal), item)
+            if (episode !== null) return { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
+        }
+        try {
+            // Some servers put the provider ids on the episode rows themselves.
+            const loose = (await lookup.find('Episode', providerValues, runSignal)) ?? []
+            const episode = pickEpisodeMatch(loose, item)
+            return episode === null ? null : { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
+        } catch (error) {
+            if (error instanceof ProviderFilterIgnoredError) return null
+            throw error
+        }
+    }
+
+    /** One user-initiated remote-control POST: PlayNow or a Viewing navigation. */
+    async function sendRemoteCommand(accessToken: string, command: JellyfinRemoteCommand, signal?: AbortSignal): Promise<void> {
+        if (command.sessionId === '' || command.itemId === '') {
+            throw new JellyfinError('invalid-response', 'Remote control requires a session and an item')
+        }
+        await request({
+            label: command.mode === 'play' ? 'Sessions/{id}/Playing' : 'Sessions/{id}/Viewing',
+            path: buildRemoteCommandPath(command),
+            method: 'POST',
+            token: accessToken,
+            signal,
+        })
+    }
+
     /**
      * Scoped, verified watched-state clear for one user/item pair. The write
      * is a single DELETE to /Users/{userId}/PlayedItems/{itemId}; its
@@ -1619,6 +1713,9 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         queryUserItems,
         queryUserItemsPage,
         readSessions,
+        readRemoteDevices,
+        resolveItemIdByProvider,
+        sendRemoteCommand,
         clearWatchState,
         writeUserData,
         writeFavorite,

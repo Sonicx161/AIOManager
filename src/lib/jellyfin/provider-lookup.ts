@@ -1,6 +1,6 @@
 import type { JellyfinItem, JellyfinItemQuery } from './types.ts'
 
-export type ProviderLookupKind = 'Movie' | 'Series'
+export type ProviderLookupKind = 'Movie' | 'Series' | 'Episode'
 export type ProviderName = 'imdb' | 'tmdb' | 'tvdb'
 
 export const PROVIDER_LOOKUP_CHUNK = 25

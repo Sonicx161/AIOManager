@@ -157,7 +157,7 @@ export function openStremioDetail(type: string, id: string) {
   setTimeout(() => {
     window.removeEventListener('blur', onBlur)
     if (!blurred && (Date.now() - start < 1000)) {
-      window.open(webLink, '_blank')
+      window.open(webLink, '_blank', 'noopener,noreferrer')
     }
   }, 500)
 }

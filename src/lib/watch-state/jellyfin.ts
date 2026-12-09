@@ -675,7 +675,7 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
     const primeByProviderIds = async (records: WatchStateRecord[], primeSignal: AbortSignal): Promise<void> => {
         providerLookup.clear()
         if (providerLookupUnsupported) throw providerFilterFailure()
-        const byKind: Record<ProviderLookupKind, string[]> = { Movie: [], Series: [] }
+        const byKind: Record<ProviderLookupKind, string[]> = { Movie: [], Series: [], Episode: [] }
         for (const record of records) {
             const lookup = lookupValues(record)
             if (lookup !== null) byKind[lookup.kind].push(...lookup.values)

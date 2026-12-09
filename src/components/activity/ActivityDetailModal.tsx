@@ -16,7 +16,8 @@ import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
 import { addToWatchlist, removeFromWatchlist, getWatchlist, getWatchlistTargets } from '@/lib/watchlist'
 import { getPmdbRating } from '@/api/metadata/adapters/pmdb'
 import { apiGet } from '@/lib/http-client'
-import { cn, openStremioDetail } from '@/lib/utils'
+import { cn } from '@/lib/utils'
+import { UniversalPlayButton } from '@/components/activity/UniversalPlayButton'
 import { Tooltip } from '@/components/ui/tooltip'
 import { PinnedBarMaterial } from '@/components/activity/detail/bar-material'
 import { dominantColorFromImageUrl, deriveArtworkChrome, rgbCss, themeSurfaceColors, type ArtworkChrome } from '@/lib/artwork-color'
@@ -184,10 +185,6 @@ function getCast(
         })
         .filter(c => c.name.trim().length > 0)
         .slice(0, CAST_DISPLAY_LIMIT)
-}
-
-function isStremioFriendlyType(type: string): boolean {
-    return type === 'movie' || type === 'series'
 }
 
 export interface PersonDetails {
@@ -518,9 +515,6 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     const personHeroRef = useRef<HTMLDivElement>(null)
     const personHeroTitleRef = useRef<HTMLDivElement>(null)
 
-    const heroPrimaryBtn = isLight
-        ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-        : 'bg-white text-black hover:bg-white/90'
     const heroGhostBtn = isLight
         ? 'border border-border bg-card/80 text-foreground hover:bg-card'
         : 'border border-white/20 bg-white/10 text-white hover:bg-white/20'
@@ -814,6 +808,17 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
     const renderItem: DetailItem | null = currentEntry?.kind === 'item' ? currentEntry.item : (activeItem ?? item)
     const preferredPoster = continueWatchingPosterFor(cwPosterIndex, renderItem?.itemId)
+
+    // Resume ticks only for an unfinished title with a real position: a
+    // completed watch starts over, and an unknown position sends nothing.
+    const resumePositionMs = renderItem?.liveResume
+        ?? renderItem?.mediaObservation?.positionMs
+        ?? (renderItem?.isInProgress ? renderItem.watched : undefined)
+    const startPositionTicks = renderItem !== null
+        && (renderItem.progress ?? 0) < 95
+        && typeof resumePositionMs === 'number' && Number.isFinite(resumePositionMs) && resumePositionMs > 0
+        ? Math.round(resumePositionMs * 10_000)
+        : undefined
 
     // The closed shell still handles navigation and exit animation, but does not
     // need another history derivation or another set of live query observers.
@@ -1647,7 +1652,6 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
     const imdbRating = meta?.imdbRating?.trim() || rawVoteAverage
     const runtime = meta?.runtime?.trim()
-    const normalizedType = renderItem.type === 'anime' ? 'series' : renderItem.type
 
     const ratingMap = new Map<string, ProviderRating>()
     if (imdbRating) {
@@ -2236,22 +2240,27 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 </div>
                                 <p ref={barTitleRef} data-bar-title="" className="min-w-0 flex-1 truncate text-xs font-bold text-foreground sm:text-sm" style={{ opacity: 'var(--bar-title)' }}>{title}</p>
                             </div>
-                            {isStremioFriendlyType(normalizedType) && (
-                                <button
-                                    ref={barPlayRef}
-                                    type="button"
-                                    data-theme-part="button"
-                                    aria-hidden={!barShown.play}
-                                    disabled={!barShown.play}
-                                    style={{ opacity: 'var(--bar-play)', ...(artworkChrome ? { background: rgbCss(artworkChrome.pill), color: rgbCss(artworkChrome.pillForeground) } : null) }}
-                                    className={cn('relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-md transition-transform active:scale-95 sm:h-9 sm:px-5', barShown.play && 'pointer-events-auto', !artworkChrome && heroPrimaryBtn)}
-                                    onClick={() => openStremioDetail(renderItem.type, renderItem.itemId)}
-                                >
-                                    <Play className="h-3.5 w-3.5 fill-current" />
-                                    Play
-                                    <span className="sr-only">{title}</span>
-                                </button>
-                            )}
+                            <UniversalPlayButton
+                                variant="bar"
+                                item={{
+                                    itemId: renderItem.itemId,
+                                    type: renderItem.type,
+                                    name: title,
+                                    season: renderItem.season,
+                                    episode: renderItem.episode,
+                                    tmdbId: renderItem.tmdbId,
+                                    sourceConnectionId: renderItem.sourceConnectionId,
+                                    mediaTargets: renderItem.mediaTargets,
+                                    startPositionTicks,
+                                }}
+                                accounts={accounts}
+                                artworkChrome={artworkChrome}
+                                buttonRef={barPlayRef}
+                                ariaHidden={!barShown.play}
+                                disabled={!barShown.play}
+                                style={{ opacity: 'var(--bar-play)' }}
+                                className={cn(barShown.play && 'pointer-events-auto')}
+                            />
                             <button
                                 ref={barCloseRef}
                                 type="button"
@@ -2404,19 +2413,23 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
                                             {/* Action buttons row — Authentic Apple TV Action Pills */}
                                             <div ref={heroActionsRef} className="mt-4 flex flex-row flex-wrap items-center gap-2 sm:gap-3">
-                                                {isStremioFriendlyType(normalizedType) && (
-                                                    <button
-                                                        ref={heroPlayRef}
-                                                        type="button"
-                                                        data-theme-part="button"
-                                                        style={artworkChrome ? { background: rgbCss(artworkChrome.pill), color: rgbCss(artworkChrome.pillForeground) } : undefined}
-                                                        className={cn('inline-flex h-11 flex-1 justify-center items-center gap-2.5 rounded-full px-7 text-sm font-bold shadow-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:flex-none sm:w-auto sm:justify-start', !artworkChrome && heroPrimaryBtn)}
-                                                        onClick={() => openStremioDetail(renderItem.type, renderItem.itemId)}
-                                                    >
-                                                        <Play className="h-4 w-4 fill-current" />
-                                                        Play
-                                                    </button>
-                                                )}
+                                                <UniversalPlayButton
+                                                    variant="hero"
+                                                    item={{
+                                                        itemId: renderItem.itemId,
+                                                        type: renderItem.type,
+                                                        name: title,
+                                                        season: renderItem.season,
+                                                        episode: renderItem.episode,
+                                                        tmdbId: renderItem.tmdbId,
+                                                        sourceConnectionId: renderItem.sourceConnectionId,
+                                                        mediaTargets: renderItem.mediaTargets,
+                                                        startPositionTicks,
+                                                    }}
+                                                    accounts={accounts}
+                                                    artworkChrome={artworkChrome}
+                                                    buttonRef={heroPlayRef}
+                                                />
                                                 <WatchlistPicker
                                                     accounts={accounts}
                                                     watchlistTargets={watchlistTargets}

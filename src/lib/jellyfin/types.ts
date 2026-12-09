@@ -228,6 +228,56 @@ export interface JellyfinSession {
     [key: string]: unknown
 }
 
+/** A connected Jellyfin client session that may accept remote-control commands. */
+export interface JellyfinRemoteDevice {
+    sessionId: string
+    deviceId?: string
+    deviceName: string
+    client: string
+    userId: string
+    supportsRemoteControl: boolean
+    /** The session accepts PlayNow for a library item. */
+    canPlay: boolean
+    /** The session accepts a page/detail navigation command. */
+    canOpen: boolean
+    isPlaying: boolean
+    /** Recent activity reported by the server; false when the session looks stale. */
+    online: boolean
+}
+
+export interface JellyfinRemoteDeviceRead {
+    devices: JellyfinRemoteDevice[]
+    /** Sessions that answered without a usable client name and were left out. */
+    silentClients: number
+}
+
+/** Item identity offered to a Jellyfin library lookup. */
+export interface JellyfinRemotePlayItem {
+    type: string
+    imdbId?: string
+    tmdbId?: number
+    name?: string
+    season?: number
+    episode?: number
+}
+
+export interface JellyfinRemoteItemMatch {
+    itemId: string
+    itemType: string
+    itemName?: string
+}
+
+/** One user-initiated remote-control command for an explicit session. */
+export interface JellyfinRemoteCommand {
+    sessionId: string
+    itemId: string
+    itemType: string
+    itemName: string
+    mode: 'play' | 'open'
+    /** Resume position in Jellyfin ticks (100 ns); only sent for PlayNow when positive. */
+    startPositionTicks?: number
+}
+
 export interface JellyfinClientOptions {
     /** Stable device identity sent in the Authorization header. Generated when omitted. */
     deviceId?: string
@@ -277,4 +327,10 @@ export interface JellyfinClient {
 
     queryUserItemsPage(accessToken: string, userId: string, query: JellyfinItemQuery, signal?: AbortSignal): Promise<{ items: JellyfinItem[]; total: number | null }>
     readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]>
+    /** Every connected client session for this user, with remote-control capabilities. */
+    readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead>
+    /** Resolve a library item from provider ids (and episode indexes), or null when absent. */
+    resolveItemIdByProvider(accessToken: string, userId: string, item: JellyfinRemotePlayItem, signal?: AbortSignal): Promise<JellyfinRemoteItemMatch | null>
+    /** Send a user-initiated PlayNow or Viewing command to one explicit session. */
+    sendRemoteCommand(accessToken: string, command: JellyfinRemoteCommand, signal?: AbortSignal): Promise<void>
 }
