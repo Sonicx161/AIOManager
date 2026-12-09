@@ -38,14 +38,14 @@ import { useShallow } from 'zustand/react/shallow'
 import { isAddonConnection, type Connection } from '@/types/connection'
 import type { Account } from '@/types/account'
 import type { HydraDriverConfig } from '@/types/provider'
-import { RefreshCw, Plus, Zap, Link2, Key, ChevronRight, Users, History } from 'lucide-react'
+import { RefreshCw, Plus, Zap, Link2, Key, ChevronRight, Users, History, AlertTriangle } from 'lucide-react'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { countActiveConnections } from './connection-state'
 import { cn } from '@/lib/utils'
 import { PLATFORM_REGISTRY } from '@/lib/platform-registry'
 import type { HydraSubscriber } from '@/api/hydra-providers'
 import { stremioClient } from '@/api/stremio-client'
-import { PlatformLogo } from './ConnectionPrimitives'
+import { PlatformLogo, connectionLabel } from './ConnectionPrimitives'
 import { ConnectionCard } from './ConnectionCard'
 import { ConnectionEditPanel } from './ConnectionEditPanel'
 import { SubscriberCard } from './SubscriberCard'
@@ -53,6 +53,13 @@ import { HydraPullPanel } from './HydraPullPanel'
 import { workspaceKind } from './workspace/workspace-model'
 import { nuvioMembershipCacheKey } from './NuvioOverview'
 import { NuvioTierBadge, StremioSupportersBadge, type StremioMembershipState } from './ConnectionMembershipTab'
+import { connectionGroupNotice, groupConnections, type ConnectionGroupKey } from '@/lib/connection-grouping'
+
+const GROUP_DOT: Record<ConnectionGroupKey, string> = {
+    connected: 'bg-success',
+    attention: 'bg-warning',
+    disabled: 'bg-muted-foreground/50',
+}
 
 interface ConnectionManagerProps {
     accountId: string
@@ -533,7 +540,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                         <Button
                             variant="outline"
                             size="sm"
-                            className={cn('gap-1.5 h-8 text-xs font-medium', syncBlockedReason && 'cursor-not-allowed opacity-50 active:scale-100')}
+                            className={cn('min-h-11 gap-1.5 text-xs font-medium sm:h-8 sm:min-h-0', syncBlockedReason && 'cursor-not-allowed opacity-50 active:scale-100')}
                             onClick={() => { if (!syncBlockedReason) void handleSync() }}
                             disabled={!!isSyncing}
                             aria-disabled={syncBlockedReason ? true : undefined}
@@ -544,7 +551,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     </Tooltip>
                     <Button
                         size="sm"
-                        className="gap-1.5 h-8 text-xs font-medium"
+                        className="min-h-11 gap-1.5 text-xs font-medium sm:h-8 sm:min-h-0"
                         onClick={() => setAddDialogOpen(true)}
                     >
                         <Plus className="h-3.5 w-3.5" />
@@ -558,7 +565,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                         <Button
                             variant="outline"
                             size="icon"
-                            className={cn(syncBlockedReason && 'cursor-not-allowed opacity-50 active:scale-100')}
+                            className={cn('min-h-11 min-w-11 sm:min-h-0 sm:min-w-0', syncBlockedReason && 'cursor-not-allowed opacity-50 active:scale-100')}
                             onClick={() => { if (!syncBlockedReason) void handleSync() }}
                             disabled={!!isSyncing}
                             aria-disabled={syncBlockedReason ? true : undefined}
@@ -569,13 +576,83 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     </Tooltip>
                     <Button
                         size="sm"
-                        className="gap-1.5 h-8 text-xs font-medium"
+                        className="min-h-11 gap-1.5 text-xs font-medium sm:h-8 sm:min-h-0"
                         onClick={() => setAddDialogOpen(true)}
                     >
                         <Plus className="h-3.5 w-3.5" />
                         Add Connection
                     </Button>
     </>
+    const connectionRows = resolvedConnections.map(conn => {
+        const state = conn.platform === 'jellyfin' ? undefined : accountStates[conn.id]
+        // A live state entry is authoritative, including a cleared lastError
+        // and a zero lastSync. Stored fields only serve when no entry exists.
+        const liveStatus = state ? state.status : conn.status
+        const liveLastSync = state ? state.lastSync : conn.lastSync
+        const liveLastError = state ? state.lastError : (conn.lastError ?? null)
+        const kind = workspaceKind(conn)
+        const needsSignIn = (kind === 'stremio' && !conn.credentials?.authKey)
+            || (kind === 'jellyfin' && !conn.credentials?.jellyfin)
+        // Account-level identity and premium belong to the canonical Stremio
+        // login only. Every other login shows its own bound identity.
+        const isPrimaryStremio = kind === 'stremio' && !!statusAccount && getStremioConnection(statusAccount)?.id === conn.id
+        const connIdentityRaw = conn.mediaServer?.userName
+            || conn.credentials?.email
+            || (conn.connectionType !== 'hydra-outbound' ? conn.displayName : undefined)
+            || (isPrimaryStremio && account ? getAccountEmail(account) : undefined)
+        const connIsEmail = !!connIdentityRaw?.includes('@')
+        const maskedConnIdentity = connIdentityRaw
+            ? (connIsEmail ? maskEmailLevel(connIdentityRaw, emailPrivacyLevel) : maskNameLevel(connIdentityRaw, namePrivacyLevel))
+            : undefined
+        const connEmail = maskedConnIdentity
+        const customLabel = conn.displayName && conn.displayName !== connIdentityRaw
+            && conn.displayName.toLowerCase() !== conn.platform.toLowerCase()
+            ? maskNameLevel(conn.displayName, namePrivacyLevel) : undefined
+        const profileLabel = kind === 'nuvio'
+            ? nuvioProfileLabel(storedNuvioTargetId({ ...conn, activeProfileId: statusAccount?.activeProfileId }), value => maskProfileLevel(value, isPrivacyModeEnabled ? privacyLevelProfiles : 0))
+            : conn.credentials?.stremioProfileName
+                ? maskProfileLevel(conn.credentials.stremioProfileName, isPrivacyModeEnabled ? privacyLevelProfiles : 0) : undefined
+        const contextLabel = [customLabel, profileLabel].filter(Boolean).join(' · ') || undefined
+        const premium = isPrimaryStremio ? premiumByAccount.get(accountId) : undefined
+        const nuvioMember = kind === 'nuvio' ? nuvioMemberByConnection.get(conn.id) : undefined
+        const sharers = conn.platform === 'nuvio' && (conn.connectionType == null || conn.connectionType === 'native')
+            ? findNuvioProfileSharers(workspaceAccounts, { accountId, connectionId: conn.id, credentials: conn.credentials, profileMapping: conn.profileMapping, activeProfileId: statusAccount?.activeProfileId }, { deletedAccounts, rosters: nuvioRosters })
+            : []
+        const sharedNote = sharers.length === 1 ? `Also on ${maskedAccountLabel(sharers[0])}`
+            : sharers.length > 1 ? `Also on ${sharers.length} other accounts` : undefined
+        // lastKnownAddonCount is not maintained after connection creation.
+        // Show the current account collection rather than a stale remote count.
+        const accountAddonCount = statusAccount?.addons?.length
+        // Same-platform cards stay distinguishable by each login's own identity.
+        return {
+            conn,
+            name: connectionLabel(conn),
+            needsSignIn,
+            status: needsSignIn ? 'pending' as const : liveStatus,
+            lastSync: liveLastSync,
+            lastError: liveLastError,
+            email: connEmail,
+            contextLabel,
+            addonCount: conn.platform === 'jellyfin' ? undefined : accountAddonCount,
+            sharedNote,
+            stateInput: { enabled: conn.enabled, status: needsSignIn ? 'pending' as const : liveStatus, needsSignIn, lastError: liveLastError },
+            badge: (
+                <>
+                    {needsSignIn ? (
+                        <StatusChip size="sm" variant="warning">Needs sign-in</StatusChip>
+                    ) : nuvioMember || premium !== undefined ? (
+                        <>
+                            {premium?.active && <StremioSupportersBadge />}
+                            {premium && !premium.active && <StatusChip size="sm" variant="muted">Free</StatusChip>}
+                            {nuvioMember && <NuvioTierBadge member={nuvioMember} />}
+                        </>
+                    ) : undefined}
+                </>
+            ),
+        }
+    })
+    const connectionGroups = groupConnections(connectionRows, row => row.stateInput, row => row.conn.id, row => row.name)
+
     const connectionsList = (
         <div className="space-y-4">
             <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">
@@ -595,90 +672,60 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     }
                 />
             ) : (
-                <div className="space-y-3">
-                    <div className="space-y-2">
-                        {resolvedConnections.map(conn => {
-                            const state = conn.platform === 'jellyfin' ? undefined : accountStates[conn.id]
-                            // The live state entry is authoritative while present: its
-                            // lastError: null means the error is CLEARED (the stored
-                            // connection copy must not resurrect it) and lastSync: 0
-                            // means never synced. Only fall back to the stored fields
-                            // when there is no live entry at all.
-                            const liveStatus = state ? state.status : conn.status
-                            const liveLastSync = state ? state.lastSync : conn.lastSync
-                            const liveLastError = state ? state.lastError : (conn.lastError ?? null)
-                            const kind = workspaceKind(conn)
-                            const needsSignIn = (kind === 'stremio' && !conn.credentials?.authKey)
-                                || (kind === 'jellyfin' && !conn.credentials?.jellyfin)
-                            // Account-level identity (email, premium) belongs to the
-                            // CANONICAL Stremio login only; every other login shows its
-                            // OWN bound identity so same-platform cards stay human-identifiable
-                            // (exact edit/reconnect/remove per login). displayName covers
-                            // logins whose platform stores no email (e.g. labeled Nuvio).
-                            const isPrimaryStremio = kind === 'stremio' && !!statusAccount && getStremioConnection(statusAccount)?.id === conn.id
-                            const connIdentityRaw = conn.mediaServer?.userName
-                                || conn.credentials?.email
-                                || (conn.connectionType !== 'hydra-outbound' ? conn.displayName : undefined)
-                                || (isPrimaryStremio && account ? getAccountEmail(account) : undefined)
-                            const connIsEmail = !!connIdentityRaw?.includes('@')
-                            const maskedConnIdentity = connIdentityRaw
-                                ? (connIsEmail ? maskEmailLevel(connIdentityRaw, emailPrivacyLevel) : maskNameLevel(connIdentityRaw, namePrivacyLevel))
-                                : undefined
-                            const connEmail = maskedConnIdentity
-                            const customLabel = conn.displayName && conn.displayName !== connIdentityRaw
-                                && conn.displayName.toLowerCase() !== conn.platform.toLowerCase()
-                                ? maskNameLevel(conn.displayName, namePrivacyLevel) : undefined
-                            const profileLabel = kind === 'nuvio'
-                                ? nuvioProfileLabel(storedNuvioTargetId({ ...conn, activeProfileId: statusAccount?.activeProfileId }), value => maskProfileLevel(value, isPrivacyModeEnabled ? privacyLevelProfiles : 0))
-                                : conn.credentials?.stremioProfileName
-                                    ? maskProfileLevel(conn.credentials.stremioProfileName, isPrivacyModeEnabled ? privacyLevelProfiles : 0) : undefined
-                            const contextLabel = [customLabel, profileLabel].filter(Boolean).join(' · ') || undefined
-                            const premium = isPrimaryStremio ? premiumByAccount.get(accountId) : undefined
-                            const nuvioMember = kind === 'nuvio' ? nuvioMemberByConnection.get(conn.id) : undefined
-                            const sharers = conn.platform === 'nuvio' && (conn.connectionType == null || conn.connectionType === 'native')
-                                ? findNuvioProfileSharers(workspaceAccounts, { accountId, connectionId: conn.id, credentials: conn.credentials, profileMapping: conn.profileMapping, activeProfileId: statusAccount?.activeProfileId }, { deletedAccounts, rosters: nuvioRosters })
-                                : []
-                            const sharedNote = sharers.length === 1 ? `Also on ${maskedAccountLabel(sharers[0])}`
-                                : sharers.length > 1 ? `Also on ${sharers.length} other accounts` : undefined
-                            // lastKnownAddonCount is not maintained after connection creation.
-                            // Show the current account collection rather than a stale remote count.
-                            const accountAddonCount = statusAccount?.addons?.length
-                            // Same-platform cards stay distinguishable by each login's own identity.
-                            return (
-                                <ConnectionCard
-                                    key={conn.id}
-                                    connection={conn}
-                                    status={needsSignIn ? 'pending' : liveStatus}
-                                    lastSync={liveLastSync}
-                                    lastError={liveLastError}
-                                    syncing={isSyncing === accountId}
-                                    onRemove={() => useConnectionStore.getState().removeConnection(accountId, conn.id).catch(err => toast({ title: 'Could not remove connection', description: errMsg(err), variant: 'destructive' }))}
-                                    onEdit={() => openConnectionPanel(conn.id, null)}
-                                    onToggle={() => useConnectionStore.getState().toggleConnection(accountId, conn.id)}
-                                    email={connEmail}
-                                    contextLabel={contextLabel}
-                                    addonCount={conn.platform === 'jellyfin' ? undefined : accountAddonCount}
-                                    sharedNote={sharedNote}
-                                    badge={
-                                        <>
-                                            {needsSignIn ? (
-                                                <StatusChip size="sm" variant="warning">Needs sign-in</StatusChip>
-                                            ) : nuvioMember || premium !== undefined ? (
-                                                <>
-                                                    {premium?.active && <StremioSupportersBadge />}
-                                                    {premium && !premium.active && <StatusChip size="sm" variant="muted">Free</StatusChip>}
-                                                    {nuvioMember && <NuvioTierBadge member={nuvioMember} />}
-                                                </>
-                                            ) : undefined}
-                                        </>
-                                    }
-                                />
-                            )
-                        })}
-                        {subscribers.map(sub => (
-                            <SubscriberCard key={sub.name} subscriber={sub} onRemove={handleRemoveSubscriber} onOpen={() => openConnectionPanel(null, sub.name)} />
-                        ))}
-                    </div>
+                <div className="space-y-4">
+                    {connectionGroups.map(group => {
+                        const notice = connectionGroupNotice(group.key, group.items.length)
+                        return (
+                            <section key={group.key} aria-label={group.label} className="space-y-2">
+                                <div className="flex items-center gap-2 px-1">
+                                    <span className={cn('h-1.5 w-1.5 rounded-full', GROUP_DOT[group.key])} aria-hidden="true" />
+                                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{group.label}</h3>
+                                    <span className="text-xs font-medium tabular-nums text-muted-foreground/60">{group.items.length}</span>
+                                </div>
+                                {notice && (
+                                    <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning">
+                                        <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{notice}</span>
+                                    </div>
+                                )}
+                                <div className="space-y-2">
+                                    {group.items.map(row => (
+                                        <ConnectionCard
+                                            key={row.conn.id}
+                                            connection={row.conn}
+                                            status={row.status}
+                                            lastSync={row.lastSync}
+                                            lastError={row.lastError}
+                                            needsSignIn={row.needsSignIn}
+                                            syncing={isSyncing === accountId}
+                                            onRemove={() => useConnectionStore.getState().removeConnection(accountId, row.conn.id).catch(err => toast({ title: 'Could not remove connection', description: errMsg(err), variant: 'destructive' }))}
+                                            onEdit={() => openConnectionPanel(row.conn.id, null)}
+                                            onToggle={() => useConnectionStore.getState().toggleConnection(accountId, row.conn.id)}
+                                            email={row.email}
+                                            contextLabel={row.contextLabel}
+                                            addonCount={row.addonCount}
+                                            sharedNote={row.sharedNote}
+                                            badge={row.badge}
+                                        />
+                                    ))}
+                                </div>
+                            </section>
+                        )
+                    })}
+                    {subscribers.length > 0 && (
+                        <section aria-label="Apps" className="space-y-2">
+                            <div className="flex items-center gap-2 px-1">
+                                <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+                                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Apps</h3>
+                                <span className="text-xs font-medium tabular-nums text-muted-foreground/60">{subscribers.length}</span>
+                            </div>
+                            <div className="space-y-2">
+                                {subscribers.map(sub => (
+                                    <SubscriberCard key={sub.name} subscriber={sub} onRemove={handleRemoveSubscriber} onOpen={() => openConnectionPanel(null, sub.name)} />
+                                ))}
+                            </div>
+                        </section>
+                    )}
                 </div>
             )}
         </div>
@@ -736,7 +783,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     const editingIsPrimaryStremio = workspaceKind(editing) === 'stremio' && !!statusAccount && getStremioConnection(statusAccount)?.id === editing.id
                     if (editing.platform === 'realstream') return (
                         <div className="space-y-4">
-                            <Button variant="ghost" onClick={panelBack}>Connections</Button>
+                            <Button variant="ghost" onClick={panelBack} className="min-h-11 justify-start sm:min-h-9">Connections</Button>
                             <ConnectionCard connection={editing} status={editing.status} onEdit={() => {}} onToggle={() => {}} onRemove={() => {
                                 void useConnectionStore.getState().removeConnection(accountId, editing.id).then(panelBack).catch(err => toast({ title: 'Could not remove connection', description: errMsg(err), variant: 'destructive' }))
                             }} />

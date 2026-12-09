@@ -724,6 +724,9 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
     }, [open])
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
+        const native = e.nativeEvent
+        // An IME owns the keys while composing: never navigate or run on its behalf.
+        if (native.isComposing || e.key === 'Process' || native.keyCode === 229) return
         const shortcut = resolvePaletteShortcut(e, actionSpecs)
         if (shortcut) {
             e.preventDefault()
@@ -735,11 +738,12 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
             setSubList(null)
             return
         }
-        if (e.key === 'ArrowDown') {
+        const hasModifier = e.ctrlKey || e.metaKey || e.altKey
+        if (!hasModifier && (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey))) {
             e.preventDefault()
             if (ordered.length === 0) return
             setSelectedIndex(Math.min(activeIndex + 1, ordered.length - 1))
-        } else if (e.key === 'ArrowUp') {
+        } else if (!hasModifier && (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey))) {
             e.preventDefault()
             if (ordered.length === 0) return
             setSelectedIndex(Math.max(activeIndex - 1, 0))
@@ -826,7 +830,12 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                     </span>
                 )}
                 {isSelected && (
-                    <CornerDownLeft className="h-3.5 w-3.5 flex-shrink-0 text-primary" />
+                    <span className="flex flex-shrink-0 items-center gap-1 text-primary" aria-hidden="true">
+                        <kbd data-theme-part="badge" className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border/50 bg-background/40 px-1 font-mono text-[11px] shadow-sm">
+                            <CornerDownLeft className="h-3 w-3" />
+                        </kbd>
+                        <span className="hidden text-[11px] font-medium sm:inline">Open</span>
+                    </span>
                 )}
             </button>
         )
@@ -861,9 +870,10 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                     />
                     <button data-theme-part="button"
                         onClick={() => setOpen(false)}
-                        className="hidden sm:inline-flex items-center gap-0.5 rounded-lg border border-border/50 bg-background/40 px-2 py-1 text-[11px] font-mono text-muted-foreground shadow-sm transition-colors hover:bg-muted/60 hover:text-foreground"
+                        className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-border/50 bg-background/40 px-2 py-1 text-[11px] text-muted-foreground shadow-sm transition-colors hover:bg-muted/60 hover:text-foreground"
                     >
-                        Esc
+                        <kbd className="font-mono">Esc</kbd>
+                        <span className="font-medium">Close</span>
                     </button>
                 </div>
 
@@ -898,6 +908,10 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                     <span className="flex items-center gap-1">
                         <kbd data-theme-part="badge" className="rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-xs shadow-sm">↑↓</kbd>
                         Navigate
+                    </span>
+                    <span className="flex items-center gap-1">
+                        <kbd data-theme-part="badge" className="rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-xs shadow-sm">Tab</kbd>
+                        Next
                     </span>
                     <span className="flex items-center gap-1">
                         <kbd data-theme-part="badge" className="rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-xs shadow-sm">↵</kbd>

@@ -176,7 +176,7 @@ function KeyDetailPanel({
                             variant="outline"
                             size="sm"
                             onClick={onEdit}
-                            className="h-8 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium shadow-sm"
+                            className="min-h-11 min-w-11 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium shadow-sm sm:h-8 sm:min-h-0 sm:min-w-0"
                         >
                             <Edit2 className="w-3.5 h-3.5" />
                             <span className="hidden min-[380px]:inline">Edit</span>
@@ -186,7 +186,7 @@ function KeyDetailPanel({
                                 variant="outline"
                                 size="sm"
                                 onClick={onDelete}
-                                className="h-8 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:text-destructive"
+                                className="min-h-11 min-w-11 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:text-destructive sm:h-8 sm:min-h-0 sm:min-w-0"
                             >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span className="hidden min-[380px]:inline">Delete</span>
@@ -203,7 +203,7 @@ function KeyDetailPanel({
                         <button
                             data-theme-part="button"
                             onClick={() => setReveal(r => !r)}
-                            className="h-7 px-2 rounded-md hover:bg-muted/60 text-xs font-medium text-muted-foreground flex items-center gap-1"
+                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted/60 sm:h-7 sm:min-h-0"
                         >
                             {reveal ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                             {reveal ? 'Hide' : 'Reveal'}
@@ -215,7 +215,7 @@ function KeyDetailPanel({
                                 setCopied(true)
                                 setTimeout(() => setCopied(false), 1200)
                             }}
-                            className="h-7 px-2 rounded-md hover:bg-muted/60 text-xs font-medium text-primary flex items-center gap-1"
+                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted/60 sm:h-7 sm:min-h-0"
                         >
                             {copied ? '✓ Copied' : 'Copy'}
                         </button>
@@ -237,7 +237,7 @@ function KeyDetailPanel({
                             href={keyData.serverUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="h-7 px-2 rounded-md hover:bg-muted/60 text-xs font-medium text-primary flex items-center gap-1"
+                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted/60 sm:h-7 sm:min-h-0"
                         >
                             <ExternalLink className="w-3 h-3" />
                             Open
@@ -258,7 +258,7 @@ function KeyDetailPanel({
                             size="sm"
                             onClick={onRefresh}
                             disabled={isRefreshing}
-                            className="h-7 text-xs gap-1 text-muted-foreground"
+                            className="min-h-11 gap-1 text-xs text-muted-foreground sm:h-7 sm:min-h-0"
                         >
                             <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
                             Sync
@@ -550,7 +550,7 @@ export function VaultPage() {
                     <Lock className="h-6 w-6 text-primary" />
                 </div>
                 <p className="text-sm text-muted-foreground">Unlock to access your vault</p>
-                <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+                <Button size="sm" variant="outline" className="min-h-11 sm:min-h-8" onClick={() => window.location.reload()}>
                     Unlock
                 </Button>
             </div>

@@ -41,7 +41,7 @@ export function FloatingActionBar({
                     exit={{ opacity: 0, y: 20, scale: 0.95 }}
                     transition={{ type: 'spring', stiffness: 400, damping: 30 }}
                     className={cn(
-                        "fixed bottom-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] left-1/2 -translate-x-1/2 z-50 pointer-events-none",
+                        "fixed bottom-[calc(var(--mobile-nav-height,calc(var(--aioman-tabbar-height,4.5rem)+env(safe-area-inset-bottom,0px)))+0.5rem)] md:bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] left-1/2 -translate-x-1/2 z-50 pointer-events-none",
                         "w-[calc(100vw-1.25rem)] max-w-xl md:max-w-2xl",
                         className
                     )}

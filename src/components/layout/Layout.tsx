@@ -6,6 +6,7 @@ import { SyncIdReminder } from './SyncIdReminder'
 import { ReauthBanner } from './ReauthBanner'
 import { useAddonStore } from '@/store/addonStore'
 import { LazyCommandPalette } from '@/components/LazyCommandPalette'
+import { useMeasuredHeightVar } from '@/lib/use-measured-height'
 
 interface LayoutProps {
   children: ReactNode
@@ -14,6 +15,8 @@ interface LayoutProps {
 export function Layout({ children }: LayoutProps) {
   const checkAllHealth = useAddonStore(s => s.checkAllHealth)
   const location = useLocation()
+  // Phone overlays anchor above the real bottom nav instead of a guessed height.
+  useMeasuredHeightVar('[data-theme-part="mobile-nav"]', '--mobile-nav-height')
 
   const isReplay = location.pathname.includes('/replay')
   const isKronorium = location.pathname.startsWith('/kronorium')
