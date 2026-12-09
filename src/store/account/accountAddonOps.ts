@@ -11,6 +11,7 @@ import { AddonDescriptor } from '@/types/addon'
 import { dedupeAddonsByUrl, findInstallSlot } from '@/lib/addon-dedupe'
 import { resolveRemovalIndex, type RemoveAddonByIndexResult } from '@/lib/addon-removal'
 import { mapConcurrent } from '@/lib/concurrency'
+import { planConnectionStatusBatch, type ConnectionStatusOutcome } from '@/lib/connection-status-batch'
 import { normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
 import { syncManager } from '@/lib/sync/syncManager'
 import { autopilotManager } from '@/lib/autopilot/autopilotManager'
@@ -55,6 +56,10 @@ export interface InstallAddonOptions {
     guard?: () => void
     skipIfBusy?: boolean
 }
+
+// Provider writes are independent across connections, so they run together; the
+// bound keeps a many-login account from opening every remote write at once.
+const PUSH_CONCURRENCY = 3
 
 // A queued edit belongs to the workspace and vault in which it was requested.
 function captureAddonOwner(): () => boolean {
@@ -217,66 +222,83 @@ export async function pushToConnections(accountId: string, options: { addons?: A
 
     const { useConnectionStore } = await import('@/store/connectionStore')
     if (stopped() || (ownership && !ownership.current())) return
-    const now = Date.now()
-    // Bookkeeping for a write that already happened: a cancelled batch does not skip it.
-    const setStatus = (connId: string, status: Connection['status'], lastError: string | null = null) => {
-        if (ownership && !ownership.current()) return
+    const ownershipLost = () => !!ownership && !ownership.current()
+    // Bookkeeping for writes that already happened: a cancelled batch does not skip it.
+    // One batch means one connection-store write, one account map and one persist.
+    const applyStatusBatch = (outcomes: ConnectionStatusOutcome[]) => {
+        if (outcomes.length === 0 || ownershipLost()) return
+        // Capture the completion time here, not before the pushes started.
+        const now = Date.now()
+        const plan = planConnectionStatusBatch(useConnectionStore.getState().connectionStates[accountId], outcomes, now)
+        if (!plan.changed) return
         useConnectionStore.setState(s => ({
             connectionStates: {
                 ...s.connectionStates,
-                [accountId]: {
-                    ...(s.connectionStates[accountId] || {}),
-                    [connId]: {
-                        consecutiveFailures: 0,
-                        skipCyclesRemaining: 0,
-                        lastError,
-                        lastErrorAt: lastError ? now : null,
-                        lastSync: status === 'active' ? now : (s.connectionStates[accountId]?.[connId]?.lastSync || 0),
-                        status,
-                    },
-                },
+                [accountId]: { ...(s.connectionStates[accountId] || {}), ...plan.entries },
             },
         }))
-        if (status === 'active') {
-            store.setState(s => ({
-                accounts: s.accounts.map(acc =>
-                    acc.id === accountId
-                        ? { ...acc, connections: acc.connections?.map(c => c.id === connId ? { ...c, lastSync: now, status: 'active' as const } : c) }
-                        : acc
-                )
-            }))
-            persistAccounts(store.getState().accounts, ownership)
-        }
+        const entries = plan.entries
+        const latestAccounts = store.getState().accounts
+        let accountChanged = false
+        const nextAccounts = latestAccounts.map(acc => {
+            if (acc.id !== accountId) return acc
+            let connectionsChanged = false
+            const connections = acc.connections?.map(c => {
+                const entry = entries[c.id]
+                if (!entry) return c
+                connectionsChanged = true
+                return {
+                    ...c,
+                    status: entry.status,
+                    lastSync: entry.lastSync,
+                    consecutiveFailures: entry.consecutiveFailures,
+                    lastError: entry.lastError ?? undefined,
+                    lastErrorAt: entry.lastErrorAt ?? undefined,
+                }
+            })
+            if (!connectionsChanged) return acc
+            accountChanged = true
+            return { ...acc, connections }
+        })
+        if (!accountChanged) return
+        store.setState({ accounts: nextAccounts })
+        if (!ownershipLost()) persistAccounts(nextAccounts, ownership)
     }
 
-    const serverConnections: Connection[] = []
-    let authFailures = 0
-
-    for (const conn of eligible) {
-        if (stopped() || (ownership && !ownership.current())) return
-        if (conn.platform !== 'nuvio') {
-            serverConnections.push(conn)
-            continue
+    const nuvioConnections = eligible.filter(conn => conn.platform === 'nuvio')
+    const outcomes = await mapConcurrent(nuvioConnections, PUSH_CONCURRENCY, async (conn): Promise<ConnectionStatusOutcome | null> => {
+        if (stopped() || (ownership && !ownership.current())) {
+            return null
         }
         const payload = effectiveFor(conn)
         try {
             await pushNuvio(conn, payload, accountId, account.activeProfileId, ownership, options.signal)
-            setStatus(conn.id, 'active')
+            return { connectionId: conn.id, status: 'active', error: null, remote: true }
         } catch (err) {
-            if (stopped() || (ownership && !ownership.current())) return
+            if (ownershipLost()) {
+                return null
+            }
+            if (stopped()) {
+                // The remote write may or may not have landed; only successes above
+                // are settled, so a cancelled failure is not recorded as a failure.
+                return null
+            }
             const msg = err instanceof Error ? err.message : 'Connection sync failed'
             trace('push', 'connection-error', { accountId, platform: conn.platform, connId: conn.id, auth: isAuthError(err), error: msg })
-            if (isAuthError(err)) {
-                setStatus(conn.id, 'expired', msg)
-                authFailures++
-            } else {
-                setStatus(conn.id, 'error', msg)
-                serverConnections.push(conn)
-            }
+            return { connectionId: conn.id, status: isAuthError(err) ? 'expired' : 'error', error: msg, remote: true }
         }
-    }
+    })
+    if (ownershipLost()) return
 
-    if (stopped() || (ownership && !ownership.current())) return
+    const settled = outcomes.filter((outcome): outcome is ConnectionStatusOutcome => outcome !== null)
+    // A failed provider write falls back to the server reconciler; the rest are non-nuvio.
+    const failedNuvio = new Set(settled.filter(outcome => outcome.status === 'error').map(outcome => outcome.connectionId))
+    const serverConnections: Connection[] = eligible.filter(conn => conn.platform !== 'nuvio' || failedNuvio.has(conn.id))
+    const authFailures = settled.filter(outcome => outcome.status === 'expired').length
+    // Sibling pushes that already completed are recorded even when the batch was cancelled.
+    applyStatusBatch(settled)
+
+    if (stopped() || ownershipLost()) return
     if (authFailures > 0) {
         toast({
             title: 'Connection re-authentication needed',

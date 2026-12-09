@@ -17,6 +17,7 @@ import { captureSyncOwnership, getSyncApiPath, SyncOwnershipLostError, syncRunti
 import { bindOwnershipScope } from '@/lib/scope-bound-ownership'
 import { createScopedSingleFlight } from '@/lib/scoped-single-flight'
 import { subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
+import { applyAccountPatches } from '@/lib/account-update-batch'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
@@ -91,65 +92,92 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
 
     let anyChanged = false
     let walked = 0
+    // State writes happen per account INSIDE its sync mutex, so a stale snapshot can
+    // never clobber concurrent writes. Persistence is deferred to one ownership-fenced flush.
+    let wroteState = false
+    const flushPersist = () => {
+        if (!wroteState) return
+        if (!ownership.current()) return
+        persistAccounts(store.getState().accounts, ownership)
+    }
 
-    for (const account of targets) {
-        if (serverHasStremioCredential(account.id, serverCredentialed, !!getStremioAuthKey(account), serverPlatforms)) continue
-        if (walked > 0 && walked % RECONCILE_SLICE_ACCOUNTS === 0) await yieldToMain()
-        walked++
-        const remoteEntry = remote[account.id]
-        const remoteAddons = (remoteEntry?.addons || []) as unknown as CanonicalAddon[]
-
-        const releaseMutex = await acquireSyncMutex(account.id)
-        let didChange = false
-        let mergedCount = -1
-        try {
-            ownership.assert()
-            const current = getAccountById(store.getState().accounts, account.id)
-            if (!current) continue
-            const baseEntry = getCanonicalBaseEntry(account.id)
-            const base = (baseEntry?.addons ?? null) as unknown as CanonicalAddon[] | null
-            const remoteMatchesBase = !!(baseEntry?.hash && remoteEntry?.hash && baseEntry.hash === remoteEntry.hash)
-            const deletionState = mergeAddonDeletionState(current.deletedAddons, undefined, current.restoredAddons, undefined)
-            const local = filterResurrected((current.addons || []) as unknown as CanonicalAddon[], [], deletionState.deletedAddons)
-            const survivingRemote = remoteMatchesBase
-                ? []
-                : filterResurrected(remoteAddons, [], deletionState.deletedAddons)
-            const { addons: merged, changed } = remoteMatchesBase
-                ? { addons: local, changed: false }
-                : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons })
-            mergedCount = merged.length
-            const localSuppressed = local.length !== (current.addons || []).length
-            if (!changed && !localSuppressed) continue
-            if (merged.length > 0 && local.length === 0) markFoldedHub(account.id)
-            const mergedAddons = merged as unknown as AddonDescriptor[]
-            const updated = {
-                ...current,
-                addons: mergedAddons,
-                ...deletionState,
-                profiles: current.profiles
-                    ? current.profiles.map(profile => profile.id === (current.activeProfileId || 'default')
-                        ? { ...profile, addons: structuredClone(mergedAddons) }
-                        : profile)
-                    : current.profiles,
-                lastSync: new Date(),
+    try {
+        for (const account of targets) {
+            if (serverHasStremioCredential(account.id, serverCredentialed, !!getStremioAuthKey(account), serverPlatforms)) continue
+            if (walked > 0 && walked % RECONCILE_SLICE_ACCOUNTS === 0) {
+                await yieldToMain()
             }
-            const next = store.getState().accounts.map(a => (a.id === account.id ? updated : a))
-            store.setState({ accounts: next })
-            persistAccounts(next, ownership)
-            anyChanged = true
-            didChange = true
-        } finally {
-            releaseMutex()
-        }
-        console.info(`[Fold] ${account.id}: remote=${remoteAddons.length} local→merged=${mergedCount} changed=${didChange}`)
+            walked++
+            const remoteEntry = remote[account.id]
+            const remoteAddons = (remoteEntry?.addons || []) as unknown as CanonicalAddon[]
 
-        if (didChange) {
-            import('./accountAddonOps')
-                .then(({ pushToConnections }) => {
-                    if (ownership.current()) return pushToConnections(account.id, { ownership })
-                })
-                .catch(() => { })
+            const releaseMutex = await acquireSyncMutex(account.id)
+            let didChange = false
+            let mergedForPush: AddonDescriptor[] | undefined
+            let mergedCount = -1
+            try {
+                ownership.assert()
+                const current = getAccountById(store.getState().accounts, account.id)
+                if (!current) continue
+                const baseEntry = getCanonicalBaseEntry(account.id)
+                const base = (baseEntry?.addons ?? null) as unknown as CanonicalAddon[] | null
+                const remoteMatchesBase = !!(baseEntry?.hash && remoteEntry?.hash && baseEntry.hash === remoteEntry.hash)
+                const deletionState = mergeAddonDeletionState(current.deletedAddons, undefined, current.restoredAddons, undefined)
+                const local = filterResurrected((current.addons || []) as unknown as CanonicalAddon[], [], deletionState.deletedAddons)
+                const survivingRemote = remoteMatchesBase
+                    ? []
+                    : filterResurrected(remoteAddons, [], deletionState.deletedAddons)
+                const { addons: merged, changed } = remoteMatchesBase
+                    ? { addons: local, changed: false }
+                    : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons })
+                mergedCount = merged.length
+                const localSuppressed = local.length !== (current.addons || []).length
+                if (!changed && !localSuppressed) continue
+                if (merged.length > 0 && local.length === 0) markFoldedHub(account.id)
+                const mergedAddons = merged as unknown as AddonDescriptor[]
+                // Merge only the canonical fields this reconcile owns onto the
+                // LATEST entry: connections, newer timestamps and any other
+                // concurrent write survive untouched. lastSync never regresses.
+                store.setState(s => ({
+                    accounts: applyAccountPatches(s.accounts, [{
+                        id: account.id,
+                        fields: (() => {
+                            const latest = getAccountById(s.accounts, account.id)
+                            if (!latest) return {}
+                            const latestSync = latest.lastSync ? new Date(latest.lastSync).getTime() : 0
+                            return {
+                                addons: mergedAddons,
+                                ...deletionState,
+                                profiles: latest.profiles
+                                    ? latest.profiles.map(profile => profile.id === (latest.activeProfileId || 'default')
+                                        ? { ...profile, addons: structuredClone(mergedAddons) }
+                                        : profile)
+                                    : latest.profiles,
+                                lastSync: new Date(Math.max(latestSync, Date.now())),
+                            }
+                        })(),
+                    }], () => ownership.current()),
+                }))
+                wroteState = true
+                mergedForPush = mergedAddons
+                anyChanged = true
+                didChange = true
+            } finally {
+                releaseMutex()
+            }
+            console.info(`[Fold] ${account.id}: remote=${remoteAddons.length} local→merged=${mergedCount} changed=${didChange}`)
+
+            if (didChange) {
+                const addons = mergedForPush
+                import('./accountAddonOps')
+                    .then(({ pushToConnections }) => {
+                        if (ownership.current()) return pushToConnections(account.id, { ownership, addons })
+                    })
+                    .catch(() => { })
+            }
         }
+    } finally {
+        flushPersist()
     }
 
     return anyChanged

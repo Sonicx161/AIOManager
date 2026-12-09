@@ -13,6 +13,7 @@ import { tmdbAliasVersion } from '@/lib/activity-id-alias'
 import { stremioConnectionsOf, stremioScopeResolver } from '@/lib/connection-identity'
 import { createWorkspaceResetSubscription } from '@/lib/workspace-reset-subscription'
 import { deriveWatchHistory, type DerivedWatchHistory } from '@/lib/watch-history-derive'
+import { sortByDescendingKey } from '@/lib/sort-keys'
 
 const GENRE_CACHE_STORAGE_KEY = 'aio-genre-map-v1'
 let _genreCache: Map<string, string[]> | null = null
@@ -473,8 +474,7 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
                     ...item, video_id: item.uniqueItemId, isFromEventLog: false,
                 }
         })
-        entries.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
-        combinedHistoryCacheRef.current = { deps, genreMap, value: withGenres(entries, genreMap) }
+        combinedHistoryCacheRef.current = { deps, genreMap, value: withGenres(sortByDescendingKey(entries, entry => entry.timestamp.getTime()), genreMap) }
         if (enabled) combinedHistoryCache = combinedHistoryCacheRef.current
         return combinedHistoryCacheRef.current.value
     }, [enabled, history, mediaHistory, deletedEventKeys, ctxOf, genreMap])

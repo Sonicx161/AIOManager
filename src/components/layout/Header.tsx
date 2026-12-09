@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { formatDistanceToNow } from '@/lib/format-distance-to-now'
 import { cn, maskNameLevel, maskedInitial } from '@/lib/utils'
+import { directoryKey, keyCount, parseDirectory } from '@/lib/selector-keys'
 import { VaultKeysMenu, useHeaderVaultRows } from '@/components/layout/VaultKeysMenu'
 import { InboxBell } from '@/components/layout/NotificationInbox'
 import { OfflineBanner } from '@/components/layout/OfflineBanner'
@@ -608,8 +609,11 @@ export function Header() {
   const rules = useFailoverStore(s => s.rules)
   const lastWorkerRun = useFailoverStore(s => s.lastWorkerRun)
 
-  const accounts = useAccountStore(s => s.accounts)
-  const library = useAddonStore(s => s.library)
+  // Only the fields the header renders: an unrelated account edit keeps the same
+  // directory string, so the selector does not notify and the header does not re-render.
+  const accountDirectory = useAccountStore(s => directoryKey(s.accounts.map(a => `${a.id}\u0000${a.name || getAccountEmail(a) || ''}`)))
+  const accountRows = useMemo(() => parseDirectory(accountDirectory), [accountDirectory])
+  const addonCount = useAddonStore(s => keyCount(s.library))
   const privacyModeEnabled = useUIStore(s => s.isPrivacyModeEnabled)
   const togglePrivacyMode = useUIStore(s => s.togglePrivacyMode)
 
@@ -657,10 +661,10 @@ export function Header() {
   const serverResidue = useServerRuleResidue(auth.id, auth.isAuthenticated, syncServerUrl, certifiedAccountIds)
   const serverResidueRules = serverResidue.rules
   const autopilotAttentionRows = useMemo(() => {
-    const accountExists = liveAccountCheck(accounts.map(a => a.id), deletedAccounts, restoredAccounts)
-    const names = new Map(accounts.map(a => [a.id, maskNameLevel(a.name || getAccountEmail(a) || 'Unnamed account', privacyLevel)]))
+    const accountExists = liveAccountCheck(accountRows.map(([id]) => id), deletedAccounts, restoredAccounts)
+    const names = new Map(accountRows.map(([id, name]) => [id, maskNameLevel(name || 'Unnamed account', privacyLevel)]))
     const byId = new Map(rules.map(r => [r.id, r]))
-    const attentionRules = [...rules, ...serverResidueRules.filter(rule => !byId.has(rule.id) && !accounts.some(account => account.id === rule.accountId))]
+    const attentionRules = [...rules, ...serverResidueRules.filter(rule => !byId.has(rule.id) && !accountRows.some(([id]) => id === rule.accountId))]
     for (const rule of attentionRules) byId.set(rule.id, rule)
     return autopilotAttention(attentionRules, { now, budgetHit: lastCycle?.budgetHit, firstSeen: firstSeenRef.current, accountExists, safeMode: autopilotSafeMode })
       .flatMap(({ id, fix }) => {
@@ -673,11 +677,10 @@ export function Header() {
         } : undefined
         return [{ rule, fix, accountName: names.get(rule.accountId) ?? 'Removed account', onRemove }]
       })
-  }, [accounts, deletedAccounts, restoredAccounts, privacyLevel, rules, serverResidueRules, serverResidue, syncServerUrl, now, lastCycle?.budgetHit, autopilotSafeMode])
+  }, [accountRows, deletedAccounts, restoredAccounts, privacyLevel, rules, serverResidueRules, serverResidue, syncServerUrl, now, lastCycle?.budgetHit, autopilotSafeMode])
 
   const { rows: vaultKeys, attention: vaultAttention } = useHeaderVaultRows()
 
-  const addonCount = useMemo(() => Object.keys(library).length, [library])
 
   // The newest of "last checked" vs "last synced" so the chip reflects real activity, not the login moment
   const latestSyncAt = useMemo(() => {
@@ -745,11 +748,11 @@ export function Header() {
   const [signOutOpen, setSignOutOpen] = useState(false)
 
   const getBadgeData = useCallback((item: typeof NAV_ITEMS[number]): { count?: number; dotColor?: string } => {
-    if (item.badge === 'count' && item.to === '/') return { count: accounts.length }
+    if (item.badge === 'count' && item.to === '/') return { count: accountRows.length }
     if (item.badge === 'count' && item.to === '/saved-addons') return { count: addonCount }
 
     return {}
-  }, [accounts.length, addonCount])
+  }, [accountRows.length, addonCount])
 
   const openCommandPalette = useCallback(() => {
     window.dispatchEvent(new CustomEvent('open-command-palette'))

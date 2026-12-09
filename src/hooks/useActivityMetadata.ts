@@ -18,6 +18,9 @@ const FAILED_LOOKUP_TTL_MS = 5 * 60 * 1000
 const FIRST_PASS_SIZE = 20
 const PASS_CHUNK_SIZE = 150
 const LATER_PASS_SIZE = PASS_CHUNK_SIZE * 8
+// Module scope: a remount reuses already-merged rows instead of rebuilding them.
+// Entries are validated field by field before reuse, so a shared map is safe.
+const reusedMetadataRows = new WeakMap<ActivityItem, ActivityItem>()
 const PASS_COMMIT_BUDGET_MS = 1500
 const TYPING_QUIET_MS = 600
 const TYPING_DEFER_MAX_MS = 5000
@@ -64,7 +67,6 @@ export function useActivityMetadata(items: ActivityItem[]): ActivityItem[] {
     const [resolved, setResolved] = useState<Map<string, ResolvedMetadata>>(() => new Map())
     const failedAt = useRef(new Map<string, number>())
     const [completedPass, setCompletedPass] = useState(0)
-    const reuseBySource = useRef(new WeakMap<ActivityItem, ActivityItem>())
     // Items identity marks the first (immediate) resolution pass for a feed; the
     // follow-up passes only fill rows below the fold and are deferred to idle.
     const firstPassForItems = useRef<unknown>(null)
@@ -143,5 +145,5 @@ export function useActivityMetadata(items: ActivityItem[]): ActivityItem[] {
 
     const sharedResolved = useMemo(() => shareResolvedMetadata(items, resolved), [items, resolved])
 
-    return useMemo(() => applyResolvedMetadataOverlay(items, sharedResolved, reuseBySource.current), [items, sharedResolved])
+    return useMemo(() => applyResolvedMetadataOverlay(items, sharedResolved, reusedMetadataRows), [items, sharedResolved])
 }

@@ -23,6 +23,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn, maskEmailLevel, maskNameLevel } from '@/lib/utils'
+import { maxByNumericKey } from '@/lib/sort-keys'
 import { AlertTriangle, Pencil, RefreshCw, ChevronRight, StickyNote, AlertCircle, MoreVertical, RotateCw, Trash, Play } from 'lucide-react'
 import { useLibraryCache } from '@/store/libraryCache'
 import { activityForAccount } from '@/lib/account-activity-index'
@@ -82,7 +83,7 @@ export const AccountListRow = memo(function AccountListRow({
     const accountItems = useMemo(() => mergeMediaItems(cachedAccountItems, media.history), [cachedAccountItems, media.history])
     const lastWatched = useMemo(() => {
         if (accountItems.length === 0) return null
-        return [...accountItems].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0]
+        return maxByNumericKey(accountItems, item => new Date(item.timestamp).getTime()) ?? null
     }, [accountItems])
     const mediaPlayback = accountMediaPlayback(media.playback, lastWatched)
     const watchingNow = useWatchingNow(accountItems, !account.hideLastWatched)

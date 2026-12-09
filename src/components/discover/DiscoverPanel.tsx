@@ -35,6 +35,7 @@ import { DiscoverInjectDialog, type DiscoverInjectSelection } from './DiscoverIn
 import { AccountPickerDialog } from '@/components/accounts/AccountPickerDialog'
 import { useAIOStreamsInstances } from '@/hooks/useAIOStreamsInstances'
 import { performInjection } from '@/lib/aiostreams-inject'
+import { sortByDescendingKey } from '@/lib/sort-keys'
 
 const PAGE_SIZE = 36
 const SHELF_SIZE = 18
@@ -437,14 +438,15 @@ export function DiscoverPanel({ replayKey = 0 }: { replayKey?: number }) {
     [trending, featuredIds]
   )
   const trendingThisWeek = useMemo(() => trendingRow.slice(0, 12), [trendingRow])
-  const recentlyUpdated = useMemo(
-    () =>
-      [...trending]
-        .filter((a) => a.updatedAt && Number.isFinite(new Date(a.updatedAt).getTime()))
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-        .slice(0, SHELF_SIZE),
-    [trending]
-  )
+  const recentlyUpdated = useMemo(() => {
+    const ranked: Array<{ addon: DiscoverAddon; time: number }> = []
+    for (const addon of trending) {
+      if (!addon.updatedAt) continue
+      const time = new Date(addon.updatedAt).getTime()
+      if (Number.isFinite(time)) ranked.push({ addon, time })
+    }
+    return sortByDescendingKey(ranked, entry => entry.time).slice(0, SHELF_SIZE).map(entry => entry.addon)
+  }, [trending])
 
   const visibleAddons = useMemo(() => {
     if (selectedResources.length === 0 && selectedTypes.length === 0) return addons
