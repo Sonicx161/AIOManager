@@ -75,8 +75,8 @@ export function ReplayHero({ data, userName }: ReplayHeroProps) {
 
     return (
         <section
-            className="relative min-h-[100vh] w-full flex flex-col items-center justify-center overflow-hidden pt-32 pb-44"
-            style={{ fontFamily: '"Inter", sans-serif' }}
+            className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center overflow-hidden pb-44"
+            style={{ fontFamily: '"Inter", sans-serif', paddingTop: 'calc(var(--aiom-safe-top, env(safe-area-inset-top, 0px)) + 8rem)' }}
         >
 
 

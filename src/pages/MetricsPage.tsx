@@ -730,7 +730,7 @@ export function MetricsPage() {
                         <div className="flex items-center gap-2 shrink-0 sm:ml-auto">
                             <Button
                                 size="sm"
-                                onClick={() => navigate('/replay')}
+                                onClick={() => navigate(selectedAccountId !== 'all' ? `/replay?account=${encodeURIComponent(selectedAccountId)}` : '/replay')}
                                 className="flex-1 sm:flex-none h-10 px-4 border-none font-bold shadow-lg group overflow-hidden relative transition-transform active:scale-95 flex items-center justify-center gap-2 text-white shine-sweep"
                                 style={{
                                     background: 'linear-gradient(90deg, #818cf8 0%, #a78bfa 25%, #f472b6 50%, #a78bfa 75%, #818cf8 100%)',

@@ -85,13 +85,13 @@ export function ReplaySharePage() {
 
     if (decoded === 'loading') {
         return (
-            <div style={{ minHeight: '100vh', background: '#08080f' }} />
+            <div style={{ minHeight: '100dvh', background: '#08080f' }} />
         )
     }
 
     if (!decoded || decoded === 'error') {
         return (
-            <div style={{ minHeight: '100vh', background: '#08080f', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', padding: '24px' }}>
+            <div style={{ minHeight: '100dvh', background: '#08080f', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', padding: '24px' }}>
                 <div style={{ fontSize: '48px' }}>🎬</div>
                 <div style={{ fontFamily: '"Inter", monospace', fontSize: '12px', fontWeight: 700, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.3)' }}>
                     This replay link is invalid or has expired
@@ -106,12 +106,19 @@ export function ReplaySharePage() {
     const { data, userName } = decoded
 
     return (
-        <div className="relative min-h-screen w-full bg-[#08080f] text-white selection:bg-primary/30">
+        <div className="relative min-h-[100dvh] w-full bg-[#08080f] text-white selection:bg-primary/30">
             <div className="fixed inset-0 z-0 mesh-gradient opacity-60 pointer-events-none" />
             <div className="fixed inset-0 z-0 noise-overlay pointer-events-none" />
             <div className="fixed inset-0 z-0 vignette-overlay pointer-events-none" />
 
-            <div className="fixed top-0 inset-x-0 h-16 md:h-20 z-[100] flex items-center justify-between px-6 md:px-8 bg-[#08080f]/80 backdrop-blur-xl border-b border-white/5 pt-2 md:pt-0">
+            <div
+                className="fixed top-0 inset-x-0 z-[100] flex items-center justify-between bg-[#08080f]/80 backdrop-blur-xl border-b border-white/5 pb-2"
+                style={{
+                    paddingTop: 'calc(var(--aiom-safe-top, env(safe-area-inset-top, 0px)) + 0.5rem)',
+                    paddingLeft: 'calc(var(--aiom-safe-left, env(safe-area-inset-left, 0px)) + 1.5rem)',
+                    paddingRight: 'calc(var(--aiom-safe-right, env(safe-area-inset-right, 0px)) + 1.5rem)',
+                }}
+            >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <img src="/logo.png" alt="" loading="lazy" style={{ width: '20px', height: '20px', objectFit: 'contain' }} />
                     <span style={{ fontFamily: '"Inter", monospace', fontSize: '11px', fontWeight: 700, letterSpacing: '0.1em', color: 'white', textTransform: 'uppercase' }}>AIOManager</span>
@@ -194,7 +201,7 @@ export function ReplaySharePage() {
                 </div>
 
                 {/* Bottom CTA */}
-                <div style={{ padding: '80px 24px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', textAlign: 'center', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+                <div style={{ padding: '80px 24px', paddingBottom: 'calc(80px + var(--aiom-safe-bottom, env(safe-area-inset-bottom, 0px)))', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', textAlign: 'center', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
                     <div style={{ fontFamily: '"Inter", monospace', fontSize: '9px', fontWeight: 700, letterSpacing: '0.3em', textTransform: 'uppercase', color: 'rgba(99,102,241,0.8)' }}>✦ Want your own Replay?</div>
                     <div style={{ fontFamily: '"Inter", sans-serif', fontSize: 'clamp(28px, 5vw, 48px)', fontWeight: 700, letterSpacing: '-0.03em', color: 'white', lineHeight: 1.1 }}>
                         Manage your streaming.<br />

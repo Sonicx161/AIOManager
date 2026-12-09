@@ -23,18 +23,24 @@ export function ReplayAccountSwitcher({ accounts, selectedAccountId, onSelect }:
 
     useEffect(() => {
         if (!open) return
-        const handler = (e: MouseEvent) => {
+        // pointerdown covers touch and pen too; mousedown misses them on some iOS versions.
+        const handler = (e: PointerEvent) => {
             if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
                 setOpen(false)
                 setQuery('')
             }
         }
-        document.addEventListener('mousedown', handler)
-        return () => document.removeEventListener('mousedown', handler)
+        document.addEventListener('pointerdown', handler)
+        return () => document.removeEventListener('pointerdown', handler)
     }, [open])
 
     useEffect(() => {
-        if (open) setTimeout(() => inputRef.current?.focus(), 50)
+        if (!open) return
+        // Focusing on touch opens the iOS keyboard and shifts the fixed Replay viewport.
+        const coarsePointer = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+        if (coarsePointer) return
+        const timer = setTimeout(() => inputRef.current?.focus(), 50)
+        return () => clearTimeout(timer)
     }, [open])
 
     useEffect(() => {
@@ -45,16 +51,15 @@ export function ReplayAccountSwitcher({ accounts, selectedAccountId, onSelect }:
 
     const filtered = accounts.filter(a => accountMatchesQuery(a, query))
 
-    const triggerLabel = selectedAccountId === 'all'
-        ? 'All Accounts'
-        : (() => {
-            const acc = accounts.find(a => a.id === selectedAccountId)
-            return acc ? displayName(acc) : 'All Accounts'
-        })()
+    const selectedAccount = selectedAccountId === 'all'
+        ? undefined
+        : accounts.find(a => a.id === selectedAccountId)
 
-    const triggerColor = selectedAccountId === 'all'
-        ? null
-        : ACCOUNT_COLORS[accounts.findIndex(a => a.id === selectedAccountId) % ACCOUNT_COLORS.length]
+    const triggerLabel = selectedAccount ? displayName(selectedAccount) : 'All Accounts'
+
+    const triggerColor = selectedAccount
+        ? ACCOUNT_COLORS[accounts.indexOf(selectedAccount) % ACCOUNT_COLORS.length]
+        : null
 
     const getInitials = (name: string) =>
         name.split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 2)
@@ -81,17 +86,25 @@ export function ReplayAccountSwitcher({ accounts, selectedAccountId, onSelect }:
                     cursor: 'pointer',
                     transition: 'all 200ms ease',
                     maxWidth: 240,
+                    minHeight: 44,
                 }}
             >
                 {triggerColor ? (
                     <div style={{
                         width: 24, height: 24, borderRadius: '50%', flexShrink: 0,
-                        background: triggerColor,
+                        background: selectedAccount?.avatar ? 'transparent' : triggerColor,
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                         fontSize: 9, fontWeight: 700, color: 'white',
                         fontFamily: '"DM Mono", monospace',
+                        overflow: 'hidden',
                     }}>
-                        {getInitials(triggerLabel)}
+                        {selectedAccount?.avatar ? (
+                            <img src={selectedAccount.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        ) : selectedAccount?.emoji ? (
+                            <span style={{ fontSize: 12 }}>{selectedAccount.emoji}</span>
+                        ) : (
+                            getInitials(triggerLabel)
+                        )}
                     </div>
                 ) : (
                     <div style={{
@@ -111,15 +124,8 @@ export function ReplayAccountSwitcher({ accounts, selectedAccountId, onSelect }:
                     maxWidth: 160,
                     display: 'flex', alignItems: 'center', gap: '6px'
                 }}>
-                    {(() => {
-                        const acc = accounts.find(a => a.id === selectedAccountId);
-                        return (
-                            <>
-                                {acc?.emoji && <span style={{ flexShrink: 0 }}>{acc.emoji}</span>}
-                                <span>{triggerLabel}</span>
-                            </>
-                        )
-                    })()}
+                    {selectedAccount?.avatar && selectedAccount.emoji && <span style={{ flexShrink: 0 }}>{selectedAccount.emoji}</span>}
+                    <span>{triggerLabel}</span>
                 </span>
 
                 {selectedAccountId === 'all' && accounts.length > 1 && (
@@ -195,7 +201,14 @@ export function ReplayAccountSwitcher({ accounts, selectedAccountId, onSelect }:
                         </div>
                     </div>
 
-                    <div style={{ maxHeight: 320, overflowY: 'auto', padding: '6px' }} className="no-scrollbar">
+                    <div
+                        className="no-scrollbar overscroll-contain"
+                        style={{
+                            maxHeight: 'min(320px, calc(100dvh - var(--aiom-safe-top, env(safe-area-inset-top, 0px)) - var(--aiom-safe-bottom, env(safe-area-inset-bottom, 0px)) - 11rem))',
+                            overflowY: 'auto',
+                            padding: '6px',
+                        }}
+                    >
 
                         {!query && (
                             <button

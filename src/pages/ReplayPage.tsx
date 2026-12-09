@@ -1,7 +1,7 @@
-import { useMemo, useState, useEffect, useRef, startTransition } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
-import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, Sparkles, AlertCircle, ChevronUp, ChevronDown, CalendarDays, X } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Sparkles, AlertCircle, ChevronUp, ChevronDown, CalendarDays, X, Users } from 'lucide-react'
 import { useLibraryCache } from '@/store/libraryCache'
 import { useWatchHistory } from '@/hooks/useWatchHistory'
 import { useAccountStore } from '@/store/accountStore'
@@ -9,6 +9,7 @@ import { useUIStore } from '@/store/uiStore'
 import { maskedDisplayName } from '@/components/common/AccountSwitcher'
 import type { ReplayDataWithEstimate } from '@/lib/compute-replay-data'
 import { cachedReplayData, replayItems, replayItemsForAccount, replayViewState } from '@/lib/replay-data-cache'
+import { replayAccountParams, resolveReplayAccountState } from '@/lib/replay-account-selection'
 import { canonicalStremioConnections } from '@/lib/activity-utils'
 import { ReplayHero } from '@/components/replay/ReplayHero'
 import { ReplayStats } from '@/components/replay/ReplayStats'
@@ -28,6 +29,8 @@ const REPLAY_HISTORY_OPTIONS = { sessions: false, includeUndatedSeriesTime: true
 export function ReplayPage() {
     useDocumentTitle('Replay')
     const navigate = useNavigate()
+    const [searchParams, setSearchParams] = useSearchParams()
+    const accountParam = searchParams.get('account')
     const containerRef = useRef<HTMLDivElement>(null)
     const { loading, ensureLoaded } = useLibraryCache()
     const libraryLoadedOnce = useLibraryCache(s => s.lastFetched > 0)
@@ -36,7 +39,6 @@ export function ReplayPage() {
     const accounts = useAccountStore(s => s.accounts)
     const canonicalConnections = useMemo(() => canonicalStremioConnections(accounts), [accounts])
     const [userSelectedYear, setUserSelectedYear] = useState<number | string | null>(null)
-    const [selectedAccountId, setSelectedAccountId] = useState<string>('all')
     const [activeSection, setActiveSection] = useState('hero')
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
     const reduceMotion = useReducedMotion()
@@ -78,35 +80,51 @@ export function ReplayPage() {
         return accounts.filter(acc => activeIds.has(acc.id))
     }, [accounts, items])
 
+    const historySettled = !loading && !historyLoading && (libraryLoadedOnce || accounts.length === 0)
+
+    // Resolve ?account= against the full account list, never activeAccounts: a real
+    // account must stay selected before its watch rows load and even with zero rows.
+    const accountResolution = resolveReplayAccountState({
+        param: accountParam,
+        accountIds: accounts.map(account => account.id),
+        hasAccounts: accounts.length > 0,
+        historySettled,
+    })
+    const selectedAccountId = accountResolution.accountId
+
     const filteredItems = useMemo(() => {
         return replayItemsForAccount(items, selectedAccountId)
     }, [items, selectedAccountId])
 
-    const [allTimeData, setAllTimeData] = useState<ReplayDataWithEstimate | null>(null)
-    const [replayData, setReplayData] = useState<ReplayDataWithEstimate | null>(null)
-
+    // Reset the chosen year whenever the account changes, including back/forward navigation.
+    const previousAccountRef = useRef(selectedAccountId)
     useEffect(() => {
+        if (previousAccountRef.current === selectedAccountId) return
+        previousAccountRef.current = selectedAccountId
+        setUserSelectedYear(null)
+    }, [selectedAccountId])
+
+    // Clean ?account= once resolved: unknown ids and ?account=all both collapse to a clean /replay.
+    useEffect(() => {
+        if (!accountResolution.cleanUrl) return
+        setSearchParams(prev => replayAccountParams(prev, selectedAccountId), { replace: true })
+    }, [accountResolution.cleanUrl, selectedAccountId, setSearchParams])
+
+    // Index, period and data together, so a switch never pairs new rows with old years.
+    const replayBundle = useMemo(() => {
         if (!filteredItems.length) {
-            if (selectedAccountId !== 'all') {
-                setAllTimeData(null)
-                setReplayData(null)
-            }
-            return
+            return { allTime: null as ReplayDataWithEstimate | null, period: 'all-time' as number | string, data: null as ReplayDataWithEstimate | null }
         }
-        startTransition(() => {
-            setAllTimeData(cachedReplayData(filteredItems, 'all-time', canonicalConnections))
-        })
-    }, [filteredItems, canonicalConnections, selectedAccountId])
+        const allTime = cachedReplayData(filteredItems, 'all-time', canonicalConnections)
+        const period = userSelectedYear ?? (allTime.availableYears?.[0] ?? 'all-time')
+        const data = cachedReplayData(filteredItems, period, canonicalConnections)
+        return { allTime, period, data }
+    }, [filteredItems, userSelectedYear, canonicalConnections])
 
-    const activeSelectedYear = userSelectedYear ?? (allTimeData?.availableYears?.[0] ?? 'all-time')
+    const allTimeData = replayBundle.allTime
+    const activeSelectedYear = replayBundle.period
+    const replayData = replayBundle.data
     const isSpecificMonth = typeof activeSelectedYear === 'string' && activeSelectedYear !== 'all-time' && activeSelectedYear.includes('-')
-
-    useEffect(() => {
-        if (!filteredItems.length || !allTimeData) return
-        startTransition(() => {
-            setReplayData(cachedReplayData(filteredItems, activeSelectedYear, canonicalConnections))
-        })
-    }, [filteredItems, activeSelectedYear, allTimeData, canonicalConnections])
 
     const sections = useMemo(() => {
         const base = [
@@ -128,7 +146,7 @@ export function ReplayPage() {
 
     useEffect(() => {
         setActiveSection('hero')
-    }, [sections])
+    }, [sections, selectedAccountId])
 
     const scrollToSection = (id: string) => {
         document.getElementById(`section-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -177,7 +195,7 @@ export function ReplayPage() {
             clearTimeout(timer)
             if (observerRef.current) observerRef.current.disconnect()
         }
-    }, [activeSelectedYear, sections])
+    }, [selectedAccountId, activeSelectedYear, sections])
 
 
     const userName = useMemo(() => {
@@ -201,13 +219,22 @@ export function ReplayPage() {
         }
     }
 
+    const handleAccountSelect = (id: string) => {
+        setUserSelectedYear(null)
+        setSearchParams(prev => replayAccountParams(prev, id), { replace: true })
+        if (containerRef.current) containerRef.current.scrollTo({ top: 0, behavior: 'auto' })
+    }
 
-    const viewState = replayViewState({ historySettled: !loading && !historyLoading && (libraryLoadedOnce || accounts.length === 0), itemCount: items.length, accountSelected: selectedAccountId !== 'all', selectedCount: filteredItems.length, hasResults: !!replayData && !!allTimeData })
+    // Keep loading until an unknown ?account= id resolves, never another account's data.
+    const accountSelectionPending = selectedAccountId !== 'all' && !accounts.some(account => account.id === selectedAccountId)
+    const viewState = !historySettled && accountSelectionPending
+        ? 'loading'
+        : replayViewState({ historySettled, itemCount: items.length, accountSelected: selectedAccountId !== 'all', selectedCount: filteredItems.length, hasResults: !!replayData && !!allTimeData })
 
     if (viewState === 'loading') {
         return (
-            <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', background: '#08080f', color: 'white', minHeight: '100vh' } as React.CSSProperties}>
-                <div className="min-h-screen mesh-gradient flex flex-col items-center justify-center p-8 text-center">
+            <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', background: '#08080f', color: 'white', minHeight: '100dvh' } as React.CSSProperties}>
+                <div className="min-h-[100dvh] mesh-gradient flex flex-col items-center justify-center p-8 text-center pt-[var(--aiom-safe-top,env(safe-area-inset-top,0px))] pb-[var(--aiom-safe-bottom,env(safe-area-inset-bottom,0px))]">
                     <motion.div
                         animate={reduceMotion ? undefined : { rotate: 360, scale: [1, 1.1, 1] }}
                         transition={{ duration: 2, repeat: Infinity }}
@@ -224,8 +251,8 @@ export function ReplayPage() {
 
     if (viewState === 'empty') {
         return (
-            <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', background: '#08080f', color: 'white', minHeight: '100vh' } as React.CSSProperties}>
-                <div className="min-h-screen mesh-gradient flex flex-col items-center justify-center p-8 text-center">
+            <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', background: '#08080f', color: 'white', minHeight: '100dvh' } as React.CSSProperties}>
+                <div className="min-h-[100dvh] mesh-gradient flex flex-col items-center justify-center p-8 text-center pt-[var(--aiom-safe-top,env(safe-area-inset-top,0px))] pb-[var(--aiom-safe-bottom,env(safe-area-inset-bottom,0px))]">
                     <div data-theme-part="panel" data-theme-tone="status" className="p-4 bg-destructive/10 rounded-xl border border-destructive/20 mb-8">
                         <AlertCircle className="text-destructive w-8 h-8" />
                     </div>
@@ -233,15 +260,28 @@ export function ReplayPage() {
                     <p className="text-white/40 mt-2 font-bold max-w-sm mb-12">
                         We couldn't find any watch history for your accounts. Start watching something to see your Replay!
                     </p>
-                    <button
-                        type="button"
-                        data-theme-part="button"
-                        onClick={() => navigate('/metrics')}
-                        className="bg-[#151520] shadow-xl border border-white/10 px-8 py-4 rounded-full text-white font-bold uppercase flex items-center gap-3 hover:bg-white/10 transition-all"
-                    >
-                        <ArrowLeft className="w-5 h-5" />
-                        Back to Metrics
-                    </button>
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                        {selectedAccountId !== 'all' && (
+                            <button
+                                type="button"
+                                data-theme-part="button"
+                                onClick={() => handleAccountSelect('all')}
+                                className="bg-[#151520] shadow-xl border border-white/10 px-8 py-4 rounded-full text-white font-bold uppercase flex items-center gap-3 hover:bg-white/10 transition-all"
+                            >
+                                <Users className="w-5 h-5" />
+                                All Accounts
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            data-theme-part="button"
+                            onClick={() => navigate('/metrics')}
+                            className="bg-[#151520] shadow-xl border border-white/10 px-8 py-4 rounded-full text-white font-bold uppercase flex items-center gap-3 hover:bg-white/10 transition-all"
+                        >
+                            <ArrowLeft className="w-5 h-5" />
+                            Back to Metrics
+                        </button>
+                    </div>
                 </div>
             </div>
         )
@@ -251,7 +291,7 @@ export function ReplayPage() {
 
     return (
         <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', position: 'fixed', inset: 0, zIndex: 50, background: '#08080f', backgroundImage: 'none', color: 'white' } as React.CSSProperties}>
-            <div className="relative h-screen w-full bg-[#08080f] text-white selection:bg-primary/30 overflow-hidden">
+            <div className="relative h-[100dvh] w-full bg-[#08080f] text-white selection:bg-primary/30 overflow-hidden">
 
                 {/* FIXED PERFORMANCE BACKGROUND */}
                 <div className="absolute inset-0 z-0 mesh-gradient opacity-60 pointer-events-none" />
@@ -259,29 +299,33 @@ export function ReplayPage() {
                 <div className="vignette-overlay" />
 
                 {/* TOP NAVIGATION OVERLAY / ACCOUNT SELECTOR */}
-                <div className="fixed top-0 inset-x-0 h-20 md:h-24 z-[100] flex items-center justify-between px-4 md:px-8 bg-gradient-to-b from-[#08080f]/95 to-transparent pointer-events-none pt-2 md:pt-0">
+                <div
+                    data-replay-header
+                    className="fixed top-0 inset-x-0 z-[100] flex items-center justify-between gap-2 bg-gradient-to-b from-[#08080f]/95 via-[#08080f]/70 to-transparent pointer-events-none pb-3"
+                    style={{
+                        paddingTop: 'calc(var(--aiom-safe-top, env(safe-area-inset-top, 0px)) + 0.5rem)',
+                        paddingLeft: 'calc(var(--aiom-safe-left, env(safe-area-inset-left, 0px)) + 1rem)',
+                        paddingRight: 'calc(var(--aiom-safe-right, env(safe-area-inset-right, 0px)) + 1rem)',
+                    }}
+                >
                     <div className="w-1/4 md:w-1/3 flex justify-start pointer-events-auto">
                         <button
                             type="button"
                             aria-label="Exit Replay"
                             data-theme-part="button"
                             onClick={() => navigate('/metrics')}
-                            className="bg-white/5 md:bg-[#151520] backdrop-blur-md shadow-xl border border-white/10 p-2.5 md:p-3 rounded-full md:rounded-xl text-white/40 hover:text-white transition-all flex items-center gap-3 group"
+                            className="min-h-11 min-w-11 md:min-h-0 md:min-w-0 bg-white/5 md:bg-[#151520] backdrop-blur-md shadow-xl border border-white/10 p-2.5 md:p-3 rounded-full md:rounded-xl text-white/40 hover:text-white transition-all flex items-center justify-center gap-3 group"
                         >
                             <ArrowLeft className="w-5 h-5 md:w-5 md:h-5 group-hover:-translate-x-1 transition-transform" />
                             <span className="font-bold text-xs uppercase hidden lg:block">Exit Replay</span>
                         </button>
                     </div>
 
-                    <div className="flex-1 md:w-1/3 flex justify-center pointer-events-auto">
+                    <div className="flex-1 md:w-1/3 flex justify-center pointer-events-auto min-w-0">
                         <ReplayAccountSwitcher
                             accounts={activeAccounts}
                             selectedAccountId={selectedAccountId}
-                            onSelect={(id) => {
-                                setSelectedAccountId(id)
-                                setUserSelectedYear(null)
-                                if (containerRef.current) containerRef.current.scrollTo({ top: 0, behavior: 'auto' })
-                            }}
+                            onSelect={handleAccountSelect}
                         />
                     </div>
 
@@ -291,12 +335,13 @@ export function ReplayPage() {
 
                 <div
                     ref={containerRef}
-                    className="relative z-10 h-screen overflow-y-auto no-scrollbar scroll-smooth"
+                    className="relative z-10 h-[100dvh] overflow-y-auto no-scrollbar scroll-smooth"
                 >
 
                     {/* YEAR SELECTOR - FLOATING PILL */}
                     <div
-                        className="fixed right-3 md:right-6 md:-translate-y-1/2 z-50 flex flex-col gap-1 items-center pointer-events-auto shadow-2xl transition-all duration-300 bottom-8 md:top-1/2 md:bottom-auto"
+                        data-replay-rail
+                        className="fixed z-50 flex flex-col gap-1 items-center pointer-events-auto shadow-2xl transition-all duration-300 right-[calc(var(--aiom-safe-right,env(safe-area-inset-right,0px))+0.75rem)] bottom-[calc(var(--aiom-safe-bottom,env(safe-area-inset-bottom,0px))+1.25rem)] md:right-6 md:bottom-auto md:top-1/2 md:-translate-y-1/2"
                         style={{
                             background: 'rgba(255,255,255,0.05)',
                             backdropFilter: 'blur(20px)',
@@ -304,12 +349,14 @@ export function ReplayPage() {
                             boxShadow: '0 8px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08)',
                             borderRadius: '999px',
                             padding: '8px 6px',
-                            willChange: 'transform',
                             contain: 'layout',
-                            transform: 'md:translateY(-50%) translateZ(0)'
-                        }}
+                            '--replay-rail-max': 'calc(100dvh - var(--aiom-safe-top, env(safe-area-inset-top, 0px)) - var(--aiom-safe-bottom, env(safe-area-inset-bottom, 0px)) - 9.5rem)',
+                        } as React.CSSProperties}
                     >
-                        <div className={cn("flex-col items-center gap-1", isMobileMenuOpen ? "flex" : "hidden md:flex")}>
+                        <div
+                            data-replay-rail-list
+                            className={cn("flex-col items-center gap-1 min-h-0 overflow-y-auto no-scrollbar overscroll-contain max-h-[var(--replay-rail-max)] md:max-h-[calc(100dvh-8rem)]", isMobileMenuOpen ? "flex" : "hidden md:flex")}
+                        >
                             {replayData.availableYears.map((year: number) => {
                                 const isSelectedYear = activeSelectedYear === year || (typeof activeSelectedYear === 'string' && activeSelectedYear.startsWith(String(year)));
 
@@ -464,7 +511,7 @@ export function ReplayPage() {
                             aria-label={isMobileMenuOpen ? 'Hide periods' : 'Choose period'}
                             aria-expanded={isMobileMenuOpen}
                             data-theme-part="button"
-                            className={`md:hidden w-10 h-10 flex items-center justify-center rounded-full transition-all ${isMobileMenuOpen ? 'mt-1 bg-white/5 text-rose-400 border border-rose-400/30' : 'bg-white/10 text-white hover:bg-white/20'}`}
+                            className={`md:hidden w-11 h-11 flex items-center justify-center rounded-full transition-all ${isMobileMenuOpen ? 'mt-1 bg-white/5 text-rose-400 border border-rose-400/30' : 'bg-white/10 text-white hover:bg-white/20'}`}
                             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
                         >
                             {isMobileMenuOpen ? <X className="w-5 h-5" /> : <CalendarDays className="w-5 h-5" />}
@@ -521,27 +568,31 @@ export function ReplayPage() {
                         </button>
                     </div>
 
-                    <AnimatePresence mode="wait">
-                        <motion.div
-                            key={activeSelectedYear}
-                            initial={skipEntrance ? false : { opacity: 0, scale: 0.98 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 1.02 }}
-                            transition={{ duration: 0.4, ease: "circOut" }}
-                            className="pb-64"
-                        >
-                            <div id="section-hero"><ReplayHero data={replayData} userName={userName} /></div>
-                            <div id="section-glance"><ReplayYearInNumbers data={replayData} /></div>
-                            <div id="section-stats"><ReplayStats data={replayData} estimatedHours={replayData.estimatedHours} /></div>
-                            <div id="section-titles"><ReplayTopTitles data={replayData} allTimeData={allTimeData} /></div>
-                            {!isSpecificMonth && <div id="section-months"><ReplayMonths data={replayData} /></div>}
-                            <div id="section-milestones"><ReplayMilestones data={replayData} /></div>
-                            <div id="section-insights"><ReplayInsights data={replayData} /></div>
-                            <div id="section-share" className="py-32">
-                                <ReplayShareCard data={replayData} userName={userName} />
-                            </div>
-                        </motion.div>
-                    </AnimatePresence>
+                    {/* Account switches swap instantly (plain keyed div, no exit ghost);
+                        year/month switches within an account keep the animated transition. */}
+                    <div key={selectedAccountId}>
+                        <AnimatePresence mode="wait">
+                            <motion.div
+                                key={activeSelectedYear}
+                                initial={skipEntrance ? false : { opacity: 0, scale: 0.98 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                exit={{ opacity: 0, scale: 1.02 }}
+                                transition={{ duration: 0.4, ease: "circOut" }}
+                                className="pb-64"
+                            >
+                                <div id="section-hero"><ReplayHero data={replayData} userName={userName} /></div>
+                                <div id="section-glance"><ReplayYearInNumbers data={replayData} /></div>
+                                <div id="section-stats"><ReplayStats data={replayData} estimatedHours={replayData.estimatedHours} /></div>
+                                <div id="section-titles"><ReplayTopTitles data={replayData} allTimeData={allTimeData} /></div>
+                                {!isSpecificMonth && <div id="section-months"><ReplayMonths data={replayData} /></div>}
+                                <div id="section-milestones"><ReplayMilestones data={replayData} /></div>
+                                <div id="section-insights"><ReplayInsights data={replayData} /></div>
+                                <div id="section-share" className="py-32">
+                                    <ReplayShareCard data={replayData} userName={userName} />
+                                </div>
+                            </motion.div>
+                        </AnimatePresence>
+                    </div>
                 </div>
 
 
