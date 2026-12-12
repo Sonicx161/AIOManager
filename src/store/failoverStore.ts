@@ -149,6 +149,7 @@ let _lastPullIncomplete = false
 // overwrite a newer one's fresher evidence. Held in an object so test extractions can share it.
 const _pulseSeq = { next: 0 }
 const _cadence = createPollCadence()
+let openAutopilotPanels = 0
 const _pendingRuleUpdates = new Set<string>()
 // Local edit counter per rule: a state pull never publishes over a rule edited after it started.
 const _ruleEditSeq = new Map<string, number>()
@@ -306,10 +307,12 @@ const reconcileAccountAddonsWithActiveRule = async (rule: FailoverRule, opts?: {
 
     let reconciled = false
     let activeAddonMissing = false
+    const pending = new Map<string, { url: string; shouldBeEnabled: boolean }>()
+    let publishKey: string | undefined
 
     for (const url of rule.priorityChain) {
         const normUrl = norm(url)
-        if (overlaps.has(normUrl)) continue
+        if (overlaps.has(normUrl) || pending.has(normUrl)) continue
         const shouldBeEnabled = normUrl === normActive
         const accountAddon = findAddonByNormalizedUrl(account.addons, normUrl, norm)
         const profileMissingActive = !!activeProfile && shouldBeEnabled && !findAddonByNormalizedUrl(activeProfile.addons, normUrl, norm)
@@ -326,16 +329,20 @@ const reconcileAccountAddonsWithActiveRule = async (rule: FailoverRule, opts?: {
         )
 
         if (!accountMismatch && !profileMismatch) continue
+        pending.set(normUrl, { url, shouldBeEnabled })
+        if (accountMismatch && !opts?.localOnly) publishKey = normUrl
+    }
 
-        // A lock/reset can land between states arriving and this toggle: never
-        // write the old session's intent into the new one.
+    // Each non-silent toggle sends a complete list. Only publish on the last
+    // account change so an earlier partial list cannot land out of order.
+    // Profile-only repairs never change what goes to a provider.
+    for (const [key, { url, shouldBeEnabled }] of pending) {
         if (cancelled()) return reconciled
-
         await useAccountStore.getState().toggleAddonEnabled(
             rule.accountId,
             url,
             shouldBeEnabled,
-            opts?.localOnly === true,
+            key !== publishKey,
             undefined,
             true
         )
@@ -388,7 +395,8 @@ const scheduleNextPoll = () => {
             }
         }
 
-        _cadence.recordCycle(switched)
+        if (openAutopilotPanels > 0) _cadence.reset()
+        else _cadence.recordCycle(switched)
 
         scheduleNextPoll()
     }, _cadence.intervalMs())
@@ -400,12 +408,22 @@ const resetPollCadence = () => {
     if (automationInterval && useFailoverStore.getState().isMonitoring) scheduleNextPoll()
 }
 
-// Tab-focus convergence: the poll loop skips hidden tabs by design, so a server-enforced
-// swap that lands while hidden would otherwise wait out the adaptive backoff (up to 10
-// min) after the tab regains focus. On visible, poke the existing loop once: pulse()
-// only pulls states when the worker heartbeat advanced, and its own guards (_isPulling,
-// vault lock, auth, and the zero-rule flag quiet window) prevent fighting an in-flight
-// sync. Event edge, not a new timer.
+// Keep the existing loop at worker cadence while a panel is open. Leaving
+// the last panel lets quiet accounts back off again without adding a timer.
+export function observeAutopilotPanel() {
+    openAutopilotPanels++
+    const state = useFailoverStore.getState()
+    if (openAutopilotPanels === 1) {
+        if (!state.isMonitoring && state.rules.length > 0) state.startAutomation()
+        else {
+            resetPollCadence()
+            void state.pulse()
+        }
+    }
+    return () => { openAutopilotPanels-- }
+}
+
+// Hidden tabs skip the timer. Refresh once when the tab becomes visible.
 let focusPulseRegistered = false
 const handleFocusPulse = () => {
     if (document.visibilityState !== 'visible') return

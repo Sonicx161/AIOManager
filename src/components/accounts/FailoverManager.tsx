@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/switch"
 import { TabsContent, TabsTrigger } from "@/components/ui/tabs"
 import { WorkspaceTabs } from "@/components/ui/workspace-tabs"
 import { useAccountStore } from "@/store/accountStore"
-import { useFailoverStore } from "@/store/failoverStore"
+import { observeAutopilotPanel, useFailoverStore } from "@/store/failoverStore"
 import type { FailoverRule } from "@/store/failoverStore"
 import {
     DropdownMenu,
@@ -134,11 +134,7 @@ export function FailoverManager({
     }
 
     const requestedRuleId = searchParams.get('editRule')
-    useEffect(() => {
-        // A zero-rule visit still needs the global worker flag once; pulse() throttles itself.
-        if (useFailoverStore.getState().rules.length > 0) return
-        void useFailoverStore.getState().pulse()
-    }, [])
+    useEffect(observeAutopilotPanel, [accountId])
     useEffect(() => {
         if (!requestedRuleId) return
         const requestedRule = rules.find(rule => rule.id === requestedRuleId && rule.accountId === accountId)
