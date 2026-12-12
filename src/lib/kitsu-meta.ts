@@ -152,16 +152,28 @@ async function fetchKitsuUncached(id: string): Promise<KitsuMeta | null> {
 }
 
 /**
+ * Already-cached Kitsu metadata without a network request, so a row that was
+ * resolved earlier paints its real title on the first frame instead of flashing
+ * the raw id. `undefined` means "not cached"; `null` is a cached miss.
+ */
+export function peekKitsuMeta(kitsuIdOrRaw: string): KitsuMeta | null | undefined {
+    const id = normalizeKitsuId(kitsuIdOrRaw)
+    if (!id) return undefined
+    const cached = kitsuCache.get(id)
+    if (!cached) return undefined
+    const ttl = cached.meta ? KITSU_TTL_MS : KITSU_NULL_TTL_MS
+    return Date.now() - cached.fetchedAt < ttl ? cached.meta : undefined
+}
+
+/**
  * Resolve public Kitsu metadata for a kitsu id (prefixed or bare numeric form),
  * cached and deduped. Read-only public API: no credentials involved.
  */
 export async function fetchKitsuMeta(kitsuIdOrRaw: string): Promise<KitsuMeta | null> {
     const id = normalizeKitsuId(kitsuIdOrRaw)
     if (!id) return null
-    const cached = kitsuCache.get(id)
-    if (cached && Date.now() - cached.fetchedAt < (cached.meta ? KITSU_TTL_MS : KITSU_NULL_TTL_MS)) {
-        return cached.meta
-    }
+    const cached = peekKitsuMeta(id)
+    if (cached !== undefined) return cached
     let flight = kitsuInFlight.get(id)
     if (!flight) {
         flight = fetchKitsuUncached(id).finally(() => {

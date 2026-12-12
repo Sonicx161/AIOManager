@@ -6,11 +6,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Textarea } from '@/components/ui/textarea'
 import { AccountAvatar, AccountMenuHeader } from './AccountAvatar'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
-import { AccountMediaPlayback, AccountWatchingNow } from './AccountMedia'
+import { AccountLastWatched } from './AccountLastWatched'
 import { useWatchingNow } from '@/hooks/useWatchingNow'
 import { useJellyfinActivity } from '@/hooks/useJellyfinActivity'
-import { accountMediaPlayback, activityNowStatus, mergeMediaItems } from '@/lib/jellyfin/activity'
-import { RelativeTime } from '@/components/ui/relative-time'
+import { accountMediaPlayback, mergeMediaItems } from '@/lib/jellyfin/activity'
 import { syncErrorPanelCopy, classifySyncError, attributeAccountError } from '@/lib/sync-error-copy'
 import { PlatformSourceChip, platformName } from '@/components/addons/PlatformSourceChip'
 import { accountPlatformSources } from '@/components/addons/platform-source'
@@ -28,7 +27,7 @@ import { useLibraryCache } from '@/store/libraryCache'
 import { activityForAccount } from '@/lib/account-activity-index'
 import { Account } from '@/types/account'
 import type { ActivityItem } from '@/types/activity'
-import { AlertCircle, MoreVertical, Pencil, RefreshCw, Trash, GripVertical, ArrowUpRight, RotateCw, StickyNote, Undo2, Redo2, Bold, Italic, List, ListOrdered, Link2, Check, Trash2, Play, KeyRound, CloudOff, LogIn } from 'lucide-react'
+import { AlertCircle, MoreVertical, Pencil, RefreshCw, Trash, GripVertical, ArrowUpRight, RotateCw, StickyNote, Undo2, Redo2, Bold, Italic, List, ListOrdered, Link2, Check, Trash2, KeyRound, CloudOff, LogIn } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { cn, maskEmailLevel, maskNameLevel } from '@/lib/utils'
 import { STICKY_NOTE_MAX_LENGTH } from '@/lib/constants'
@@ -606,17 +605,7 @@ export const AccountCard = memo(function AccountCard({
 
         <CardFooter className="mt-auto flex flex-wrap items-center gap-2 px-5 pb-5 pt-2 md:px-6 md:pb-6">
           {!account.hideLastWatched && (mediaPlayback || lastWatched) && (
-            <div className="min-w-0 flex-[1_1_8.5rem]">
-              {mediaPlayback ? <AccountMediaPlayback playback={mediaPlayback} /> : watchingNow && lastWatched ? <AccountWatchingNow name={watchingNow.name} status={activityNowStatus(watchingNow) ?? 'playing'} /> : lastWatched && (
-                <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-xs">
-                  <Play className="h-3.5 w-3.5 shrink-0 text-muted-foreground/65" aria-hidden="true" />
-                  <Tooltip content={lastWatched.name} side="top">
-                    <span className="truncate font-medium text-foreground/80">{lastWatched.name}</span>
-                  </Tooltip>
-                  <RelativeTime timestamp={lastWatched.timestamp} className="ml-0.5 shrink-0 text-[11px] text-muted-foreground" />
-                </div>
-              )}
-            </div>
+            <AccountLastWatched lastWatched={lastWatched} watchingNow={watchingNow} mediaPlayback={mediaPlayback ?? null} />
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Tooltip content={account.note ? `Note: ${account.note.slice(0, 60)}${account.note.length > 60 ? '…' : ''}` : 'Add note'} side="top">
