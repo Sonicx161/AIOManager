@@ -95,10 +95,13 @@ export function RuleDialog({
     const globalWebhook = useFailoverStore(s => s.webhook)
     const globalWebhookConfigured = !!(globalWebhook.url && globalWebhook.enabled)
     const privacyNameLevel = useUIStore(s => s.isPrivacyModeEnabled ? s.privacyLevelNames : 0)
+    // A timed-out create may surface on the next pull. Exclude only that same
+    // draft from overlap checks and retry it with its original id.
+    const [pendingCreateId, setPendingCreateId] = useState<string | null>(null)
     const takenAddons = useMemo(() => {
-        const taken = getTakenRuleAddons(accountId, rules, localAddons, editingRule?.id)
+        const taken = getTakenRuleAddons(accountId, rules, localAddons, editingRule?.id ?? pendingCreateId ?? undefined)
         return new Map([...taken].map(([url, entry]) => [url, { ...entry, ruleName: maskNameLevel(entry.ruleName, privacyNameLevel) }]))
-    }, [accountId, rules, localAddons, editingRule?.id, privacyNameLevel])
+    }, [accountId, rules, localAddons, editingRule?.id, pendingCreateId, privacyNameLevel])
 
     const [chain, setChain] = useState<string[]>(["", ""])
     const [editingRuleId, setEditingRuleId] = useState<string | null>(null)
@@ -163,6 +166,7 @@ export function RuleDialog({
         setWebhookError(null)
         setSaveError(null)
         setEditingRuleId(rule?.id ?? null)
+        setPendingCreateId(null)
     }, [open, editingRule, globalWebhookConfigured, urlTestBoard])
 
     useEffect(() => {
@@ -251,7 +255,10 @@ export function RuleDialog({
                 toast({ title: "Rule Updated", description: "Rule settings modified." })
                 setEditingRuleId(null)
             } else {
-                await addRule(accountId, filteredChain, ruleName.trim() || undefined, cooldownMs, webhookUrl, notifyEnabled, messageTemplate, filteredCustomChecks)
+                const createRuleId = pendingCreateId ?? crypto.randomUUID()
+                setPendingCreateId(createRuleId)
+                await addRule(accountId, filteredChain, ruleName.trim() || undefined, cooldownMs, webhookUrl, notifyEnabled, messageTemplate, filteredCustomChecks, createRuleId)
+                setPendingCreateId(null)
                 toast({ title: "Rule Created", description: "Autopilot is now monitoring this chain." })
             }
 

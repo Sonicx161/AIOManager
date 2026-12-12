@@ -34,6 +34,7 @@ import { cn, isNewerVersion, normalizeAddonUrl } from '@/lib/utils'
 import { useAccountStore } from '@/store/accountStore'
 import { isAddonConnection } from '@/types/connection'
 import { useAddonStore } from '@/store/addonStore'
+import { useFailoverStore } from '@/store/failoverStore'
 import { getHostnameIdentifier } from '@/lib/addon-identifier'
 import { useProfileStore } from '@/store/profileStore'
 import { useUIStore } from '@/store/uiStore'
@@ -176,6 +177,65 @@ interface AddonCardProps {
   compact?: boolean
 }
 
+interface RemoveConfirmationRequest {
+  removalId: string
+  transportUrl: string
+  label: string
+  finalAutopilotMember: boolean
+}
+
+interface RemoveConfirmationState {
+  removalId: string
+  transportUrl: string
+  protected: boolean
+  undoPending: boolean
+  finalAutopilotMember: boolean
+}
+
+type RemoveConfirmationOutcome = 'remove' | 'stale' | 'protected' | 'pending' | 'review'
+
+// A confirmation is only valid for the exact addon instance it was opened for.
+// Duplicates share a URL, so the removal id (account + URL + duplicate ordinal) is the identity.
+export function removeConfirmationOutcome(
+  request: RemoveConfirmationRequest | null,
+  current: RemoveConfirmationState,
+): RemoveConfirmationOutcome {
+  if (!request) return 'stale'
+  if (request.removalId !== current.removalId) return 'stale'
+  if (normalizeAddonUrl(request.transportUrl) !== normalizeAddonUrl(current.transportUrl)) return 'stale'
+  if (current.undoPending) return 'pending'
+  if (current.protected) return 'protected'
+  if (current.finalAutopilotMember && !request.finalAutopilotMember) return 'review'
+  return 'remove'
+}
+
+export function removeConfirmationCopy(request: RemoveConfirmationRequest): { title: string; description: string; confirmText: string } {
+  const name = request.label.trim() || 'this addon'
+  return {
+    title: `Remove ${name}?`,
+    description: request.finalAutopilotMember
+      ? `${name} is the last addon in an Autopilot rule. Removing it also removes that rule. You can undo this briefly after confirming.`
+      : `${name} will be removed from this account. You can undo this briefly after confirming.`,
+    confirmText: 'Remove Addon',
+  }
+}
+
+// Removing the last member retires the rule (see failoverStore.removeUrlFromRules),
+// so the confirmation has to warn about it.
+export function isFinalAutopilotMember(
+  rules: ReadonlyArray<{ accountId: string; priorityChain: ReadonlyArray<string> }>,
+  accountId: string,
+  transportUrl: string,
+): boolean {
+  const target = normalizeAddonUrl(transportUrl)
+  if (!target) return false
+  return rules.some(rule =>
+    rule.accountId === accountId &&
+    rule.priorityChain.length > 0 &&
+    rule.priorityChain.every(member => normalizeAddonUrl(member) === target)
+  )
+}
+
 function SaveProfileItems() {
   const profiles = useProfileStore((state) => state.profiles)
   return (
@@ -293,7 +353,7 @@ export const AddonCard = React.memo(function AddonCard({
   const undoPending = useIsUndoPending('addon-remove', removalId)
   const removing = removingNow || undoPending
   const onRemoveRef = useRef(onRemove)
-  const commitRemoveRef = useRef<() => Promise<void>>(async () => {})
+  const commitRemoveRef = useRef<(request: RemoveConfirmationRequest) => Promise<void>>(async () => {})
   const [showSaveModal, setShowSaveModal] = useState(false)
   const [showCatalogEditor, setShowCatalogEditor] = useState(false)
   const [showMetadataDialog, setShowMetadataDialog] = useState(false)
@@ -320,10 +380,13 @@ export const AddonCard = React.memo(function AddonCard({
   const [configuring, setConfiguring] = useState(false)
   const [showUnprotectConfirmation, setShowUnprotectConfirmation] = useState(false)
   const [isMenuOpen, setIsMenuOpen] = useState(false)
+  const [removeRequest, setRemoveRequest] = useState<RemoveConfirmationRequest | null>(null)
+  const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false)
 
   const isPendingRemoval = usePendingRemoval(accountId, addon.transportUrl) || undoPending
   const showSaveMounted = useEverTrue(showSaveModal)
   const showUnprotectMounted = useEverTrue(showUnprotectConfirmation)
+  const removeConfirmMounted = useEverTrue(removeConfirmOpen)
   const showPickerMounted = useEverTrue(showAccountPicker)
   const showCatalogMounted = useEverTrue(showCatalogEditor)
   const showMetadataMounted = useEverTrue(showMetadataDialog)
@@ -358,7 +421,26 @@ export const AddonCard = React.memo(function AddonCard({
 
   const removalLabel = addon.metadata?.customName || addon.manifest.name || getHostnameIdentifier(addon.transportUrl)
 
-  const commitRemove = async () => {
+  // The rule can shrink while the dialog is open or during the Undo countdown.
+  const canRemove = (request: RemoveConfirmationRequest, committing = false) => {
+    const outcome = removeConfirmationOutcome(request, {
+      removalId,
+      transportUrl: addon.transportUrl,
+      protected: !!addon.flags?.protected,
+      undoPending: !committing && isUndoPending('addon-remove', removalId),
+      finalAutopilotMember: isFinalAutopilotMember(useFailoverStore.getState().rules, accountId, addon.transportUrl),
+    })
+    if (outcome === 'review') {
+      setRemoveRequest({ ...request, finalAutopilotMember: true })
+      setRemoveConfirmOpen(true)
+    } else if (outcome === 'protected') {
+      toast({ variant: 'destructive', title: 'Removal Failed', description: `Addon "${addon.manifest.name}" is protected and cannot be removed.` })
+    }
+    return outcome === 'remove'
+  }
+
+  const commitRemove = async (request: RemoveConfirmationRequest) => {
+    if (!canRemove(request, true)) return
     setRemoving(true)
     try {
       const result = await onRemoveRef.current(accountId, addon.transportUrl, index)
@@ -387,19 +469,38 @@ export const AddonCard = React.memo(function AddonCard({
     commitRemoveRef.current = commitRemove
   })
 
-  const handleRemove = useCallback(() => {
+  const requestRemove = useCallback(() => {
     if (isUndoPending('addon-remove', removalId)) return
     if (addon.flags?.protected) {
       toast({ variant: 'destructive', title: 'Removal Failed', description: `Addon "${addon.manifest.name}" is protected and cannot be removed.` })
       return
     }
+    setRemoveRequest({
+      removalId,
+      transportUrl: addon.transportUrl,
+      label: removalLabel,
+      finalAutopilotMember: isFinalAutopilotMember(useFailoverStore.getState().rules, accountId, addon.transportUrl),
+    })
+    setRemoveConfirmOpen(true)
+  }, [removalId, removalLabel, addon.flags?.protected, addon.manifest.name, addon.transportUrl, accountId, toast])
+
+  const confirmRemove = () => {
+    const request = removeRequest
+    setRemoveConfirmOpen(false)
+    if (!request || !canRemove(request)) return
     scheduleUndoable({
       scope: 'addon-remove',
       ids: [removalId],
-      title: `Removing ${removalLabel}`,
-      commit: () => commitRemoveRef.current(),
+      title: `Removing ${request.label}`,
+      commit: () => commitRemoveRef.current(request),
     })
-  }, [removalId, removalLabel, addon.flags?.protected, addon.manifest.name, toast])
+  }
+
+  // A reorder or another removal can shift this card's identity while the dialog is
+  // open; close it rather than letting Confirm target the replacement.
+  useEffect(() => {
+    if (removeRequest && removeRequest.removalId !== removalId) setRemoveConfirmOpen(false)
+  }, [removeRequest, removalId])
 
   const handleBulkAction = async (targetAccountIds: string[]) => {
     if (targetAccountIds.length === 0) return
@@ -761,6 +862,8 @@ export const AddonCard = React.memo(function AddonCard({
   const noteLine = notePreview(addon.note)
   const noteAddonName = addon.metadata?.customName || addon.manifest.name || 'Addon'
   const menuTriggerClass = '-mr-1 h-8 w-7 shrink-0 rounded-full p-0 max-sm:-mr-2 max-sm:h-11 max-sm:w-11 text-muted-foreground hover:bg-muted/45 hover:text-foreground'
+  const removeCopy = removeRequest ? removeConfirmationCopy(removeRequest) : null
+  const removeConfirmVisible = removeConfirmOpen && !!removeRequest && removeRequest.removalId === removalId
   const sheetHeader = <AddonMenuHeader name={addonDisplayName} logo={addonLogo} summary={propertySummary} iconClassName="h-9 w-9" />
   const menuHeader = !phone && (
     <div className="mb-1 flex min-w-0 items-center gap-2 border-b border-border/60 px-2 pb-2 pt-1.5">
@@ -971,7 +1074,7 @@ export const AddonCard = React.memo(function AddonCard({
                       {!addon.flags?.protected && (
                         <>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleRemove(); }} className="gap-2 text-destructive focus:text-destructive">
+                          <DropdownMenuItem onClick={(e) => { e.stopPropagation(); requestRemove(); }} className="gap-2 text-destructive focus:text-destructive">
                             <Trash2 className="h-4 w-4" />
                             Remove
                           </DropdownMenuItem>
@@ -1221,7 +1324,7 @@ export const AddonCard = React.memo(function AddonCard({
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
-                          onClick={(e) => { e.stopPropagation(); handleRemove(); }}
+                          onClick={(e) => { e.stopPropagation(); requestRemove(); }}
                           className="gap-2 text-destructive focus:text-destructive"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1460,6 +1563,16 @@ export const AddonCard = React.memo(function AddonCard({
         confirmText="Confirm Unprotect"
         isDestructive={true}
         onConfirm={confirmUnprotectCinemeta}
+      />}
+
+      {removeConfirmMounted && removeCopy && <ConfirmationDialog
+        open={removeConfirmVisible}
+        onOpenChange={setRemoveConfirmOpen}
+        title={removeCopy.title}
+        description={removeCopy.description}
+        confirmText={removeCopy.confirmText}
+        isDestructive={true}
+        onConfirm={confirmRemove}
       />}
 
       {deployConfirmMounted && <DeployToAllConfirm

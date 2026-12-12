@@ -6,7 +6,7 @@ import {
     RESTORE_RATE_LIMIT_MESSAGE, createRestoreSession, liveAccountCheck, pickAutoRestore, readRuleBatchResponse, readRuleError, readSafeMode, readWorkerEnabledFlag, restoredToastCopy, rulesMissingOnServer, runAutoRestore,
     type AutopilotRuleError, type AutopilotSafeMode, type AutopilotSkipReason, type RuleBatchOutcome,
 } from '@/lib/autopilot-freshness'
-import { createPollCadence, isStatePullDue, readReportedCount, shouldPullAutopilotState } from '@/lib/autopilot-poll'
+import { createPollCadence, isStatePullDue, readHeartbeatAt, readReportedCount, shouldPullAutopilotState } from '@/lib/autopilot-poll'
 import { didActiveTierChange, rebuildRuleFromServerState, stripUndefinedRuleFields } from '@/lib/failover-state-mapping'
 import { create } from 'zustand'
 import localforage from 'localforage'
@@ -100,7 +100,7 @@ interface FailoverStore {
     initialize: () => Promise<void>
     syncServerState: () => Promise<void>
     setWebhook: (url: string, enabled: boolean) => Promise<void>
-    addRule: (accountId: string, priorityChain: string[], name?: string, cooldown_ms?: number, webhookUrl?: string, notifyEnabled?: boolean, messageTemplate?: string, customCheckUrls?: CustomCheckEntry[]) => Promise<void>
+    addRule: (accountId: string, priorityChain: string[], name?: string, cooldown_ms?: number, webhookUrl?: string, notifyEnabled?: boolean, messageTemplate?: string, customCheckUrls?: CustomCheckEntry[], ruleId?: string) => Promise<void>
     updateRule: (ruleId: string, updates: Partial<FailoverRule>) => Promise<void>
     /** Re-point a rule at a live connection (clears a stale/missing binding) and sync it. */
     rebindRuleConnection: (ruleId: string, connectionId: string) => Promise<void>
@@ -169,6 +169,19 @@ let _cloudRules: CloudRuleSnapshot | null = null
 // entire refresh with a 400 and leaving every local rule stale.
 const AUTOPILOT_STATE_BATCH_SIZE = 500
 
+// A states pull observes the same worker heartbeat the pulse compares against. Keep the
+// module cursor in step so an already-seen heartbeat is not counted as an advance, and
+// publish it so the panel's live/stale verdict uses the newest observation.
+const recordServerHeartbeat = (heartbeat: number | undefined) => {
+    if (heartbeat === undefined) return
+    const current = useFailoverStore.getState().lastWorkerRun
+    if (current && current.getTime() > heartbeat) return
+    _lastWorkerRun = heartbeat
+    if (!current || current.getTime() !== heartbeat) {
+        useFailoverStore.setState({ lastWorkerRun: new Date(heartbeat) })
+    }
+}
+
 const readSkipReason = (serverRule: Record<string, unknown>): AutopilotSkipReason | null =>
     serverRule.skipReason === 'no_valid_chain' || serverRule.skipReason === 'no_credentials'
         ? serverRule.skipReason
@@ -182,7 +195,7 @@ const fetchAutopilotStates = async (
     const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
     const syncToken = await getSyncPasswordHeader(auth)
     const states: Record<string, Record<string, unknown>[]> = {}
-    let lastWorkerRun: string | undefined
+    let lastWorkerRun: number | undefined
     let lastCycle: Record<string, unknown> | undefined
     let succeeded = 0
     let failed = 0
@@ -210,7 +223,8 @@ const fetchAutopilotStates = async (
         for (const [accountId, accountRules] of Object.entries(batchStates)) {
             states[accountId] = accountRules
         }
-        if (typeof data.lastWorkerRun === 'string') lastWorkerRun = data.lastWorkerRun
+        const heartbeat = readHeartbeatAt(data.lastWorkerRun)
+        if (heartbeat !== null) lastWorkerRun = heartbeat
         if (data.lastCycle && typeof data.lastCycle === 'object') lastCycle = data.lastCycle as Record<string, unknown>
         serverPartial = serverPartial || Boolean(data.partial)
         succeeded++
@@ -999,9 +1013,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 const serverHeartbeat = respData.lastWorkerRun
                 const lastCycle = parseAutopilotCycleStats(respData.lastCycle)
                 const isPartialState = respData.partial
-                if (serverHeartbeat) {
-                    set({ lastWorkerRun: new Date(serverHeartbeat) })
-                }
+                recordServerHeartbeat(serverHeartbeat)
                 if (lastCycle) set({ lastCycle })
 
                 const allServerRuleIds = new Set<string>()
@@ -1143,6 +1155,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
             const sessionIsCurrent = () => get().sessionGeneration === sessionAtStart && !useAuthStore.getState().isLocked
             const respData = await fetchAutopilotStates(apiPath, auth, accountIds)
+            if (!sessionIsCurrent()) return
             fetched = true
             _lastPullIncomplete = Boolean(respData.partial)
             if (!respData.partial) _lastStatePullAt = Date.now()
@@ -1151,14 +1164,13 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             const serverHeartbeat = respData.lastWorkerRun
             const lastCycle = parseAutopilotCycleStats(respData.lastCycle)
 
-            if (serverHeartbeat) {
-                set({ lastWorkerRun: new Date(serverHeartbeat) })
-            }
+            recordServerHeartbeat(serverHeartbeat)
             if (lastCycle) set({ lastCycle })
 
             let hasUpdates = false
             const updatedRules = [...rules]
             const seenRuleIds = new Set<string>()
+            const reconcileAfterPublish: string[] = []
             const urlMemo = new Map<string, string>()
             const norm = memoizedAddonUrlNormalizer(urlMemo)
 
@@ -1221,10 +1233,10 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                         // platform, so reconciling must only APPLY it locally — never push
                         // the local list back out (backgroundSync/pushToConnections), which
                         // would resurrect the Swap & Hide clobber one level down the stack.
+                        // It can wait on a sync lock or a provider read, so it is queued and
+                        // run after the server state is published instead of withholding it.
                         if (!sessionIsCurrent()) return
-                        if (await reconcileAccountAddonsWithActiveRule(updatedRules[ruleIndex], { localOnly: true, urlMemo, skipRuleSync: opts?.skipRuleSync, isCancelled: () => !sessionIsCurrent() })) {
-                            hasUpdates = true
-                        }
+                        reconcileAfterPublish.push(updatedRules[ruleIndex].id)
                     }
                 }
             }
@@ -1254,6 +1266,26 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 })
                 set({ rules: published })
                 await localforage.setItem(STORAGE_KEY, published)
+            }
+            if (reconcileAfterPublish.length > 0) {
+                // Provider-facing work, fenced to this session and never awaited by the
+                // pull: a slow or failed reconcile must not delay or fail the state the
+                // panel needs (first check, active tier, error).
+                void (async () => {
+                    for (const ruleId of reconcileAfterPublish) {
+                        if (!sessionIsCurrent()) return
+                        const latest = get().rules.find(r => r.id === ruleId)
+                        if (!latest || _pendingRuleUpdates.has(ruleId)) continue
+                        try {
+                            await reconcileAccountAddonsWithActiveRule(latest, {
+                                localOnly: true, urlMemo, skipRuleSync: opts?.skipRuleSync,
+                                isCancelled: () => !sessionIsCurrent() || !get().rules.includes(latest),
+                            })
+                        } catch (e) {
+                            if (import.meta.env.DEV) console.warn('[Failover] Pull addon reconcile failed:', e)
+                        }
+                    }
+                })()
             }
             if (!respData.partial && get().sessionGeneration === sessionAtStart && !useAuthStore.getState().isLocked) {
                 _lastPullIncomplete = false
@@ -1297,25 +1329,30 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         pushGlobalWebhookToServer(enabled !== false ? url : '').catch(e => { if (import.meta.env.DEV) console.error(e) })
     },
 
-    addRule: async (accountId, priorityChain, name, cooldown_ms, webhookUrl, notifyEnabled, messageTemplate, customCheckUrls) => {
+    addRule: async (accountId, priorityChain, name, cooldown_ms, webhookUrl, notifyEnabled, messageTemplate, customCheckUrls, ruleId) => {
         const generation = get().sessionGeneration
         const safeChain = Array.isArray(priorityChain) ? priorityChain : []
         const safeCustomChecks = normalizeCustomChecks(customCheckUrls)
+        const id = ruleId || crypto.randomUUID()
+        // A retry after an unconfirmed save reuses the id: the server upserts that row and
+        // the local list must replace its copy instead of growing a twin.
+        const existing = get().rules.find(r => r.id === id)
         let newRule: FailoverRule = {
-            id: crypto.randomUUID(),
+            ...(existing ?? {}),
+            id,
             accountId,
             name,
             priorityChain: safeChain,
             isActive: true,
             isAutomatic: true,
-            status: 'idle',
+            status: existing?.status ?? 'idle',
             activeUrl: safeChain[0],
             cooldown_ms,
             webhookUrl: webhookUrl || '',
             notifyEnabled: notifyEnabled !== false,
             messageTemplate: messageTemplate || undefined,
             customCheckUrls: safeCustomChecks,
-            createdAt: Date.now(),
+            createdAt: existing?.createdAt ?? Date.now(),
         }
 
         const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
@@ -1331,12 +1368,27 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         await syncRuleToServer(newRule, { strict: true })
         if (get().sessionGeneration !== generation) throw new Error('The session changed while saving this rule. Try again.')
 
-        const rules = [...get().rules, newRule]
+        const current = get().rules.find(r => r.id === id)
+        const rules = current ? get().rules.map(r => r.id === id ? newRule : r) : [...get().rules, newRule]
         set({ rules })
         resetPollCadence()
         await localforage.setItem(STORAGE_KEY, rules)
-        await reconcileAccountAddonsWithActiveRule(newRule)
         triggerSync()
+        // The save is confirmed (server accepted it, local copy persisted). Reconciling
+        // addon flags is provider work that can wait on a sync lock or a slow platform:
+        // it must not hold the editor open or turn a saved rule into a reported failure.
+        // It runs in the background under the session fence.
+        const cancelled = () => get().sessionGeneration !== generation || useAuthStore.getState().isLocked || !get().rules.includes(newRule)
+        if (cancelled()) return
+        void reconcileAccountAddonsWithActiveRule(newRule, { isCancelled: cancelled })
+            .catch(error => { if (import.meta.env.DEV) console.warn('[Failover] Post-save addon reconcile failed:', error) })
+
+        // Switching workspaces stops the original startup timer. Start the existing
+        // loop on first save or request one fresh heartbeat from the running loop.
+        if (typeof window !== 'undefined') {
+            if (!get().isMonitoring) get().startAutomation()
+            else void get().pulse()
+        }
     },
 
     removeRule: async (ruleId, opts) => {
@@ -1562,7 +1614,10 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
     pulse: async () => {
         const { rules } = get()
-        if (_isPulling) return
+        // A states pull in flight must not silence the pulse entirely: its heartbeat and
+        // worker flags are cheap to read, and skipping them is what lets a long pull age
+        // the panel into "Offline" while the worker is actually running. The pull itself
+        // is still skipped below by pullServerState's own guard.
         // Zero rules still read the global worker flag once per quiet window (Header and the
         // rule card can announce a turned-off server), and the pulse's own rule summary
         // decides whether any server rules need discovering.
@@ -1600,17 +1655,15 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             if (pulseIsCurrent()) set({ pulseUnreachable: false })
             if (!resp.ok) return
             const data = await resp.json()
-            const serverLastRun = data?.lastWorkerRun
+            if (!pulseIsCurrent() || useAuthStore.getState().isLocked) return
+            const serverLastRun = readHeartbeatAt(data?.lastWorkerRun)
             const lastCycle = parseAutopilotCycleStats(data?.lastCycle)
 
             if (lastCycle) set({ lastCycle })
             set({ safeMode: readSafeMode(data?.safeMode), workerEnabled: readWorkerEnabledFlag(data?.workerEnabled) })
 
-            const heartbeatAdvanced = Boolean(serverLastRun) && serverLastRun !== _lastWorkerRun
-            if (heartbeatAdvanced) {
-                _lastWorkerRun = serverLastRun
-                set({ lastWorkerRun: new Date(serverLastRun) })
-            }
+            const heartbeatAdvanced = serverLastRun !== null && serverLastRun > _lastWorkerRun
+            recordServerHeartbeat(serverLastRun ?? undefined)
             // Servers that report stateVersion let us skip the pull when nothing changed;
             // older servers keep the heartbeat-based pull.
             const stateVersion = typeof data?.stateVersion === 'string' ? data.stateVersion : null

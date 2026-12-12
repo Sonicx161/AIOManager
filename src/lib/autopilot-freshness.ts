@@ -1,3 +1,5 @@
+import { POLL_BASE_MS, POLL_MAX_MS } from './autopilot-poll'
+
 export type AutopilotSkipReason = 'no_valid_chain' | 'no_credentials' | 'not_on_server'
 
 export type AutopilotFreshness = 'fresh' | 'stale' | 'unverified' | 'not-monitored'
@@ -231,7 +233,11 @@ export function rulesMissingOnServer(
   return missing
 }
 
-export const AUTOPILOT_SERVER_LIVE_MS = 180_000
+// The client can legitimately wait POLL_MAX_MS between heartbeat observations
+// (adaptive poll backoff). A window shorter than that marks a healthy worker
+// "Offline" just before the next pulse, so the window spans one full poll plus
+// the worker's own cycle.
+export const AUTOPILOT_SERVER_LIVE_MS = POLL_MAX_MS + POLL_BASE_MS
 
 export function isAutopilotServerLive(lastWorkerRun: Date | string | number | null | undefined, now: number): boolean {
   if (!lastWorkerRun) return false

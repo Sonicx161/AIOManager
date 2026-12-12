@@ -40,6 +40,20 @@ export function isStatePullDue(lastPullAt: number, now: number): boolean {
 }
 
 /**
+ * The worker heartbeat as epoch milliseconds, or null when it is not a usable time.
+ * Current servers send epoch ms (a number); older ones sent an ISO string, so both
+ * shapes are read instead of silently dropping the heartbeat.
+ */
+export function readHeartbeatAt(value: unknown): number | null {
+    if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null
+    if (typeof value !== 'string' || !value) return null
+    const asNumber = Number(value)
+    if (Number.isFinite(asNumber) && asNumber > 0) return asNumber
+    const parsed = Date.parse(value)
+    return Number.isFinite(parsed) ? parsed : null
+}
+
+/**
  * A server count is trusted only when it is a finite, non-negative number. Anything
  * else (older server omitting the field, a string, NaN, a negative) is "not reported"
  * so callers can fall back instead of believing a fabricated zero.
