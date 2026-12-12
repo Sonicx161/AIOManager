@@ -314,11 +314,12 @@ function enqueuePlatformWrite(connection, run) {
     return next
 }
 
-async function writePlatformAddons(driver, connection, addons, source) {
+async function writePlatformAddons(driver, connection, addons, source, canWrite) {
     const c = connection.credentials
     const prepared = (addons || []).map(applyCustomMetadata)
     trace('reconciler', 'writePlatformAddons', { platform: connection.platform, source, count: prepared.length, urls: prepared.map(a => a.transportUrl || '') })
-    return enqueuePlatformWrite(connection, () => {
+    return enqueuePlatformWrite(connection, async () => {
+        if (canWrite && !await canWrite()) throw Object.assign(new Error('Autopilot paused or rule removed'), { code: 'rule_changed' })
         if (connection.platform === 'stremio' && !isHydraOutbound(connection)) {
             if (!c?.authKey) { const e = new Error('Stremio credentials not loaded'); e.isAuthError = true; throw e }
             return driver.writeAddons(c.authKey, prepared)
@@ -506,11 +507,12 @@ export function createReconciler(fastify) {
                 } catch { /* can't read, assume needs write */ }
 
                 if (needsWrite) {
-                    await writePlatformAddons(driver, connection, canonical, 'reconcile')
+                    await writePlatformAddons(driver, connection, canonical, 'reconcile', opts.canWrite)
                     changes.push({ type: 'restore', url: '', platform: connection.platform, primary: false })
                 }
                 recordSuccess(accountId, connId)
             } catch (err) {
+                if (err.code === 'rule_changed') continue
                 recordFailure(accountId, connId, err, err.isAuthError)
                 fastify.log.warn({ category: 'Reconciler' }, `[${accountId}] ${connection.platform} push failed: ${err.message}`)
             }
@@ -561,11 +563,12 @@ export function createReconciler(fastify) {
                     if (canon.length === 0) continue
                     const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
                     if (!driver) continue
-                    await writePlatformAddons(driver, connection, canon, 'enforce')
+                    await writePlatformAddons(driver, connection, canon, 'enforce', opts.canWrite)
                 }
                 recordSuccess(accountId, connId)
                 synced.push(connection.platform)
             } catch (err) {
+                if (err.code === 'rule_changed') continue
                 recordFailure(accountId, connId, err, err.isAuthError)
                 fastify.log.warn({ category: 'Reconciler' }, `[${accountId}] ${connection.platform} push failed: ${err.message}`)
             }

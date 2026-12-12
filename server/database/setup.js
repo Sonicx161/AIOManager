@@ -88,6 +88,11 @@ export async function initializeDatabase(fastify) {
       );
       CREATE INDEX IF NOT EXISTS idx_kv_store_history_key ON kv_store_history (key, archived_at DESC);
 
+      CREATE TABLE IF NOT EXISTS autopilot_pauses (
+        sync_user TEXT PRIMARY KEY,
+        pause_id TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS autopilot_rules (
         id TEXT PRIMARY KEY,
         account_id TEXT,
@@ -139,6 +144,18 @@ export async function initializeDatabase(fastify) {
         last_notification BIGINT,
         updated_at BIGINT
       );
+
+      -- Durable owner+rule deletion markers: written with a purge/delete, read by
+      -- /sync and /sync-batch so a stale device cannot recreate a deleted rule.
+      CREATE TABLE IF NOT EXISTS autopilot_rule_tombstones (
+        owner_sync_user TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        account_id TEXT,
+        deleted_at BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner_sync_user, rule_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_rule_tombstones_owner_account ON autopilot_rule_tombstones (owner_sync_user, account_id);
 
       CREATE INDEX IF NOT EXISTS idx_rule_stats_last_check ON autopilot_rule_stats (last_check);
     `

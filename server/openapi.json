@@ -3,7 +3,7 @@
   "info": {
     "title": "AIOManager API",
     "description": "Hybrid sync server for AIOManager. Served same-origin under /api/*.",
-    "version": "2.0.1"
+    "version": "2.0.2"
   },
   "components": {
     "schemas": {}
@@ -1094,6 +1094,24 @@
         }
       }
     },
+    "/api/autopilot/purge-preview": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/autopilot/purge-confirm": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
     "/api/autopilot/pulse": {
       "get": {
         "responses": {
@@ -1114,6 +1132,22 @@
     },
     "/api/admin/queue-stats": {
       "get": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/autopilot/safety": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      },
+      "post": {
         "responses": {
           "200": {
             "description": "Default Response"

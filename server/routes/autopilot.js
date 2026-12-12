@@ -10,24 +10,41 @@ import { proxyQueue, proxyQueueKeyCounts, serverState } from '../state.js'
 import { trace } from '../utils/trace.js'
 import { applyOneActiveFlags } from '../autopilot/one-active.js'
 import { getGlobalWebhook, setGlobalWebhook, maskWebhookUrl } from '../autopilot/global-webhook.js'
+import {
+    PurgeStaleError,
+    comparePurgeReview,
+    deleteAccountRulesSnapshot,
+    deleteReviewedPurgeRules,
+    loadPurgePreview,
+    loadPurgeRowsForReview,
+    normalizePurgeReview,
+    normalizePurgeSelection,
+} from '../lib/autopilot-purge.js'
+import {
+    RULE_PURGED_ERROR,
+    recordRuleTombstones,
+    isRulePurged,
+    rulePurgedResult,
+    withAutopilotWriteLock,
+} from '../lib/autopilot-rule-tombstones.js'
 
 const AUTOPILOT_BODY_LIMIT = 1024 * 1024 * 5
 
 export function registerAutopilotRoutes(fastify, autopilotEngine) {
-    async function upsertCredential(owner, accountId, accountName, encryptedAuthKey, credentialType = 'stremio', connectionId = null) {
+    async function upsertCredential(owner, accountId, accountName, encryptedAuthKey, credentialType = 'stremio', connectionId = null, conn = db) {
         if (!encryptedAuthKey && !connectionId) return
         try {
             const credId = connectionId ? `${owner}:${connectionId}` : `${owner}:${accountId}`
             const now = Date.now()
             if (db.type === 'postgres') {
-                await db.run(
+                await conn.run(
                     `INSERT INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, credential_type, connection_id)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                      ON CONFLICT (id) DO UPDATE SET auth_key = EXCLUDED.auth_key, updated_at = EXCLUDED.updated_at, credential_type = EXCLUDED.credential_type, connection_id = EXCLUDED.connection_id`,
                     [credId, owner, accountId, accountName || '', encryptedAuthKey, now, credentialType, connectionId]
                 )
             } else {
-                await db.run(
+                await conn.run(
                     `INSERT OR REPLACE INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, credential_type, connection_id)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
                     [credId, owner, accountId, accountName || '', encryptedAuthKey, now, credentialType, connectionId]
@@ -174,7 +191,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             JSON.stringify(normCustomChecks(existingCustomCheckUrls)) === JSON.stringify(normCustomChecks(customCheckUrls))
     }
 
-    async function upsertRuleRecord({ id, accountId, name, authKey, priorityChain, activeUrl, addonList, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, platform, connectionId, customCheckUrls }, existingRule, authUser, preserveEngineOwned = false) {
+    async function upsertRuleRecord({ id, accountId, name, authKey, priorityChain, activeUrl, addonList, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, platform, connectionId, customCheckUrls }, existingRule, authUser, preserveEngineOwned = false, conn = db) {
         const effectivePlatform = (platform || 'stremio').toLowerCase()
         const encryptedAuthKey = authKey ? encrypt(authKey, PRIMARY_KEY) : null
         const encryptedChain = encrypt(JSON.stringify(priorityChain), PRIMARY_KEY)
@@ -191,7 +208,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const resolvedOwner = (existingRule?.owner_sync_user) || authUser
 
         if (db.type === 'postgres') {
-            await db.run(`
+            await conn.run(`
                 INSERT INTO autopilot_rules (id, account_id, name, auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, updated_at, cooldown_ms, message_template, owner_sync_user, platform, connection_id, custom_check_urls)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                 ON CONFLICT (id) DO UPDATE SET
@@ -228,7 +245,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                     autopilot_rules.custom_check_urls IS DISTINCT FROM EXCLUDED.custom_check_urls
             `, [id, accountId, name, encryptedAuthKey, encryptedChain, encryptedAddonList, encryptedActiveUrl, encryptedWebhookUrl, is_active ? 1 : 0, is_automatic ? 1 : 0, now, cooldown_ms, messageTemplate || null, resolvedOwner, effectivePlatform, connectionId || null, encryptedCustomChecks])
         } else {
-            await db.run(`
+            await conn.run(`
                 INSERT INTO autopilot_rules (id, account_id, name, auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, updated_at, cooldown_ms, message_template, owner_sync_user, platform, connection_id, custom_check_urls)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                 ON CONFLICT(id) DO UPDATE SET
@@ -267,7 +284,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }
 
         if (effectivePlatform === 'stremio' && encryptedAuthKey) {
-            await upsertCredential(resolvedOwner, accountId, name, encryptedAuthKey, 'stremio', null)
+            await upsertCredential(resolvedOwner, accountId, name, encryptedAuthKey, 'stremio', null, conn)
         }
         return { resolvedOwner, encryptedAuthKey }
     }
@@ -394,7 +411,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         let storedAddons
         let targetActiveUrl
         try {
-            const freshRow = id ? await db.get('SELECT addon_list, active_url FROM autopilot_rules WHERE id = $1', [id]) : null
+            const freshRow = id ? await db.get('SELECT addon_list, active_url FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses WHERE sync_user = autopilot_rules.owner_sync_user)', [id, ownerSyncUser]) : null
             if (!freshRow) {
                 fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule ${id} vanished before echo enforcement; skipping.`)
                 return
@@ -465,58 +482,68 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             return { error: validationError }
         }
 
-        const existingRule = await db.get('SELECT auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, cooldown_ms, message_template, name, owner_sync_user, custom_check_urls FROM autopilot_rules WHERE id = $1', [id])
-
-        if (existingRule && existingRule.owner_sync_user && existingRule.owner_sync_user !== authUser) {
-            reply.status(403);
-            return { error: 'Forbidden: rule belongs to another user' }
-        }
-        if (existingRule && !existingRule.owner_sync_user) {
-            reply.status(403);
-            return { error: 'Forbidden: rule has no owner and cannot be modified' }
-        }
-
-        // Spec F4: unreadable stored blobs must never adopt the client's copy, but rule
-        // field edits (name, chain, webhook, ...) still persist — the upsert runs in
-        // preserve mode and enforcement is skipped with a warning surfaced to the client.
-        const engineOwnedSyncFieldsResult = engineOwnedSyncFields(existingRule, { addonList, activeUrl, is_automatic })
-        const engineOwnedBlocked = engineOwnedSyncFieldsResult.blocked === true
-        if (engineOwnedBlocked) {
-            fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Stored addon state for rule ${id} is unreadable; preserving server blobs, skipping enforcement (rule requires repair).`)
-        } else {
-            addonList = engineOwnedSyncFieldsResult.addonList
-            activeUrl = engineOwnedSyncFieldsResult.activeUrl
-        }
-
-        const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
-
-        try {
-            const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
-            if (isEqual) {
-                fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule unchanged, skipping write.`)
-                if (authKey) {
-                    const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                    await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null)
-                }
-                if (!engineOwnedBlocked) {
-                    scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
-                }
-                trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: true, timing: Date.now() - start })
-                return engineOwnedBlocked ? { success: true, skipped: true, warning: STORED_STATE_UNREADABLE } : { success: true, skipped: true }
+        return withAutopilotWriteLock(authUser, [`account:${accountId}`, `rule:${id}`], async (conn) => {
+            // A purged id is gone for good: the tombstone is written in the purge
+            // transaction and survives restarts, so a stale device replaying its
+            // local copy here can never recreate the row. New ids are unaffected.
+            if (await isRulePurged(conn, authUser, id)) {
+                reply.status(409)
+                return { success: false, purged: true, ruleId: id, code: 'rule_purged', error: RULE_PURGED_ERROR }
             }
-        } catch (cmpErr) {
-            fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
-        }
 
-        await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId }, existingRule, authUser, engineOwnedBlocked)
+            const existingRule = await conn.get('SELECT auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, cooldown_ms, message_template, name, owner_sync_user, custom_check_urls FROM autopilot_rules WHERE id = $1', [id])
 
-        fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule synced to server (Swap & Hide Mode).`)
-        if (!engineOwnedBlocked) {
-            clearRuleRuntimeState?.(id)
-            scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
-        }
-        trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: false, timing: Date.now() - start })
-        return engineOwnedBlocked ? { success: true, warning: STORED_STATE_UNREADABLE } : { success: true }
+            if (existingRule && existingRule.owner_sync_user && existingRule.owner_sync_user !== authUser) {
+                reply.status(403);
+                return { error: 'Forbidden: rule belongs to another user' }
+            }
+            if (existingRule && !existingRule.owner_sync_user) {
+                reply.status(403);
+                return { error: 'Forbidden: rule has no owner and cannot be modified' }
+            }
+
+            // Spec F4: unreadable stored blobs must never adopt the client's copy, but rule
+            // field edits (name, chain, webhook, ...) still persist — the upsert runs in
+            // preserve mode and enforcement is skipped with a warning surfaced to the client.
+            const engineOwnedSyncFieldsResult = engineOwnedSyncFields(existingRule, { addonList, activeUrl, is_automatic })
+            const engineOwnedBlocked = engineOwnedSyncFieldsResult.blocked === true
+            if (engineOwnedBlocked) {
+                fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Stored addon state for rule ${id} is unreadable; preserving server blobs, skipping enforcement (rule requires repair).`)
+            } else {
+                addonList = engineOwnedSyncFieldsResult.addonList
+                activeUrl = engineOwnedSyncFieldsResult.activeUrl
+            }
+
+            const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
+
+            try {
+                const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
+                if (isEqual) {
+                    fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule unchanged, skipping write.`)
+                    if (authKey) {
+                        const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
+                        await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null, conn)
+                    }
+                    if (!engineOwnedBlocked) {
+                        scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                    }
+                    trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: true, timing: Date.now() - start })
+                    return engineOwnedBlocked ? { success: true, skipped: true, warning: STORED_STATE_UNREADABLE } : { success: true, skipped: true }
+                }
+            } catch (cmpErr) {
+                fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
+            }
+
+            await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId }, existingRule, authUser, engineOwnedBlocked, conn)
+
+            fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule synced to server (Swap & Hide Mode).`)
+            if (!engineOwnedBlocked) {
+                clearRuleRuntimeState?.(id)
+                scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+            }
+            trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: false, timing: Date.now() - start })
+            return engineOwnedBlocked ? { success: true, warning: STORED_STATE_UNREADABLE } : { success: true }
+        })
     })
 
 
@@ -545,52 +572,61 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             }
 
             try {
-                const existingRule = await db.get('SELECT auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, cooldown_ms, message_template, name, owner_sync_user, custom_check_urls FROM autopilot_rules WHERE id = $1', [id])
-
-                if (existingRule && existingRule.owner_sync_user && existingRule.owner_sync_user !== authUser) {
-                    results.push({ id, ok: false, error: 'Forbidden' })
-                    continue
-                }
-
-                const engineOwned = engineOwnedSyncFields(existingRule, { addonList, activeUrl, is_automatic })
-                const engineOwnedBlocked = engineOwned.blocked === true
-                if (engineOwnedBlocked) {
-                    fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Stored addon state for rule ${id} is unreadable; preserving server blobs, skipping enforcement (rule requires repair).`)
-                } else {
-                    addonList = engineOwned.addonList
-                    activeUrl = engineOwned.activeUrl
-                }
-
-                const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
-
-                try {
-                    const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
-                    if (isEqual) {
-                        if (authKey) {
-                            const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                            await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null)
-                        }
-                        if (engineOwnedBlocked) {
-                            results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
-                            continue
-                        }
-                        scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
-                        results.push({ id, ok: true, skipped: true })
-                        continue
+                await withAutopilotWriteLock(authUser, [`account:${accountId}`, `rule:${id}`], async (conn) => {
+                    // One purged entry is refused on its own; the rest of the batch
+                    // (including brand-new ids) is still processed normally.
+                    if (await isRulePurged(conn, authUser, id)) {
+                        results.push(rulePurgedResult(id))
+                        return
                     }
-                } catch (cmpErr) {
-                    fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
-                }
 
-                await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId }, existingRule, authUser, engineOwnedBlocked)
-                if (engineOwnedBlocked) {
-                    results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
-                    continue
-                }
+                    const existingRule = await conn.get('SELECT auth_key, priority_chain, addon_list, active_url, webhook_url, is_active, is_automatic, cooldown_ms, message_template, name, owner_sync_user, custom_check_urls FROM autopilot_rules WHERE id = $1', [id])
 
-                results.push({ id, ok: true })
-                clearRuleRuntimeState?.(id)
-                scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                    if (existingRule && existingRule.owner_sync_user && existingRule.owner_sync_user !== authUser) {
+                        results.push({ id, ok: false, error: 'Forbidden' })
+                        return
+                    }
+
+                    const engineOwned = engineOwnedSyncFields(existingRule, { addonList, activeUrl, is_automatic })
+                    const engineOwnedBlocked = engineOwned.blocked === true
+                    if (engineOwnedBlocked) {
+                        fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Stored addon state for rule ${id} is unreadable; preserving server blobs, skipping enforcement (rule requires repair).`)
+                    } else {
+                        addonList = engineOwned.addonList
+                        activeUrl = engineOwned.activeUrl
+                    }
+
+                    const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
+
+                    try {
+                        const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
+                        if (isEqual) {
+                            if (authKey) {
+                                const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
+                                await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null, conn)
+                            }
+                            if (engineOwnedBlocked) {
+                                results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
+                                return
+                            }
+                            scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                            results.push({ id, ok: true, skipped: true })
+                            return
+                        }
+                    } catch (cmpErr) {
+                        fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
+                    }
+
+                    await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId }, existingRule, authUser, engineOwnedBlocked, conn)
+                    if (engineOwnedBlocked) {
+                        results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
+                        return
+                    }
+
+                    results.push({ id, ok: true })
+                    clearRuleRuntimeState?.(id)
+                    scheduleRuleEnforcement({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                })
             } catch (e) {
                 fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId || id)}] Batch sync failed: ${e.message}`)
                 results.push({ id, ok: false, error: 'Unable to sync Autopilot rule' })
@@ -780,21 +816,33 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
 
-        const rule = await db.get('SELECT owner_sync_user FROM autopilot_rules WHERE id = $1', [id])
-        if (rule && rule.owner_sync_user && rule.owner_sync_user !== authUser) {
+        const rule = await db.get('SELECT owner_sync_user, account_id FROM autopilot_rules WHERE id = $1', [id])
+        if (rule && rule.owner_sync_user !== authUser) {
             reply.status(403);
             return { error: 'Forbidden' }
         }
 
-        await db.tx(async (tx) => {
-            await tx.run('DELETE FROM autopilot_rule_stats WHERE rule_id = $1', [id])
-            await tx.run('DELETE FROM autopilot_rules WHERE id = $1', [id])
+        // Switching setups also detaches rules via DELETE, including on older
+        // clients. Only a deliberate removal should prevent later reattachment.
+        const permanent = request.query?.permanent === 'true'
+        await withAutopilotWriteLock(authUser, [`rule:${id}`, rule?.account_id ? `account:${rule.account_id}` : null], async (conn) => {
+            await conn.tx(async (tx) => {
+                const removed = await tx.query('DELETE FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 RETURNING id', [id, authUser])
+                if (removed.length) {
+                    await tx.run('DELETE FROM autopilot_rule_stats WHERE rule_id = $1', [id])
+                    if (permanent) await recordRuleTombstones(tx, authUser, [{ id, accountId: rule?.account_id || null }])
+                }
+            })
         })
         clearRuleRuntimeState?.(id)
         trace('autopilot', 'delete.success', { ruleId: id, timing: Date.now() - start })
         return { success: true }
     })
 
+    // Compatibility route for clients that only know the account-wide purge. The
+    // snapshot is taken server-side inside the transaction and only those exact
+    // rows are removed, so a rule created after the snapshot survives. Matching
+    // stats and history go with the rows that were actually deleted.
     fastify.delete('/api/autopilot/account/:accountId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
@@ -807,16 +855,87 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             return { success: true, deleted: 0 }
         }
 
-        const result = await db.tx(async (tx) => {
-            await tx.run('DELETE FROM autopilot_rule_stats WHERE rule_id IN (SELECT id FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2)', [accountId, authUser])
-            const r = await tx.run('DELETE FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2', [accountId, authUser])
-            await tx.run('DELETE FROM failover_history WHERE account_id = $1 AND rule_id IN (SELECT id FROM autopilot_rules WHERE owner_sync_user = $2)', [accountId, authUser])
-            return r
-        })
+        // Serialize with sync (which locks the same account/rule keys) so the
+        // snapshot, the delete and its tombstones are one atomic step.
+        const knownIds = (await db.query('SELECT id FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2', [accountId, authUser])).map(row => row.id)
+        const result = await withAutopilotWriteLock(authUser, [`account:${accountId}`, ...knownIds.map(id => `rule:${id}`)], (conn) =>
+            conn.tx(async (tx) => deleteAccountRulesSnapshot(tx, authUser, accountId)))
+        for (const id of result.deletedRuleIds) clearRuleRuntimeState?.(id)
         clearAccountRuleRuntimeState?.(accountId)
         fastify.log.info({ category: 'Autopilot' }, `Bulk-deleted rules for account ${maskContext(accountId)}...`)
-        return { success: true, deleted: result?.changes || 0 }
+        return { success: true, deleted: result.changes }
     })
+
+    // Truthful, server-derived preview: every owner rule in the selection,
+    // including paused rows and rules this device has never seen (serverOnly when
+    // the client sends its local ids). Read-only.
+    fastify.post('/api/autopilot/purge-preview', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        const body = request.body || {}
+        const localRuleIds = Array.isArray(body.localRuleIds)
+            ? body.localRuleIds.filter(id => typeof id === 'string')
+            : null
+        const preview = await loadPurgePreview(db, authUser, body.selection, localRuleIds)
+        return preview
+    })
+
+    // Confirm exactly what was reviewed. Owner, id and content revision are
+    // rechecked in the deleting transaction; any drift refuses the whole request
+    // and returns a fresh preview instead of removing a partially stale list.
+    fastify.post('/api/autopilot/purge-confirm', { bodyLimit: 1024 * 128, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        const body = request.body || {}
+        const reviewed = normalizePurgeReview(body.reviewed)
+        if (reviewed.length === 0) { reply.status(400); return { error: 'reviewed rules are required' } }
+        const selection = normalizePurgeSelection(body.selection)
+        const expectAll = body.expectAll === true
+        const revision = typeof body.revision === 'string' ? body.revision : null
+
+        // Lock every account and rule the review can touch before opening the
+        // transaction. Sync takes the same keys, so a replay can never slip its
+        // tombstone check between this purge's check and its delete.
+        const preRows = await loadPurgeRowsForReview(db, authUser, {
+            selection,
+            ruleIds: expectAll ? null : reviewed.map(entry => entry.id),
+        })
+        const lockKeys = [
+            ...preRows.map(row => row.account_id ? `account:${row.account_id}` : null),
+            ...preRows.map(row => `rule:${row.id}`),
+            ...reviewed.map(entry => `rule:${entry.id}`),
+        ]
+
+        try {
+            const result = await withAutopilotWriteLock(authUser, lockKeys, (conn) => conn.tx(async (tx) => {
+                const currentRows = await loadPurgeRowsForReview(tx, authUser, {
+                    selection,
+                    ruleIds: expectAll ? null : reviewed.map(entry => entry.id),
+                })
+                const comparison = comparePurgeReview({ reviewed, currentRows, revision, expectAll })
+                if (!comparison.ok) throw new PurgeStaleError(comparison.staleRuleIds)
+                const accountIdsById = new Map(currentRows.map(row => [row.id, row.account_id]))
+                const deleted = await deleteReviewedPurgeRules(tx, authUser, reviewed, accountIdsById)
+                const deletedSet = new Set(deleted.deletedRuleIds)
+                const accountIds = [...new Set(currentRows.filter(row => deletedSet.has(row.id)).map(row => row.account_id).filter(Boolean))]
+                return { ...deleted, accountIds }
+            }))
+            for (const id of result.deletedRuleIds) clearRuleRuntimeState?.(id)
+            for (const accountId of result.accountIds) clearAccountRuleRuntimeState?.(accountId)
+            return { success: true, ...result }
+        } catch (err) {
+            if (!(err instanceof PurgeStaleError)) throw err
+            const fresh = await loadPurgePreview(db, authUser, selection, null)
+            reply.status(409)
+            return {
+                error: 'Autopilot rules changed since they were reviewed. Review the refreshed list and try again.',
+                code: 'stale_preview',
+                staleRuleIds: err.ruleIds,
+                preview: fresh,
+            }
+        }
+    })
+
 
     fastify.delete('/api/autopilot/history/:accountId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
@@ -839,8 +958,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
 
-        const row = await db.get('SELECT COUNT(*) as count FROM autopilot_rules WHERE owner_sync_user = $1 AND is_active = 1', [authUser])
-        return { lastWorkerRun: serverState.lastWorkerRun, activeRuleCount: row?.count || 0, lastCycle: serverState.autopilotLastCycleStats }
+        const row = await db.get('SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) as active FROM autopilot_rules WHERE owner_sync_user = $1', [authUser])
+        return { lastWorkerRun: serverState.lastWorkerRun, activeRuleCount: Number(row?.active) || 0, ruleCount: Number(row?.total) || 0, lastCycle: serverState.autopilotLastCycleStats }
     })
 
 

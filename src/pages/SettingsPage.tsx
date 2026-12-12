@@ -54,6 +54,7 @@ import { NotificationsSection } from '@/components/settings/NotificationsSection
 import { ThemeSection } from '@/components/settings/ThemeSection'
 import { DangerZone } from '@/components/settings/DangerZone'
 import { InstallAppCard } from '@/components/settings/InstallAppCard'
+import { AutopilotSafety } from '@/components/settings/AutopilotSafety'
 import { RepairTools } from '@/components/settings/RepairTools'
 import { IntegrationsSection } from '@/components/settings/IntegrationsSection'
 import { ApiKeysSection } from '@/components/settings/ApiKeysSection'
@@ -698,6 +699,7 @@ export function SettingsPage() {
                     </TabsContent>
                     <TabsContent value="advanced" className="mt-0 space-y-4 sm:space-y-6">
                         <NotificationsSection />
+                        <AutopilotSafety />
                         <RepairTools />
                         <RememberedDevicesSection />
                         <SyncDiagnostics />

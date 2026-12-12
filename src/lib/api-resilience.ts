@@ -5,6 +5,9 @@ export interface ResilientFetchOptions extends RequestInit {
     // Override for POST/PATCH that are safe to repeat (a read-shaped RPC, or one carrying an
     // idempotency key). By default only spec-idempotent methods are retried on ambiguous failures.
     idempotent?: boolean;
+    // Optional fence evaluated after the backoff and before a retry is dispatched. Returning
+    // false stops retrying and returns the last response (or throws the last transport error).
+    shouldRetry?: () => boolean;
 }
 
 export async function resilientFetch(
@@ -16,6 +19,7 @@ export async function resilientFetch(
         retries = 2,
         retryDelay = 1000,
         idempotent,
+        shouldRetry,
         ...fetchOptions
     } = options;
 
@@ -68,12 +72,14 @@ export async function resilientFetch(
                 }
                 if (import.meta.env.DEV) console.warn(`[API] 429 Too Many Requests. Retrying in ${delay}ms...`);
                 await new Promise(resolve => setTimeout(resolve, delay));
+                if (shouldRetry && !shouldRetry()) return response;
                 continue;
             }
 
             if (response.status >= 500 && attempt < retries && isIdempotent) {
                 if (import.meta.env.DEV) console.warn(`[API] Server Error ${response.status}. Retrying in ${retryDelay * Math.pow(2, attempt)}ms...`);
                 await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempt)));
+                if (shouldRetry && !shouldRetry()) return response;
                 continue;
             }
 
@@ -93,6 +99,7 @@ export async function resilientFetch(
                 if (isTimeout || isNetworkError) {
                     if (import.meta.env.DEV) console.warn(`[API] ${isTimeout ? 'Timeout' : 'Network Error'} on attempt ${attempt + 1}. Retrying...`);
                     await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempt)));
+                    if (shouldRetry && !shouldRetry()) throw lastError;
                     continue;
                 }
             }
