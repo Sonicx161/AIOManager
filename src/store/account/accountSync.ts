@@ -1,3 +1,4 @@
+import { captureSyncOwnership } from '../sync-store-helpers'
 import { triggerSync } from '@/lib/sync-trigger'
 import {
     getAddons,
@@ -672,6 +673,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
 export async function syncAccount(id: string, forceRefresh = false, intent?: SyncIntent) {
     // A bare force refresh is an explicit button press; everything else is passive unless the caller says 'user'.
     const effectiveIntent: SyncIntent = intent ?? (forceRefresh ? 'user' : 'passive')
+    const ownership = captureSyncOwnership()
     const store = await getStore()
     if (!useAuthStore.getState().encryptionKey) return
 
@@ -679,7 +681,18 @@ export async function syncAccount(id: string, forceRefresh = false, intent?: Syn
     const { reconcileServerAddonActions } = await import('./addonActions')
     await reconcileServerAddonActions(id).catch(() => {})
 
+    // Manual refresh writes to providers. Fold the saved list for this account
+    // first, while outside the mutex the fold itself needs.
+    ownership.assert()
+    if (effectiveIntent === 'user') {
+        const { reconcileInboundCanonical } = await import('./accountCanonical')
+        await reconcileInboundCanonical(ownership, id)
+    }
     const releaseMutex = await acquireSyncMutex(id)
+    if (!ownership.current() || !useAuthStore.getState().encryptionKey) {
+        releaseMutex()
+        return
+    }
     store.setState({ error: null })
     setAccountLoading(id)
     let coreOk = false
@@ -700,7 +713,7 @@ export async function syncAccount(id: string, forceRefresh = false, intent?: Syn
         clearAccountLoading(id)
         releaseMutex()
     }
-    if (coreOk) {
+    if (coreOk && effectiveIntent !== 'user') {
         deferCanonicalFold()
     }
 }

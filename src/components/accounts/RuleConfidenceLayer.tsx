@@ -17,6 +17,7 @@ import {
     AUTOPILOT_FIX_LABEL, AUTOPILOT_SAFE_MODE_DETAIL, AUTOPILOT_SKIP_DETAIL, AUTOPILOT_WORKER_OFF_TITLE, describeRuleError, resolveAutopilotFreshness, resolveRuleFix, ruleConflictDetail, type AutopilotRuleFix,
 } from '@/lib/autopilot-freshness'
 import { getStremioConnection, useAccountStore } from '@/store/accountStore'
+import { toast } from '@/hooks/use-toast'
 import { useFailoverStore, type AutopilotCycleStats, type AutopilotStabilizationEntry, type FailoverRule } from '@/store/failoverStore'
 
 type ConfidenceVariant = 'muted' | 'primary' | 'success' | 'warning' | 'destructive'
@@ -333,6 +334,24 @@ export function RuleConfidenceLayer({ rule, isAutopilotLive, lastCycle, activeAd
     const now = useNow()
     const account = useAccountStore(s => s.accounts.find(a => a.id === rule.accountId))
     const rules = useFailoverStore(s => s.rules)
+    const rebindRuleConnection = useFailoverStore(s => s.rebindRuleConnection)
+    // One rebind at a time: concurrent server syncs would race on the same rule.
+    const [rebindingTargetId, setRebindingTargetId] = useState<string | null>(null)
+    const rebindTo = async (connectionId: string) => {
+        if (rebindingTargetId) return
+        setRebindingTargetId(connectionId)
+        try {
+            await rebindRuleConnection(rule.id, connectionId)
+        } catch (error) {
+            toast({
+                title: 'Could not rebind rule',
+                description: error instanceof Error ? error.message : undefined,
+                variant: 'destructive',
+            })
+        } finally {
+            setRebindingTargetId(null)
+        }
+    }
     const privacyNameLevel = useUIStore(s => s.isPrivacyModeEnabled ? s.privacyLevelNames : 0)
     const formatRelativeLabel = useRelativeTime()
     const checkedAt = readCheckedAt(rule)
@@ -375,7 +394,24 @@ export function RuleConfidenceLayer({ rule, isAutopilotLive, lastCycle, activeAd
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                         <span className="break-words">{warning}</span>
                     </p>
-                    {!missingConnection && fix && <AutopilotRuleFixAction rule={rule} fix={fix} className="flex shrink-0 flex-col items-end gap-1" />}
+                    {missingConnection && missingConnection.rebindTargets.length > 0 ? (
+                        <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {missingConnection.rebindTargets.map(target => (
+                                <Button
+                                    key={target.connectionId}
+                                    size="sm"
+                                    variant="secondary"
+                                    className="min-h-11 rounded-full text-xs sm:min-h-8"
+                                    disabled={rebindingTargetId !== null}
+                                    onClick={() => void rebindTo(target.connectionId)}
+                                >
+                                    {rebindingTargetId === target.connectionId ? 'Rebinding...' : `${rule.isActive ? 'Run on' : 'Rebind to'} ${target.label}`}
+                                </Button>
+                            ))}
+                        </div>
+                    ) : !missingConnection && fix ? (
+                        <AutopilotRuleFixAction rule={rule} fix={fix} className="flex shrink-0 flex-col items-end gap-1" />
+                    ) : null}
                 </div>
             </div>
         )

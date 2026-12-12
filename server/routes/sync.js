@@ -26,10 +26,44 @@ import { isAcceptableNewId } from '../lib/ids.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
 import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
+import { tombstonedAccountIds } from '../lib/account-tombstones.js'
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
 // Like the canonical store: claim blank-owner legacy rows, never overwrite a row held by
 // another workspace (skipped and reported back).
+
+// Per-URL last-writer-wins on the policy's own revision clock (the client twin is
+// mergeDestinationsPolicy). A URL absent from the push is preserved: an addon read
+// that carried no policy must never erase an explicit destination choice. An
+// explicit clear travels as a revision-only row and still wins when it is newer.
+const destinationContentKey = d => JSON.stringify({
+    excludedPlatforms: (d?.excludedPlatforms || []).map(p => String(p).toLowerCase()),
+    excludedConnections: d?.excludedConnections || [],
+})
+const rawDestinationContentKey = d => JSON.stringify({
+    excludedPlatforms: d?.excludedPlatforms || [],
+    excludedConnections: d?.excludedConnections || [],
+})
+// Same winner on every device: revision, then content key, then raw spelling.
+function pickDestination(previous, next) {
+    const previousRevision = Number(previous?.revision) || 0
+    const nextRevision = Number(next?.revision) || 0
+    if (previousRevision !== nextRevision) return previousRevision > nextRevision ? previous : next
+    const previousKey = destinationContentKey(previous)
+    const nextKey = destinationContentKey(next)
+    if (previousKey !== nextKey) return previousKey > nextKey ? previous : next
+    return rawDestinationContentKey(previous) >= rawDestinationContentKey(next) ? previous : next
+}
+
+function mergeDestinationPolicy(stored, incoming) {
+    const merged = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored } : {}
+    for (const [url, destinations] of Object.entries(incoming || {})) {
+        if (!destinations || typeof destinations !== 'object' || Array.isArray(destinations)) continue
+        merged[url] = merged[url] ? pickDestination(merged[url], destinations) : destinations
+    }
+    return merged
+}
+
 async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log = null) {
     if (!destinationPolicies || typeof destinationPolicies !== 'object' || Array.isArray(destinationPolicies)) return []
     const rows = []
@@ -44,7 +78,10 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log =
     }
     const CHUNK = 100
     const now = Date.now()
-    const accountIds = [...new Set(rows.map(r => r[0]))].sort()
+    // A deleted account's row must not be recreated by a stale device's push.
+    const tombstoned = await tombstonedAccountIds(syncUser, rows.map(r => r[0]), tx)
+    const writableRows = rows.filter(([accountId]) => !tombstoned.has(accountId))
+    const accountIds = [...new Set(writableRows.map(r => r[0]))].sort()
     const foreignIds = new Set()
     if (accountIds.length > 0) {
         // Lock canonical rows before destination rows, matching the canonical write
@@ -91,7 +128,7 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log =
             `Destination rules skipped: ${foreignIds.size} account(s) belong to another workspace.`,
         )
     }
-    const writable = rows.filter(([accountId]) => !foreignIds.has(accountId))
+    const writable = writableRows.filter(([accountId]) => !foreignIds.has(accountId))
     for (let i = 0; i < writable.length; i += CHUNK) {
         const chunk = writable.slice(i, i + CHUNK)
         const ids = chunk.map(r => r[0])
@@ -101,11 +138,22 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log =
             [syncUser, ...ids],
         )
         const current = new Map(stored.map(r => [r.account_id, r.policy]))
-        const changed = chunk.filter(([accountId, , plaintext]) => {
+        const changed = []
+        for (const [accountId, owner, plaintext] of chunk) {
             const encrypted = current.get(accountId)
-            if (!encrypted) return true
-            try { return decrypt(encrypted, FALLBACK_KEYS) !== plaintext } catch { return true }
-        })
+            let storedPlaintext = null
+            if (encrypted) {
+                try { storedPlaintext = decrypt(encrypted, FALLBACK_KEYS) } catch {}
+            }
+            let storedPolicy = null
+            if (storedPlaintext) {
+                try { storedPolicy = JSON.parse(storedPlaintext) } catch {}
+            }
+            const merged = JSON.stringify(mergeDestinationPolicy(storedPolicy, JSON.parse(plaintext)))
+            // No-change writes would bump updated_at (and the cycle cache) forever.
+            if (storedPlaintext !== null && merged === storedPlaintext) continue
+            changed.push([accountId, owner, merged])
+        }
         if (changed.length === 0) continue
         const placeholders = buildMultiRowPlaceholders(changed.length, 4)
         const params = changed.flatMap(([accountId, owner, plaintext]) => [accountId, owner, encrypt(plaintext, PRIMARY_KEY), now])
@@ -742,6 +790,17 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         // still conflict via hash mismatch. Null for first pushes / legacy
         // snapshots: those fall back to the timestamp guard below.
         const clientBase = typeof data.baseContentHash === 'string' && data.baseContentHash ? data.baseContentHash : null
+        // Optional per-hub revision this device last saw confirmed. Absent for old clients
+        // (write as before); present entries are compare-and-swap bases for the canonical row.
+        const canonicalBaseVersions = (() => {
+            const raw = data.canonicalBaseVersions
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+            const map = new Map()
+            for (const [accountId, hash] of Object.entries(raw)) {
+                if (accountId && typeof hash === 'string' && REVISION_HASH.test(hash)) map.set(accountId, hash)
+            }
+            return map
+        })()
         const retainingWatch = splitWatch && data.retainWatchBlob === true
         if (splitWatch && (
             data.isEncrypted !== true || typeof data.data !== 'string' || !data.data ||
@@ -790,7 +849,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             }
         }
 
-        const bodyStr = JSON.stringify(data)
+        // Revision metadata is not part of the stored content: hashing it would bump the
+        // revision on every push that only advances a base version.
+        const hashInput = { ...data }
+        delete hashInput.canonicalBaseVersions
+        const bodyStr = JSON.stringify(hashInput)
         const contentHash = crypto.createHash('sha256').update(bodyStr).digest('hex')
         // The deduplicated canonical form is expanded for the canonical store (per hub,
         // bounded) while the kv blob keeps the compact form: the blob's canonicalAddons
@@ -826,6 +889,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         delete storedData.baseContentHash
         delete storedData.contentHint
         delete storedData.retainWatchBlob
+        delete storedData.canonicalBaseVersions
         const storedStr = JSON.stringify(storedData)
         let writtenLength = storedStr.length
 
@@ -1106,6 +1170,23 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     }
                 }
                 const CANONICAL_CHUNK = 100
+                // A deleted account is tombstoned for this owner: a stale device must
+                // not recreate its canonical row. Filter before the INSERT below.
+                if (canonicalRows.length > 0) {
+                    const tombstoned = await tombstonedAccountIds(id, canonicalRows.map(r => r[0]), tx)
+                    if (tombstoned.size > 0) {
+                        for (let i = canonicalRows.length - 1; i >= 0; i--) {
+                            if (tombstoned.has(canonicalRows[i][0])) canonicalRows.splice(i, 1)
+                        }
+                        for (let i = canonicalWrites.length - 1; i >= 0; i--) {
+                            if (!tombstoned.has(canonicalWrites[i][0])) continue
+                            canonicalReceipts[canonicalWrites[i][0]] = 'rejected'
+                            canonicalReasons[canonicalWrites[i][0]] = 'not-applied'
+                            canonicalWrites.splice(i, 1)
+                        }
+                        fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', n: tombstoned.size, reason: 'account-deleted' }, `Canonical write skipped: ${tombstoned.size} account(s) were deleted by the owner.`)
+                    }
+                }
                 for (let i = 0; i < canonicalRows.length; i += CANONICAL_CHUNK) {
                     const chunk = canonicalRows.slice(i, i + CANONICAL_CHUNK)
                     if (chunk.length === 0) continue
@@ -1178,12 +1259,38 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     const stored = JSON.stringify(addons)
                     const currentEncrypted = storedCanonical.get(accountId)
                     let currentPlaintext = null
+                    let currentParsed = null
                     if (currentEncrypted) {
                         try { currentPlaintext = decrypt(currentEncrypted, FALLBACK_KEYS) } catch {}
+                        if (currentPlaintext !== null) { try { currentParsed = JSON.parse(currentPlaintext) } catch {} }
                     }
-                    if (currentPlaintext === stored) {
+                    const baseVersion = canonicalBaseVersions?.get(accountId)
+                    // Missing revisions on an updated client mean this hub was never
+                    // observed. An incomplete first fetch cannot authorize a replacement.
+                    // Legacy clients omit the map entirely. Never replace unreadable data.
+                    if (currentEncrypted != null && (!Array.isArray(currentParsed) ||
+                        (canonicalBaseVersions && !baseVersion && !jsonStructurallyEqual(currentParsed, addons)))) {
+                        canonicalReceipts[accountId] = 'rejected'
+                        canonicalReasons[accountId] = 'not-applied'
+                        continue
+                    }
+                    if (baseVersion && currentPlaintext !== null) {
+                        // Optimistic concurrency: replace only the revision this device
+                        // last saw. Another device, or a Hydra save (which writes this
+                        // row without touching the kv revision), must not be clobbered.
+                        // An absent row has nothing to clobber, so it is created below.
+                        if (crypto.createHash('sha256').update(currentPlaintext).digest('hex') !== baseVersion) {
+                            canonicalReceipts[accountId] = 'rejected'
+                            canonicalReasons[accountId] = 'not-applied'
+                            fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'stale-revision' }, `Canonical write rejected for ${maskContext(accountId)}: the stored hub changed since this device last saw it.`)
+                            continue
+                        }
+                    }
+                    // A structurally identical list is already stored. Do not rewrite it
+                    // (updated_at churn) and report the server's own hash as the base.
+                    if (currentPlaintext !== null && jsonStructurallyEqual(currentParsed, addons)) {
                         canonicalReceipts[accountId] = 'unchanged'
-                        canonicalVersions[accountId] = crypto.createHash('sha256').update(stored).digest('hex')
+                        canonicalVersions[accountId] = crypto.createHash('sha256').update(currentPlaintext).digest('hex')
                         continue
                     }
                     const result = await tx.run(

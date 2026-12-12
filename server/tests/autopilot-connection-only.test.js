@@ -88,7 +88,7 @@ const createHealthChecker = (health) => () => ({
     endProbeCycle() { },
 })
 
-test('Nuvio connection-only failover and recovery shrink the persisted addon_list', async () => {
+test('Nuvio preserves canonical members and prunes legacy provider removals', async () => {
     const { setupTestEnv, cleanupTestEnv, encryptForTest } = await import('./helpers.js')
     const { createAutopilotEngine } = await import('../autopilot/engine.js')
     const { createReconciler, invalidateConnectionCache } = await import('../providers/reconciler.js')
@@ -136,7 +136,10 @@ test('Nuvio connection-only failover and recovery shrink the persisted addon_lis
     const bundle = { accessToken: 'nuvio-token', refreshToken: 'r', expiresAt: clock + 60 * 60 * 1000, profileId: 1, baseUrl: `http://lvh.me:${port}`, publishableKey: 'pk' }
     await db.run(`INSERT INTO server_credentials (id, sync_user, account_id, auth_key, connection_id, credential_type, canonical_connection_id, updated_at) VALUES ($1,$2,$3,$4,$5,'nuvio',$6,$7)`,
         ['cred-conn', OWNER, ACCOUNT, encryptForTest(JSON.stringify(bundle)), CONN, CONN, clock])
-    const policy = [addon(A), addon(B), addon(C), addon(D), { ...addon(E), destinations: { excludedConnections: [CONN] } }]
+    // D is disabled in the hub canonical too: the canonical is the current membership/flag
+    // source, so a disabled-only-in-the-rule-snapshot row would be a live removal, not a
+    // preserved disabled addon.
+    const policy = [addon(A), addon(B), addon(C), addon(D, { enabled: false }), { ...addon(E), destinations: { excludedConnections: [CONN] } }]
     await db.run(`INSERT INTO account_canonical_addons (account_id, sync_user, addon_list, updated_at) VALUES ($1,$2,$3,$4)`,
         [ACCOUNT, OWNER, encryptForTest(JSON.stringify(policy)), clock])
     const stored = [addon(A), addon(B), addon(C), addon(D, { enabled: false }), addon(E)]
@@ -154,8 +157,10 @@ test('Nuvio connection-only failover and recovery shrink the persisted addon_lis
         const failStored = await storedUrls()
         assert.equal(await activeUrl(), norm(B), 'failover switches the active tier to B')
         assert.ok(failWrites.some(r => r.url === norm(B) && r.enabled), 'chain member B is restored onto Nuvio')
-        assert.ok(failWrites.every(r => r.url !== norm(C)), 'removed non-chain C is never written back')
-        assert.equal(has(failStored, C), false, 'C is shrunk out of the persisted addon_list')
+        // A present hub canonical is authoritative: provider absence cannot distinguish
+        // a provider deletion from a newly installed hub member, so enabled C is kept.
+        assert.ok(failWrites.some(r => r.url === norm(C) && r.enabled), 'canonical non-chain C is retained')
+        assert.ok(has(failStored, C), 'C stays in the snapshot under canonical authority')
         assert.ok(has(failStored, A) && has(failStored, B), 'chain members stay in the snapshot')
         assert.ok(has(failStored, D), 'disabled D is preserved')
         assert.ok(has(failStored, E), 'Nuvio-excluded E is preserved')
@@ -168,9 +173,23 @@ test('Nuvio connection-only failover and recovery shrink the persisted addon_lis
         const recStored = await storedUrls()
         assert.equal(await activeUrl(), norm(A), 'recovery switches the active tier back to A')
         assert.ok(recWrites.some(r => r.url === norm(A) && r.enabled), 'chain member A is restored onto Nuvio')
-        assert.ok(recWrites.every(r => r.url !== norm(C)), 'C stays gone after recovery')
-        assert.equal(has(recStored, C), false, 'C stays out of the persisted addon_list after recovery')
+        assert.ok(recWrites.some(r => r.url === norm(C)), 'C is still written after recovery')
+        assert.ok(has(recStored, C), 'C stays in the persisted addon_list after recovery')
         assert.ok(has(recStored, D) && has(recStored, E), 'D and E survive recovery')
+
+        // Legacy fallback: with no canonical row the stored snapshot is the base, so
+        // a provider removal of enabled non-chain C is still pruned from write and snapshot.
+        await db.run('DELETE FROM account_canonical_addons WHERE account_id = $1', [ACCOUNT])
+        live = live.filter(r => norm(r.url) !== norm(C))
+        health.set(A, { state: 'DOWN', goodStreak: 0, badStreak: 2 })
+        clock += 61_000
+        writes.length = 0
+        await engine.runAutopilot()
+        const legacyWrites = writes.flat()
+        const legacyStored = await storedUrls()
+        assert.equal(await activeUrl(), norm(B), 'legacy fallback still fails over')
+        assert.ok(legacyWrites.every(r => r.url !== norm(C)), 'legacy snapshot prunes removed non-chain C')
+        assert.equal(has(legacyStored, C), false, 'legacy snapshot shrinks C')
     } finally {
         await new Promise(r => mock.close(r))
         cleanupTestEnv()

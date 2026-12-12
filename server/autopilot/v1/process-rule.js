@@ -8,6 +8,7 @@ import { maskContext } from '../../utils/log-helpers.js'
 import { isUnifiedEnforcement } from '../../config.js'
 import { applyOneActiveFlags, applyAccountChainFlags, chainMemberStates, violationFromStates } from '../one-active.js'
 import { withCurrentDestinations } from './destinations.js'
+import { loadCanonicalSnapshot, loadCanonicalWriteSource } from './current-canonical.js'
 import { unpushedConnectionIds } from './writers.js'
 import { evaluateRuleSkip, customCheckUrlsFor, decideTarget, stabilizationFrom } from './failover-evaluate.js'
 import { TRANSITION_MESSAGES } from './failover-decision.js'
@@ -18,10 +19,6 @@ import { switchReason, platformResults, pushErrorCode } from './history-detail.j
 import { PROBE_TIMEOUT_MS } from '../health-checks.js'
 import { assertAccountActive, ownerCanWrite, accountBlockedInSnapshot, gateCode, AuthStateError, StateUnavailableError } from '../../admin/account-state.js'
 import { withStremioWriteLock } from '../../lib/stremio-write-lock.js'
-
-// Reconcile outcomes that mean the push did not happen and should be retried.
-const RETRYABLE_RECONCILE = new Set(['failed', 'skipped:backoff', 'skipped:auth-cooldown'])
-const reconcileOutcomeKey = (outcome) => (outcome ? (outcome.outcome === 'skipped' ? `skipped:${outcome.reason}` : outcome.outcome) : null)
 
 // Connection health is keyed by owner; a legacy rule without one is identified by its rule id, on write and on read.
 export const ruleHealthOwner = (rule) => (typeof rule.owner_sync_user === 'string' && rule.owner_sync_user) || `rule:${rule.id}`
@@ -42,12 +39,27 @@ export function createProcessRule({
         // (zero DB reads, zero platform writes from the write boundaries below).
         if (!(await ownerCanWrite(rule.owner_sync_user))) return false
         const [sql, params] = ownerPredicate(rule.owner_sync_user, 3)
-        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1${sql} LIMIT 1`, [rule.id, rule.account_id, ...params])
+        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${sql} LIMIT 1`, [rule.id, rule.account_id, ...params])
     }
     const ensureWorkerFence = async () => {
         if (workerFence && !(await workerFence())) throw Object.assign(new Error('Autopilot worker lock is no longer held'), { code: 'worker_fence_lost' })
     }
-    const canWriteWithFence = async rule => (await canWrite(rule)) && (!workerFence || await workerFence())
+    // The derived write plan per rule (addons + the canonical provenance/version
+    // they came from). A plan is only writable while that exact source row is still
+    // current: a hub save that landed during platform I/O must not be overwritten
+    // by the membership/order derived before it. Keyed by the rule object so a
+    // later cycle never reuses an earlier derivation, and concurrent rules cannot
+    // see each other's plan.
+    const writePlans = new WeakMap()
+    const writePlanFor = (rule) => writePlans.get(rule) || null
+    const canonicalPlanIsCurrent = async (rule) => {
+        const plan = writePlanFor(rule)
+        if (!plan) return true
+        if (plan.missingTarget) return false
+        const current = await loadCanonicalSnapshot(rule.account_id, rule.owner_sync_user)
+        return current.provenance === plan.provenance && current.version === plan.version
+    }
+    const canWriteWithFence = async rule => (!workerFence || await workerFence()) && await canonicalPlanIsCurrent(rule) && await canWrite(rule)
 
     const recordRuleDecryptFailure = async (rule) => {
         const runtime = getRuleRuntimeState(rule.id) || {}
@@ -99,7 +111,7 @@ export function createProcessRule({
                 if (stremioTargets.length > 0) {
                     try {
                         // syncStremioLive takes the Stremio write lock itself.
-                        stremioList = await syncStremioLive(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, await ctx.ensureUpdatedAddonList(), false, rule.owner_sync_user, { healthSwap: false })
+                        stremioList = await syncStremioLive(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, await ctx.ensureUpdatedAddonList(), false, rule.owner_sync_user, { authoritativeMembership: writePlanFor(rule)?.authoritativeMembership, healthSwap: false, canWrite: () => canWriteWithFence(rule) })
                         await ensureWorkerFence()
                         if (!stremioList) throw new Error('Stremio sync was skipped by the chain guard')
                         runtimeState.conflicts?.recordWrite(rule, normalizedChain.filter(url => !preserveUrls.includes(url)), normalizedTarget, stremioTargets.map(c => c.id))
@@ -113,7 +125,7 @@ export function createProcessRule({
                 if (nativeTargets.length > 0) {
                     try {
                         const list = stremioList || await withCurrentDestinations(await ctx.ensureUpdatedAddonList(), rule.account_id, rule.owner_sync_user, cycleCache)
-                        const result = await reconciler.enforceAccount(rule.account_id, nativeTargets, list, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
+                        const result = await reconciler.enforceAccount(rule.account_id, nativeTargets, list, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, authoritativeMembership: writePlanFor(rule)?.authoritativeMembership === true, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
                         await ensureWorkerFence()
                         const missed = new Set(unpushedConnectionIds(nativeTargets, result))
                         for (const c of nativeTargets) if (missed.has(c.id)) failed.add(c.id)
@@ -126,7 +138,7 @@ export function createProcessRule({
                 }
                 unreached = [...failed]
             } else {
-                const result = await enforceConnectionOnly(rule, await ctx.ensureUpdatedAddonList(), chain, targetActiveUrl, siblingPlans, ctx.getMirrorChainUrls(), entry.connectionIds, { healthSwap: true })
+                const result = await enforceConnectionOnly(rule, await ctx.ensureUpdatedAddonList(), chain, targetActiveUrl, siblingPlans, ctx.getMirrorChainUrls(), entry.connectionIds, { healthSwap: true, canWrite: () => canWriteWithFence(rule), authoritativeMembership: writePlanFor(rule)?.authoritativeMembership === true })
                 await ensureWorkerFence()
                 if (result.synced.length === 0 && !result.failedIds) { connectionRetry.clear(rule.id); return }
                 unreached = result.failedIds || []
@@ -163,6 +175,8 @@ export function createProcessRule({
     }
 
     const processAutopilotRule = async (rule, siblingRows = null) => {
+        // A rule object reused by a later cycle must not inherit an earlier plan.
+        writePlans.delete(rule)
         // Account state gate at entry: the throw lands in the scheduler's catch, so a
         // blocked owner produces no probe, no platform call and no commit plan.
         await assertAccountActive(rule.owner_sync_user)
@@ -252,19 +266,26 @@ export function createProcessRule({
         let addonList = null
         let addonListRaw = null
         let addonListAdopted = false
+        let addonListUnreadable = false
         const parseStoredAddonList = (raw, warn) => {
-            let parsed = []
+            if (raw == null || raw === '') return []
+            let parsed = null
             try {
                 const decrypted = raw ? decrypt(raw, FALLBACK_KEYS) : null
                 if (Array.isArray(decrypted)) {
                     parsed = decrypted
-                } else if (typeof decrypted === 'string' && decrypted.startsWith('[')) {
+                } else if (typeof decrypted === 'string' && decrypted.trim().startsWith('[')) {
                     parsed = JSON.parse(decrypted)
-                } else if (typeof raw === 'string' && raw.startsWith('[')) {
+                } else if (typeof raw === 'string' && raw.trim().startsWith('[')) {
                     parsed = JSON.parse(raw)
                 }
             } catch (e) {
                 if (warn) fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Addon list parse failed: ${scrubUrls(e.message)}`)
+            }
+            if (!Array.isArray(parsed)) {
+                addonListUnreadable = true
+                if (warn && raw != null && raw !== '') fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Addon list is unreadable; it is only usable as a legacy fallback if nothing better exists`)
+                return []
             }
             return parsed
         }
@@ -395,22 +416,52 @@ export function createProcessRule({
         // express are handed to the write-time mirror instead, so the derivation (this rule's
         // decided targets) always outranks the platform's not-yet-updated member set.
         const flagTarget = normalizedTarget
+        // Alias of the planned addons for the write inputs below; the per-rule plan
+        // stays the single source of the addons and their provenance/version.
         let updatedAddonList = null
         let mirrorChainUrls = []
         let ownViolation = false
         const ensureUpdatedAddonList = async () => {
-            if (updatedAddonList) return updatedAddonList
+            const existing = writePlanFor(rule)
+            if (existing) return existing.addons
             const loaded = await ensureAddonList()
             siblingPlans = await siblingChainPlans(rule.account_id, rule.id, chain, rule.owner_sync_user, siblingPlans.sourceRows || siblingRows, loaded)
             if (siblingPlans.readFailed) throw new Error('Sibling rule state could not be read safely. Enforcement will retry.')
             preserveUrls = siblingPlans.contestedUrls || preserveUrls
             overlapUrls = siblingPlans.overlapUrls || overlapUrls
-            const ownChain = applyOneActiveFlags(loaded, normalizedChain, flagTarget, preserveUrls)
+            // Switch only the chain flags on the owner’s saved library.
+            // A legacy rule without a saved library retains its own snapshot.
+            const source = await loadCanonicalWriteSource(rule.account_id, rule.owner_sync_user)
+            // A legacy rule with no saved canonical row and an unreadable snapshot has
+            // no safe base: fail closed rather than writing an empty/guessed list.
+            if (source.addons == null && addonListUnreadable) {
+                throw Object.assign(new Error('Stored addon list is unreadable; refusing to derive a write from it'), { code: 'canonical_unreadable' })
+            }
+            const base = source.addons ?? loaded
+            const ownChain = applyOneActiveFlags(base, normalizedChain, flagTarget, preserveUrls)
             const folded = siblingPlans.length > 0 ? applyAccountChainFlags(ownChain.list, siblingPlans) : { list: ownChain.list, skipped: [] }
             ownViolation = ownChain.violationDetected
+            const authoritativeMembership = source.provenance === 'canonical'
+            const missingTarget = authoritativeMembership && !base.some(addon =>
+                normalizeAddonUrl(addon?.transportUrl || addon?.url || '').toLowerCase() === flagTarget)
+            writePlans.set(rule, { addons: folded.list, provenance: source.provenance, version: source.version, authoritativeMembership, missingTarget })
             updatedAddonList = folded.list
             mirrorChainUrls = folded.skipped.flatMap(p => p.urls)
             return updatedAddonList
+        }
+        // A hub save can land after derivation (during Stremio/native I/O or queued
+        // writes). Re-derive from the current row instead of dispatching the stale
+        // membership/order; the write authorization below also refuses a stale plan.
+        const refreshPlanIfStale = async () => {
+            const plan = writePlanFor(rule)
+            if (!plan) return false
+            const current = await loadCanonicalSnapshot(rule.account_id, rule.owner_sync_user)
+            if (current.provenance === plan.provenance && current.version === plan.version) return false
+            fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Canonical addon collection changed during the check; re-deriving before write.`)
+            writePlans.delete(rule)
+            updatedAddonList = null
+            await ensureUpdatedAddonList()
+            return true
         }
         const snapshot = addonList ? null : ruleSnapshots?.get(rule.id, rule.updated_at)
         let violationDetected
@@ -440,14 +491,25 @@ export function createProcessRule({
         let confirmedScopes = []
         let pushedPlatforms = null
         let failingPlatforms = null
-        if (needsSync) await ensureUpdatedAddonList()
+        // A missing saved target invalidates the whole switch. In particular,
+        // Stremio refusing it must not send a list without the chain to Nuvio.
+        const skipRemovedTarget = () => {
+            cycleTargets.delete(rule.id)
+            connectionRetry?.clear(rule.id)
+            noteCheckError(rule.id, rule.account_id, 'missing_chain_target', 'The selected addon is missing from the saved library. Review this rule.')
+            return conflictHeartbeat({ stabilization })
+        }
+        if (needsSync) {
+            await ensureUpdatedAddonList()
+            if (writePlanFor(rule)?.missingTarget) return skipRemovedTarget()
+        }
         if (skipContestedTarget(targetActiveUrl)) { showConflict(); return conflictHeartbeat({ stabilization }) }
         if (needsSync) {
             // A rule deleted mid-cycle (its account was removed) must never push its stored list.
             // The owner-state assert beside it covers a block that landed mid-cycle.
             await assertAccountActive(rule.owner_sync_user)
             const [liveOwnerSql, liveOwnerParams] = ownerPredicate(rule.owner_sync_user, 3)
-            const live = await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1${liveOwnerSql} LIMIT 1`, [rule.id, rule.account_id, ...liveOwnerParams])
+            const live = await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${liveOwnerSql} LIMIT 1`, [rule.id, rule.account_id, ...liveOwnerParams])
             if (!live) throw Object.assign(new Error('Rule was removed during the check'), { code: 'rule_changed' })
         }
         if (needsSync) {
@@ -466,7 +528,7 @@ export function createProcessRule({
             const pushStartedAt = Date.now()
             try {
                 if (!decryptedAuthKey) {
-                    const result = await enforceConnectionOnly(rule, updatedAddonList, chain, targetActiveUrl, siblingPlans, mirrorChainUrls, null, { healthSwap: hasChanged, heldSwap })
+                    const result = await enforceConnectionOnly(rule, updatedAddonList, chain, targetActiveUrl, siblingPlans, mirrorChainUrls, null, { healthSwap: hasChanged, heldSwap, canWrite: () => canWriteWithFence(rule), authoritativeMembership: writePlanFor(rule)?.authoritativeMembership === true })
                     await ensureWorkerFence()
                     const { synced } = result
                     if (synced.length === 0) {
@@ -536,7 +598,7 @@ export function createProcessRule({
                         const outcome = await withStremioWriteLock({ accountId: rule.account_id, authKey: decryptedAuthKey }, async () => {
                             let built = null
                             try {
-                                built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id)
+                                built = await buildReconciledList(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, rule.connection_id, { authoritativeMembership: writePlanFor(rule)?.authoritativeMembership })
                             } catch (err) {
                                 if (err instanceof AuthStateError || err instanceof StateUnavailableError) throw err
                                 // A Stremio read failure is the Stremio leg's failure only: native
@@ -550,7 +612,7 @@ export function createProcessRule({
                             reconciledList = built.canonical
                             const stremioWriter = async (conn) => {
                                 try {
-                                    await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, healthSwap: hasChanged, heldSwap, preserveUrls: built.preserveUrls || [] })
+                                    await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, healthSwap: hasChanged, heldSwap, canWrite: () => canWriteWithFence(rule), preserveUrls: built.preserveUrls || [] })
                                 } catch (err) {
                                     if (err.status === 401) {
                                         fastify.log.error({ category: 'Autopilot', fmt: 'ap.auth_expired', acct: rule.account_id }, `[${maskContext(rule.account_id)}] Auth Key Expired (401). Disabling rule.`)
@@ -568,6 +630,7 @@ export function createProcessRule({
                         absorb(outcome, [stremioTarget])
                     }
                     if (connectionTargets.length > 0) {
+                        if (!stremioCanonical) await refreshPlanIfStale()
                         const canonical = stremioCanonical || await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                         if (!reconciledList) reconciledList = canonical
                         const outcome = await reconciler.enforceAccount(rule.account_id, connectionTargets, canonical, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
@@ -611,7 +674,7 @@ export function createProcessRule({
                     let stremioError = null
                     let connectionError = null
                     try {
-                        reconciledList = await syncStremioLive(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, { healthSwap: hasChanged, heldSwap })
+                        reconciledList = await syncStremioLive(decryptedAuthKey, chain, targetActiveUrl, rule.account_id, rule.id, updatedAddonList, hasChanged, rule.owner_sync_user, { authoritativeMembership: writePlanFor(rule)?.authoritativeMembership, healthSwap: hasChanged, heldSwap, canWrite: () => canWriteWithFence(rule) })
                         await ensureWorkerFence()
                         syncSucceeded = true
                         confirmedScopes = ['stremio']
@@ -634,15 +697,44 @@ export function createProcessRule({
                             const targets = conns.filter(c => c.enabled && c.platform !== 'stremio')
                             connTargets = targets
                             if (targets.length > 0) {
-                                const baseList = reconciledList ?? updatedAddonList
+                                // Stremio did not produce a reconciled list: the shared
+                                // canonical base may predate a destination-policy save, so
+                                // project the current policy before the native write.
+                                // Stremio produced no list: a hub save may have landed during
+                                // its read, so re-derive before projecting destinations.
+                                if (!reconciledList) await refreshPlanIfStale()
+                                const baseList = reconciledList ?? await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                                 const outcome = preserveUrls.length > 0
                                     ? await reconciler.enforceAccount(rule.account_id, targets, baseList, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, preserveUrls, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
                                     : await reconciler.reconcileAccount(rule.account_id, null, conns, baseList, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
                                 await ensureWorkerFence()
+                                // Success is only what a target positively confirmed. The
+                                // reconcile contract reports per-connection written/unchanged/
+                                // skipped/failed; a refusal or deferral (e.g. skipped:rule-paused)
+                                // is not in a limited retry set and must never be inferred as
+                                // reached, or a zero-write cycle would commit failover state.
+                                // An authoritative empty canonical is a deliberate no-op: the
+                                // reconciler refuses to wipe the provider and no retry can change
+                                // that. It is NOT delivery, so it never confirms the target, never
+                                // updates the rule snapshot, and is never queued as a failed native
+                                // write or named as a platform success. The enforce path reports
+                                // synced ids instead of outcomes.
                                 const unreachedIds = preserveUrls.length > 0 ? new Set(unpushedConnectionIds(targets, outcome)) : null
-                                const unreached = targets.filter(c => c.enabled && (unreachedIds ? unreachedIds.has(c.id) : RETRYABLE_RECONCILE.has(reconcileOutcomeKey(outcome?.outcomes?.[c.id]))))
-                                confirmedScopes.push(...targets.filter(c => c.enabled && (outcome?.outcomes?.[c.id] ? ['written', 'unchanged'].includes(outcome.outcomes[c.id].outcome) : !unreached.includes(c))).map(c => c.id))
-                                const reached = targets.filter(c => !unreached.includes(c))
+                                const targetOutcome = (c) => outcome?.outcomes?.[c.id]
+                                const targetDelivered = (c) => {
+                                    if (!c.enabled) return false
+                                    if (unreachedIds) return !unreachedIds.has(c.id)
+                                    const result = targetOutcome(c)
+                                    return !!result && (result.outcome === 'written' || result.outcome === 'unchanged')
+                                }
+                                const targetNoop = (c) => {
+                                    if (!c.enabled || unreachedIds) return false
+                                    const result = targetOutcome(c)
+                                    return result?.outcome === 'skipped' && result.reason === 'empty-canonical'
+                                }
+                                const reached = targets.filter(targetDelivered)
+                                const unreached = targets.filter(c => c.enabled && !targetDelivered(c) && !targetNoop(c))
+                                confirmedScopes.push(...reached.map(c => c.id))
                                 unpushedConnections = [...(stremioError ? [stremioTarget.id] : []), ...unreached.map(c => c.id)]
                                 const stremioEntry = stremioError
                                     ? { id: stremioTarget.id, platform: 'stremio', ok: false, error: pushErrorCode(stremioError.message) }
@@ -751,7 +843,11 @@ export function createProcessRule({
         }
         if (connectionRetry && syncSucceeded && !hasChanged) {
             const entry = connectionRetry.takeDue(rule.id, normalizedTarget)
-            if (entry) await retryConnectionPush(rule, entry, { decryptedAuthKey, chain, targetActiveUrl, normalizedTarget, normalizedChain, siblingPlans, preserveUrls, ensureUpdatedAddonList, getMirrorChainUrls: () => mirrorChainUrls })
+            if (entry) {
+                await ensureUpdatedAddonList()
+                if (writePlanFor(rule)?.missingTarget) return skipRemovedTarget()
+                await retryConnectionPush(rule, entry, { decryptedAuthKey, chain, targetActiveUrl, normalizedTarget, normalizedChain, siblingPlans, preserveUrls, ensureUpdatedAddonList, getMirrorChainUrls: () => mirrorChainUrls })
+            }
         }
 
         if (syncSucceeded && !showConflict()) clearCheckError(rule.id)

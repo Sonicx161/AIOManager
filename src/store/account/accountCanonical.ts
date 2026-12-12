@@ -1,13 +1,11 @@
 import { threeWayMergeCanonical, type CanonicalAddon } from '@/lib/canonical-merge'
-import { filterResurrected, mergeAddonDeletionState } from '@/lib/addon-tombstones'
-import { getCanonicalBaseEntry } from '@/lib/canonical-base'
+import { addTombstones, filterResurrected, mergeAddonDeletionState, normUrl, restoreAddonDeletions } from '@/lib/addon-tombstones'
+import { getCanonicalBaseEntry, setCanonicalBases } from '@/lib/canonical-base'
 import { fetchCanonical, type CanonicalFetchResult } from '@/api/hydra-providers'
-import { serverHasStremioCredential } from '@/lib/canonical-visibility'
 import { learnServerCredentialedAccounts } from '../syncStore'
 import { markFoldedHub } from '@/lib/folded-hubs'
 import {
     getAccountById,
-    getStremioAuthKey,
     persistAccounts,
     acquireSyncMutex,
 } from '../accountStore'
@@ -62,14 +60,21 @@ const yieldToMain = () => new Promise<void>(resolve => setTimeout(resolve, 0))
  *
  * @returns true if any Hub changed (the caller may want to ensure a push follows).
  */
-export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership = captureSyncOwnership()): Promise<boolean> {
+export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership = captureSyncOwnership(), refreshAccountId?: string): Promise<boolean> {
     const store = await getStore()
     sessionOwnership.assert()
-    const targets = store.getState().accounts
+    const accounts = store.getState().accounts
+    const targets = refreshAccountId ? accounts.filter(account => account.id === refreshAccountId) : accounts
     if (targets.length === 0) return false
 
     const { useSyncStore } = await import('../syncStore')
     sessionOwnership.assert()
+    if (refreshAccountId && !useSyncStore.getState().auth.isAuthenticated) return false
+    const requireReadableList = (id: string) => {
+        if (refreshAccountId && getCanonicalBaseEntry(id)) {
+            throw new Error('Could not verify your saved addon list. Refresh again when the server is available.')
+        }
+    }
     // A server switch keeps workspace and pull generation, so the endpoint and
     // identity are part of this reconcile's ownership too.
     const syncScope = () => {
@@ -85,10 +90,10 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
         remote = result.canonical
         learnServerCredentialedAccounts(result.serverStremioCredentialedAccounts, result.serverCredentialedPlatforms)
     } catch {
-        return false // best-effort; never block the push on it
+        ownership.assert()
+        if (refreshAccountId) requireReadableList(refreshAccountId)
+        return false
     }
-    const serverCredentialed = useSyncStore.getState().serverStremioCredentialedAccounts
-    const serverPlatforms = useSyncStore.getState().serverCredentialedPlatforms
 
     let anyChanged = false
     let walked = 0
@@ -103,13 +108,19 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
 
     try {
         for (const account of targets) {
-            if (serverHasStremioCredential(account.id, serverCredentialed, !!getStremioAuthKey(account), serverPlatforms)) continue
             if (walked > 0 && walked % RECONCILE_SLICE_ACCOUNTS === 0) {
                 await yieldToMain()
             }
             walked++
             const remoteEntry = remote[account.id]
-            const remoteAddons = (remoteEntry?.addons || []) as unknown as CanonicalAddon[]
+            // A hub omitted from the response is unknown, never empty: an incomplete
+            // read must not imply a removal (and must not advance the base).
+            if (!remoteEntry || !Array.isArray(remoteEntry.addons)
+                || !remoteEntry.addons.every(row => typeof row?.transportUrl === 'string' && row.transportUrl.trim())) {
+                requireReadableList(account.id)
+                continue
+            }
+            const remoteAddons = remoteEntry.addons as unknown as CanonicalAddon[]
 
             const releaseMutex = await acquireSyncMutex(account.id)
             let didChange = false
@@ -122,17 +133,53 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                 const baseEntry = getCanonicalBaseEntry(account.id)
                 const base = (baseEntry?.addons ?? null) as unknown as CanonicalAddon[] | null
                 const remoteMatchesBase = !!(baseEntry?.hash && remoteEntry?.hash && baseEntry.hash === remoteEntry.hash)
-                const deletionState = mergeAddonDeletionState(current.deletedAddons, undefined, current.restoredAddons, undefined)
+                let deletionState = mergeAddonDeletionState(current.deletedAddons, undefined, current.restoredAddons, undefined)
+                const canonicalDeletions = { ...current.canonicalDeletions }
+                // A later shared install can supersede the exact shared deletion we saw.
+                // A provider read or a newer deletion made here can never do that.
+                const versionedChange = !remoteMatchesBase && !!remoteEntry.hash && !!base
+                if (versionedChange && current.canonicalDeletions) {
+                    const prior = new Set(base.map(row => normUrl(row.transportUrl)))
+                    const reinstalls = remoteAddons.filter(row => {
+                        const url = normUrl(row.transportUrl)
+                        const version = canonicalDeletions[url]
+                        return version !== undefined && version === deletionState.deletedAddons[url] && !prior.has(url)
+                    })
+                    if (reinstalls.length) {
+                        deletionState = restoreAddonDeletions(deletionState.deletedAddons, deletionState.restoredAddons, reinstalls)
+                    }
+                }
                 const local = filterResurrected((current.addons || []) as unknown as CanonicalAddon[], [], deletionState.deletedAddons)
                 const survivingRemote = remoteMatchesBase
                     ? []
                     : filterResurrected(remoteAddons, [], deletionState.deletedAddons)
                 const { addons: merged, changed } = remoteMatchesBase
                     ? { addons: local, changed: false }
-                    : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons })
+                    : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons, inboundDeletesShrink: versionedChange ? 'unmodified' : false })
                 mergedCount = merged.length
                 const localSuppressed = local.length !== (current.addons || []).length
-                if (!changed && !localSuppressed) continue
+                // The hub moved on the server (another device or a Hydra save). After this
+                // reconcile local contains the remote fold, so the remote revision is the
+                // new common ancestor and the next push's revision check can pass. A stale
+                // base would otherwise reject that push forever.
+                const remoteRevision = !remoteMatchesBase && typeof remoteEntry?.hash === 'string' ? remoteEntry.hash : null
+                if (!changed && !localSuppressed) {
+                    if (remoteRevision) setCanonicalBases({ [account.id]: { addons: remoteAddons as unknown as AddonDescriptor[], hash: remoteRevision } })
+                    continue
+                }
+                if (versionedChange && changed) {
+                    // Discovery is additive. Remember only adopted removals so a delayed
+                    // provider cannot re-import them on this or a later refresh.
+                    const kept = new Set(merged.map(row => normUrl(row.transportUrl)))
+                    const removed = local.map(row => row.transportUrl).filter(url => !kept.has(normUrl(url)))
+                    if (removed.length) {
+                        deletionState.deletedAddons = addTombstones(deletionState.deletedAddons, removed, Date.now(), deletionState.restoredAddons)
+                        for (const url of removed) canonicalDeletions[normUrl(url)] = deletionState.deletedAddons[normUrl(url)]
+                    }
+                }
+                for (const [url, version] of Object.entries(canonicalDeletions)) {
+                    if (version !== deletionState.deletedAddons[url]) delete canonicalDeletions[url]
+                }
                 if (merged.length > 0 && local.length === 0) markFoldedHub(account.id)
                 const mergedAddons = merged as unknown as AddonDescriptor[]
                 // Merge only the canonical fields this reconcile owns onto the
@@ -148,6 +195,7 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                             return {
                                 addons: mergedAddons,
                                 ...deletionState,
+                                canonicalDeletions: Object.keys(canonicalDeletions).length ? canonicalDeletions : undefined,
                                 profiles: latest.profiles
                                     ? latest.profiles.map(profile => profile.id === (latest.activeProfileId || 'default')
                                         ? { ...profile, addons: structuredClone(mergedAddons) }
@@ -159,6 +207,7 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                     }], () => ownership.current()),
                 }))
                 wroteState = true
+                if (remoteRevision) setCanonicalBases({ [account.id]: { addons: remoteAddons as unknown as AddonDescriptor[], hash: remoteRevision } })
                 mergedForPush = mergedAddons
                 anyChanged = true
                 didChange = true
@@ -167,7 +216,8 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
             }
             console.info(`[Fold] ${account.id}: remote=${remoteAddons.length} local→merged=${mergedCount} changed=${didChange}`)
 
-            if (didChange) {
+            // Manual refresh performs its own provider write after this fold.
+            if (didChange && !refreshAccountId) {
                 const addons = mergedForPush
                 import('./accountAddonOps')
                     .then(({ pushToConnections }) => {

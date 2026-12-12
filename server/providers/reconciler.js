@@ -479,7 +479,7 @@ function enqueuePlatformWrite(connection, run) {
 // resurrect a deletion this write is supposed to land.
 // `excludedUrls` (normalized) are this connection's destination-policy removals: a
 // deliberately excluded member must never be mirrored back as a foreign row either.
-async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false, pruneState = null, platformRead = null) {
+async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false, pruneState = null, platformRead = null, authoritativeUrls = null) {
     const foreign = new Set((Array.isArray(foreignChainUrls) ? foreignChainUrls : []).map(u => normalizeUrl(u)))
     const own = new Set((Array.isArray(requiredUrls) ? requiredUrls : []).map(u => normalizeUrl(u)))
     const preserved = new Set((Array.isArray(preserveUrls) ? preserveUrls : []).map(normalizeUrl).filter(Boolean))
@@ -557,10 +557,14 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
     }
     // Rehydrate this writer's own chain from the same live snapshot. This is
     // the recovery path for connection-only rules whose encrypted addon_list
-    // no longer carries any exact member of the chain.
+    // no longer carries any exact member of the chain. When a saved hub list is
+    // authoritative, a live member it does not carry at all was removed on
+    // purpose and must not be imported back; a member it does carry (even a
+    // disabled one) is still preserved exactly as before.
     for (const row of live) {
         const url = urlOf(row)
         if (!url || !own.has(url) || excluded?.has(url) || present.has(url)) continue
+        if (authoritativeUrls && !authoritativeUrls.has(url)) continue
         present.add(url)
         out.push({
             transportUrl: row.transportUrl || row.url,
@@ -965,12 +969,27 @@ export function createReconciler(fastify) {
 
     const enforceAccount = async (accountId, connections, canonical, opts = {}) => {
         const { stremioWriter, requiredUrls, requiredActiveUrl } = opts
+        const authoritativeMembership = opts.authoritativeMembership === true
         tickCycleCounter(accountId)
         const canon = (Array.isArray(canonical) ? canonical : []).filter(a => opts.preserveLiveChain || a?.flags?.enabled !== false)
         const start = Date.now()
         trace('reconciler', 'enforceAccount.start', { accountId, canonicalCount: canon.length })
         const synced = []
         const syncedIds = []
+
+        // The saved hub list is authoritative membership. A target it does not
+        // carry was removed on purpose, so a provider still having it live must
+        // never authorize a write (that would re-publish the removed member).
+        const canonUrlOf = (a) => normalizeUrl(a?.transportUrl || a?.url || '')
+        const authoritativeUrls = authoritativeMembership
+            ? new Set((Array.isArray(canonical) ? canonical : []).map(canonUrlOf).filter(Boolean))
+            : null
+        const authoritativeTarget = authoritativeMembership ? normalizeUrl(requiredActiveUrl || '') : ''
+        if (authoritativeTarget && !canon.some(a => canonUrlOf(a) === authoritativeTarget)) {
+            fastify.log.warn({ category: 'Reconciler' }, `[${accountId}] Chain guard: the saved list does not carry the active target; skipping write.`)
+            trace('reconciler', 'enforceAccount.chainGuard', { accountId, reason: 'authoritative-missing-target' })
+            return { synced: [], syncedIds: [], connectionStates: getConnectionStates(accountId, ownerOf(connections)), chainGuardSkipped: true, recoveredAddons: [], conflictHolds: {} }
+        }
 
         // Chain guard (spec F2): an enforced list that would drop every managed
         // chain member (all disabled -> "neither installed") or lose the active
@@ -1052,7 +1071,7 @@ export function createReconciler(fastify) {
                     if (!driver) continue
                     const pruneState = opts.pruneUnmanagedLive ? { liveCount: 0, pruned: [] } : null
                     const outcome = await writePlatformAddons(driver, connection, effective, 'enforce', async (list) => {
-                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain, pruneState, opts.platformRead)
+                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain, pruneState, opts.platformRead, authoritativeUrls)
                         if (merged?.conflict) {
                             conflictHolds[connId] = merged.conflict
                             return { skip: true, reason: 'contested_by_other_writer' }

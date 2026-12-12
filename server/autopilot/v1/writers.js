@@ -45,7 +45,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         // In-memory owner-state check first: a blocked owner behaves like a paused rule.
         if (!(await ownerCanWrite(owner))) return false
         const [sql, params] = ownerPredicate(owner, 3)
-        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1${sql} LIMIT 1`, [ruleId, accountId, ...params])
+        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${sql} LIMIT 1`, [ruleId, accountId, ...params])
     }
     const writeStremioCollection = async (authKey, canonical, writeOpts) => {
         const { remoteAddons = [], normalizedActive, accountId, syncUser, connectionId, ruleId, preserveUrls = [], chain = null, healthSwap = false, heldSwap = null, echo = false } = writeOpts
@@ -116,7 +116,18 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             }
             try {
                 if (workerFence && !(await workerFence())) throw Object.assign(new Error('Autopilot worker lock is no longer held'), { code: 'worker_fence_lost' })
-                await stremioDriver.writeAddons(authKey, finalAddons)
+                // Final authorization: the canonical row this list was derived from
+                // must still be current, or a hub save that landed during the read
+                // would be overwritten by stale membership/order.
+                if (!writeOpts.canWrite && !await canWriteRule(ruleId, accountId, syncUser)) {
+                    throw Object.assign(new Error('Autopilot paused or rule removed'), { code: 'rule_changed' })
+                }
+                if (writeOpts.canWrite && !await writeOpts.canWrite()) {
+                    throw Object.assign(new Error('Canonical addon collection changed during the check; write deferred'), { code: 'stale_canonical_plan' })
+                }
+                await stremioDriver.writeAddons(authKey, finalAddons, {
+                    canWrite: writeOpts.canWrite || (() => canWriteRule(ruleId, accountId, syncUser)),
+                })
                 if (fight.charged) await runtimeState.conflicts.recordFight(ruleRef, chain, normalizedActive)
             } finally {
                 invalidateCanonicalAddons(accountId, syncUser)
@@ -128,7 +139,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
     }
 
     // onlyConnectionIds narrows the push to those connections (a retry of earlier failed pushes).
-    const enforceConnectionOnly = async (rule, reconciledAddons, chain = [], activeUrl = null, siblingPlans = null, mirrorUrls = null, onlyConnectionIds = null, { healthSwap = false, heldSwap = null, echo = false } = {}) => {
+    const enforceConnectionOnly = async (rule, reconciledAddons, chain = [], activeUrl = null, siblingPlans = null, mirrorUrls = null, onlyConnectionIds = null, { healthSwap = false, heldSwap = null, echo = false, canWrite = null, authoritativeMembership = false } = {}) => {
         if (!reconciler?.enforceAccount) return { synced: [] }
         const connections = await reconciler.resolveConnections(rule.account_id, rule.owner_sync_user, cycleCache?.platformRead)
         const targets = (connections || []).filter(c =>
@@ -158,7 +169,9 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         // If the encrypted snapshot has no enabled member for its own chain,
         // let the write-slot live read rehydrate it. The final guard still
         // blocks the write when the provider cannot prove the chain exists.
-        const recoveryUrls = carriesEnabledOwnTarget ? [] : chain
+        // A saved hub list is authoritative membership: a member missing from it is
+        // a deliberate removal, never something the live provider may re-import.
+        const recoveryUrls = (authoritativeMembership || carriesEnabledOwnTarget) ? [] : chain
         const foreignChainUrls = [...new Set([...(mirrorUrls || []), ...recoveryUrls])]
         const conflicts = runtimeState?.conflicts
         const fightCapable = !!conflicts?.fightBudget && !healthSwap
@@ -168,13 +181,18 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         if (deliverOthers) runtimeState.setRuleCheckError?.(rule.id, rule.account_id, 'contested_by_other_writer', 'Another writer keeps changing these addons. Enforcement is paused.', budgetHold)
         const result = await reconciler.enforceAccount(rule.account_id, targets, currentAddons, {
             ...guardOpts,
-            canWrite: () => canWriteRule(rule.id, rule.account_id, rule.owner_sync_user),
+            canWrite: canWrite || (() => canWriteRule(rule.id, rule.account_id, rule.owner_sync_user)),
             workerFence,
             platformRead: cycleCache?.platformRead,
             // Connection-only enforcement reconciles the stored snapshot against the
-            // provider's live collection: a removed enabled non-chain addon is dropped
-            // from the write and reported back so the persisted addon_list shrinks.
-            pruneUnmanagedLive: true,
+            // provider's live collection: for a legacy snapshot (no authoritative hub
+            // canonical row) a removed enabled non-chain addon is dropped from the
+            // write and reported back so the persisted addon_list shrinks. When the
+            // base is an authoritative canonical, provider absence cannot distinguish
+            // a provider deletion from a new hub install, so membership is retained
+            // and only explicit exclusions/guards remove a row.
+            pruneUnmanagedLive: !authoritativeMembership,
+            authoritativeMembership,
             preserveLiveChain: deliverOthers,
             observeLive: deliverOthers ? null : (scope, live, ignored) => {
                 const on = liveChainOn(live, chain, ignored)
@@ -246,9 +264,9 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         try {
             owner = descriptor.ownerSyncUser ?? owner ?? (await db.get('SELECT owner_sync_user FROM autopilot_rules WHERE id = $1 AND account_id = $2', [ruleId, accountId]))?.owner_sync_user
             return await withStremioWriteLock({ syncUser: owner, accountId, authKey }, async () => {
-                const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId)
+                const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId, writeMode)
                 built.canonical = await withCurrentDestinations(built.canonical, accountId, owner, cycleCache)
-                await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, preserveUrls: built.preserveUrls || [] })
+                await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, canWrite: writeMode.canWrite || null, preserveUrls: built.preserveUrls || [] })
                 runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])
                 return built.canonical
             })

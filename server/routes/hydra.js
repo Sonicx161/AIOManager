@@ -16,6 +16,7 @@ import { normalizeHydraAddonInput } from '../utils/addon-shape.js'
 import { isExcludedFromDestinations } from '../utils/addon-destinations.js'
 import { loadAccountDestinations } from '../lib/addon-destination-store.js'
 import { getLatestStremioCredential, resolveStremioConnectionIdentity } from '../lib/stremio-credentials.js'
+import { resolveCanonicalAuthority } from '../lib/canonical-authority.js'
 import { invalidateCanonicalAddons, readCanonicalCached, rememberCanonicalAuthKey } from '../hydra/canonical-cache.js'
 import { addonActionUrlKey, recordAddonActions, withHydraAccountLock } from '../lib/addon-actions.js'
 import { withStremioWriteLock } from '../lib/stremio-write-lock.js'
@@ -156,8 +157,10 @@ async function readFreshCanonical(account, reply, reconciler = null) {
 const UNAVAILABLE = { error: 'unavailable', message: 'Could not read the current addon collection. Try again shortly.' }
 
 async function getCanonicalAddons(accountId, syncUser, reconciler = null) {
-    // Hub canonical first: it is the source of truth and a valid empty array is
-    // authoritative. A missing or damaged row falls back to live platform state.
+    // Stored hub canonical is the authority on every platform (a valid [] included).
+    // A damaged row is unreadable authority: fail closed instead of guessing from a
+    // live platform, because a mutation would then overwrite the saved intent.
+    let stored = null
     const canonical = await db.get(
         'SELECT addon_list FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
         [accountId, syncUser]
@@ -174,27 +177,36 @@ async function getCanonicalAddons(accountId, syncUser, reconciler = null) {
                 damage = 'json'
             }
         }
-        if (!damage) return parsed
-        // Never 503 an account that previously worked: warn and fall through to the
-        // live reads. A genuinely valid [] returned above and is never resurrected.
-        logger.warn({ category: 'Hydra' }, `[${accountId}] Stored addon collection is unreadable (${damage}); falling back to live platform state.`)
+        // A damaged saved row is unreadable authority, never a reason to fall back to
+        // live state: a mutation built from that fallback would overwrite the user's
+        // saved intent. Fail closed until the row is repaired.
+        if (damage) {
+            logger.error({ category: 'Hydra' }, `[${accountId}] Stored addon collection is unreadable (${damage}); refusing to derive state from live platforms.`)
+            throw Object.assign(new Error(`Stored addon collection is unreadable (${damage})`), { code: 'canonical_unreadable' })
+        }
+        stored = parsed
     }
 
-    // No usable canonical row: serve live Stremio when credentialed, else native.
-    // A cold Nuvio/Hydra-only account must never read as [].
-    const cred = await getLatestStremioCredential(accountId, syncUser)
-    if (cred?.auth_key) {
-        // Fail closed: never fall through to a stale row, a rule snapshot or [].
-        const authKey = decrypt(cred.auth_key, FALLBACK_KEYS)
-        if (!authKey) throw new Error('Failed to decrypt credentials')
-        rememberCanonicalAuthKey(authKey, accountId, syncUser)
-        const { createStremioDriver } = await import('../providers/stremio-driver.js')
-        const driver = createStremioDriver()
-        const addons = await withTimeout(driver.readAddons(authKey), STREMIO_READ_TIMEOUT_MS, 'Stremio read timed out')
-        if (!Array.isArray(addons)) throw new Error('Stremio read returned no collection')
-        return addons
-    }
+    // One shared authority rule (also used by Autopilot): a readable saved row wins
+    // on every platform. Only a legacy account with no saved row may use live
+    // Stremio as its best available order. A live read failure throws and stops the
+    // write instead of republishing a known-stale row.
+    const authority = await resolveCanonicalAuthority({
+        db,
+        accountId,
+        syncUser,
+        stored,
+        rememberAuthKey: (authKey) => rememberCanonicalAuthKey(authKey, accountId, syncUser),
+        readLiveStremio: async (authKey) => {
+            const { createStremioDriver } = await import('../providers/stremio-driver.js')
+            const driver = createStremioDriver()
+            return withTimeout(driver.readAddons(authKey, { repairNull: false }), STREMIO_READ_TIMEOUT_MS, 'Stremio read timed out')
+        },
+    })
+    if (authority.addons !== null) return authority.addons
 
+    // No stored row and no Stremio credential: serve native live, then the latest
+    // rule snapshot, then []. A cold Nuvio/Hydra-only account must never read as [].
     if (reconciler?.readAccountAddons) {
         try {
             const live = await reconciler.readAccountAddons(accountId, syncUser)
@@ -459,6 +471,9 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
         const policyByUrl = await loadCanonicalDestinations(accountId, syncUser)
         const needsExactIdentity = [...policyByUrl.values()].some(policy => policy?.excludedConnections?.length > 0)
         if (identity.ambiguous || (identity.legacy && needsExactIdentity)) {
+            // The saved list was written, but this login cannot be identified safely:
+            // report the Stremio leg as incomplete instead of implying it synced.
+            failPlatform('stremio')
             logger.warn({ category: 'Hydra' }, `[${accountId}] Ambiguous canonical Stremio identity (several connection ids claim the account-level key); skipping the Stremio write instead of a policy-blind one.`)
         } else {
             const target = { platform: 'stremio', connectionId: identity.connectionId }
@@ -1025,10 +1040,22 @@ export function registerHydraRoutes(fastify, reconciler = null) {
 
         try {
             return await withHydraAccountLock(account, async () => {
+                // The saved row is the intent: a partial platform outage never shrinks
+                // or rewrites it here, so the next sync can retry the failed legs.
                 const current = await readFreshCanonical(account, reply, reconciler)
                 if (!current) return UNAVAILABLE
-                await writeCanonicalAddons(account, current, [], null, reconciler)
-                return { synced: true, addonCount: current.length }
+                const propagation = await writeCanonicalAddons(account, current, [], null, reconciler)
+                const failed = propagation.failedPlatforms || []
+                if (failed.length === 0) return { synced: true, addonCount: current.length }
+                // Honest partial result: the canonical collection is saved and the
+                // failed platforms stay queued for retry instead of a fake success.
+                return {
+                    synced: false,
+                    addonCount: current.length,
+                    propagatedTo: propagation.propagatedTo || [],
+                    failedPlatforms: failed,
+                    warning: `Some platforms could not be updated: ${failed.join(', ')}. The canonical collection was saved; retry sync.`
+                }
             })
         } catch (err) {
             if (err instanceof AuthStateError || err instanceof StateUnavailableError || err instanceof ReadOnlyReplicaError) throw err

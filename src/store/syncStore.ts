@@ -18,7 +18,8 @@ import * as capability from '@/lib/canonical-v2-capability'
 import { decodeSyncBlob, isValidAvatarPayload, isValidWatchPayload } from '@/lib/sync-blob-decode'
 import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snapshotSyncedSettingsValues } from '@/lib/synced-settings'
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
-import { serverHasStremioCredential, canonicalMembershipChanged } from '@/lib/canonical-visibility'
+import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
+import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal } from '@/lib/credential-heal'
 import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
@@ -2052,18 +2053,27 @@ export const useSyncStore = create<SyncState>()(
                         encrypted = await seal(stampFullState(serializedPrimary))
                     }
 
-                    // Canonical lists for accounts the server can't read itself. Only
-                    // a Stremio credential means server-owned live sync; Nuvio reads canonical.
-                    const knownServerAccounts = get().serverStremioCredentialedAccounts
-                    const knownServerPlatforms = get().serverCredentialedPlatforms
+                    // Publish the saved hub list for EVERY account. The server treats
+                    // the stored row as the authority, so withholding a Stremio-credentialed
+                    // hub (the old rule) left that row stale and let it override the list
+                    // the user actually saved - for a mixed Stremio+native account and for a
+                    // pure Stremio one alike. A provider missing a pending addition is not
+                    // evidence of a deletion; the route keeps its empty-list shrink guard.
                     const { isFoldedHub, clearFoldedHub } = await import('@/lib/folded-hubs')
                     ownership.assert()
                     const emptiedHubs: string[] = []
                     const canonicalPayload = useAccountStore.getState().accounts.reduce<Record<string, AddonDescriptor[]>>((map, a) => {
-                        if (!serverHasStremioCredential(a.id, knownServerAccounts, !!getStremioAuthKey(a), knownServerPlatforms)) {
-                            map[a.id] = a.addons || []
-                            if (map[a.id].length === 0 && isFoldedHub(a.id)) emptiedHubs.push(a.id)
-                        }
+                        map[a.id] = a.addons || []
+                        if (map[a.id].length === 0 && isFoldedHub(a.id)) emptiedHubs.push(a.id)
+                        return map
+                    }, {})
+                    // Per-hub revision this device last saw confirmed by the server. The
+                    // route rejects a write whose stored hub moved (another device, or a
+                    // Hydra save). An empty map distinguishes an incomplete first
+                    // read from a legacy client that does not track revisions.
+                    const canonicalBaseVersions = Object.keys(canonicalPayload).reduce<Record<string, string>>((map, accountId) => {
+                        const hash = getCanonicalBaseEntry(accountId)?.hash
+                        if (hash) map[accountId] = hash
                         return map
                     }, {})
                     const destinationPolicies = useAccountStore.getState().accounts.reduce<Record<string, Record<string, NonNullable<AddonDescriptor['destinations']>>>>((map, a) => {
@@ -2108,6 +2118,7 @@ export const useSyncStore = create<SyncState>()(
                         ...(canonicalV2
                             ? { canonicalAddonsV2: { version: 2, compressed: true, data: await compressSyncPayload(JSON.stringify(dedupeCanonicalAddons(canonicalPayload))) } }
                             : { canonicalAddons: canonicalPayload }),
+                        canonicalBaseVersions,
                         destinationPolicies,
                         emptiedHubs,
                     })

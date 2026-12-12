@@ -88,6 +88,7 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                      FROM autopilot_rules r
                      LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
                      WHERE r.is_active = 1
+                     AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = r.owner_sync_user)
                      AND (r.auth_key IS NOT NULL OR r.connection_id IS NOT NULL)
                      AND r.is_automatic = 1
                      AND r.id > $1

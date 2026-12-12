@@ -108,7 +108,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
         recordFailoverHistory, notifyTransition, planCommit,
         ruleSnapshots: { get: ruleCache.ruleSnapshotGet, set: ruleCache.ruleSnapshotSet, getList: ruleCache.ruleListGet, holdList: ruleCache.ruleListHold, releaseList: ruleCache.ruleListRelease },
-        connectionRetry, stremioDriver, workerFence, cycleCache,
+        connectionRetry, workerFence, cycleCache,
     })
     // Safe mode stops new rules mid-cycle; the seen set sizes the derived write limits.
     // A check that throws (proxy queue saturated) still records the attempt and its error, in memory only.
@@ -144,8 +144,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         syncStremioLive: async (...args) => {
             if (workerLock && !(await workerLock.ensure())) return null
             const echoArgs = [...args]
-            while (echoArgs.length < 8) echoArgs.push(undefined)
-            echoArgs[8] = { echo: true }
+            echoArgs[8] = { ...args[8], echo: true }
             const token = ruleCache.beginRead()
             try {
                 const result = await ruleCache.withRead(token, () => syncStremioLive(...echoArgs))

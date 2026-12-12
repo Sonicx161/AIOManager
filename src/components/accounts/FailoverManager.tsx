@@ -77,6 +77,7 @@ export function FailoverManager({
     const addRule = useFailoverStore(s => s.addRule)
     const updateRule = useFailoverStore(s => s.updateRule)
     const removeRule = useFailoverStore(s => s.removeRule)
+    const rebindRuleConnection = useFailoverStore(s => s.rebindRuleConnection)
     const reorderRules = useFailoverStore(s => s.reorderRules)
     const lastWorkerRun = useFailoverStore(s => s.lastWorkerRun)
     const lastCycle = useFailoverStore(s => s.lastCycle)
@@ -397,6 +398,14 @@ export function FailoverManager({
         catch { setResidueError('Unable to delete this rule. Try again.') }
         finally { setRemovingResidue(null) }
     }
+    const rebindLeftoverRule = async (ruleId: string, connectionId: string) => {
+        if (removingResidue) return
+        setRemovingResidue(ruleId)
+        setResidueError(null)
+        try { await rebindRuleConnection(ruleId, connectionId) }
+        catch (error) { setResidueError(error instanceof Error && error.message ? error.message : 'Unable to rebind this rule. Try again.') }
+        finally { setRemovingResidue(null) }
+    }
     const pausedRuleCount = accountRules.filter(rule => !rule.isActive).length
     recordFirstSeen(firstSeenRef.current, accountRules, now)
     const pageChip = resolveAutopilotChip({
@@ -512,9 +521,21 @@ export function FailoverManager({
                         {leftoverRules.length > 0 && <div data-theme-part="panel" className="rounded-xl border border-border/40 bg-muted/20 p-3 space-y-3" data-testid="leftover-rule-report">
                             <p className="flex items-start gap-2 text-sm text-warning"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>{leftoverRules.length} Autopilot rule{leftoverRules.length === 1 ? ' has' : 's have'} no login to run on.</span></p>
                             <div className="divide-y divide-border/40">
-                                {leftoverRules.map(({ rule, label, signature }) => <div key={rule.id} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                                {leftoverRules.map(({ rule, label, signature, rebindTargets }) => <div key={rule.id} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
                                     <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{maskNameLevel(ruleDisplayName(rule), privacyNameLevel)}</p><p className="text-xs text-muted-foreground">{label}</p></div>
-                                    <div className="flex shrink-0 items-center gap-1"><Button size="sm" variant="ghost" className="min-h-9 rounded-full text-xs text-destructive" disabled={!!removingResidue} onClick={() => setRuleToDelete(rule.id)}>Delete</Button><Button size="sm" variant="outline" className="min-h-9 rounded-full text-xs" disabled={!!removingResidue} onClick={() => setKeptResidue(previous => ({ ...previous, [rule.id]: signature }))}>Keep</Button></div>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                        {rebindTargets.length === 1 && <Button size="sm" variant="secondary" className="min-h-11 rounded-full text-xs sm:min-h-8" disabled={!!removingResidue} onClick={() => void rebindLeftoverRule(rule.id, rebindTargets[0].connectionId)}>{rule.isActive ? 'Run on' : 'Rebind to'} {rebindTargets[0].label}</Button>}
+                                        {rebindTargets.length > 1 && <DropdownMenu>
+                                            <DropdownMenuTrigger asChild>
+                                                <Button size="sm" variant="secondary" className="min-h-11 rounded-full text-xs sm:min-h-8" disabled={!!removingResidue}>Rebind</Button>
+                                            </DropdownMenuTrigger>
+                                            <DropdownMenuContent align="end">
+                                                {rebindTargets.map(target => <DropdownMenuItem key={target.connectionId} onClick={() => void rebindLeftoverRule(rule.id, target.connectionId)}>Run on {target.label}</DropdownMenuItem>)}
+                                            </DropdownMenuContent>
+                                        </DropdownMenu>}
+                                        <Button size="sm" variant="ghost" className="min-h-9 rounded-full text-xs text-destructive" disabled={!!removingResidue} onClick={() => setRuleToDelete(rule.id)}>Delete</Button>
+                                        <Button size="sm" variant="outline" className="min-h-9 rounded-full text-xs" disabled={!!removingResidue} onClick={() => setKeptResidue(previous => ({ ...previous, [rule.id]: signature }))}>Keep</Button>
+                                    </div>
                                 </div>)}
                             </div>
                             {residueError && <p role="alert" className="text-xs text-destructive">{residueError}</p>}
@@ -800,8 +821,8 @@ export function FailoverManager({
                                                         const name = addon?.metadata?.customName || identifyAddon(url, addon?.manifest).name
                                                         const logo = addon?.metadata?.customLogo || addon?.manifest.logo
                                                         const overlap = findRuleOverlaps(rule, accountRules, localAddons).find(entry => normalizeAddonUrlForMatch(entry.url) === normalizeAddonUrlForMatch(url))
-                                                        const changedElsewhere = rule.lastError?.code === 'contested_by_other_writer' && rule.lastError.affectedRefs?.includes(memberReferences[normalizeAddonUrlForMatch(url)])
-                                                        const warning = overlap && rule.lastError?.code === 'chain_overlap' ? `In ${overlap.count + 1} rules` : changedElsewhere ? 'Changed elsewhere' : undefined
+                                                        const switchingPaused = rule.lastError?.code === 'contested_by_other_writer' && rule.lastError.affectedRefs?.includes(memberReferences[normalizeAddonUrlForMatch(url)])
+                                                        const warning = overlap && rule.lastError?.code === 'chain_overlap' ? `In ${overlap.count + 1} rules` : switchingPaused ? 'Switching paused' : undefined
                                                         return (
                                                             <SortableChainTier
                                                                 key={url}
@@ -813,7 +834,7 @@ export function FailoverManager({
                                                                 isFailedOver={isFailedOver}
                                                                 addonName={name}
                                                                 warning={warning}
-                                                                warningDetail={overlap ? `Also in rule ${maskNameLevel(overlap.ruleName, privacyNameLevel)}. Autopilot skips it until it is in only one rule.` : 'Changed by another app or workspace after Autopilot set it. Autopilot is not enforcing it for now.'}
+                                                                warningDetail={overlap ? `Also in rule ${maskNameLevel(overlap.ruleName, privacyNameLevel)}. Autopilot skips it until it is in only one rule.` : 'Autopilot paused switching to avoid repeatedly changing these addons. Check the rule and your connected apps before retrying.'}
                                                                 addonLogo={logo}
                                                                 getTierClassName={getTierClassName}
                                                             />

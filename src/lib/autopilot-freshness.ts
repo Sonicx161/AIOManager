@@ -72,18 +72,25 @@ export function readRuleError(value: unknown): AutopilotRuleError | null {
   }
 }
 
+const repeatedChanges = 'Autopilot paused this rule after repeated addon changes.'
+
 export function ruleConflictDetail(rule: { lastError?: AutopilotRuleError | null }, addonName?: string): string | null {
   if (rule.lastError?.code === 'chain_overlap') {
     return `${addonName || 'An addon'} is in two Autopilot rules. Remove it from one.`
   }
   if (rule.lastError?.code === 'contested_by_other_writer') {
-    return `Another app or workspace keeps changing these addons. Autopilot paused enforcing them and will retry in ${rule.lastError.retryHours || 1} h.`
+    const retryAt = rule.lastError.retryAt
+    if (!retryAt || !Number.isFinite(retryAt)) return repeatedChanges
+    if (retryAt <= Date.now()) return `${repeatedChanges} It can retry on the next check.`
+    const time = new Date(retryAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    return `${repeatedChanges} It can retry at ${time}.`
   }
   return null
 }
 
 export function describeRuleError(error: AutopilotRuleError | null | undefined): string | null {
   if (!error) return null
+  if (error.code === 'contested_by_other_writer') return ruleConflictDetail({ lastError: error })
   const text = (error.message || error.code).trim()
   if (!text) return null
   const short = text.length > 80 ? `${text.slice(0, 77)}...` : text
@@ -288,7 +295,7 @@ export const AUTOPILOT_FIX_DETAIL: Record<AutopilotRuleFix, string> = {
   'safe-mode': AUTOPILOT_SAFE_MODE_DETAIL,
   refresh: 'Not checked recently.',
   'edit-chain': 'An addon is in two Autopilot rules. Remove it from one.',
-  'retry-conflict': 'Another app or workspace keeps changing these addons. Autopilot paused enforcing them.',
+  'retry-conflict': repeatedChanges,
 }
 
 interface AttentionRule extends ChipRule, FixRule {

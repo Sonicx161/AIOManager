@@ -45,6 +45,8 @@ export interface Account {
   // Normalized transportUrl -> deletedAt(ms). Stops a deleted addon from being resurrected by
   // an inbound Stremio/cloud sync. See lib/addon-tombstones.ts.
   deletedAddons?: Record<string, number>
+  /** Exact deletions learned from the shared list. Only these can be undone by a later shared install. */
+  canonicalDeletions?: Record<string, number>
   /** Deletion versions explicitly overridden by a user reinstall. */
   restoredAddons?: Record<string, number>
   // Connection id -> removal version(ms). Stops a removed connection from being

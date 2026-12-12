@@ -17,6 +17,7 @@ import { initializeDatabase } from './database/setup.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { createSyncWatchSections } from './lib/sync-watch-sections.js'
 import { registerProxyRoutes } from './routes/proxy.js'
+import { registerAutopilotSafety } from './routes/autopilot-safety.js'
 import { registerAutopilotRoutes } from './routes/autopilot.js'
 import { createAutopilotEngine } from './autopilot/engine.js'
 import { createWorkerLock } from './autopilot/worker-lock.js'
@@ -349,6 +350,7 @@ const start = async () => {
         console.log(banner);
 
         registerAutopilotRoutes(fastify, autopilotEngine)
+        registerAutopilotSafety(fastify)
         registerActivityRoutes(fastify, activityEngine)
         registerHydraRoutes(fastify, reconciler)
         registerProviderRoutes(fastify, reconciler)

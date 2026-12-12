@@ -10,6 +10,7 @@ import { maskContext } from '../utils/log-helpers.js'
 import { serverState } from '../state.js'
 import { trace } from '../utils/trace.js'
 import { applyOneActiveFlags } from '../autopilot/one-active.js'
+import { loadCanonicalWriteSource, loadCanonicalSnapshot } from '../autopilot/v1/current-canonical.js'
 import { nextRuleVersion } from '../autopilot/v1/rule-version.js'
 import { invalidateAccountCaches } from '../autopilot/v1/cycle-cache.js'
 import { resolveRuleSkipReason } from '../autopilot/engine.js'
@@ -20,6 +21,22 @@ import { invalidateAccountMetaState } from '../activity/engine.js'
 import { findNewRuleOverlap, RULE_OVERLAP_MESSAGE } from '../lib/rule-overlap.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { autopilotWorkerEnabled } from '../lib/autopilot-worker.js'
+import {
+    PurgeStaleError,
+    comparePurgeReview,
+    deleteAccountRulesSnapshot,
+    deleteReviewedPurgeRules,
+    loadPurgePreview,
+    loadPurgeRowsForReview,
+    normalizePurgeReview,
+    normalizePurgeSelection,
+} from '../lib/autopilot-purge.js'
+import {
+    RULE_PURGED_ERROR,
+    recordRuleTombstones,
+    isRulePurged,
+    rulePurgedResult,
+} from '../lib/autopilot-rule-tombstones.js'
 
 const AUTOPILOT_BODY_LIMIT = 1024 * 1024 * 5
 
@@ -595,17 +612,20 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         let storedAddons
         let targetActiveUrl
         let readVersion
+        let source
         try {
             const freshRow = id
-                ? await autopilotDb.get('SELECT addon_list, active_url, is_active, updated_at FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, ownerSyncUser])
+                ? await autopilotDb.get('SELECT addon_list, active_url, is_active, updated_at FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses WHERE sync_user = autopilot_rules.owner_sync_user)', [id, ownerSyncUser])
                 : null
             if (!freshRow || freshRow.is_active === 0) {
                 fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule ${id} vanished before echo enforcement; skipping.`)
                 return
             }
             readVersion = freshRow.updated_at ?? 0
-            let freshList = null
-            if (freshRow.addon_list) {
+            source = await loadCanonicalWriteSource(accountId, ownerSyncUser)
+            if (source.addons?.length === 0) return
+            let freshList = source.addons
+            if (freshList == null && freshRow.addon_list) {
                 const decrypted = decrypt(freshRow.addon_list, FALLBACK_KEYS)
                 if (!decrypted) throw new Error('stored addon_list is unreadable')
                 freshList = JSON.parse(decrypted)
@@ -633,10 +653,23 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const payloadHash = hashEnforcementPayload({ authKey: authKey || connectionId, safeChain, targetActiveUrl, storedAddons })
         if (shouldDebounceEnforcement(id, payloadHash)) return
 
+        // An older browser can save a rule with a stale snapshot. Check both
+        // the rule and its library again after waiting for the provider queue.
+        const canWrite = async () => {
+            const current = await loadCanonicalSnapshot(accountId, ownerSyncUser)
+            if (current.version !== source.version) return false
+            return !!await autopilotDb.get(
+                `SELECT 1 FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND account_id = $3
+                 AND COALESCE(updated_at, 0) = $4 AND is_active = 1 AND is_automatic = 1
+                 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses WHERE sync_user = autopilot_rules.owner_sync_user)`,
+                [id, ownerSyncUser, accountId, readVersion])
+        }
+        const mode = { authoritativeMembership: source.provenance === 'canonical', canWrite }
+
         // Route sync is user initiated; enforce immediately so backups are hidden
         // without waiting for the next worker pass or a frontend refresh.
         Promise.resolve()
-            .then(() => syncStremioLive({ authKey, platform: (platform || 'stremio').toLowerCase(), connectionId, accountId, ownerSyncUser }, safeChain, targetActiveUrl, accountId, id, storedAddons, false))
+            .then(() => syncStremioLive({ authKey, platform: (platform || 'stremio').toLowerCase(), connectionId, accountId, ownerSyncUser }, safeChain, targetActiveUrl, accountId, id, storedAddons, false, ownerSyncUser, mode))
             .then(async (reconciledList) => {
                 if (id && Array.isArray(reconciledList)) {
                     const storedAddonList = await loadStoredAddonList(id, ownerSyncUser)
@@ -680,10 +713,17 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             reply.status(400);
             return { error: validationError }
         }
-        return withAccountWriteLock(authUser, [accountId], async (conn) => {
+        return withAccountWriteLock(authUser, [accountId, `rule:${id}`], async (conn) => {
             if (await isAccountTombstoned(authUser, accountId, conn)) {
                 reply.status(409)
                 return { error: ACCOUNT_DELETED_ERROR }
+            }
+            // A purged id is gone for good: the marker is written in the purge
+            // transaction and survives restarts, so a stale device replaying its
+            // local copy can never recreate the row. New ids are unaffected.
+            if (await isRulePurged(conn, authUser, id)) {
+                reply.status(409)
+                return { success: false, purged: true, ruleId: id, code: 'rule_purged', error: RULE_PURGED_ERROR }
             }
 
             const existingRule = await conn.get('SELECT account_id, auth_key, priority_chain, addon_list, active_url, webhook_url, notify_enabled, is_active, is_automatic, cooldown_ms, message_template, name, owner_sync_user, custom_check_urls, platform, connection_id, connection_generation FROM autopilot_rules WHERE id = $1', [id])
@@ -791,9 +831,15 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 results.push({ id: id || null, ok: false, error: validationError })
                 continue
             }
-            await withAccountWriteLock(authUser, [accountId], async (conn) => {
+            await withAccountWriteLock(authUser, [accountId, `rule:${id}`], async (conn) => {
                 if (await isAccountTombstoned(authUser, accountId, conn)) {
                     results.push({ id, ok: false, error: ACCOUNT_DELETED_ERROR })
+                    return
+                }
+                // One purged entry is refused on its own; the rest of the batch
+                // (including brand-new ids) is still processed normally.
+                if (await isRulePurged(conn, authUser, id)) {
+                    results.push(rulePurgedResult(id))
                     return
                 }
 
@@ -1101,11 +1147,17 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             return { error: 'Forbidden' }
         }
 
-        const removed = await db.tx(async (tx) => {
+        // Switching setups also detaches rules via DELETE, including on older
+        // clients. Only a deliberate removal should prevent later reattachment.
+        const permanent = request.query?.permanent === 'true'
+        const removed = await withAccountWriteLock(authUser, [`rule:${id}`, rule?.account_id || null], (conn) => conn.tx(async (tx) => {
             const rows = await tx.query('DELETE FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 RETURNING id, updated_at', [id, authUser])
-            if (rows.length) await tx.run('DELETE FROM autopilot_rule_stats WHERE rule_id = $1', [id])
+            if (rows.length) {
+                await tx.run('DELETE FROM autopilot_rule_stats WHERE rule_id = $1', [id])
+                if (permanent) await recordRuleTombstones(tx, authUser, rows.map(row => ({ id: row.id, accountId: rule?.account_id || null })))
+            }
             return rows
-        })
+        }))
         retireRuleCaches?.(removed)
         clearRuleRuntimeState?.(id)
         if (rule?.account_id) invalidateAccountCaches(rule.account_id)
@@ -1113,6 +1165,10 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         return { success: true }
     })
 
+    // Compatibility route for clients that only know the account-wide purge. The
+    // snapshot is taken server-side inside the transaction and only those exact
+    // rows are removed, so a rule created after the snapshot survives. Matching
+    // stats and history go with the rows that were actually deleted.
     fastify.delete('/api/autopilot/account/:accountId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
@@ -1126,23 +1182,90 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             return { success: true, deleted: 0 }
         }
 
-        const result = await db.tx(async (tx) => {
-            const removed = await tx.query('DELETE FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 RETURNING id, updated_at', [accountId, authUser])
-            const ruleIds = removed.map(r => r.id)
-            for (let offset = 0; offset < ruleIds.length; offset += 500) {
-                const ids = ruleIds.slice(offset, offset + 500)
-                const placeholders = ids.map((_, i) => `$${i + 1}`).join(',')
-                await tx.run(`DELETE FROM autopilot_rule_stats WHERE rule_id IN (${placeholders})`, ids)
-                await tx.run(`DELETE FROM failover_history WHERE rule_id IN (${placeholders})`, ids)
-            }
-            return { changes: removed.length, ruleIds: removed }
-        })
-        retireRuleCaches?.(result.ruleIds)
+        // Serialize with sync (which locks the same account/rule keys) so the
+        // snapshot, the delete and its tombstones are one atomic step.
+        const knownIds = (await db.query('SELECT id FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2', [accountId, authUser])).map(row => row.id)
+        const result = await withAccountWriteLock(authUser, [accountId, ...knownIds.map(id => `rule:${id}`)], (conn) =>
+            conn.tx(async (tx) => deleteAccountRulesSnapshot(tx, authUser, accountId)))
+        retireRuleCaches?.(result.deletedRules)
         clearAccountRuleRuntimeState?.(accountId)
         invalidateAccountCaches(accountId)
         fastify.log.info({ category: 'Autopilot' }, `Bulk-deleted rules for account ${maskContext(accountId)}...`)
-        return { success: true, deleted: result?.changes || 0 }
+        return { success: true, deleted: result.changes }
     })
+
+    // Truthful, server-derived preview: every owner rule in the selection,
+    // including paused rows and rules this device has never seen (serverOnly when
+    // the client sends its local ids). Read-only.
+    fastify.post('/api/autopilot/purge-preview', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        const body = request.body || {}
+        const localRuleIds = Array.isArray(body.localRuleIds)
+            ? body.localRuleIds.filter(id => typeof id === 'string')
+            : null
+        const preview = await loadPurgePreview(db, authUser, body.selection, localRuleIds)
+        return preview
+    })
+
+    // Confirm exactly what was reviewed. Owner, id and content revision are
+    // rechecked in the deleting transaction; any drift refuses the whole request
+    // and returns a fresh preview instead of removing a partially stale list.
+    fastify.post('/api/autopilot/purge-confirm', { bodyLimit: 1024 * 128, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        assertWritablePrimary()
+        const body = request.body || {}
+        const reviewed = normalizePurgeReview(body.reviewed)
+        if (reviewed.length === 0) { reply.status(400); return { error: 'reviewed rules are required' } }
+        const selection = normalizePurgeSelection(body.selection)
+        const expectAll = body.expectAll === true
+        const revision = typeof body.revision === 'string' ? body.revision : null
+
+        // Lock every account and rule the review can touch before opening the
+        // transaction. Sync takes the same keys, so a replay can never slip its
+        // tombstone check between this purge's check and its delete.
+        const preRows = await loadPurgeRowsForReview(db, authUser, {
+            selection,
+            ruleIds: expectAll ? null : reviewed.map(entry => entry.id),
+        })
+        const lockKeys = [
+            ...preRows.map(row => row.account_id || null),
+            ...preRows.map(row => `rule:${row.id}`),
+            ...reviewed.map(entry => `rule:${entry.id}`),
+        ]
+
+        try {
+            const result = await withAccountWriteLock(authUser, lockKeys, (conn) => conn.tx(async (tx) => {
+                const currentRows = await loadPurgeRowsForReview(tx, authUser, {
+                    selection,
+                    ruleIds: expectAll ? null : reviewed.map(entry => entry.id),
+                })
+                const comparison = comparePurgeReview({ reviewed, currentRows, revision, expectAll })
+                if (!comparison.ok) throw new PurgeStaleError(comparison.staleRuleIds)
+                const accountIdsById = new Map(currentRows.map(row => [row.id, row.account_id]))
+                const deleted = await deleteReviewedPurgeRules(tx, authUser, reviewed, accountIdsById)
+                const deletedSet = new Set(deleted.deletedRuleIds)
+                const accountIds = [...new Set(currentRows.filter(row => deletedSet.has(row.id)).map(row => row.account_id).filter(Boolean))]
+                return { ...deleted, accountIds }
+            }))
+            retireRuleCaches?.(reviewed.map(entry => ({ id: entry.id, updated_at: Number(entry.revision) })))
+            for (const id of result.deletedRuleIds) clearRuleRuntimeState?.(id)
+            for (const accountId of result.accountIds) invalidateAccountCaches(accountId)
+            return { success: true, ...result }
+        } catch (err) {
+            if (!(err instanceof PurgeStaleError)) throw err
+            const fresh = await loadPurgePreview(db, authUser, selection, null)
+            reply.status(409)
+            return {
+                error: 'Autopilot rules changed since they were reviewed. Review the refreshed list and try again.',
+                code: 'stale_preview',
+                staleRuleIds: err.ruleIds,
+                preview: fresh,
+            }
+        }
+    })
+
 
     fastify.get('/api/accounts/server-residue', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const authUser = await verifyAuth(request)
@@ -1377,7 +1500,11 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             statsUpdated = Math.max(statsUpdated, Number(v.stats_updated) || 0)
             memoryRevision = Math.max(memoryRevision, getRuleRevision?.(v.id) || 0)
         }
-        const stateVersion = `${(versionRows || []).length}:${rulesUpdated}:${statsUpdated}:${memoryRevision}`
+        // Total owner rules (active + inactive) from the rows just read: the overlap guard
+        // counts every sibling rule, so a client must discover inactive-only owners too.
+        // No extra query and activeRuleCount keeps its active-only meaning.
+        const ruleCount = (versionRows || []).length
+        const stateVersion = `${ruleCount}:${rulesUpdated}:${statsUpdated}:${memoryRevision}`
         // Global tripwire state only: when it tripped and why, no per-user data.
         const tripped = autopilotTripwire.status()
         const safeMode = tripped ? { since: tripped.since, reason: tripped.reason } : null
@@ -1385,7 +1512,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const watchdog = serverState.autopilotWatchdog
         const endedAt = serverState.autopilotLastCycleEndedAt
         return {
-            lastWorkerRun: serverState.lastWorkerRun, activeRuleCount: row ? Number(row.count) : activeRuleCount, lastCycle: serverState.autopilotLastCycleStats, safeMode,
+            lastWorkerRun: serverState.lastWorkerRun, activeRuleCount: row ? Number(row.count) : activeRuleCount, ruleCount, lastCycle: serverState.autopilotLastCycleStats, safeMode,
             lastCycleAgeMs: endedAt ? Math.max(0, Date.now() - endedAt) : null,
             watchdog: watchdog ? { trips: watchdog.trips, lastTripAt: watchdog.lastTripAt } : null,
             stateVersion,

@@ -43,7 +43,7 @@ export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = 
     return {
         capabilities: ['addons'],
 
-        async readAddons(authKey) {
+        async readAddons(authKey, { repairNull = true } = {}) {
             assertAuthKey(authKey)
             const getCollection = async () => {
                 try {
@@ -72,6 +72,9 @@ export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = 
             }
             let addons = collectionOf(await getCollection())
             if (addons === null) {
+                // A read-only caller (the canonical authority) must never rewrite the
+                // platform collection as a side effect of reading it.
+                if (!repairNull) throw new Error('Stremio addonCollectionGet returned a null collection; refusing a read that would rewrite it')
                 // a null collection is corrupted server-side and stays null until a Set re-initializes it
                 trace('stremio-driver', 'addons-null-repair', {})
                 await this.writeAddons(authKey, [])
@@ -81,15 +84,19 @@ export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = 
             return addons
         },
 
-        async writeAddons(authKey, addons) {
+        async writeAddons(authKey, addons, { canWrite } = {}) {
             assertAuthKey(authKey)
             try {
-                const res = await enqueueProxyRequest(STREMIO_API, () => fetch(`${STREMIO_API}/addonCollectionSet`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ type: 'AddonCollectionSet', authKey, addons: addons.map(addon => ({ ...addon, transportUrl: addonManifestUrl(addon.transportUrl) })) }),
-                    signal: AbortSignal.timeout(timeoutMs)
-                }))
+                const res = await enqueueProxyRequest(STREMIO_API, async () => {
+                    // The proxy queue may have held this request since the rule was checked.
+                    if (canWrite && !await canWrite()) throw Object.assign(new Error('Autopilot paused or rule removed'), { code: 'rule_changed' })
+                    return fetch(`${STREMIO_API}/addonCollectionSet`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ type: 'AddonCollectionSet', authKey, addons: addons.map(addon => ({ ...addon, transportUrl: addonManifestUrl(addon.transportUrl) })) }),
+                        signal: AbortSignal.timeout(timeoutMs)
+                    })
+                })
                 if (!res.ok) {
                     const body = await res.text().catch(() => '')
                     const err = new Error(`addonCollectionSet returned ${res.status}: ${body}`)

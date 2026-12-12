@@ -38,3 +38,51 @@ export function createPollCadence(): PollCadence {
 export function isStatePullDue(lastPullAt: number, now: number): boolean {
     return now - lastPullAt >= STATE_PULL_MAX_AGE_MS
 }
+
+/**
+ * A server count is trusted only when it is a finite, non-negative number. Anything
+ * else (older server omitting the field, a string, NaN, a negative) is "not reported"
+ * so callers can fall back instead of believing a fabricated zero.
+ */
+export function readReportedCount(value: unknown): number | null {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+    return Math.floor(value)
+}
+
+export interface AutopilotPullDecision {
+    /** Total owner rules reported by the pulse (active + inactive); null on older servers. */
+    ruleCount: number | null
+    /** Active-only count, the only presence signal older servers report. */
+    activeRuleCount: number | null
+    /** Rules this client already holds. */
+    localRuleCount: number
+    /** The pulse stateVersion differs from the last acknowledged one. */
+    versionChanged: boolean
+    /** The server worker heartbeat advanced (servers without a stateVersion). */
+    heartbeatAdvanced: boolean
+    /** The maximum state age elapsed, so a stopped worker still refreshes. */
+    pullDue: boolean
+    /** The server reports the opaque stateVersion. */
+    hasStateVersion: boolean
+}
+
+/**
+ * Whether a pulse says a states pull is worth doing.
+ *
+ * New servers report the total owner rule count: an inactive-only owner still has
+ * rules the overlap guard counts, so an empty client must pull once instead of
+ * treating the unknown total as zero. Older servers only report active rules, so one
+ * bounded due/version pull still discovers an inactive-only owner.
+ * A remote no-rule transition (ruleCount 0) still pulls when local rules exist and the
+ * version moved, so stale local rules can be reconciled.
+ */
+export function shouldPullAutopilotState(input: AutopilotPullDecision): boolean {
+    const serverHasRules = input.ruleCount !== null
+        ? input.ruleCount > 0
+        : (input.activeRuleCount ?? 0) > 0 || input.versionChanged || input.pullDue
+    const hasSomethingToPull = serverHasRules || (input.localRuleCount > 0 && input.versionChanged)
+    const stateIsStale = input.hasStateVersion
+        ? input.versionChanged || input.pullDue
+        : input.heartbeatAdvanced || input.pullDue
+    return hasSomethingToPull && stateIsStale
+}

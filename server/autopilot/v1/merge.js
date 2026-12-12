@@ -1,7 +1,26 @@
 import { normalizeAddonUrl } from '../../utils/addon-url.js'
 import { maskContext, truncateUrl } from '../../utils/log-helpers.js'
 import { urlRef } from './url-ref.js'
-import { preserveLiveMembers } from '../one-active.js'
+import { applyOneActiveFlags, preserveLiveMembers } from '../one-active.js'
+
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Same-instance key for the one config layout we understand:
+// /stremio/<uuid>/<opaque config>/manifest.json. Only the opaque config is ignored;
+// origin, port, route and uuid are kept exactly. Unknown layouts return null so
+// they are never folded.
+function anchoredConfigIdentity(url) {
+    if (!url) return null
+    let parsed
+    try { parsed = new URL(String(url).replace(/^stremio:\/\//i, 'https://')) } catch { return null }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    // normalized comparison keys have already dropped /manifest.json
+    const match = parsed.pathname.match(/^(\/stremio)\/([^/]+)\/([^/]+)(?:\/manifest\.json)?$/)
+    if (!match) return null
+    const [, route, uuid] = match
+    if (!UUID_SEGMENT.test(uuid)) return null
+    return `${parsed.protocol}//${parsed.hostname.toLowerCase()}${parsed.port ? `:${parsed.port}` : ''}|${route}/${uuid.toLowerCase()}`
+}
 
 export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, recordFailoverHistory, isSubstantial, fetchManifestRaw, siblingChainPlans = null, runtimeState = null, loadStremioExcludedUrls = null, loadExcludedUrls = null, cycleCache = null }) {
     // retainedUrls: chain members owned by other rules of the account (sibling plans),
@@ -97,11 +116,11 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
      * Sync to Stremio (Manager-Mirror Mode).
      * Behaves exactly like the Manager's toggle buttons.
      */
-    const buildReconciledList = async (authKey, chain, activeUrl, accountId, ruleId, storedAddonList = [], forceReinstall = false, ownerSyncUser = undefined, connectionId = undefined) => {
+    const buildReconciledList = async (authKey, chain, activeUrl, accountId, ruleId, storedAddonList = [], forceReinstall = false, ownerSyncUser = undefined, connectionId = undefined, { authoritativeMembership = false } = {}) => {
         const liveReadKey = `${accountId}\0${connectionId || ''}\0${authKey}`
         let liveRead = cycleCache?.liveRead.get(liveReadKey)
         if (!liveRead) {
-            liveRead = Promise.resolve().then(() => stremioDriver.readAddons(authKey))
+            liveRead = Promise.resolve().then(() => stremioDriver.readAddons(authKey, { repairNull: false }))
             if (cycleCache) {
                 cycleCache.liveRead.set(liveReadKey, liveRead)
                 liveRead.catch(() => cycleCache.liveRead.delete(liveReadKey))
@@ -134,8 +153,17 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
         const normalizedChainSet = new Set(normalizedChain);
         const normalizedActive = normalizeAddonUrl(activeUrl).toLowerCase();
 
-        // Canonical list is the authoritative base whenever it has content: the live
-        // read only verifies, repairs and prunes genuinely user-removed non-chain addons.
+        // The saved hub already contains the complete membership, order and
+        // destination metadata. A provider read is only a comparison for dispatch.
+        if (authoritativeMembership) {
+            if (!storedAddonList.some(a => normalizeAddonUrl(a.transportUrl).toLowerCase() === normalizedActive)) {
+                throw Object.assign(new Error('The selected addon is missing from the saved library'), { code: 'missing_chain_target' })
+            }
+            const { list } = applyOneActiveFlags(storedAddonList, normalizedChain, normalizedActive, preserved)
+            return { canonical: preserveLiveMembers(list, remoteAddons, preserved), remoteAddons, normalizedActive, preserveUrls: preserved }
+        }
+
+        // Only legacy snapshots need provider reconciliation and variant recovery.
         const baseAddonList = (storedAddonList && storedAddonList.length > 0)
             ? [...storedAddonList]
             : [...remoteAddons]; // empty canonical: the live collection seeds the order
@@ -157,6 +185,12 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
             }
         }
         const baseNormSet = new Set(baseAddonList.map(a => normalizeAddonUrl(a.transportUrl).toLowerCase()));
+        // Only rows present before the chain loop can be replaced in place; a row appended
+        // for an earlier chain entry is never a variant source for a later one.
+        const initialBaseCount = baseAddonList.length;
+        // Same protection sets mergeAddons receives: never replace a row another rule,
+        // a contested URL or a destination exclusion owns.
+        const replacementRetained = new Set([...preserved, ...siblingManagedUrls, ...stremioExcluded].map(u => normalizeAddonUrl(u).toLowerCase()));
 
         for (let idx = 0; idx < normalizedChain.length; idx++) {
             const normUrl = normalizedChain[idx];
@@ -190,7 +224,47 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
                     }
                 }
 
-                if (remote) {
+                // A chain config variant replaces one base row in place only when the
+                // chain names this instance once and the base/live groups are each exactly
+                // one row. Eligibility is checked after uniqueness, never before.
+                let replacement = null
+                if (!remote && !remoteById && !forceReinstall) {
+                    const chainIdentity = anchoredConfigIdentity(chain[idx])
+                    if (chainIdentity) {
+                        const chainIdentityCount = normalizedChain.filter(u => anchoredConfigIdentity(u) === chainIdentity).length
+                        const liveIdentityRows = remoteAddons.filter(a => anchoredConfigIdentity(a.transportUrl) === chainIdentity)
+                        const identityBaseRows = []
+                        for (let baseIdx = 0; baseIdx < initialBaseCount; baseIdx++) {
+                            const addon = baseAddonList[baseIdx]
+                            if (!addon || anchoredConfigIdentity(addon.transportUrl) !== chainIdentity) continue
+                            identityBaseRows.push({ index: baseIdx, addon, norm: normalizeAddonUrl(addon.transportUrl).toLowerCase() })
+                        }
+                        const sole = identityBaseRows.length === 1 ? identityBaseRows[0] : null
+                        const live = liveIdentityRows.length === 1 ? liveIdentityRows[0] : null
+                        const eligible = Boolean(sole)
+                            && Boolean(sole.addon.manifest?.id) && isSubstantial(sole.addon.manifest)
+                            && !normalizedChainSet.has(sole.norm)
+                            && !replacementRetained.has(sole.norm)
+                            && !sole.addon.flags?.protected
+                        // Unknown live id is not agreement. A recovered id that contradicts
+                        // the candidate or live identity is evidence against replacement.
+                        const liveAgrees = eligible && Boolean(live?.manifest?.id) && live.manifest.id === sole.addon.manifest.id
+                        const recoveredConflicts = eligible && Boolean(recoveredManifest?.id)
+                            && (recoveredManifest.id !== sole.addon.manifest.id
+                                || (live?.manifest?.id && recoveredManifest.id !== live.manifest.id))
+                        if (chainIdentityCount === 1 && eligible && liveAgrees && !recoveredConflicts) {
+                            replacement = sole
+                        }
+                    }
+                }
+
+                if (replacement) {
+                    const original = baseAddonList[replacement.index]
+                    // Keep order, manifest, flags and metadata; only the config URL moves.
+                    baseAddonList[replacement.index] = { ...original, transportUrl: chain[idx] }
+                    baseNormSet.delete(replacement.norm)
+                    fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Replacing config variant in place: ${urlRef(replacement.norm)} -> ${urlRef(chain[idx])}`)
+                } else if (remote) {
                     baseAddonList.push(recoveredManifest ? { ...remote, manifest: recoveredManifest } : remote);
                 } else if (remoteById) {
                     fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Recovered manifest for swapped URL: ${urlRef(chain[idx])}`)

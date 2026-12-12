@@ -54,6 +54,7 @@ import { NotificationsSection } from '@/components/settings/NotificationsSection
 import { ThemeSection } from '@/components/settings/ThemeSection'
 import { DangerZone } from '@/components/settings/DangerZone'
 import { InstallAppCard } from '@/components/settings/InstallAppCard'
+import { AutopilotSafety } from '@/components/settings/AutopilotSafety'
 import { RepairTools } from '@/components/settings/RepairTools'
 import { IntegrationsSection } from '@/components/settings/IntegrationsSection'
 import { ApiKeysSection } from '@/components/settings/ApiKeysSection'
@@ -837,6 +838,7 @@ export function SettingsPage() {
 
             <div data-settings-anchor="repair-recovery" className={sectionAnchorClass('repair-recovery')}>
                 {sectionHeading('Repair')}
+                <AutopilotSafety />
                 <RepairTools />
             </div>
         </>

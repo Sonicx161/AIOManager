@@ -17,8 +17,10 @@
  *
  * Default policy: inbound adds/updates propagate into the Hub; inbound DELETES do not
  * shrink it (AIOStreams is an add/update writer; removals stay an AIOManager action).
- * Flip with `inboundDeletesShrink: true`. This is the only behavioural knob; everything
- * else is forced by correctness.
+ * The pre-push reconcile passes `'unmodified'` because the stored canonical row is the
+ * saved authority there: a Hydra removal must reach the client, while a row the user
+ * edited locally is still pending and survives. `true` shrinks unconditionally. This is
+ * the only behavioural knob; everything else is forced by correctness.
  */
 
 import { mergeDestinationsPolicy } from './addon-destinations.ts'
@@ -45,10 +47,14 @@ function keepMergedDestinations(row: CanonicalAddon, other: CanonicalAddon | und
 
 export interface ThreeWayMergeOptions {
     /**
-     * When true, an addon present in `base` but absent from `remote` is treated as an
-     * inbound deletion and removed. Default false: inbound writers add/update only.
+     * How to treat an addon present in `base` but absent from `remote`.
+     * - `false` (default): inbound writers add/update only; keep the local row.
+     * - `true`: the inbound deletion wins; drop the local row.
+     * - `'unmodified'`: drop it only when the local row still carries the base's
+     *   user-editable intent. A locally edited row (disabled flag, destinations,
+     *   metadata, ...) is a pending local edit and is kept.
      */
-    inboundDeletesShrink?: boolean
+    inboundDeletesShrink?: boolean | 'unmodified'
     /** Deleted addons (normalized URL -> deletedAt): an inbound-only key is a delete, not an add. */
     tombstones?: Record<string, number> | undefined
 }
@@ -64,6 +70,35 @@ function keyOf(a: CanonicalAddon | undefined): string {
     if (!a || typeof a !== 'object') return ''
     const url = (a.transportUrl ?? (a as Record<string, unknown>).url) as unknown
     return typeof url === 'string' ? url : ''
+}
+
+/**
+ * The user-editable intent of a canonical row. Manifest data is provider-owned and is
+ * refreshed in place by every read, so a manifest-only difference between the hub and
+ * the recorded base must not read as a pending local edit.
+ */
+function intentOf(a: CanonicalAddon, base: CanonicalAddon): string {
+    const row = a as Record<string, unknown>
+    const flags = (row.flags || {}) as Record<string, unknown>
+    // lastUpdated/originalManifest are provider-derived stamps rewritten by every
+    // manifest refresh; only the user-facing metadata fields express intent.
+    const { lastUpdated: _stamp, originalManifest: _original, ...metadata } = (row.metadata ?? {}) as Record<string, unknown>
+    // Refresh can copy display fields from the existing manifest. Compare both
+    // sides to the same ancestor so a genuine subsequent rename still counts.
+    const manifest = base.manifest as Record<string, unknown> | undefined
+    if (metadata.customName === manifest?.name) delete metadata.customName
+    if (metadata.customLogo === manifest?.logo) delete metadata.customLogo
+    if (metadata.customDescription === manifest?.description) delete metadata.customDescription
+    return stable({
+        enabled: flags.enabled ?? true,
+        protected: flags.protected ?? false,
+        destinations: row.destinations ?? null,
+        metadata,
+        catalogOverrides: row.catalogOverrides ?? null,
+        syncToLibrary: row.syncToLibrary ?? null,
+        transportName: row.transportName ?? null,
+        note: row.note ?? null,
+    })
 }
 
 /** Deterministic stringify (recursively key-sorted) for value-equality comparison. */
@@ -176,8 +211,11 @@ export function threeWayMergeCanonical(
             else result.push(keepMergedDestinations(L as CanonicalAddon, R))
         } else if (inL && !inR) {
             if (inB) {
-                // In base + local, gone from remote → inbound deletion.
-                if (!inboundDeletesShrink) result.push(L as CanonicalAddon)
+                // In base + local, gone from remote → inbound deletion. Honour it unless
+                // this mode keeps locally edited rows and the user changed this one.
+                const shrink = inboundDeletesShrink === true
+                    || (inboundDeletesShrink === 'unmodified' && intentOf(L, B) === intentOf(B, B))
+                if (!shrink) result.push(L as CanonicalAddon)
             } else {
                 // Not in base → client added it since last sync → keep.
                 result.push(L as CanonicalAddon)

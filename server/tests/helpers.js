@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS sync_checkpoint_watch_sections (
   PRIMARY KEY (workspace, revision)
 );
 
+CREATE TABLE IF NOT EXISTS autopilot_pauses (sync_user TEXT PRIMARY KEY, pause_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS autopilot_rules (
   id TEXT PRIMARY KEY,
   account_id TEXT,

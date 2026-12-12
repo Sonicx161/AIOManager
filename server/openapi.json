@@ -1270,6 +1270,24 @@
         }
       }
     },
+    "/api/autopilot/purge-preview": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/autopilot/purge-confirm": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
     "/api/accounts/server-residue": {
       "get": {
         "responses": {
@@ -1373,6 +1391,22 @@
       }
     },
     "/api/autopilot/states": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/autopilot/safety": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      },
       "post": {
         "responses": {
           "200": {
