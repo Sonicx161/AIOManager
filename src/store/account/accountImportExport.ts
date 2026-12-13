@@ -401,6 +401,7 @@ async function buildExportData(
     includeCredentialsValue: boolean,
     forSync: boolean,
     onLockedAccount?: (account: { id: string; name: string }) => void,
+    accounts?: Account[],
 ): Promise<Record<string, unknown>> {
     const store = await getStore()
     const manifestMap: Record<string, AddonDescriptor['manifest']> = {}
@@ -421,7 +422,7 @@ async function buildExportData(
 
     const lockedExportAccounts: Array<{ id: string; name: string }> = []
     const exportedAccounts = await Promise.all(
-        store.getState().accounts.map(async (acc) => {
+        (accounts ?? store.getState().accounts).map(async (acc) => {
             const secrets = includeCredentialsValue
                 ? await decryptExportedAccountSecrets(getStremioAuthKey(acc), acc.password, decrypt, getEncryptionKey())
                 : { authKey: undefined, password: undefined, locked: false }
@@ -565,10 +566,10 @@ export async function exportAccounts(includeCredentialsValue: boolean) {
     }
 }
 
-export async function exportAccountsForSyncWithLocked(): Promise<{ data: Record<string, unknown>; lockedAccounts: Array<{ id: string; name: string }> }> {
+export async function exportAccountsForSyncWithLocked(accounts?: Account[]): Promise<{ data: Record<string, unknown>; lockedAccounts: Array<{ id: string; name: string }> }> {
     const lockedAccounts: Array<{ id: string; name: string }> = []
     try {
-        const data = await buildExportData(true, true, account => lockedAccounts.push(account))
+        const data = await buildExportData(true, true, account => lockedAccounts.push(account), accounts)
         return { data, lockedAccounts }
     } catch (error) {
         if (import.meta.env.DEV) console.error('Failed to export accounts for sync:', error)

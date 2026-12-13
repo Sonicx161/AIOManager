@@ -1,3 +1,4 @@
+import { activeCanonicalReview } from '../lib/canonical-review.js'
 import crypto from 'crypto'
 import db from '../db.js'
 import { kvHeadIndexed, kvHeadSource } from '../lib/kv-head.js'
@@ -699,6 +700,18 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             || Object.keys(data).some(key => !['data', 'compressed', 'syncSalt', 'baseContentHash', 'checkpointDependencies', 'noteNotice'].includes(key)))) {
             return reply.code(400).send({ error: 'Invalid primary checkpoint' })
         }
+        let canonicalReview = null
+        if (!primaryOnly && Object.hasOwn(data, 'canonicalReview') && data.canonicalReview != null) {
+            const rawReview = data.canonicalReview
+            if (!rawReview || typeof rawReview !== 'object' || Array.isArray(rawReview)
+                || typeof rawReview.accountId !== 'string' || !rawReview.accountId
+                || typeof rawReview.id !== 'string' || !rawReview.id) {
+                reply.status(400)
+                return { error: 'Malformed canonicalReview payload' }
+            }
+            canonicalReview = { accountId: rawReview.accountId, id: rawReview.id }
+        }
+        if (Object.hasOwn(data, 'canonicalReview')) delete data.canonicalReview
         const capturePrimary = !primaryOnly && !disabled('HILLCLIMB_PRIMARY_PUBLISH')
             && request.headers['x-sync-capture-primary'] === '1'
         const serverStremioCredentialedAccounts = primaryOnly ? [] : await listStremioCredentialedAccountIds(id)
@@ -815,7 +828,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
         // Postgres only: on SQLite a read outside the tx shares its connection and can see uncommitted writes.
         const head = deviceSameAccount ? request.deviceAuth.head : preTxRow
-        if (!retainingWatch && db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
+        if (!retainingWatch && !canonicalReview && db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
             && (deviceSameAccount || timingSafeEqual(getCachedAuthBound(passwordCacheKey(id), head.password), hashAuthPassword(password)))) {
             const serverUpdated = head.updated_at || 0
             const hasRevisionBase = clientBase !== null && head.content_hash != null
@@ -1019,7 +1032,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
                 // Revision checks precede even the no-op paths: a stale hint cannot
                 // certify rejected local state or replace the winning key registry.
-                if ((clientHint && row.content_hint === clientHint) || row.content_hash === contentHash) {
+                if (!canonicalReview && ((clientHint && row.content_hint === clientHint) || row.content_hash === contentHash)) {
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'unchanged', keysChanged, timing: Date.now() - postStart })
                     if (keysChanged && apiKeys && typeof apiKeys === 'object') {
                         await registerApiKeys(tx, id, apiKeys, pushedAccounts, lockedApiKeys ?? await readApiKeys(tx, id))
@@ -1125,6 +1138,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             // sha256 of each confirmed hub's stored plaintext: the client records it
             // as its base version so the next reconcile can skip unchanged hubs.
             const canonicalVersions = {}
+            let canonicalReviewResolved = null
             if (canonicalAddons && typeof canonicalAddons === 'object') {
                 const now = Date.now()
                 const emptyCanonicalIds = new Set()
@@ -1250,14 +1264,15 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
                     const lock = db.type === 'postgres' ? ' FOR UPDATE' : ''
                     const rows = await tx.query(
-                        `SELECT account_id, addon_list FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
+                        `SELECT * FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
                         [id, ...ids],
                     )
-                    for (const row of rows) storedCanonical.set(row.account_id, row.addon_list)
+                    for (const row of rows) storedCanonical.set(row.account_id, row)
                 }
                 for (const [accountId, addons] of canonicalWrites) {
                     const stored = JSON.stringify(addons)
-                    const currentEncrypted = storedCanonical.get(accountId)
+                    const currentRow = storedCanonical.get(accountId)
+                    const currentEncrypted = currentRow?.addon_list
                     let currentPlaintext = null
                     let currentParsed = null
                     if (currentEncrypted) {
@@ -1286,11 +1301,20 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                             continue
                         }
                     }
+                    const held = activeCanonicalReview(currentRow?.review_hold, currentParsed)
+                    const resolving = canonicalReview?.accountId === accountId
+                    if (resolving && (!baseVersion || !held?.id || held.id !== canonicalReview.id)) continue
+                    if (held && !resolving && !jsonStructurallyEqual(currentParsed, addons)) {
+                        canonicalReceipts[accountId] = 'rejected'
+                        canonicalReasons[accountId] = 'not-applied'
+                        continue
+                    }
                     // A structurally identical list is already stored. Do not rewrite it
                     // (updated_at churn) and report the server's own hash as the base.
                     if (currentPlaintext !== null && jsonStructurallyEqual(currentParsed, addons)) {
                         canonicalReceipts[accountId] = 'unchanged'
                         canonicalVersions[accountId] = crypto.createHash('sha256').update(currentPlaintext).digest('hex')
+                        if (resolving) canonicalReviewResolved = held.id
                         continue
                     }
                     const result = await tx.run(
@@ -1300,6 +1324,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     if ((result?.changes || 0) > 0) {
                         canonicalReceipts[accountId] = 'applied'
                         canonicalVersions[accountId] = crypto.createHash('sha256').update(stored).digest('hex')
+                        if (resolving) canonicalReviewResolved = held.id
                     } else {
                         canonicalReceipts[accountId] = 'rejected'
                         canonicalReasons[accountId] = 'not-applied'
@@ -1308,6 +1333,14 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
             }
 
+            if (canonicalReview) {
+                if (!canonicalReviewResolved) throw Object.assign(new Error('Review expired'), { code: 'STALE_ADDON_REVIEW' })
+                const cleared = await tx.run(
+                    'UPDATE account_canonical_addons SET review_hold = NULL WHERE account_id = $1 AND sync_user = $2 AND review_hold IS NOT NULL',
+                    [canonicalReview.accountId, id],
+                )
+                if (!cleared.changes) throw Object.assign(new Error('Review expired'), { code: 'STALE_ADDON_REVIEW' })
+            }
             await writeDestinationPolicies(tx, id, data.destinationPolicies, fastify.log)
 
             invalidateSyncResponseCache(id)
@@ -1331,6 +1364,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 ...canonicalV2Ack,
                 ...(Object.keys(canonicalVersions).length > 0 ? { canonicalVersions } : {}),
                 ...(Object.keys(canonicalReasons).length > 0 ? { canonicalReasons } : {}),
+                ...(canonicalReviewResolved ? { canonicalReviewResolved } : {}),
             }
         })
         // The ordered legacy-row pre-lock removes the known lock-order inversion, but
@@ -1362,6 +1396,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         }
         return pushOutcome
         } catch (err) {
+            if (err?.code === 'STALE_ADDON_REVIEW') {
+                return reply.code(409).send({ code: 'stale_addon_review', message: 'The saved addon list changed. Review it again.' })
+            }
             fastify.log.error({ category: 'Sync', fmt: 'sync.error', op: 'push', acct: request.params?.id ?? null, err }, `POST /api/sync error: ${err.message}`)
             trace('syncRoute', 'push.error', { accountId: request.params?.id, error: err.message, timing: Date.now() - postStart })
             reply.status(500)

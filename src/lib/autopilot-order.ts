@@ -5,8 +5,6 @@ import { normalizeAddonUrlForMatch as key } from './addon-url.ts'
 export type AutopilotOrderRule = Pick<FailoverRule,
     'id' | 'priorityChain' | 'activeUrl' | 'isActive' | 'isAutomatic' | 'skipReason' | 'lastError' | 'missingConnectionId'>
 
-// Use the complete saved list for priority, even if this login excludes a primary.
-// An ambiguous or held chain keeps its existing order.
 export function orderAutopilotAddons<T extends OrderableAddonRow>(
     output: T[],
     saved: readonly OrderableAddonRow[],
@@ -26,8 +24,6 @@ export function orderAutopilotAddons<T extends OrderableAddonRow>(
         }
     }
 
-    // Include inactive rules in overlap detection so an active rule cannot
-    // claim priority for another rule's backup.
     const claimed = new Set<string>()
     const candidates = rules.map(rule => {
         const urls = Array.isArray(rule.priorityChain) ? rule.priorityChain.map(key) : []

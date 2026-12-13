@@ -19,6 +19,7 @@ import { decodeSyncBlob, isValidAvatarPayload, isValidWatchPayload } from '@/lib
 import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snapshotSyncedSettingsValues } from '@/lib/synced-settings'
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
 import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
+import { clearServerAddonReviews, getServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
 import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal } from '@/lib/credential-heal'
@@ -355,7 +356,7 @@ interface SyncState {
     register: (password: string, name?: string) => Promise<void>
     login: (id: string, password: string, isSilent?: boolean, bypassGuard?: boolean, deviceUnlock?: { syncKey: CryptoKey }, context?: PullContext) => Promise<void>
     logout: () => void
-    syncToRemote: (isAuto?: boolean, isDebounced?: boolean, forceFull?: boolean, forcePush?: boolean,
+    syncToRemote: (isAuto?: boolean, isDebounced?: boolean, fullSync?: boolean | ReviewSave, forcePush?: boolean,
         fastRetained?: FastRetainedPush, noteEdit?: AccountNoteEdit) => Promise<boolean>
     syncFromRemote: (isSilent?: boolean, context?: { kind: 'notification' }) => Promise<void>
     refreshFromCloud: () => Promise<void>
@@ -414,7 +415,10 @@ export const useSyncStore = create<SyncState>()(
                 }))
             },
 
-            setServerUrl: (url) => set({ serverUrl: url }),
+            setServerUrl: (url) => {
+                if (get().serverUrl !== url) clearServerAddonReviews()
+                set({ serverUrl: url })
+            },
 
             setDisplayName: (name) => {
                 set((state) => ({
@@ -1584,6 +1588,7 @@ export const useSyncStore = create<SyncState>()(
                 endSessionAuthKey()
                 clearSyncCredentialCaches()
                 import('@/lib/device-session').then(({ deactivateDeviceAuth }) => deactivateDeviceAuth()).catch(() => {})
+                clearServerAddonReviews()
                 import('@/lib/canonical-base').then(({ clearCanonicalBases }) => clearCanonicalBases()).catch(() => {})
                 import('@/lib/pmdb-list-publisher').then(({ _invalidateAuthCache }) => _invalidateAuthCache()).catch(() => {})
                 import('@/api/hydra-providers').then(({ _clearCanonicalCache }) => _clearCanonicalCache()).catch(() => {})
@@ -1620,7 +1625,7 @@ export const useSyncStore = create<SyncState>()(
                 toast({ title: "Logged Out", description: "See you next time." })
             },
 
-            syncToRemote: async (isAuto: boolean = false, isDebounced: boolean = false, forceFull: boolean = false,
+            syncToRemote: async (isAuto: boolean = false, isDebounced: boolean = false, fullSync: boolean | ReviewSave = false,
                 forcePush: boolean = false, fastRetained?: FastRetainedPush, noteEdit?: AccountNoteEdit): Promise<boolean> => {
                 const markSender = (name: string) => {
                     if (noteEdit && import.meta.env.DEV) performance.mark(`hillclimb:${name}`)
@@ -1632,7 +1637,12 @@ export const useSyncStore = create<SyncState>()(
                 }
                 if (!ownership.current()) return false
                 const { auth, serverUrl, isInitialSyncCompleted } = get()
+                const forceFull = !!fullSync
+                const resolving = typeof fullSync === 'object' ? fullSync : undefined
+                const resolvingHub = resolving?.original.id
                 const pushCurrent = () => ownership.current() && get().auth.isAuthenticated && get().auth.id === auth.id
+                    && (!resolving || (resolving.review.current() && getServerAddonReview(resolving.original.id) === resolving.review
+                        && useAccountStore.getState().accounts.includes(resolving.original)))
                 const { isLocked } = useAuthStore.getState()
                 // Bug #52: a password-session that refreshed keeps its derived session credential,
                 // so pushes resume instead of silently skipping ("no in-session credentials").
@@ -1838,7 +1848,7 @@ export const useSyncStore = create<SyncState>()(
                 try {
                     const { reconcileInboundCanonical } = await import('@/store/account/accountCanonical')
                     if (!pushCurrent()) return false
-                    await reconcileInboundCanonical(ownership)
+                    await reconcileInboundCanonical(ownership, undefined, { skipAccountId: resolvingHub })
                 } catch (e) { if (import.meta.env.DEV) console.error('[Sync] Inbound canonical reconcile failed:', e) }
                 if (!pushCurrent()) return false
 
@@ -1862,7 +1872,8 @@ export const useSyncStore = create<SyncState>()(
                     const saltBase64 = salt ? btoa(String.fromCharCode(...salt)) : undefined
 
                     const { exportAccountsForSyncWithLocked } = await import('@/store/account/accountImportExport')
-                    const { data: exportedAccounts, lockedAccounts } = await exportAccountsForSyncWithLocked()
+                    const reviewedAccounts = resolving ? publishAccounts.map(a => a === resolving.original ? resolving.account : a) : undefined
+                    const { data: exportedAccounts, lockedAccounts } = await exportAccountsForSyncWithLocked(reviewedAccounts)
                     ownership.assert()
                     const rawAddons = useAddonStore.getState().exportLibrary(true)
                     const addonCount = Object.keys(useAddonStore.getState().library).length
@@ -2062,9 +2073,10 @@ export const useSyncStore = create<SyncState>()(
                     const { isFoldedHub, clearFoldedHub } = await import('@/lib/folded-hubs')
                     ownership.assert()
                     const emptiedHubs: string[] = []
-                    const canonicalPayload = useAccountStore.getState().accounts.reduce<Record<string, AddonDescriptor[]>>((map, a) => {
+                    const canonicalPayload = (reviewedAccounts ?? useAccountStore.getState().accounts).reduce<Record<string, AddonDescriptor[]>>((map, a) => {
+                        if (getServerAddonReview(a.id) && a.id !== resolvingHub) return map
                         map[a.id] = a.addons || []
-                        if (map[a.id].length === 0 && isFoldedHub(a.id)) emptiedHubs.push(a.id)
+                        if (map[a.id].length === 0 && (a.id === resolvingHub || isFoldedHub(a.id))) emptiedHubs.push(a.id)
                         return map
                     }, {})
                     // Per-hub revision this device last saw confirmed by the server. The
@@ -2072,11 +2084,12 @@ export const useSyncStore = create<SyncState>()(
                     // Hydra save). An empty map distinguishes an incomplete first
                     // read from a legacy client that does not track revisions.
                     const canonicalBaseVersions = Object.keys(canonicalPayload).reduce<Record<string, string>>((map, accountId) => {
-                        const hash = getCanonicalBaseEntry(accountId)?.hash
+                        const hash = resolving && accountId === resolvingHub ? resolving.review.hash : getCanonicalBaseEntry(accountId)?.hash
                         if (hash) map[accountId] = hash
                         return map
                     }, {})
-                    const destinationPolicies = useAccountStore.getState().accounts.reduce<Record<string, Record<string, NonNullable<AddonDescriptor['destinations']>>>>((map, a) => {
+                    const destinationPolicies = (reviewedAccounts ?? useAccountStore.getState().accounts).reduce<Record<string, Record<string, NonNullable<AddonDescriptor['destinations']>>>>((map, a) => {
+                        if (getServerAddonReview(a.id) && a.id !== resolvingHub) return map
                         const policy: Record<string, NonNullable<AddonDescriptor['destinations']>> = {}
                         for (const addon of a.addons || []) {
                             const url = normalizeAddonUrl(addon?.transportUrl || '').toLowerCase()
@@ -2119,6 +2132,7 @@ export const useSyncStore = create<SyncState>()(
                             ? { canonicalAddonsV2: { version: 2, compressed: true, data: await compressSyncPayload(JSON.stringify(dedupeCanonicalAddons(canonicalPayload))) } }
                             : { canonicalAddons: canonicalPayload }),
                         canonicalBaseVersions,
+                        ...(resolving ? { canonicalReview: { accountId: resolvingHub, id: resolving.review.id } } : {}),
                         destinationPolicies,
                         emptiedHubs,
                     })
@@ -2245,6 +2259,13 @@ export const useSyncStore = create<SyncState>()(
                     // Recheck push ownership after loading completion helpers.
                     const canonicalBase = await import('@/lib/canonical-base').catch(() => null)
                     if (!pushCurrent()) return false
+                    const canonicalReceipts = resData.canonical
+                    if (resolving) {
+                        const receipt = (canonicalReceipts as Record<string, unknown> | undefined)?.[resolving.original.id]
+                        if (resData.canonicalReviewResolved !== resolving.review.id || (receipt !== 'applied' && receipt !== 'unchanged')) {
+                            throw new Error('The server did not confirm the addon review.')
+                        }
+                    }
                     syncRuntime.lastSyncedAccountCount = accountCount
                     // The pushed settings are the cloud copy now: local edits stop counting as unsynced.
                     markSyncedSettingsPushed(sentSettingsValues)
@@ -2287,7 +2308,6 @@ export const useSyncStore = create<SyncState>()(
 
                     // Advance the merge base only on a confirmed push: base is what the server
                     // confirmed, never what we sent. A rejected hub keeps it and retries via a forced push.
-                    const canonicalReceipts = resData.canonical
                     let rejectedHubs: string[] = []
                     if (canonicalBase) {
                         // Server-reported per-hub stored-plaintext hashes ride the base so

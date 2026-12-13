@@ -7,9 +7,11 @@ import type { AddonDescriptor } from '@/types/addon'
 
 export interface CanonicalEntry {
     addons: AddonDescriptor[]
+    actions?: Array<Pick<import('./addon-actions').AddonActionEntry, 'urlKey' | 'installSeq' | 'deleteSeq' | 'deleteToken'>>
     updatedAt: number
     /** sha256 of the hub's stored canonical plaintext; absent on rows a server could not read. */
     hash?: string
+    review?: { id: string; positions: number[] }
 }
 
 // jsonBody: false omits Content-Type: a bodyless request with that header makes
@@ -168,30 +170,48 @@ export interface CanonicalFetchResult {
  * Read the server-readable canonical addon lists this sync user owns, keyed by account,
  * plus which accounts the server can read via a stored Stremio credential. Used by the
  * inbound reconcile to detect external (e.g. AIOStreams) writes before a push.
- * Best-effort: returns empty values on any failure so it never blocks a sync.
  */
-export async function fetchCanonical(): Promise<CanonicalFetchResult> {
+export async function fetchCanonical(includeActions = false, fresh = false): Promise<CanonicalFetchResult> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
-    const owner = `${base}|${useSyncStore.getState().auth.id}`
+    const owner = `${base}|${useSyncStore.getState().auth.id}|${includeActions}`
     const headers = await getAuthHeaders()
     const ownCache = canonicalCache?.owner === owner ? canonicalCache : null
-    if (ownCache?.etag) headers['If-None-Match'] = ownCache.etag
-    const res = await resilientFetch(`${base}/providers/canonical`, {
+    if (!fresh && ownCache?.etag) headers['If-None-Match'] = ownCache.etag
+    const res = await resilientFetch(`${base}/providers/canonical${includeActions ? '?actions=1' : ''}`, {
         headers,
         timeout: 10000,
     })
     if (res.status === 304 && ownCache) {
         return { canonical: ownCache.canonical, serverStremioCredentialedAccounts: ownCache.serverStremioCredentialedAccounts, serverCredentialedPlatforms: ownCache.serverCredentialedPlatforms }
     }
-    if (!res.ok) return { canonical: {}, serverStremioCredentialedAccounts: null, serverCredentialedPlatforms: null }
-    const body = await res.json().catch(() => ({}))
-    const canonical = (body.canonical || {}) as Record<string, CanonicalEntry>
+    if (!res.ok) throw new Error('Could not read saved addons.')
+    const body = await res.json()
+    if (!body?.canonical || typeof body.canonical !== 'object' || Array.isArray(body.canonical)) throw new Error('Invalid saved addon list.')
+    const canonical = body.canonical as Record<string, CanonicalEntry>
     const serverStremioCredentialedAccounts = Array.isArray(body.serverStremioCredentialedAccounts) ? body.serverStremioCredentialedAccounts as string[] : null
     const serverCredentialedPlatforms = body.serverCredentialedPlatforms && typeof body.serverCredentialedPlatforms === 'object' && !Array.isArray(body.serverCredentialedPlatforms)
         ? body.serverCredentialedPlatforms as Record<string, string[]>
         : null
     canonicalCache = { owner, canonical, serverStremioCredentialedAccounts, serverCredentialedPlatforms, etag: res.headers.get('etag') }
     return { canonical, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
+}
+
+export async function registerCanonicalReview(accountId: string, hash: string, positions: number[]): Promise<CanonicalEntry['review']> {
+    const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const res = await resilientFetch(`${base}/providers/canonical-review`, {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ accountId, hash, positions }),
+        timeout: 10000,
+    })
+    if (!res.ok) throw new Error('Could not register addon review.')
+    canonicalCache = null
+    const body = await res.json()
+    const review = body?.review
+    if (!review || typeof review.id !== 'string' || !review.id || !Array.isArray(review.positions)) {
+        throw new Error('Invalid review response.')
+    }
+    return review
 }
 
 export interface HydraSubscriber {

@@ -158,6 +158,54 @@ export async function readAddonActions(syncUser, accountId, urlKeys) {
     return rows.map(toActionRow)
 }
 
+export async function readCanonicalAddonActions(syncUser, accountUrlKeys) {
+    const requested = new Map()
+    for (const [accountId, keys] of accountUrlKeys) {
+        for (const key of keys) {
+            const hash = addonActionRowKey(key)
+            if (!requested.has(hash)) requested.set(hash, new Map())
+            requested.get(hash).set(accountId, key)
+        }
+    }
+    const hashes = [...requested.keys()]
+    const found = new Map()
+    for (let i = 0; i < hashes.length; i += READ_CAP) {
+        const chunk = hashes.slice(i, i + READ_CAP)
+        const inList = chunk.map((_, j) => `$${j + 2}`).join(', ')
+        const rows = await db.query(
+            `SELECT account_id, url_key, install_seq, delete_seq, delete_token FROM account_addon_actions
+             WHERE sync_user = $1 AND url_key IN (${inList})`,
+            [syncUser, ...chunk]
+        )
+        for (const row of rows) {
+            const urlKey = requested.get(row.url_key)?.get(row.account_id)
+            if (!urlKey) continue
+            if (!found.has(row.account_id)) found.set(row.account_id, new Map())
+            found.get(row.account_id).set(urlKey, {
+                urlKey,
+                installSeq: Number(row.install_seq) || 0,
+                deleteSeq: Number(row.delete_seq) || 0,
+                deleteToken: row.delete_token == null ? null : String(row.delete_token),
+            })
+        }
+    }
+    const out = new Map()
+    for (const [id, rows] of found) {
+        out.set(id, [...new Set(accountUrlKeys.get(id))].map(key => rows.get(key)).filter(Boolean))
+    }
+    return out
+}
+
+export async function addonActionVersion(syncUser) {
+    const row = await db.get(
+        `SELECT COUNT(*) AS n, MAX(${lastActivity()}) AS max_ts,
+                SUM(COALESCE(install_seq, 0) + COALESCE(delete_seq, 0)) AS seq_sum
+         FROM account_addon_actions WHERE sync_user = $1`,
+        [syncUser]
+    )
+    return `${Number(row?.n) || 0}:${Number(row?.max_ts) || 0}:${Number(row?.seq_sum) || 0}`
+}
+
 // Serialized per account in-process only. This is the Hydra mutation lock, not the
 // Stremio write lock: the Stremio leg takes that only around its own platform write.
 export async function withHydraAccountLock(account, fn) {

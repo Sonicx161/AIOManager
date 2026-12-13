@@ -1,3 +1,4 @@
+import { getServerAddonReview } from '@/lib/canonical-review'
 import { triggerSync } from '@/lib/sync-trigger'
 import {
     fetchAddonManifest as apiFetchAddonManifest,
@@ -197,7 +198,7 @@ export async function pushToConnections(accountId: string, options: { addons?: A
     // A cancelled deploy batch stops the fan-out at the same points a lost ownership does.
     const stopped = () => !!options.signal?.aborted
     const store = await getStore()
-    if (stopped() || (ownership && !ownership.current())) return
+    if (stopped() || getServerAddonReview(accountId) || (ownership && !ownership.current())) return
     const account = getAccountById(store.getState().accounts, accountId)
     const skipPlatforms = options.skipPlatforms
     const eligible = (account?.connections || []).filter(c => c.enabled && isSyncEligibleConnection(c) && !skipPlatforms?.includes(c.platform))
@@ -316,6 +317,10 @@ export async function pushToConnections(accountId: string, options: { addons?: A
 }
 
 function backgroundSync(accountId: string, account: Account, updatedAddons: AddonDescriptor[], options?: { allowCollectionShrink?: boolean }, trigger = 'unknown') {
+    if (getServerAddonReview(accountId)) {
+        triggerSync()
+        return
+    }
     if (!hasPlatformConnection(account)) {
         return
     }

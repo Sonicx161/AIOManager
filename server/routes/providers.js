@@ -1,11 +1,13 @@
 import { verifyAuth } from '../auth.js'
 import db from '../db.js'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { isSafeUrlResolved } from '../utils/ssrf.js'
 import { applyManagedChainOverlay } from '../autopilot/managed-chain-overlay.js'
 import { listStremioCredentialedAccountIds, listServerCredentialSummary, platformCredentialFingerprint } from '../lib/stremio-credentials.js'
+import { addonActionUrlKey, addonActionVersion, readCanonicalAddonActions } from '../lib/addon-actions.js'
+import { activeCanonicalReview, addonHoldKey, readCanonicalHold, resolveCanonicalPositions } from '../lib/canonical-review.js'
 import { mapNuvioLoginError, nuvioDriverFrom } from './nuvio-route-helpers.js'
 import { ACCOUNT_DELETED_ERROR, isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
 import { assertWritablePrimary, ownerCanWriteOrFail, AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
@@ -769,30 +771,102 @@ export function registerProviderRoutes(fastify, reconciler) {
         }
     })
 
+    fastify.post('/api/providers/canonical-review', {
+        config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
+    }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+        assertWritablePrimary()
+
+        const { accountId, hash, positions } = request.body || {}
+        if (typeof accountId !== 'string' || !accountId) { reply.code(400); return { error: 'Missing accountId' } }
+        if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash)) { reply.code(400); return { error: 'Missing canonical hash' } }
+        if (!Array.isArray(positions) || !positions.length || positions.some(position => !Number.isInteger(position) || position < 0)) {
+            reply.code(400); return { error: 'Invalid positions' }
+        }
+
+        return withAccountWriteLock(authUser, [accountId], async (conn) => {
+            if (await isAccountTombstoned(authUser, accountId, conn)) {
+                reply.code(409); return { error: ACCOUNT_DELETED_ERROR }
+            }
+            return conn.tx(async (tx) => {
+                const row = await tx.get(
+                    `SELECT * FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2${db.type === 'postgres' ? ' FOR UPDATE' : ''}`,
+                    [accountId, authUser]
+                )
+                if (!row || !row.addon_list) {
+                    reply.code(409); return { error: 'Canonical addons changed. Reload and try again.' }
+                }
+                const plaintext = decrypt(row.addon_list, FALLBACK_KEYS)
+                let addons = null
+                if (plaintext) {
+                    try {
+                        const parsed = JSON.parse(plaintext)
+                        if (Array.isArray(parsed)) addons = parsed
+                    } catch { }
+                }
+                if (!addons) {
+                    reply.code(409); return { error: 'Canonical addons changed. Reload and try again.' }
+                }
+                const expected = String(hash).toLowerCase()
+                const current = createHash('sha256').update(plaintext).digest('hex')
+                if (current !== expected) {
+                    reply.code(409); return { error: 'Canonical addons changed. Reload and try again.' }
+                }
+
+                if (positions.some(index => index >= addons.length)) { reply.code(400); return { error: 'Invalid positions' } }
+                const incoming = positions.map(index => addonHoldKey(addons[index]))
+                if (incoming.some(key => !key)) { reply.code(400); return { error: 'Addon has no URL' } }
+                let existing
+                try {
+                    existing = readCanonicalHold(row.review_hold)
+                } catch {
+                    reply.code(409); return { error: 'Canonical review is unreadable. Reload and try again.' }
+                }
+                const surviving = existing ? resolveCanonicalPositions(existing.keys, addons).map(index => addonHoldKey(addons[index])) : []
+                const keys = [...new Set([...surviving, ...incoming])]
+                const changed = surviving.length !== existing?.keys.length || keys.length !== surviving.length
+                const id = changed ? randomUUID() : existing.id
+                if (changed) {
+                    await tx.run(
+                        'UPDATE account_canonical_addons SET review_hold = $1 WHERE account_id = $2 AND sync_user = $3',
+                        [encrypt(JSON.stringify({ id, keys }), PRIMARY_KEY), accountId, authUser]
+                    )
+                }
+                return { review: { id, positions: resolveCanonicalPositions(keys, addons) } }
+            }, { immediate: true })
+        })
+    })
+
     fastify.get('/api/providers/canonical', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
     }, async (request, reply) => {
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
 
-        const version = await db.get(
-            'SELECT COUNT(*) AS n, MAX(updated_at) AS max_ts FROM account_canonical_addons WHERE sync_user = $1',
-            [authUser]
+        const wantsActions = String(request.query?.actions ?? '') === '1'
+        const conditional = !!request.headers['if-none-match']
+        const columns = conditional ? 'account_id, updated_at, review_hold' : '*'
+        const metadata = await db.query(
+            `SELECT ${columns} FROM account_canonical_addons WHERE sync_user = $1 ORDER BY account_id`, [authUser]
         )
+        const version = createHash('sha256')
+            .update(JSON.stringify(metadata.map(row => [row.account_id, row.updated_at, row.review_hold])))
+            .digest('hex')
         // The ETag covers credential identity, not update stamps: add/remove/re-type
         // invalidates a 304, a routine Nuvio token rotation does not.
         const credentialFingerprint = await platformCredentialFingerprint(authUser)
-        const etag = `canonical:${authUser}:${version?.n || 0}:${version?.max_ts || 0}:${credentialFingerprint}`
+        const actionVersion = wantsActions ? await addonActionVersion(authUser) : ''
+        const etag = `canonical:${authUser}:${version}:${credentialFingerprint}${wantsActions ? `:actions:${actionVersion}` : ''}`
         if (request.headers['if-none-match'] === etag) {
             reply.status(304)
             reply.header('ETag', etag)
             return reply.send()
         }
 
-        const rows = await db.query(
-            'SELECT account_id, addon_list, updated_at FROM account_canonical_addons WHERE sync_user = $1',
-            [authUser]
-        )
+        const rows = conditional
+            ? await db.query('SELECT * FROM account_canonical_addons WHERE sync_user = $1', [authUser])
+            : metadata
         const canonical = {}
         for (const row of rows) {
             let addons = []
@@ -809,7 +883,22 @@ export function registerProviderRoutes(fastify, reconciler) {
                     } catch { }
                 }
             }
-            canonical[row.account_id] = { addons, updatedAt: row.updated_at || 0, ...(hash ? { hash } : {}) }
+            const review = activeCanonicalReview(row.review_hold, addons)
+            canonical[row.account_id] = { addons, updatedAt: row.updated_at || 0, ...(hash ? { hash } : {}), ...(review ? { review } : {}) }
+        }
+        if (wantsActions) {
+            const accountUrlKeys = new Map()
+            for (const [accountId, entry] of Object.entries(canonical)) {
+                const keys = []
+                for (const addon of entry.addons) {
+                    const key = addonActionUrlKey(addon?.transportUrl || addon?.url)
+                    if (key) keys.push(key)
+                }
+                if (keys.length) accountUrlKeys.set(accountId, keys)
+            }
+            for (const [accountId, actions] of await readCanonicalAddonActions(authUser, accountUrlKeys)) {
+                if (canonical[accountId]) canonical[accountId].actions = actions
+            }
         }
         reply.header('ETag', etag)
         return {

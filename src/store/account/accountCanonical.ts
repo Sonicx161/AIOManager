@@ -1,8 +1,11 @@
 import { threeWayMergeCanonical, type CanonicalAddon } from '@/lib/canonical-merge'
 import { addTombstones, filterResurrected, mergeAddonDeletionState, normUrl, restoreAddonDeletions } from '@/lib/addon-tombstones'
-import { getCanonicalBaseEntry, setCanonicalBases } from '@/lib/canonical-base'
-import { fetchCanonical, type CanonicalFetchResult } from '@/api/hydra-providers'
+import { firstSyncEvidence, reviewCandidates, clearServerAddonReviews, getServerAddonReview, type ServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
+import { addonDeleteAcks, queueAddonActionDeletes } from './addonActions'
+import { getCanonicalBaseEntry, hasCanonicalBase, setCanonicalBases } from '@/lib/canonical-base'
+import { fetchCanonical, registerCanonicalReview, type CanonicalFetchResult } from '@/api/hydra-providers'
 import { learnServerCredentialedAccounts } from '../syncStore'
+import { triggerSync } from '@/lib/sync-trigger'
 import { markFoldedHub } from '@/lib/folded-hubs'
 import {
     getAccountById,
@@ -24,11 +27,14 @@ type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<Acco
 // rounds of the same server, identity, workspace and sync generation share it: a
 // response fetched for one session must never be folded into another.
 const canonicalFetch = createScopedSingleFlight<CanonicalFetchResult>()
-subscribeWorkspaceChanges(() => canonicalFetch.clear())
+subscribeWorkspaceChanges(() => {
+    canonicalFetch.clear()
+    clearServerAddonReviews()
+})
 
-function fetchCanonicalShared(ownership: SyncOwnership, sync: { serverUrl?: string; auth: { id: string } }): Promise<CanonicalFetchResult> {
-    const scope = [getSyncApiPath(sync.serverUrl), sync.auth.id, ownership.workspace, ownership.seq].join('|')
-    return canonicalFetch.run(scope, fetchCanonical)
+function fetchCanonicalShared(ownership: SyncOwnership, sync: { serverUrl?: string; auth: { id: string } }, actions: boolean): Promise<CanonicalFetchResult> {
+    const scope = [getSyncApiPath(sync.serverUrl), sync.auth.id, ownership.workspace, ownership.seq, actions].join('|')
+    return canonicalFetch.run(scope, () => fetchCanonical(actions))
 }
 
 async function getStore(): Promise<StoreRef> {
@@ -40,6 +46,51 @@ async function getStore(): Promise<StoreRef> {
 // without freezing the UI behind the "Syncing" badge.
 const RECONCILE_SLICE_ACCOUNTS = 25
 const yieldToMain = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
+export async function prepareAddonDiscovery() {
+    const ownership = captureSyncOwnership()
+    try {
+        const changed = await reconcileInboundCanonical(ownership, undefined, { firstSyncOnly: true })
+        ownership.assert()
+        if (changed) triggerSync()
+        return true
+    } catch {
+        return false
+    }
+}
+
+type ReviewChoice = { review: ServerAddonReview; selected: Set<number>; save?: ReviewSave; removed?: string[] }
+
+export async function resolveServerAddonReview(id: string, review: ServerAddonReview, indexes: number[]) {
+    if (getServerAddonReview(id) === review && !review.current()) {
+        await reconcileInboundCanonical(captureSyncOwnership(), id)
+        throw new Error('Review expired.')
+    }
+    const selected = new Set(indexes)
+    if (selected.size !== indexes.length || indexes.some(i => !Number.isInteger(i) || i < 0 || i >= review.names.length)
+        || getServerAddonReview(id) !== review || !review.current()) throw new Error('Review expired.')
+    const ownership = captureSyncOwnership()
+    const choice: ReviewChoice = { review, selected }
+    await reconcileInboundCanonical(ownership, id, { choice })
+    const save = choice.save
+    if (!save || !review.current()) throw new Error('Review expired.')
+    const { useSyncStore } = await import('../syncStore')
+    const store = await getStore()
+    ownership.assert()
+    if (!await useSyncStore.getState().syncToRemote(false, false, save)) throw new Error('Sync failed.')
+    ownership.assert()
+    if (!review.current() || getServerAddonReview(id) !== review || !store.getState().accounts.includes(save.original)) {
+        throw new Error('Review expired.')
+    }
+    const accounts = store.getState().accounts.map(a => a === save.original ? save.account : a)
+    store.setState({ accounts })
+    persistAccounts(accounts, ownership)
+    clearServerAddonReviews(id)
+    queueAddonActionDeletes(id, addonDeleteAcks(save.account.deletedAddons, choice.removed ?? []), ownership)
+    const { syncAccount } = await import('./accountSync')
+    ownership.assert()
+    await syncAccount(id, true, 'user')
+}
 
 /**
  * Fold inbound canonical-store writes (e.g. AIOStreams) into all accounts via the
@@ -60,18 +111,24 @@ const yieldToMain = () => new Promise<void>(resolve => setTimeout(resolve, 0))
  *
  * @returns true if any Hub changed (the caller may want to ensure a push follows).
  */
-export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership = captureSyncOwnership(), refreshAccountId?: string): Promise<boolean> {
+export async function reconcileInboundCanonical(
+    sessionOwnership: SyncOwnership = captureSyncOwnership(),
+    refreshAccountId?: string,
+    { choice, firstSyncOnly, skipAccountId }: { choice?: ReviewChoice; firstSyncOnly?: boolean; skipAccountId?: string } = {},
+): Promise<boolean> {
     const store = await getStore()
     sessionOwnership.assert()
     const accounts = store.getState().accounts
-    const targets = refreshAccountId ? accounts.filter(account => account.id === refreshAccountId) : accounts
+    const targets = firstSyncOnly
+        ? accounts.filter(account => !hasCanonicalBase(account.id) && !getServerAddonReview(account.id))
+        : refreshAccountId ? accounts.filter(account => account.id === refreshAccountId) : accounts
     if (targets.length === 0) return false
 
     const { useSyncStore } = await import('../syncStore')
     sessionOwnership.assert()
-    if (refreshAccountId && !useSyncStore.getState().auth.isAuthenticated) return false
+    if ((refreshAccountId || firstSyncOnly) && !useSyncStore.getState().auth.isAuthenticated) return false
     const requireReadableList = (id: string) => {
-        if (refreshAccountId && getCanonicalBaseEntry(id)) {
+        if (choice || firstSyncOnly || (refreshAccountId && (hasCanonicalBase(id) || getServerAddonReview(id)))) {
             throw new Error('Could not verify your saved addon list. Refresh again when the server is available.')
         }
     }
@@ -83,15 +140,16 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
     }
     const ownership = bindOwnershipScope(sessionOwnership, syncScope, () =>
         new SyncOwnershipLostError(sessionOwnership.workspace, sessionOwnership.seq, sessionOwnership.workspace, syncRuntime.pullSeq))
-    let remote: Record<string, { addons: AddonDescriptor[]; updatedAt: number; hash?: string }>
+    let remote: CanonicalFetchResult['canonical']
     try {
-        const result = await fetchCanonicalShared(ownership, useSyncStore.getState())
+        const result = choice ? await fetchCanonical(true, true)
+            : await fetchCanonicalShared(ownership, useSyncStore.getState(), targets.some(a => !hasCanonicalBase(a.id)))
         ownership.assert()
         remote = result.canonical
         learnServerCredentialedAccounts(result.serverStremioCredentialedAccounts, result.serverCredentialedPlatforms)
     } catch {
         ownership.assert()
-        if (refreshAccountId) requireReadableList(refreshAccountId)
+        if (firstSyncOnly || refreshAccountId) throw new Error('Could not verify saved addons before refresh.')
         return false
     }
 
@@ -108,6 +166,7 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
 
     try {
         for (const account of targets) {
+            if (account.id === skipAccountId) continue
             if (walked > 0 && walked % RECONCILE_SLICE_ACCOUNTS === 0) {
                 await yieldToMain()
             }
@@ -115,6 +174,7 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
             const remoteEntry = remote[account.id]
             // A hub omitted from the response is unknown, never empty: an incomplete
             // read must not imply a removal (and must not advance the base).
+            if (!remoteEntry && firstSyncOnly) continue
             if (!remoteEntry || !Array.isArray(remoteEntry.addons)
                 || !remoteEntry.addons.every(row => typeof row?.transportUrl === 'string' && row.transportUrl.trim())) {
                 requireReadableList(account.id)
@@ -131,9 +191,38 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                 const current = getAccountById(store.getState().accounts, account.id)
                 if (!current) continue
                 const baseEntry = getCanonicalBaseEntry(account.id)
+                if (firstSyncOnly && baseEntry) continue
                 const base = (baseEntry?.addons ?? null) as unknown as CanonicalAddon[] | null
-                const remoteMatchesBase = !!(baseEntry?.hash && remoteEntry?.hash && baseEntry.hash === remoteEntry.hash)
-                let deletionState = mergeAddonDeletionState(current.deletedAddons, undefined, current.restoredAddons, undefined)
+                const remoteMatchesBase = !choice && !!(baseEntry?.hash && remoteEntry?.hash && baseEntry.hash === remoteEntry.hash)
+                const evidence = base ? undefined : firstSyncEvidence(remoteEntry)
+                let deletionState = mergeAddonDeletionState(current.deletedAddons, evidence?.deletes, current.restoredAddons, undefined)
+                const recovered = Object.keys(evidence?.deletes ?? {}).some(key =>
+                    deletionState.deletedAddons[key] && deletionState.deletedAddons[key] !== current.deletedAddons?.[key])
+                let held = false
+                if (evidence || remoteEntry.review || choice) {
+                    const known = new Set([...(evidence?.installs ?? []), ...Object.keys(deletionState.deletedAddons)])
+                    for (const row of (base ? remoteAddons : current.addons || [])) known.add(normUrl(row.transportUrl))
+                    const candidates = (entry: typeof remoteEntry) => reviewCandidates(account.id, current.activeProfileId, entry, new Set(known), ownership.current)
+                    let { rows, review } = candidates(remoteEntry)
+                    if (review && !review.id && remoteEntry.hash) {
+                        const registered = await registerCanonicalReview(account.id, remoteEntry.hash, [...review.positions]).catch(() => null)
+                        ownership.assert()
+                        if (getAccountById(store.getState().accounts, account.id) !== current) throw new Error('Account changed during review.')
+                        if (registered) {
+                            const confirmed = candidates({ ...remoteEntry, review: registered })
+                            rows = confirmed.rows
+                            review = confirmed.review
+                        }
+                    }
+                    if (choice) {
+                        if (review !== choice.review || !review.current() || !review.hash || !review.id) throw new Error('Review expired.')
+                        const kept = rows.filter((_, i) => choice.selected.has(i))
+                        deletionState = restoreAddonDeletions(deletionState.deletedAddons, deletionState.restoredAddons, kept)
+                        choice.removed = rows.filter((_, i) => !choice.selected.has(i)).map(row => row.transportUrl)
+                        deletionState.deletedAddons = addTombstones(deletionState.deletedAddons, choice.removed, Date.now(), deletionState.restoredAddons)
+                    } else held = !!review
+                } else clearServerAddonReviews(account.id)
+                if (held && base) continue
                 const canonicalDeletions = { ...current.canonicalDeletions }
                 // A later shared install can supersede the exact shared deletion we saw.
                 // A provider read or a newer deletion made here can never do that.
@@ -150,20 +239,21 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                     }
                 }
                 const local = filterResurrected((current.addons || []) as unknown as CanonicalAddon[], [], deletionState.deletedAddons)
-                const survivingRemote = remoteMatchesBase
-                    ? []
-                    : filterResurrected(remoteAddons, [], deletionState.deletedAddons)
+                const incoming = held ? remoteAddons.filter(row => evidence?.installs.has(normUrl(row.transportUrl))) : remoteAddons
+                const survivingRemote = remoteMatchesBase ? [] : filterResurrected(incoming, [], deletionState.deletedAddons)
+                const reviewed = choice && base ? new Set(choice.review.positions.map(i => normUrl(remoteAddons[i].transportUrl))) : null
+                const mergeBase = reviewed ? base?.filter(row => !reviewed.has(normUrl(row.transportUrl))) : base
                 const { addons: merged, changed } = remoteMatchesBase
                     ? { addons: local, changed: false }
-                    : threeWayMergeCanonical(base, local, survivingRemote, { tombstones: deletionState.deletedAddons, inboundDeletesShrink: versionedChange ? 'unmodified' : false })
+                    : threeWayMergeCanonical(mergeBase, local, survivingRemote, { tombstones: deletionState.deletedAddons, inboundDeletesShrink: versionedChange ? 'unmodified' : false })
                 mergedCount = merged.length
                 const localSuppressed = local.length !== (current.addons || []).length
                 // The hub moved on the server (another device or a Hydra save). After this
                 // reconcile local contains the remote fold, so the remote revision is the
                 // new common ancestor and the next push's revision check can pass. A stale
                 // base would otherwise reject that push forever.
-                const remoteRevision = !remoteMatchesBase && typeof remoteEntry?.hash === 'string' ? remoteEntry.hash : null
-                if (!changed && !localSuppressed) {
+                const remoteRevision = !held && !remoteMatchesBase && typeof remoteEntry?.hash === 'string' ? remoteEntry.hash : null
+                if (!changed && !localSuppressed && !choice && !recovered) {
                     if (remoteRevision) setCanonicalBases({ [account.id]: { addons: remoteAddons as unknown as AddonDescriptor[], hash: remoteRevision } })
                     continue
                 }
@@ -180,37 +270,31 @@ export async function reconcileInboundCanonical(sessionOwnership: SyncOwnership 
                 for (const [url, version] of Object.entries(canonicalDeletions)) {
                     if (version !== deletionState.deletedAddons[url]) delete canonicalDeletions[url]
                 }
-                if (merged.length > 0 && local.length === 0) markFoldedHub(account.id)
                 const mergedAddons = merged as unknown as AddonDescriptor[]
-                // Merge only the canonical fields this reconcile owns onto the
-                // LATEST entry: connections, newer timestamps and any other
-                // concurrent write survive untouched. lastSync never regresses.
+                const latest = getAccountById(store.getState().accounts, account.id)
+                if (!latest) continue
+                const fields = {
+                    addons: mergedAddons,
+                    ...deletionState,
+                    canonicalDeletions: Object.keys(canonicalDeletions).length ? canonicalDeletions : undefined,
+                    profiles: latest.profiles?.map(profile => profile.id === (latest.activeProfileId || 'default')
+                        ? { ...profile, addons: structuredClone(mergedAddons) }
+                        : profile),
+                    lastSync: new Date(Math.max(latest.lastSync ? new Date(latest.lastSync).getTime() : 0, Date.now())),
+                }
+                if (choice) {
+                    choice.save = { original: latest, account: { ...latest, ...fields }, review: choice.review }
+                    continue
+                }
+                if ((merged.length > 0 && local.length === 0) || (!merged.length && recovered)) markFoldedHub(account.id)
                 store.setState(s => ({
-                    accounts: applyAccountPatches(s.accounts, [{
-                        id: account.id,
-                        fields: (() => {
-                            const latest = getAccountById(s.accounts, account.id)
-                            if (!latest) return {}
-                            const latestSync = latest.lastSync ? new Date(latest.lastSync).getTime() : 0
-                            return {
-                                addons: mergedAddons,
-                                ...deletionState,
-                                canonicalDeletions: Object.keys(canonicalDeletions).length ? canonicalDeletions : undefined,
-                                profiles: latest.profiles
-                                    ? latest.profiles.map(profile => profile.id === (latest.activeProfileId || 'default')
-                                        ? { ...profile, addons: structuredClone(mergedAddons) }
-                                        : profile)
-                                    : latest.profiles,
-                                lastSync: new Date(Math.max(latestSync, Date.now())),
-                            }
-                        })(),
-                    }], () => ownership.current()),
+                    accounts: applyAccountPatches(s.accounts, [{ id: account.id, fields }], () => ownership.current()),
                 }))
                 wroteState = true
                 if (remoteRevision) setCanonicalBases({ [account.id]: { addons: remoteAddons as unknown as AddonDescriptor[], hash: remoteRevision } })
                 mergedForPush = mergedAddons
                 anyChanged = true
-                didChange = true
+                didChange = !held
             } finally {
                 releaseMutex()
             }

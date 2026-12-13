@@ -150,11 +150,14 @@ export function registerAddonActionRoutes(fastify) {
         const accountId = String(request.body?.accountId || '')
         const raw = Array.isArray(request.body?.deletes) ? request.body.deletes : []
         if (!accountId) { reply.code(400); return { error: 'Missing accountId' } }
-        // Only accounts with an API key can ever receive Hydra installs, so an unknown
-        // accountId is acknowledged without a write.
         const knownAccount = await db.get(
-            'SELECT 1 FROM account_api_keys WHERE account_id = $1 AND sync_user = $2 LIMIT 1',
-            [accountId, authUser]
+            `SELECT 1 AS ok FROM account_api_keys WHERE account_id = $1 AND sync_user = $2
+             UNION ALL
+             SELECT 1 AS ok FROM server_credentials WHERE account_id = $3 AND sync_user = $4
+             UNION ALL
+             SELECT 1 AS ok FROM account_canonical_addons WHERE account_id = $5 AND sync_user = $6
+             LIMIT 1`,
+            [accountId, authUser, accountId, authUser, accountId, authUser]
         )
         if (!knownAccount) return { ok: true, recorded: 0 }
         const seen = new Set()

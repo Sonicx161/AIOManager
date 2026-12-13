@@ -152,8 +152,7 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
         const normalizedChain = chain.map(u => normalizeAddonUrl(u).toLowerCase());
         const normalizedChainSet = new Set(normalizedChain);
         const normalizedActive = normalizeAddonUrl(activeUrl).toLowerCase();
-        // Both the filtered chain above and siblingChainPlans omit protected URLs.
-        // Keep this rule first so a held echo can still order its siblings.
+        // The held-rule retry skips the first chain and keeps its siblings.
         const managedChains = [{ urls: chain, target: activeUrl }, ...plans]
 
         // The saved hub already contains the complete membership, order and

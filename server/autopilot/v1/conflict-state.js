@@ -23,7 +23,6 @@ export function createConflictState({ nowMs, maxEntries = 10000 }) {
     const fightBudget = async (rule, chain = []) => {
         if (bypass.delete(rule.id)) { notices.delete(rule.id); return null }
         const since = nowMs() - SWAP_WINDOW_MS
-        // A health switch can happen repeatedly without an external writer.
         const rows = await db.query(
             `SELECT timestamp FROM failover_history WHERE rule_id = $1 AND timestamp > $2 AND type = $3 ORDER BY timestamp DESC LIMIT ${MAX_SWAPS}`,
             [rule.id, since, FIGHT_TYPE])

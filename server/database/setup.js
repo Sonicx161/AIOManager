@@ -465,7 +465,8 @@ export async function initializeDatabase(fastify) {
         account_id TEXT PRIMARY KEY,
         sync_user TEXT NOT NULL,
         addon_list TEXT,
-        updated_at BIGINT
+        updated_at BIGINT,
+        review_hold TEXT
       );
     `, [
         `CREATE INDEX IF NOT EXISTS idx_canonical_addons_sync_user ON account_canonical_addons (sync_user)`,
@@ -473,6 +474,7 @@ export async function initializeDatabase(fastify) {
         sync_user: 'ALTER TABLE account_canonical_addons ADD COLUMN sync_user TEXT NOT NULL DEFAULT \'\'',
         addon_list: 'ALTER TABLE account_canonical_addons ADD COLUMN addon_list TEXT',
         updated_at: 'ALTER TABLE account_canonical_addons ADD COLUMN updated_at BIGINT',
+        review_hold: 'ALTER TABLE account_canonical_addons ADD COLUMN review_hold TEXT',
     }, ['account_id'])
 
     // Destination policies for every account, including hubs read live through a Stremio credential.

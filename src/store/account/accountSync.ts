@@ -1,3 +1,5 @@
+import { hasCanonicalBase } from '@/lib/canonical-base'
+import { getServerAddonReview } from '@/lib/canonical-review'
 import { captureSyncOwnership } from '../sync-store-helpers'
 import { triggerSync } from '@/lib/sync-trigger'
 import {
@@ -308,8 +310,7 @@ export function isSavedCredentialFailure(error: unknown): boolean {
 }
 
 // Only an explicit user intent may write to a platform; a passive sync reads, merges locally and marks what is pending.
-async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIntent = 'passive'): Promise<SyncCoreResult> {
-    const allowWrite = intent === 'user'
+async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIntent = 'passive', skipExpiredNative = false): Promise<SyncCoreResult> {
     const pendingReasons = new Set<PendingPushReason>()
     let resurrectedCount = 0
     const store = await getStore()
@@ -326,9 +327,13 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     let currentAccount = account
     let authKeyRefreshed = false
     let stremioAuthKey: string | undefined
-    let stremioRead: AddonDescriptor[] = []
+    let stremioRead: AddonDescriptor[] | null = null
     let recoveredRead = false
-    let finalAddons: AddonDescriptor[]
+    let stremioFailure: string | undefined
+    const readConnections = skipExpiredNative
+        ? account.connections?.filter(c => c.platform !== 'nuvio' || c.status !== 'expired')
+        : account.connections
+    const nativeEnabled = (readConnections || []).filter(c => c.enabled && c.platform === 'nuvio')
 
     trace('sync.core', 'start', { accountId: id, useStremio, hasConnections: !!currentAccount.connections?.some(c => c.enabled) })
 
@@ -343,10 +348,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
             if (isSavedCredentialFailure(error)) throw lockedSavedLoginError(error)
             throw error
         }
-        let remoteAddons: AddonDescriptor[]
-        try {
-            remoteAddons = await getAddons(authKey, currentAccount.id, forceRefresh)
-        } catch (error) {
+        stremioRead = await getAddons(authKey, currentAccount.id, forceRefresh).catch(async error => {
             if (!isAuthError(error)) throw error
             const refreshed = await refreshAuthKeyFromStoredPassword(currentAccount, encryptionKey).catch((refreshError) => {
                 if (import.meta.env.DEV) console.warn('[Account] Stored credential refresh failed:', refreshError)
@@ -356,14 +358,22 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
             currentAccount = refreshed.account
             authKey = refreshed.authKey
             authKeyRefreshed = true
-            remoteAddons = await getAddons(authKey, currentAccount.id, forceRefresh)
-        }
-        stremioAuthKey = authKey
-        stremioRead = remoteAddons
+            return getAddons(authKey, currentAccount.id, forceRefresh)
+        }).catch((error: unknown) => {
+            if (isAuthError(error) || !nativeEnabled.length) throw error
+            stremioFailure = error instanceof Error && error.message ? error.message : 'Stremio read failed'
+            return null
+        })
+        if (!useAuthStore.getState().encryptionKey) return { changed: false, authKeyRefreshed }
+        if (stremioRead) stremioAuthKey = authKey
+    }
+
+    let finalAddons: AddonDescriptor[]
+    if (stremioRead) {
+        const remoteAddons = stremioRead
         // A recovered lastGood collection is a stale snapshot, not a live read.
         recoveredRead = isRecoveredAddonCollection(remoteAddons)
         trace('sync.core', 'read', { accountId: id, remote: remoteAddons.length, recovered: recoveredRead })
-        if (!useAuthStore.getState().encryptionKey) return { changed: false, authKeyRefreshed }
         const readDeletions = mergeAddonDeletionState(currentAccount.deletedAddons, undefined, currentAccount.restoredAddons, undefined)
         if (filterResurrected(remoteAddons, [], readDeletions.deletedAddons).length < remoteAddons.length) {
             pendingReasons.add('resurrected')
@@ -387,10 +397,9 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     let discoveryChanged = false
     let propagateDeletions = false
     let deletionConnIds = new Set<string>()
-    const nativeEnabled = (currentAccount.connections || []).filter(c => c.enabled && c.platform === 'nuvio')
-    if (currentAccount.connections?.some(c => c.enabled)) {
+    if (nativeEnabled.length) {
         const { absorbConnectionAddons } = await import('@/lib/connection-discovery')
-        const absorb = await absorbConnectionAddons({ ...currentAccount, addons: finalAddons }, id)
+        const absorb = await absorbConnectionAddons({ ...currentAccount, connections: readConnections, addons: finalAddons }, id)
         if (!useAuthStore.getState().encryptionKey) return { changed: false, authKeyRefreshed }
         failedReadConnIds = absorb.failedReadConnIds
         failedReads = absorb.failedReads ?? failedReads
@@ -403,12 +412,17 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         }
     }
 
+    if (stremioFailure && stremioConn) {
+        failedReadConnIds.add(stremioConn.id)
+        failedReads.set(stremioConn.id, { message: stremioFailure, isAuthError: false })
+    }
+    const allowWrite = intent === 'user' && !stremioFailure && !failedReadConnIds.size
     trace('sync.core', 'discovery', { accountId: id, changed: discoveryChanged, final: finalAddons.length, propagateDeletions })
 
     const deletionState = mergeAddonDeletionState(currentAccount.deletedAddons, undefined, currentAccount.restoredAddons, undefined)
     finalAddons = filterResurrected(finalAddons, [], deletionState.deletedAddons)
     const nameOf = (a: AddonDescriptor) => a.manifest?.name || a.manifest?.id || '?'
-    if (useStremio) {
+    if (stremioRead) {
         const matchRemote = createRemoteIdentityMatcher(finalAddons, stremioRead)
         const manifestNames: string[] = []
         for (const addon of finalAddons) {
@@ -436,7 +450,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         )
     }
     // Every source this account reads failed: stamping it healthy would hide a dead connection.
-    const allReadsFailed = !useStremio && nativeEnabled.length > 0 && nativeEnabled.every(c => failedReadConnIds.has(c.id))
+    const allReadsFailed = !stremioRead && nativeEnabled.length > 0 && nativeEnabled.every(c => failedReadConnIds.has(c.id))
     let updatedAccount: Account = {
         ...currentAccount,
         // A fingerprint-equal read keeps the stored addon identities so memoized
@@ -455,7 +469,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     const syncNow = Date.now()
     // Only a connection this cycle actually read is stamped healthy here; writes confirm theirs after the push.
     // A recovered read is not a confirmed live read, so it never stamps the connection as synced.
-    const readConfirmedIds = new Set<string>([...nativeReads.map(r => r.connectionId), ...(useStremio && stremioConn && !recoveredRead ? [stremioConn.id] : [])])
+    const readConfirmedIds = new Set<string>([...nativeReads.map(r => r.connectionId), ...(stremioRead && stremioConn && !recoveredRead ? [stremioConn.id] : [])])
     if (updatedAccount.connections?.length) {
         updatedAccount = {
             ...updatedAccount,
@@ -483,7 +497,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     // destination policy itself, and the policy-authorized removals ride with it (R2).
     const stremioPrevious = currentAccount.addons
     const willPushStremio = allowWrite && !!(useStremio && stremioAuthKey && (forceRefresh || discoveryChanged))
-    trace('sync.core', 'writeback-gate', { accountId: id, intent, willPushStremio, reason: !allowWrite ? 'passive-read-only' : forceRefresh ? 'forceRefresh' : discoveryChanged ? 'discoveryChanged' : 'passive-skip' })
+    trace('sync.core', 'writeback-gate', { accountId: id, intent, willPushStremio, reason: intent !== 'user' ? 'passive-read-only' : !allowWrite ? 'read-failed' : forceRefresh ? 'forceRefresh' : discoveryChanged ? 'discoveryChanged' : 'passive-skip' })
     // A dead connection is reported on the connection, never allowed to abort the
     // cycle - an abort here skips triggerSync() below and starves the cloud push.
     // Stremio writes fan out to EVERY enabled login bound to the account (canonical
@@ -602,9 +616,8 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     for (const platform of blockedPlatforms) pendingReasons.add(`push-blocked-${platform}`)
     if (willPushStremio && !stremioPushed) pendingReasons.add('push-blocked-stremio')
     for (const [platform, reason] of skippedPlatforms) if (!blockedPlatforms.has(platform)) pendingReasons.add(skippedReason(platform, reason))
-    if (willPushConnections) {
-        for (const c of pushTargets) if (failedReadConnIds.has(c.id)) pendingReasons.add(`read-failed-${c.platform}`)
-    }
+    if (stremioFailure) pendingReasons.add('read-failed-stremio')
+    for (const c of nativeEnabled) if (failedReadConnIds.has(c.id)) pendingReasons.add(`read-failed-${c.platform}`)
     const maskedAccountName = async () => {
         const { useUIStore } = await import('@/store/uiStore')
         const ui = useUIStore.getState()
@@ -684,11 +697,16 @@ export async function syncAccount(id: string, forceRefresh = false, intent?: Syn
     // Manual refresh writes to providers. Fold the saved list for this account
     // first, while outside the mutex the fold itself needs.
     ownership.assert()
-    if (effectiveIntent === 'user') {
+    if (effectiveIntent === 'user' || !hasCanonicalBase(id)) {
         const { reconcileInboundCanonical } = await import('./accountCanonical')
         await reconcileInboundCanonical(ownership, id)
     }
     const releaseMutex = await acquireSyncMutex(id)
+    if (getServerAddonReview(id)) {
+        releaseMutex()
+        if (effectiveIntent === 'user') throw new Error('Review the saved addons in Installed Addons before refreshing.')
+        return
+    }
     if (!ownership.current() || !useAuthStore.getState().encryptionKey) {
         releaseMutex()
         return
@@ -740,6 +758,8 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
     _syncAllRunning = true
     try {
         await hydrateManifestCache()
+        const { prepareAddonDiscovery } = await import('./accountCanonical')
+        if (!await prepareAddonDiscovery()) return false
 
         store.setState({ error: null })
         const accounts = store.getState().accounts.filter(account => needsAddonRefresh({
@@ -767,18 +787,19 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
             if (!releaseMutex) return
 
             try {
+                if (getServerAddonReview(account.id)) return
                 const hasAnyEnabledConnection = account.connections?.some(c => c.enabled)
                 const hasRootAuthKey = !!getStremioAuthKey(account)
                 if (!hasAnyEnabledConnection && !hasRootAuthKey) return
 
                 const nonStremioConnections = account.connections?.filter(c => isSyncEligibleConnection(c) && c.enabled) || []
                 const allNonStremioExpired = nonStremioConnections.length > 0 && nonStremioConnections.every(c => c.status === 'expired')
-                if (allNonStremioExpired) {
+                if (allNonStremioExpired && (!hasRootAuthKey || getStremioConnection(account)?.enabled === false)) {
                     if (import.meta.env.DEV) console.log(`[Account] syncAllAccounts skipping ${account.id}: all non-Stremio connections expired`)
                     return
                 }
 
-                const result = await syncAccountCore(account.id, false, 'passive')
+                const result = await syncAccountCore(account.id, false, 'passive', true)
                 if (result.changed) hasAnyChange = true
             } catch (error: unknown) {
                 if (isTransientSyncError(error)) return

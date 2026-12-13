@@ -623,7 +623,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             }
             readVersion = freshRow.updated_at ?? 0
             source = await loadCanonicalWriteSource(accountId, ownerSyncUser)
-            if (source.addons?.length === 0) return
+            if (source.reviewPending || source.addons?.length === 0) return
             let freshList = source.addons
             if (freshList == null && freshRow.addon_list) {
                 const decrypted = decrypt(freshRow.addon_list, FALLBACK_KEYS)
@@ -657,7 +657,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         // the rule and its library again after waiting for the provider queue.
         const canWrite = async () => {
             const current = await loadCanonicalSnapshot(accountId, ownerSyncUser)
-            if (current.version !== source.version) return false
+            if (current.reviewPending || current.version !== source.version) return false
             return !!await autopilotDb.get(
                 `SELECT 1 FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND account_id = $3
                  AND COALESCE(updated_at, 0) = $4 AND is_active = 1 AND is_automatic = 1

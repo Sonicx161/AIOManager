@@ -73,7 +73,6 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             ? refreshedMerged.filter(a => !stremioExcluded.has(normalizeAddonUrl(a.transportUrl || '').toLowerCase()))
             : refreshedMerged
 
-        // Assign priority only on the outgoing list. The saved list keeps every backup in place.
         const prepared = prepareAddonsForStremio(policyFiltered)
         const finalAddons = managedChains?.length ? orderManagedGroups(prepared, canonical, managedChains) : prepared
 

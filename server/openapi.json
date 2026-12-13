@@ -1802,6 +1802,15 @@
         }
       }
     },
+    "/api/providers/canonical-review": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
     "/api/providers/canonical": {
       "get": {
         "responses": {

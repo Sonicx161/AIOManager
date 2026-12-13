@@ -34,7 +34,11 @@ export function resolveRuleSyncTarget(rule: RuleBinding, account: Account, hasSt
         const conn = account.connections?.find(c => c.id === rule.connectionId)
         // The live connection is the truth: a stale rule stamp must never make a
         // Nuvio connection sync as Stremio (or any other platform it is not).
-        return { connectionId: rule.connectionId, connectionGeneration: conn?.generation, credentialType: conn?.connectionType, platform: conn?.platform || rule.platform }
+        if (conn) return { connectionId: rule.connectionId, connectionGeneration: conn.generation, credentialType: conn.connectionType, platform: conn.platform || rule.platform }
+        if (rule.connectionId === `${account.id}:stremio` && (!rule.platform || rule.platform === 'stremio')) {
+            return { connectionId: rule.connectionId, platform: rule.platform }
+        }
+        return null
     }
     if (rule.platform === 'stremio') return hasStremioKey ? { platform: 'stremio' } : null
     const candidates = eligibleConnections(account).filter(c => !rule.platform || c.platform === rule.platform)

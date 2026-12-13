@@ -1,3 +1,4 @@
+import { getServerAddonReview } from '@/lib/canonical-review'
 import { useAccountStore, getStremioAuthKey } from '@/store/accountStore'
 import { useAddonStore } from '@/store/addonStore'
 import { useAuthStore } from '@/store/authStore'
@@ -238,9 +239,11 @@ function App() {
         if (!isAutoUpdateDue(settings, lastAutoUpdateCheck, Date.now())) return
         lastAutoUpdateCheck = Date.now()
         if (autoUpdateJitterTimer) clearTimeout(autoUpdateJitterTimer)
-        autoUpdateJitterTimer = setTimeout(() => {
+        autoUpdateJitterTimer = setTimeout(async () => {
             autoUpdateJitterTimer = null
-            const allAddons = useAccountStore.getState().accounts.flatMap(a => a.addons)
+            const ready = await import('@/store/account/accountCanonical').then(m => m.prepareAddonDiscovery()).catch(() => false)
+            if (!ready) return
+            const allAddons = useAccountStore.getState().accounts.flatMap(a => getServerAddonReview(a.id) ? [] : a.addons)
             if (allAddons.length === 0) return
             let aborted = false
             const timeout = setTimeout(() => { aborted = true }, 60000)
@@ -260,7 +263,7 @@ function App() {
                     const latestByUrl = new Map(withUpdates.map(u => [normalizeAddonUrl(u.transportUrl), u.latestVersion]))
                     const { checkOnly, targets } = planAutoUpdateRun(
                         readAutoUpdateSettings(),
-                        useAccountStore.getState().accounts.map(a => ({
+                        useAccountStore.getState().accounts.filter(a => !getServerAddonReview(a.id)).map(a => ({
                             id: a.id,
                             hasStremioAuth: !!getStremioAuthKey(a),
                             connections: a.connections,
@@ -275,7 +278,7 @@ function App() {
                     const total = { success: 0, failed: 0, errors: [] as string[] }
                     for (const target of targets) {
                         const account = accountsById.get(target.accountId)
-                        if (!account) continue
+                        if (!account || getServerAddonReview(account.id)) continue
                         const pendingRemovals = pendingUndoTargets('addon-remove')
                         const urls = target.urls.filter(u => !isRemovalPending(pendingRemovals, account.id, u))
                         if (urls.length === 0) continue

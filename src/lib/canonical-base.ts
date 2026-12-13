@@ -69,6 +69,10 @@ if (typeof window !== 'undefined') {
 }
 
 
+export function hasCanonicalBase(accountId: string): boolean {
+    return Object.prototype.hasOwnProperty.call(load(), accountId)
+}
+
 /** The recorded base entry (addons plus the server-reported hash) or null. */
 export function getCanonicalBaseEntry(accountId: string): CanonicalBaseEntry | null {
     const map = load()

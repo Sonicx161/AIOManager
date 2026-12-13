@@ -1,5 +1,3 @@
-// Nuvio assigns sort_order from the payload index. Keep the saved positions
-// for disabled members, but rank each active fallback at its primary's slot.
 import { normalizeAddonUrl } from './addon-url.js'
 
 export const orderRowEnabled = row => (row?.flags?.enabled ?? row?.enabled) !== false
@@ -36,8 +34,6 @@ export function orderManagedGroups(rows, saved, chains, normalize = normalizeAdd
     return rows.map(row => orderRowEnabled(row) ? active[i++].row : row)
 }
 
-// Membership comes from the guarded write, never from ordering. Retain a
-// disabled backup only when it exists in BOTH the saved and live lists.
 export function planNuvioRows({ out, live, savedReference, chains, excludedUrls, normalize = normalizeAddonUrl }) {
     if (!chains?.length) return out
     const key = row => normalize(row.transportUrl || row.url)
@@ -63,7 +59,6 @@ export function planNuvioRows({ out, live, savedReference, chains, excludedUrls,
             ordered.push(saved)
         }
     }
-    // Legacy recoveries can be missing from the saved snapshot.
     ordered.push(...pending.values())
     return orderManagedGroups(ordered, savedReference, chains, normalize)
 }

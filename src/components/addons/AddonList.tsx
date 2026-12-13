@@ -27,6 +27,7 @@ import { Input } from '@/components/ui/input'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AddonCard } from './AddonCard'
 import { ResurrectedNotice } from './ResurrectedNotice'
+import { ServerAddonReview } from './ServerAddonReview'
 import { useProfileOperations } from './useProfileOperations'
 import { useAddonFlagOperations } from './useAddonFlagOperations'
 import { useAddonHeavyOperations } from './useAddonHeavyOperations'
@@ -761,6 +762,7 @@ export function AddonList({ accountId }: AddonListProps) {
 
         <TabsContent value="addons" animated={false} className="space-y-4">
           <ResurrectedNotice accountId={accountId} />
+          <ServerAddonReview accountId={accountId} />
           <ToolbarShell contentClassName="gap-2 sm:gap-3">
             {/* Search + view toggle - grouped so they never wrap apart */}
             <div className="grid w-full grid-cols-[1fr_auto] items-center gap-2 sm:flex sm:w-auto sm:flex-none">

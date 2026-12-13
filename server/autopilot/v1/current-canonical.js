@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { autopilotDb as db } from '../write-tripwire.js'
 import { decrypt } from '../../crypto.js'
 import { FALLBACK_KEYS } from '../../keys.js'
+import { activeCanonicalReview } from '../../lib/canonical-review.js'
 import { resolveCanonicalAuthority } from '../../lib/canonical-authority.js'
 
 // A stored hub canonical row that exists but cannot be read is a hard stop for a
@@ -63,11 +64,13 @@ export async function loadCanonicalSnapshot(accountId, syncUser) {
         if (owned) throw new Error('A rule owner is required to read the canonical addon collection')
     }
     const row = await db.get(
-        'SELECT addon_list, updated_at FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
+        'SELECT * FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
         [accountId, owner],
     )
     if (row?.addon_list == null) return { addons: null, provenance: 'legacy', version: 'missing' }
-    return { addons: decodeStoredAddonList(row.addon_list), provenance: 'canonical', version: canonicalVersion(row) }
+    const addons = decodeStoredAddonList(row.addon_list)
+    const reviewPending = row.review_hold != null && !!activeCanonicalReview(row.review_hold, addons)
+    return { addons, provenance: 'canonical', version: canonicalVersion(row), reviewPending }
 }
 
 export async function loadStoredCanonicalAddons(accountId, syncUser) {
@@ -88,6 +91,7 @@ export async function loadStoredCanonicalAddons(accountId, syncUser) {
 // partial live read would be exactly the blind stale reversion this base prevents.
 export async function loadCanonicalWriteSource(accountId, syncUser) {
     const snapshot = await loadCanonicalSnapshot(accountId, syncUser)
+    if (snapshot.reviewPending) return snapshot
     if (snapshot.provenance === 'legacy') {
         return {
             addons: null,

@@ -638,10 +638,6 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
         }
         out = rebuilt
     }
-    // Native Nuvio keeps the saved list's order: disabled members that Nuvio already
-    // carries stay in their saved slots (never re-appended at the tail), dormant rows
-    // are not newly installed, and active priority is anchored on each group's
-    // primary. Stremio/Hydra are untouched.
     if (connection.platform === 'nuvio' && managedChains?.length && Array.isArray(orderReference)) {
         out = planNuvioRows({ out, live, savedReference: orderReference, chains: managedChains, excludedUrls: excluded, normalize: normalizeUrl })
     }
@@ -868,8 +864,6 @@ export function createReconciler(fastify) {
     const reconcileAccount = async (accountId, primaryConnectionId, connections, canonicalAddons, opts = {}) => {
         tickCycleCounter(accountId)
         const start = Date.now()
-        // The unfiltered saved list is the ORDER authority for the native write; the
-        // enabled-only projection below stays the membership source for every platform.
         const orderReference = Array.isArray(canonicalAddons) ? canonicalAddons : []
         const canonical = orderReference.filter(a => a?.flags?.enabled !== false)
         trace('reconciler', 'reconcileAccount.start', { accountId, canonicalCount: canonical.length })
@@ -931,8 +925,6 @@ export function createReconciler(fastify) {
                 let nuvioWriteList = null
                 try {
                     const platformAddons = await readPlatformAddons(driver, connection, opts.platformRead)
-                    // Nuvio keeps disabled members in place; the write list is the saved
-                    // order (dormant rows only when Nuvio already carries them).
                     if (connection.platform === 'nuvio' && opts.managedChains?.length) {
                         nuvioWriteList = planNuvioRows({
                             out: effective,
@@ -970,7 +962,6 @@ export function createReconciler(fastify) {
                         // Nuvio stores sort_order and reads it back ordered, so a reorder converges after one write.
                         const orderMismatch = connection.platform === 'nuvio' &&
                             orderedUrls(platformAddons).join('\n') !== orderedUrls(desired).join('\n')
-                        // Same URLs and order can still represent a different active tier.
                         const flagMismatch = connection.platform === 'nuvio' &&
                             platformAddons.some((row, i) => orderRowEnabled(row) !== orderRowEnabled(desired[i]))
                         needsWrite = nameMismatch || manifestMismatch || orderMismatch || flagMismatch
@@ -1132,8 +1123,6 @@ export function createReconciler(fastify) {
                             return { skip: true, reason: failure }
                         }
                         const canonicalUrls = new Set((list || []).map(urlOf).filter(Boolean))
-                        // Only enabled rows are recoveries: a disabled saved member re-inserted
-                        // for Nuvio order is already in the saved list, not a new discovery.
                         recoveredAddons = finalList.filter(row => {
                             const url = urlOf(row)
                             return url && !canonicalUrls.has(url) && (connection.platform !== 'nuvio' || orderRowEnabled(row))

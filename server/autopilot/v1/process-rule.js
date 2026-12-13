@@ -55,9 +55,9 @@ export function createProcessRule({
     const canonicalPlanIsCurrent = async (rule) => {
         const plan = writePlanFor(rule)
         if (!plan) return true
-        if (plan.missingTarget) return false
+        if (plan.missingTarget || plan.reviewPending) return false
         const current = await loadCanonicalSnapshot(rule.account_id, rule.owner_sync_user)
-        return current.provenance === plan.provenance && current.version === plan.version
+        return !current.reviewPending && current.provenance === plan.provenance && current.version === plan.version
     }
     const canWriteWithFence = async rule => (!workerFence || await workerFence()) && await canonicalPlanIsCurrent(rule) && await canWrite(rule)
 
@@ -432,6 +432,10 @@ export function createProcessRule({
             // Switch only the chain flags on the owner’s saved library.
             // A legacy rule without a saved library retains its own snapshot.
             const source = await loadCanonicalWriteSource(rule.account_id, rule.owner_sync_user)
+            if (source.reviewPending) {
+                writePlans.set(rule, source)
+                return source.addons
+            }
             // A legacy rule with no saved canonical row and an unreadable snapshot has
             // no safe base: fail closed rather than writing an empty/guessed list.
             if (source.addons == null && addonListUnreadable) {
@@ -456,7 +460,7 @@ export function createProcessRule({
             const plan = writePlanFor(rule)
             if (!plan) return false
             const current = await loadCanonicalSnapshot(rule.account_id, rule.owner_sync_user)
-            if (current.provenance === plan.provenance && current.version === plan.version) return false
+            if (!current.reviewPending && current.provenance === plan.provenance && current.version === plan.version) return false
             fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Canonical addon collection changed during the check; re-deriving before write.`)
             writePlans.delete(rule)
             updatedAddonList = null
@@ -493,6 +497,11 @@ export function createProcessRule({
         let failingPlatforms = null
         // A missing saved target invalidates the whole switch. In particular,
         // Stremio refusing it must not send a list without the chain to Nuvio.
+        const deferForReview = () => {
+            cycleTargets.delete(rule.id)
+            noteCheckError(rule.id, rule.account_id, 'addon_review_pending', 'Review the saved addons in Installed Addons to resume switching.')
+            return conflictHeartbeat({ stabilization })
+        }
         const skipRemovedTarget = () => {
             cycleTargets.delete(rule.id)
             connectionRetry?.clear(rule.id)
@@ -501,6 +510,7 @@ export function createProcessRule({
         }
         if (needsSync) {
             await ensureUpdatedAddonList()
+            if (writePlanFor(rule)?.reviewPending) return deferForReview()
             if (writePlanFor(rule)?.missingTarget) return skipRemovedTarget()
         }
         if (skipContestedTarget(targetActiveUrl)) { showConflict(); return conflictHeartbeat({ stabilization }) }
@@ -631,6 +641,7 @@ export function createProcessRule({
                     }
                     if (connectionTargets.length > 0) {
                         if (!stremioCanonical) await refreshPlanIfStale()
+                        if (writePlanFor(rule)?.reviewPending) return deferForReview()
                         const canonical = stremioCanonical || await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                         if (!reconciledList) reconciledList = canonical
                         const outcome = await reconciler.enforceAccount(rule.account_id, connectionTargets, canonical, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, ...(preserveUrls.length > 0 ? { preserveUrls } : {}) })
@@ -703,6 +714,7 @@ export function createProcessRule({
                                 // Stremio produced no list: a hub save may have landed during
                                 // its read, so re-derive before projecting destinations.
                                 if (!reconciledList) await refreshPlanIfStale()
+                                if (writePlanFor(rule)?.reviewPending) return deferForReview()
                                 const baseList = reconciledList ?? await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                                 const outcome = preserveUrls.length > 0
                                     ? await reconciler.enforceAccount(rule.account_id, targets, baseList, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, preserveUrls, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
@@ -845,6 +857,7 @@ export function createProcessRule({
             const entry = connectionRetry.takeDue(rule.id, normalizedTarget)
             if (entry) {
                 await ensureUpdatedAddonList()
+                if (writePlanFor(rule)?.reviewPending) return deferForReview()
                 if (writePlanFor(rule)?.missingTarget) return skipRemovedTarget()
                 await retryConnectionPush(rule, entry, { decryptedAuthKey, chain, targetActiveUrl, normalizedTarget, normalizedChain, siblingPlans, preserveUrls, ensureUpdatedAddonList, getMirrorChainUrls: () => mirrorChainUrls })
             }
