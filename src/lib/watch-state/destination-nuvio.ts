@@ -500,6 +500,7 @@ export function createNuvioWatchDestination(options: NuvioWatchDestinationOption
         dates: true,
         counts: false,
         combined: true,
+        separateResumeDates: true,
         requiresDates: true,
         requiresDuration: true,
         notes: [

@@ -16,6 +16,14 @@ export interface MediaServerIdentity {
     lastCheckedAt: number
 }
 
+export interface WatchDateCorrection {
+    id: string
+    identities: string[]
+    before: number | null
+    after: number
+    playCount?: number
+}
+
 export interface Connection {
     id: string
     platform: string
@@ -35,6 +43,7 @@ export interface Connection {
     driverConfig?: HydraDriverConfig
     displayName?: string
     mediaServer?: MediaServerIdentity
+    watchDateCorrections?: { scope: string; revision: string; items: WatchDateCorrection[] } | null
     /** Incarnation token: minted per add, carried on bound server rules and credentials so a delayed cleanup of a removed incarnation never claims the re-added one's rows. */
     generation?: string
 }

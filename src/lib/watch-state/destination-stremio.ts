@@ -62,6 +62,7 @@ const PROVIDER_ITEM_ID = /^(?:tt\d{5,}|tmdb:\d+)$/
 const MAX_LIBRARY_ITEMS = 10_000
 
 const APPLIED_MESSAGE = 'Saved and verified by an exact readback.'
+const APPLIED_NO_EPISODE_DATE = `${APPLIED_MESSAGE} This destination stored no per-episode watch date.`
 const READBACK_FAILED = 'The write could not be verified by reading the item back. Preview again to check whether it was saved.'
 const CHANGED_MESSAGE = 'The destination item changed since the preview. It will be kept; preview again.'
 const SAVED_UNSEEN = 'The destination item has watch state the preview did not show. It will be kept.'
@@ -295,6 +296,12 @@ function stampedRow(base: Record<string, unknown>, state: Record<string, unknown
     return { ...base, state, _mtime: new Date(next).toISOString() }
 }
 
+function episodeAppliedMessage(patch: WatchStatePatch, lastWatched: string | null): string {
+    const dateDropped = patch.watched === true && patch.positionMs === undefined && patch.resumeSlot !== true
+        && patch.playedAt !== undefined && lastWatched === null
+    return dateDropped ? APPLIED_NO_EPISODE_DATE : APPLIED_MESSAGE
+}
+
 function createdMtime(state: Record<string, unknown>, now: string): string {
     const watched = typeof state.lastWatched === 'string' ? Date.parse(state.lastWatched) : Number.NaN
     return Number.isFinite(watched) && watched <= Date.parse(now) ? new Date(watched).toISOString() : now
@@ -321,6 +328,7 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
         dates: true,
         counts: false,
         combined: false,
+        episodeDates: false,
         notes: [
             'Stremio keeps one resume point per series: resume points for different episodes of the same series cannot be combined or replaced.',
             'Stremio stores no per-episode watch dates or play counts: it keeps one last-watched date per title, only ever moved forward, and exact dates are copied only for movies and the resume episode.',
@@ -791,7 +799,7 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
                 || finiteNumber(readback.state.timeOffset) !== patch.positionMs) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
             if (patch.durationMs !== undefined && finiteNumber(readback.state.duration) !== patch.durationMs) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
         }
-        return { status: 'applied', message: APPLIED_MESSAGE, record: await episodeView(readback, index, season, episode) }
+        return { status: 'applied', message: episodeAppliedMessage(patch, lastWatched), record: await episodeView(readback, index, season, episode) }
     }
 
     const preflight = async (record: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal): Promise<string | null> => {
@@ -879,7 +887,7 @@ export function createStremioWatchDestination(options: StremioWatchDestinationOp
             const readback = await readRow(request, rowId, signal, 'readback')
             if (readback === null) throw new WatchMigrationError({ stage: 'verification', reason: 'state_mismatch' }, READBACK_FAILED)
             const verified = await verifyEpisodeReadback(readback, { patch, lastWatched, index, season, episode, targetIndex, prewrite: fresh, expectedBits: mergedBits })
-            return { status: 'applied', message: APPLIED_MESSAGE, record: verified }
+            return { status: 'applied', message: episodeAppliedMessage(patch, lastWatched), record: verified }
         }
         if (existingBits.includes(targetIndex)) return unready(SAVED_UNSEEN)
         if (positionMs === undefined) return { status: 'unchanged', message: NOTHING_SELECTED, record: await episodeView(fresh, index, season, episode) }

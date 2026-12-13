@@ -5,7 +5,7 @@ import { openJellyfinSecret } from '../jellyfin/connection-data.ts'
 import type { JellyfinSecret } from '../jellyfin/connection-data.ts'
 import type { JellyfinItem, JellyfinProduct, JellyfinServerDetails, JellyfinSession, JellyfinUser, JellyfinUserDataUpdate } from '../jellyfin/types.ts'
 import { hasSavedWatchState, sameWatchTitle, sourceTime, watchFingerprint } from './records.ts'
-import type { MigrationProgress, MigrationWriteResult, WatchStateDestination, WatchStatePatch, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
+import type { MigrationProgress, MigrationWriteResult, WatchStateApplyOptions, WatchStateDestination, WatchStatePatch, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
 import { GlobalMatchFailure } from './failures.ts'
 import {
     episodeWatchIdentities,
@@ -135,7 +135,7 @@ function capabilitiesForProduct(details: JellyfinServerDetails): WatchStateDesti
     if (details.product === 'aiostreams') {
         notes.push('AIOStreams keeps exact watch dates only for titles with a known runtime, and cannot store play counts.')
         notes.push('Watched marks may be forwarded to the watch-state sinks this AIOStreams server reports to.')
-        return { watched: true, resume: true, dates: true, counts: false, combined: false, ratings: true, favorites: true, notes }
+        return { watched: true, resume: true, dates: true, counts: false, combined: false, ratings: true, favorites: true, datesNeedRuntime: true, notes }
     } else if (details.product === 'aiometadata' && aiometadataDatesSupported(details.addonVersion)) {
         notes.push('AIOMetadata v4+ keeps original watch dates but cannot store play counts.')
         notes.push('Watched marks may be forwarded to the trackers this AIOMetadata profile reports to.')
@@ -226,7 +226,8 @@ export async function createJellyfinWatchSource(connection: Connection, open: (v
             for (const item of byId.values()) {
                 const key = seriesKeyOf(item)
                 const displayItem = item.Type === 'Episode' && !item.SeriesName && key !== undefined ? { ...item, SeriesName: seriesNames.get(key) } : item
-                records.push(await watchRecordFromItem(displayItem, key !== undefined ? seriesProviders.get(key) : undefined))
+                const parent = key !== undefined ? seriesProviders.get(key) : { Imdb: item.SeriesId }
+                records.push(await watchRecordFromItem(displayItem, parent))
             }
             const positive = records.filter(record => record.watched === true || (record.positionMs ?? 0) > 0 || record.favorite === true || record.rating !== undefined)
             const notes: string[] = []
@@ -745,15 +746,15 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
         await reverifyJellyfinScope(gatedBinding, runSignal)
         scopeVerified = true
     }
-    const apply = async (expected: WatchStateRecord, patch: WatchStatePatch, applySignal: AbortSignal): Promise<MigrationWriteResult> => {
+    const apply = async (expected: WatchStateRecord, patch: WatchStatePatch, applySignal: AbortSignal, options?: WatchStateApplyOptions): Promise<MigrationWriteResult> => {
         try {
-            return await applyOnce(expected, patch, applySignal)
+            return await applyOnce(expected, patch, applySignal, options)
         } catch (error) {
             if (error instanceof JellyfinError && error.kind === 'auth') scopeVerified = false
             throw error
         }
     }
-    const applyOnce = async (expected: WatchStateRecord, patch: WatchStatePatch, applySignal: AbortSignal): Promise<MigrationWriteResult> => {
+    const applyOnce = async (expected: WatchStateRecord, patch: WatchStatePatch, applySignal: AbortSignal, options?: WatchStateApplyOptions): Promise<MigrationWriteResult> => {
         assertCurrent()
         if (!scopeVerified) {
             await reverifyJellyfinScope(gatedBinding, applySignal)
@@ -845,6 +846,8 @@ export async function createJellyfinWatchDestination(connection: Connection, ope
                 delete body.Played
                 body.PlaybackPositionTicks = runtime
                 backdatedStop = true
+            } else if (options?.requireDate === true) {
+                return { status: 'conflict', message: 'The destination runtime could not be verified. Nothing was written. Preview again.', record: freshRecord }
             } else {
                 delete body.LastPlayedDate
                 runtimeUnknown = true

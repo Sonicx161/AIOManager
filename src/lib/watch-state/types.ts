@@ -16,6 +16,7 @@ export interface WatchStateRecord {
     resumePlayedAt?: number | null
     /** 'estimated' dates are display-only and are never written to a destination; absent means a native exact date. */
     dateConfidence?: 'exact' | 'estimated'
+    invalidWatchState?: true
     /** The one resume episode of a series whose item-level date is exact for this episode. */
     resumeSlot?: true
     playCount?: number
@@ -86,13 +87,33 @@ export interface WatchStateBatchItem {
     patch: WatchStatePatch
 }
 
+export interface WatchStateDestinationCapabilities {
+    watched: boolean
+    resume: boolean
+    dates: boolean
+    counts?: boolean
+    combined?: boolean
+    requiresDates?: boolean
+    requiresDuration?: boolean
+    ratings?: boolean
+    favorites?: boolean
+    separateResumeDates?: boolean
+    datesNeedRuntime?: boolean
+    episodeDates?: boolean
+    notes: string[]
+}
+
+export interface WatchStateApplyOptions {
+    requireDate?: boolean
+}
+
 export interface WatchStateDestination extends WatchStateEndpoint {
-    capabilities: { watched: boolean; resume: boolean; dates: boolean; counts?: boolean; combined?: boolean; requiresDates?: boolean; requiresDuration?: boolean; ratings?: boolean; favorites?: boolean; notes: string[] }
+    capabilities: WatchStateDestinationCapabilities
     preflight?(record: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal): Promise<string | null>
     /** Called once before matching with every record that will be resolved, so lookups can be batched. */
     prime?(records: WatchStateRecord[], signal: AbortSignal): Promise<void>
     resolve(record: WatchStateRecord, signal: AbortSignal): Promise<WatchStateRecord[]>
-    apply(expected: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal): Promise<MigrationWriteResult>
+    apply(expected: WatchStateRecord, patch: WatchStatePatch, signal: AbortSignal, options?: WatchStateApplyOptions): Promise<MigrationWriteResult>
     /** Optional bulk write path: report each row through onResult by its index into items, and stop on abort. */
     applyBatch?(items: ReadonlyArray<WatchStateBatchItem>, signal: AbortSignal, onResult: (index: number, result: MigrationWriteResult) => void): Promise<void>
     /** Called once before the first write of an import run: drops per-run caches and re-verifies the session. */
@@ -102,6 +123,7 @@ export interface WatchStateDestination extends WatchStateEndpoint {
 export interface MigrationOptions {
     watched: boolean
     resume: boolean
+    preserveDatesOnly?: boolean
 }
 
 export interface MigrationRow {
@@ -114,6 +136,7 @@ export interface MigrationRow {
     notes: string[]
     /** The write carries state but no exact watch time, so it is sent without a date. */
     undated?: true
+    dateRisk?: string
 }
 
 export interface WatchMigrationPlan {

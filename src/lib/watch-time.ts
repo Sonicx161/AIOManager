@@ -2,6 +2,8 @@
 
 import type { LibraryItem } from '../types/activity.ts'
 
+export const IMPORT_BURST_MIN_ITEMS = 10
+export const IMPORT_BURST_GAP_MS = 60_000
 export const MIN_PLAUSIBLE_WATCH_MS = Date.UTC(1995, 0, 1)
 
 const DISMISSAL_MTIME_LEAD_MS = 10 * 60 * 1000

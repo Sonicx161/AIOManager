@@ -71,6 +71,10 @@ export function repeatedMatchFailureMessage(error: unknown): string {
 const KNOWN_MESSAGES = [
     'AIOManager redirected the connection sign-in request. Check the reverse proxy or sign-in gate, then preview again.',
     PROFILE_MISMATCH_MESSAGE,
+    'History or connection changed. Preview the dates again.',
+    'History is incomplete. Try again after both libraries finish loading.',
+    'This is not a supported migration report.',
+    'This migration report is too large to read safely.',
     'The destination library could not be read completely, so matches cannot be verified safely. Try the preview again.',
     'The destination sign-in expired. Reconnect and preview again.',
     'The Stremio sign-in expired. Reconnect and preview again.',

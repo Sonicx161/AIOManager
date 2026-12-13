@@ -1,3 +1,5 @@
+import { IMPORT_BURST_MIN_ITEMS as BURST_MIN_ITEMS, IMPORT_BURST_GAP_MS } from '../watch-time.ts'
+import { correctedDate, dateCorrections } from '../watch-state/date-corrections.ts'
 import type { ActivityItem } from '../../types/activity.ts'
 import type { Connection } from '../../types/connection.ts'
 import type { JellyfinMediaReads } from './reads.ts'
@@ -87,9 +89,7 @@ function activityItem(account: MediaAccount, colorIndex: number, connection: Con
     }
 }
 
-const BURST_MIN_ITEMS = 10
 const BURST_MIN_TITLES = 3
-const BURST_UNKNOWN_RUNTIME_GAP_MS = 60_000
 
 /** Marks a row stamped inside an import burst; cleared once the row is resolved as a copy or a real play. */
 export type BurstKind = 'multi' | 'series'
@@ -120,7 +120,7 @@ export function flagImportBursts(items: ActivityItem[]): void {
         const previous = run[run.length - 1]
         if (previous) {
             const known = [previous.duration, item.duration].filter(value => value > 0)
-            const limit = known.length ? Math.min(...known) / 2 : BURST_UNKNOWN_RUNTIME_GAP_MS
+            const limit = known.length ? Math.min(...known) / 2 : IMPORT_BURST_GAP_MS
             if (item.timestamp.getTime() - previous.timestamp.getTime() >= limit) close()
         }
         run.push(item)
@@ -150,6 +150,8 @@ function fresh(session: JellyfinSession, userId: string, now: number, checkedAt:
 function libraryActivity(account: MediaAccount, colorIndex: number, connection: Connection, reads: JellyfinMediaReads | null, now: number): MediaActivity {
     const result: MediaActivity = { history: [], inProgress: [], playback: [] }
     if (!reads || !connection.enabled || !connection.mediaServer?.userId) return result
+    const corrections = dateCorrections(account.id, connection, now)
+    const recovered = new Map<BurstItem, number>()
     for (const kind of ['played', 'resume'] as const) {
         const read = reads[kind]
         if (read.status !== 'success') continue
@@ -157,7 +159,10 @@ function libraryActivity(account: MediaAccount, colorIndex: number, connection: 
             if (kind === 'played' && source.UserData?.Played !== true) continue
             const item = activityItem(account, colorIndex, connection, source, kind, read.checkedAt, now)
             if (!item) continue
-            if (item.mediaObservation?.hasPlayedDate) result.history.push(item)
+            const entry = kind === 'played' && corrections.get(source.Id)
+            const after = entry ? correctedDate(source, entry) : undefined
+            if (after !== undefined) recovered.set(item, after)
+            if (item.mediaObservation?.hasPlayedDate || after !== undefined) result.history.push(item)
             if (item.isInProgress) {
                 result.inProgress.push(item)
                 result.playback.push({ item, state: 'resume', checkedAt: read.checkedAt, productName: item.mediaObservation!.productName })
@@ -165,6 +170,13 @@ function libraryActivity(account: MediaAccount, colorIndex: number, connection: 
         }
     }
     flagImportBursts(result.history)
+    for (const [item, after] of recovered) {
+        item.timestamp = new Date(after)
+        item.mediaObservation!.hasPlayedDate = true
+        delete item.backfill
+        delete item.importedSavedState
+        delete item.importBurst
+    }
     return result
 }
 

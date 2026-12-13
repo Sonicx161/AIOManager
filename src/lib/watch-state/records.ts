@@ -28,8 +28,12 @@ export async function watchFingerprint(value: unknown): Promise<string> {
 }
 
 export function sameWatchTitle(left: WatchStateRecord, right: WatchStateRecord): boolean {
-    if (left.type !== right.type || !left.identities.some(id => right.identities.includes(id))) return false
-    const all = [left.identities, right.identities]
+    return left.type === right.type && sameWatchIdentities(left.identities, right.identities)
+}
+
+export function sameWatchIdentities(left: string[], right: string[]): boolean {
+    if (!left.some(id => right.includes(id))) return false
+    const all = [left, right]
     for (const identities of all) {
         const seen = new Map<string, string>()
         for (const id of identities) {
@@ -38,8 +42,8 @@ export function sameWatchTitle(left: WatchStateRecord, right: WatchStateRecord):
             seen.set(provider, id)
         }
     }
-    const byProvider = new Map(left.identities.map(id => [id.split(':').slice(0, 2).join(':'), id]))
-    return right.identities.every(id => {
+    const byProvider = new Map(left.map(id => [id.split(':').slice(0, 2).join(':'), id]))
+    return right.every(id => {
         const existing = byProvider.get(id.split(':').slice(0, 2).join(':'))
         return !existing || existing === id
     })

@@ -781,6 +781,8 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             connection.mediaServer?.userId ?? '',
             connection.mediaServer?.serverId ?? '',
             connection.mediaServer?.product ?? '',
+            connection.generation,
+            connection.watchDateCorrections?.revision,
             connection.status ?? '',
         ]),
     ]), [scopes, encryptionKey, workspaceId])

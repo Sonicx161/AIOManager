@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, CheckCircle2, Download, Import, Info, ShieldCheck, Square, UserRound } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Download, Import, Info, ShieldCheck, Square, TriangleAlert, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -30,6 +30,7 @@ import { PlatformLogo, connectionLogoProduct } from './ConnectionPrimitives'
 import { MigrationArtwork } from './MigrationArtwork'
 import { MigrationTitleDetails } from './MigrationTitleDetails'
 import { MigrationProgressPanel, MigrationImportLog, MigrationResultsPanel, migrationStateLabel, type ImportProgress, type MigrationOutcome } from './WatchMigrationFeedback'
+import { WatchDateRecovery } from './WatchDateRecovery'
 import type { Account } from '@/types/account'
 import type { Connection } from '@/types/connection'
 
@@ -135,6 +136,8 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     const [sourceId, setSourceId] = useState('')
     const [watched, setWatched] = useState(true)
     const [resume, setResume] = useState(true)
+    const [preserveDatesOnly, setPreserveDatesOnly] = useState(false)
+    const [mode, setMode] = useState<'import' | 'recover'>('import')
     const [plan, setPlan] = useState<WatchMigrationPlan | null>(null)
     const [selected, setSelected] = useState<Set<string>>(new Set())
     const [results, setResults] = useState<MigrationResult[]>([])
@@ -159,6 +162,8 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     const selectedSource = sources.find(source => source.id === sourceId)
     const sourceProfileRows = useNuvioProfileRows(sourceAccount?.id, sources)
     const sourceProfileNames = useCallback((item: Connection) => sourceProfileRows[item.id], [sourceProfileRows])
+    const latestConnection = accounts.find(account => account.id === accountId)?.connections?.find(item => item.id === connection.id)
+    const correctionCount = latestConnection?.watchDateCorrections?.items?.length ?? 0
 
     useEffect(() => {
         if (!open || !busy) return
@@ -225,6 +230,18 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
         setPage(0)
     }
 
+    const close = () => {
+        reset()
+        setMode('import')
+        onOpenChange(false)
+    }
+
+    const switchMode = (next: 'import' | 'recover') => {
+        if (next === mode) return
+        reset()
+        setMode(next)
+    }
+
     const preview = async () => {
         if (request.current || !sourceAccount || !sourceId || !encryptionKey) return
         const controller = new AbortController()
@@ -266,7 +283,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                 setProgress('')
                 return
             }
-            const result = await planWatchMigration(snapshot, destination, { watched, resume }, controller.signal, setProgress)
+            const result = await planWatchMigration(snapshot, destination, { watched, resume, preserveDatesOnly }, controller.signal, setProgress)
             controller.signal.throwIfAborted()
             if (session.current !== context) throw new Error('Connection changed')
             setPlan(result)
@@ -372,6 +389,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     // A stale-kept row was never written, so it needs a fresh preview like an unattempted one.
     const staleKeptCount = results.filter(result => isStaleKeptResult(result)).length
     const undatedCount = plan ? undatedRowCount(plan.rows) : 0
+    const dateRiskCount = useMemo(() => plan?.rows.filter(row => row.status === 'ready' && row.dateRisk).length || 0, [plan])
     const alreadySavedCount = plan?.rows.filter(row => row.status === 'unchanged' || byResult.get(row.id)?.status === 'unchanged').length || 0
     const skippedBreakdown = useMemo(() => {
         if (!plan) return null
@@ -416,13 +434,18 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     }
 
     return (
-        <Dialog open={open} onOpenChange={value => { if (!value) reset(); onOpenChange(value) }}>
+        <Dialog open={open} onOpenChange={value => { if (!value) close(); else onOpenChange(value) }}>
             <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-h-[90dvh] sm:max-w-3xl">
                 <DialogHeader className="pr-5">
-                    <DialogTitle>Import watch state</DialogTitle>
-                    <DialogDescription className={showingResults ? 'sr-only' : undefined}>{showingResults ? 'Import result summary.' : busy === 'import' ? 'Keep this window open while your selected titles are copied and confirmed.' : 'Import watched titles and continue-watching progress into this connection. You’ll preview the changes and choose what to copy before saving. Existing history is kept.'}</DialogDescription>
+                    <DialogTitle>{mode === 'recover' ? 'Recover watch dates' : 'Import watch state'}</DialogTitle>
+                    <DialogDescription className={showingResults ? 'sr-only' : undefined}>{mode === 'recover' ? 'Correct dates in AIOManager without changing playback history on your media server.' : showingResults ? 'Import result summary.' : busy === 'import' ? 'Keep this window open while your selected titles are copied and confirmed.' : 'Import watched titles and continue-watching progress into this connection. You’ll preview the changes and choose what to copy before saving. Existing history is kept.'}</DialogDescription>
                 </DialogHeader>
                 <div className="min-h-0 space-y-4 overflow-y-auto px-1 pb-1">
+                    {connection.platform === 'jellyfin' && !busy && !showingResults && <div role="group" aria-label="Watch history tools" className="flex flex-wrap gap-2">
+                        <Button size="sm" variant={mode === 'import' ? 'subtle' : 'ghost'} aria-pressed={mode === 'import'} onClick={() => switchMode('import')}>Import watch state</Button>
+                        <Button size="sm" variant={mode === 'recover' ? 'subtle' : 'ghost'} aria-pressed={mode === 'recover'} onClick={() => switchMode('recover')}>Recover dates{correctionCount > 0 ? ` (${correctionCount.toLocaleString()})` : ''}</Button>
+                    </div>}
+                    {mode === 'recover' ? <WatchDateRecovery key={JSON.stringify([accountId, connection.id, connection.generation])} accountId={accountId} connection={connection} /> : <>
                     {!busy && !showingResults && connectionSummary}
                     {busy === 'import' && plan && selectedSource && <p className="break-words text-xs text-muted-foreground">{migrationSourceLabel(selectedSource, displayName)} → {migrationSourceLabel(connection, displayName)} · {displayName(plan.destination.subject)}</p>}
                     {busy ? <><MigrationProgressPanel mode={busy} message={progress} progress={busy === 'import' ? importProgress : null} />{busy === 'import' && plan && <MigrationImportLog plan={plan} results={results} />}</> : showingResults && plan && outcome && selectedSource ? <MigrationResultsPanel plan={plan} results={results} outcome={outcome} notice={error || undefined} unattempted={unattemptedCount} onExport={download} connections={{
@@ -468,7 +491,9 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                         <div className="flex flex-wrap gap-x-5 gap-y-2">
                             <div className="flex items-center gap-2"><Checkbox id="migration-watched" checked={watched} onCheckedChange={value => setWatched(value === true)} disabled={!!busy} /><Label htmlFor="migration-watched">Watched titles</Label></div>
                             <div className="flex items-center gap-2"><Checkbox id="migration-resume" checked={resume} onCheckedChange={value => setResume(value === true)} disabled={!!busy} /><Label htmlFor="migration-resume">Continue watching</Label></div>
+                            <div className="flex items-center gap-2"><Checkbox id="migration-preserve-dates" checked={preserveDatesOnly} onCheckedChange={value => setPreserveDatesOnly(value === true)} disabled={!!busy} /><Label htmlFor="migration-preserve-dates">Only titles with exact dates</Label></div>
                         </div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">Select this to skip watch history when the original date is missing or the destination can’t preserve it.</p>
                         </div>
                         <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">Review the titles before copying. We’ll show what can be added and what’s already saved. Some services don’t share original watch dates or a full viewing history.</p>
                     </div> : <div className="space-y-4">
@@ -478,6 +503,10 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                             <p><span className="mr-1 text-base font-semibold tabular-nums text-foreground">{pendingReadyCount.toLocaleString()}</span> ready to import</p>
                             {verifiedCount > 0 && <p><span className="mr-1 text-base font-semibold tabular-nums text-foreground">{verifiedCount.toLocaleString()}</span> confirmed</p>}
                         </div>
+                        {dateRiskCount > 0 && !preserveDatesOnly && <div role="status" data-theme-part="panel" className="rounded-2xl border border-warning/40 bg-warning/10 p-3 text-xs leading-relaxed text-muted-foreground">
+                            <p className="flex items-center gap-2 font-semibold text-warning"><TriangleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />{dateRiskCount.toLocaleString()} ready {dateRiskCount === 1 ? 'title may lose its' : 'titles may lose their'} watch date</p>
+                            <p className="mt-1">This connection may not keep the original date for these titles. Choose “Only titles with exact dates” before previewing to skip them{connection.platform === 'jellyfin' ? '. Keep your import report for possible date recovery.' : '.'}</p>
+                        </div>}
                         {skippedBreakdown && <div data-theme-part="panel" className="rounded-2xl border border-border/40 bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">
                             <p className="font-medium text-foreground">{skippedBreakdown.total.toLocaleString()} records are skipped safely</p>
                             <p>Nothing will be written for these records. {skippedBreakdown.removed > 0 && <>{skippedBreakdown.removed.toLocaleString()} were removed from the Stremio library. </>}{skippedBreakdown.destinationMissing > 0 && <>{skippedBreakdown.destinationMissing.toLocaleString()} could not be found in the destination library. </>}{skippedBreakdown.alignment > 0 && <>{skippedBreakdown.alignment.toLocaleString()} episode {skippedBreakdown.alignment === 1 ? 'mapping could' : 'mappings could'} not be verified. </>}{skippedBreakdown.other > 0 && <>{skippedBreakdown.other.toLocaleString()} need review. </>}</p>
@@ -519,6 +548,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                                 </div>
                                 {row.status === 'ready' && row.patch && !result && <p className="flex items-center gap-1.5 text-xs text-primary"><Import aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />Will add: {migrationStateLabel(row.patch)}</p>}
                                 <p className="text-xs leading-relaxed">{rowExplanation(row, result)}</p>
+                                {status === 'ready' && row.dateRisk && <p className="flex items-start gap-1.5 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning"><TriangleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{row.dateRisk}</span></p>}
                                 <MigrationTitleDetails record={row.source} />
                                 <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Item details</summary><p className="mt-2 leading-relaxed">{result?.message || row.reason}</p>{row.target && <p className="mt-2 break-all font-mono">Destination item: {row.target.id}</p>}</details>
                                 {row.notes.map(note => <p key={note} className="text-xs text-muted-foreground">{readableNote(note)}</p>)}
@@ -529,20 +559,21 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                     </div>}
                     <div aria-live="polite" className="text-sm text-muted-foreground">{!busy && !showingResults && progress}</div>
                     {error && !showingResults && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                    </>}
                 </div>
                 <DialogFooter className={showingResults ? 'flex flex-wrap items-center justify-end gap-2 border-t border-border/30 pt-4' : 'flex-wrap gap-2'}>
-                    {busy ? <Button ref={stopButton} variant="outline" onClick={() => request.current?.abort()}><Square className="h-4 w-4" />Stop</Button> : showingResults ? <>
+                    {mode === 'recover' ? <Button variant="ghost" onClick={close}>Close</Button> : busy ? <Button ref={stopButton} variant="outline" onClick={() => request.current?.abort()}><Square className="h-4 w-4" />Stop</Button> : showingResults ? <>
                         {(failedCount > 0 || unattemptedCount > 0 || staleKeptCount > 0) && <Button variant="outline" onClick={reviewAndPreviewAgain}>Review &amp; preview again</Button>}
-                        <Button onClick={() => { reset(); onOpenChange(false) }}>Done</Button>
+                        <Button onClick={close}>Done</Button>
                     </> : <>
-                        <Button variant="ghost" onClick={() => { reset(); onOpenChange(false) }}>Close</Button>
+                        <Button variant="ghost" onClick={close}>Close</Button>
                         {plan && <Button variant="outline" onClick={reset}>Change source / preview again</Button>}
                         {plan && <Button variant="outline" onClick={download}><Download className="h-4 w-4" />Export report</Button>}
                         {plan && outcome && <Button variant="outline" onClick={() => setShowResults(true)}>View results</Button>}
                         {!plan ? <Button ref={primaryButton} onClick={() => void preview()} disabled={!sourceId || !encryptionKey || !connection.enabled || !watched && !resume}>Preview import</Button> : <Button ref={primaryButton} onClick={() => void run()} disabled={!remaining.length || !session.current}>{results.length && !remaining.length ? 'Import complete' : `${results.length ? 'Import remaining' : 'Import'} ${remaining.length.toLocaleString()} ${remaining.length === 1 ? 'title' : 'titles'}`}</Button>}
                     </>}
                 </DialogFooter>
-                {plan && !busy && !showingResults && <p className="text-xs text-muted-foreground">Exported reports contain title and user names.</p>}
+                {mode === 'import' && plan && !busy && !showingResults && <p className="text-xs text-muted-foreground">Exported reports contain title and user names.</p>}
             </DialogContent>
         </Dialog>
     )

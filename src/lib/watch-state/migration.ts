@@ -3,6 +3,8 @@ import { migrationFailure, migrationFailureMessage, WatchMigrationError } from '
 import { ratingFavoriteCounts } from './result-counts.ts'
 import { globalMatchAbortError, isGlobalMatchFailure, matchFailureReason, repeatedMatchFailureMessage } from './error-messages.ts'
 import { StaleChecksError } from './prewrite-fresh.ts'
+import { dateRiskFor } from './date-risk.ts'
+import { assessImportDates, plausibleDate, unchangedImportSource } from './import-timestamps.ts'
 import type { MigrationOptions, MigrationProgress, MigrationResult, MigrationRow, MigrationWriteResult, WatchMigrationPlan, WatchStateDestination, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
 
 const REPEATED_MATCH_FAILURE_LIMIT = 3
@@ -40,9 +42,10 @@ function isTransientMatchFailure(error: unknown): boolean {
 export async function planWatchMigration(source: WatchStateSnapshot, destination: WatchStateDestination, options: MigrationOptions, signal: AbortSignal, progress?: MigrationProgress): Promise<WatchMigrationPlan> {
     if (source.scope === destination.scope) throw new Error('Choose a different remote user or server for the destination.')
     if (!options.watched && !options.resume) throw new Error('Choose watched titles, resume points, or both.')
+    const records = assessImportDates(source.records)
     const identities = new Map<string, number>()
-    for (const record of source.records) for (const id of record.identities) identities.set(id, (identities.get(id) || 0) + 1)
-    const rows: MigrationRow[] = new Array(source.records.length)
+    for (const record of records) for (const id of record.identities) identities.set(id, (identities.get(id) || 0) + 1)
+    const rows: MigrationRow[] = new Array(records.length)
     const controller = new AbortController()
     const matchingSignal = AbortSignal.any([signal, controller.signal])
     const matchFailureCounts = new Map<string, number>()
@@ -50,10 +53,10 @@ export async function planWatchMigration(source: WatchStateSnapshot, destination
     let repeatedReason: string | null = null
     let repeatedStreak = 0
     const prefetch = (destination as BatchAwareWatchStateDestination).prefetchResolve
-    if (prefetch !== undefined && source.records.length > 0) {
+    if (prefetch !== undefined && records.length > 0) {
         progress?.('Indexing destination titles…')
         try {
-            await prefetch(source.records, matchingSignal)
+            await prefetch(records, matchingSignal)
         } catch (error) {
             // The warm-up is an optimization: a transient failure must not discard the preview.
             matchingSignal.throwIfAborted()
@@ -63,15 +66,15 @@ export async function planWatchMigration(source: WatchStateSnapshot, destination
     let next = 0
     let completed = 0
     const worker = async () => {
-        while (next < source.records.length) {
+        while (next < records.length) {
             matchingSignal.throwIfAborted()
             const index = next++
-            const record = source.records[index]
+            const record = records[index]
             const row: MigrationRow = { id: `${index}:${record.id}`, source: record, status: 'skipped', reason: '', notes: [...(record.notes || [])] }
             rows[index] = row
             const finish = () => {
                 completed++
-                if (completed % 25 === 0 || completed === source.records.length) progress?.(`Matching titles: ${completed.toLocaleString()} of ${source.records.length.toLocaleString()}`)
+                if (completed % 25 === 0 || completed === records.length) progress?.(`Matching titles: ${completed.toLocaleString()} of ${records.length.toLocaleString()}`)
             }
             if (!record.identities.length || record.type === 'unknown') {
                 row.reason = 'No verified movie or episode identifier. Title-only matching is not used.'
@@ -122,9 +125,10 @@ export async function planWatchMigration(source: WatchStateSnapshot, destination
             if (selectedDate !== null && destination.capabilities.dates) patch.playedAt = selectedDate
             if (patch.positionMs !== undefined && destination.capabilities.dates && resumePlayedAt !== undefined) patch.resumePlayedAt = resumePlayedAt
             if (record.resumeSlot === true && destination.capabilities.dates) patch.resumeSlot = true
-            if (selectedDate === null) row.undated = true
-            if (!destination.capabilities.dates) row.notes.push('Original watch dates cannot be preserved by this destination.')
-            else if (selectedDate === null) row.notes.push('The source has no exact watch date. No original date can be copied.')
+            const watchSelected = patch.watched === true || patch.positionMs !== undefined
+            if (watchSelected && selectedDate === null) row.undated = true
+            if (watchSelected && !destination.capabilities.dates) row.notes.push('Original watch dates cannot be preserved by this destination.')
+            else if (watchSelected && selectedDate === null) row.notes.push('The source has no exact watch date. No original date can be copied.')
             if (patch.watched && record.playCount !== undefined && record.playCount > 0) {
                 if (destination.capabilities.counts && Number.isSafeInteger(record.playCount)) patch.playCount = record.playCount
                 else row.notes.push('Historical play counts cannot be preserved by this destination.')
@@ -192,18 +196,28 @@ export async function planWatchMigration(source: WatchStateSnapshot, destination
                 row.status = 'ready'
                 row.reason = 'Verified title match. Add the selected state to this empty destination record.'
             }
+            if (row.status === 'ready') {
+                const dateRisk = dateRiskFor({ record, patch, target: row.target, capabilities: destination.capabilities, watchedDate: playedAt, resumeDate })
+                if (dateRisk !== null) {
+                    row.dateRisk = dateRisk
+                    if (options.preserveDatesOnly === true) {
+                        row.status = 'skipped'
+                        row.reason = dateRisk
+                    }
+                }
+            }
             finish()
         }
     }
     try {
         if (destination.prime) {
-            const matchable = source.records.filter(record => record.identities.length > 0 && record.type !== 'unknown' && !record.identities.some(id => identities.get(id)! > 1))
+            const matchable = records.filter(record => record.identities.length > 0 && record.type !== 'unknown' && !record.identities.some(id => identities.get(id)! > 1))
             if (matchable.length > 0) {
                 progress?.('Looking up titles on the destination…')
                 await destination.prime(matchable, matchingSignal)
             }
         }
-        await Promise.all(Array.from({ length: Math.min(4, source.records.length) }, worker))
+        await Promise.all(Array.from({ length: Math.min(4, records.length) }, worker))
     } catch (error) {
         controller.abort()
         throw error
@@ -234,8 +248,9 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
     if (fresh.scope !== plan.source.scope || fresh.connectionId !== plan.source.connectionId) throw new Error('The source user or profile changed. Preview again before importing.')
     await destination.beginRun?.(signal)
     signal.throwIfAborted()
-    const byId = new Map<string, typeof fresh.records>()
-    for (const record of fresh.records) byId.set(record.id, [...(byId.get(record.id) || []), record])
+    const freshRecords = assessImportDates(fresh.records)
+    const byId = new Map<string, typeof freshRecords>()
+    for (const record of freshRecords) byId.set(record.id, [...(byId.get(record.id) || []), record])
     const controller = new AbortController()
     const applySignal = AbortSignal.any([signal, controller.signal])
     const closeBatch = (destination as BatchAwareWatchStateDestination).beginApplyBatch?.(applySignal)
@@ -276,7 +291,7 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
             const records = byId.get(row.source.id)
             let result: MigrationResult
             let rowAuthExpired = false
-            if (records?.length !== 1 || records[0].fingerprint !== row.source.fingerprint || !sameWatchTitle(row.source, records[0])) {
+            if (records?.length !== 1 || !unchangedImportSource(row.source, records[0]) || !sameWatchTitle(row.source, records[0])) {
                 result = { rowId: row.id, status: 'conflict', message: 'The source record changed or could not be verified. Preview again.', completedAt: Date.now() }
             } else {
                 try {
@@ -285,7 +300,7 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
                     let partial = false
                     for (let attempt = 0; ; attempt++) {
                         try {
-                            written = await destination.apply(row.target!, row.patch!, applySignal)
+                            written = await destination.apply(row.target!, row.patch!, applySignal, { requireDate: plan.options.preserveDatesOnly === true })
                             break
                         } catch (error) {
                             if (!(error instanceof StaleChecksError)) throw error
@@ -335,7 +350,7 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
             if (applySignal.aborted) break
             const row = rows[index]
             const records = byId.get(row.source.id)
-            if (records?.length !== 1 || records[0].fingerprint !== row.source.fingerprint || !sameWatchTitle(row.source, records[0])) {
+            if (records?.length !== 1 || !unchangedImportSource(row.source, records[0]) || !sameWatchTitle(row.source, records[0])) {
                 results[index] = { rowId: row.id, status: 'conflict', message: 'The source record changed or could not be verified. Preview again.', completedAt: Date.now() }
                 settled[index] = true
                 publish()
@@ -343,6 +358,8 @@ export async function executeWatchMigration(plan: WatchMigrationPlan, source: Wa
             }
             items.push({ index, expected: row.target!, patch: row.patch! })
         }
+        if (!items.length) return
+        if (!items.length) return
         try {
             await batchApply(items, applySignal, (itemIndex, written) => {
                 const entry = items[itemIndex]
@@ -397,7 +414,7 @@ export function migrationReport(plan: WatchMigrationPlan, results: MigrationResu
         summary: { undated, ratings: ratingFavorites.ratings.copied, favorites: ratingFavorites.favorites.copied },
         rows: plan.rows.map(row => ({
             title: row.source.title, seriesTitle: row.source.seriesTitle, episodeTitle: row.source.episodeTitle, type: row.source.type, season: row.source.season, episode: row.source.episode, identities: row.source.identities,
-            sourceItemId: row.source.id, destinationItemId: row.target?.id, sourceWatchDate: row.source.playedAt === null ? null : new Date(row.source.playedAt).toISOString(), dateConfidence: row.source.playedAt === null ? null : row.source.dateConfidence ?? 'exact', undated: row.undated === true,
+            sourceItemId: row.source.id, destinationItemId: row.target?.id, sourceWatchDate: plausibleDate(row.source.playedAt) ? new Date(row.source.playedAt).toISOString() : null, dateConfidence: row.source.playedAt === null ? null : row.source.dateConfidence ?? 'exact', undated: row.undated === true, dateRisk: row.dateRisk,
             before: row.target ? { watched: row.target.watched, positionMs: row.target.positionMs, playedAt: row.target.playedAt, playCount: row.target.playCount } : null,
             requested: row.patch, previewStatus: row.status, reason: row.reason, notes: row.notes, result: byId.get(row.id),
         })),

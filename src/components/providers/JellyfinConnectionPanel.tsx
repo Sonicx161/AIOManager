@@ -290,9 +290,9 @@ export function JellyfinConnectionPanel({ accountId, connection, onBack, onRecon
             </TabsContent>
             <TabsContent value="history">
                 <SectionCard
-                    title="Import watch state"
-                    description="Import watched titles and continue-watching progress from another connection. You’ll always preview the changes and choose what to copy before anything is saved."
-                    footer={<Button variant="outline" className="h-11 sm:h-9" disabled={busy || !connection.enabled || !encryptionKey || !connection.credentials?.jellyfin} onClick={() => setMigrationOpen(true)}><Import className="h-4 w-4" />Start import…</Button>}
+                    title="Import watch state or recover dates"
+                    description="Import watched titles and resume points, or recover original dates in AIOManager from a connection or a saved import report. You can review each change before saving."
+                    footer={<Button variant="outline" className="h-11 sm:h-9" disabled={busy || !connection.enabled || !encryptionKey || !connection.credentials?.jellyfin} onClick={() => setMigrationOpen(true)}><Import className="h-4 w-4" />Import or recover dates…</Button>}
                 />
             </TabsContent>
             <TabsContent value="connection">

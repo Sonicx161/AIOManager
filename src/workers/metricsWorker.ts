@@ -1,5 +1,5 @@
 import { computeWatchHours, msToHours, type RuntimeIndex, type WatchHoursRow } from '@/lib/watch-hours'
-import { MIN_PLAUSIBLE_WATCH_MS } from '@/lib/watch-time'
+import { IMPORT_BURST_GAP_MS, IMPORT_BURST_MIN_ITEMS, MIN_PLAUSIBLE_WATCH_MS } from '@/lib/watch-time'
 
 // Mirrors MetricsWorkerItem in hooks/useMetricsWorker.ts.
 interface ActivityItem {
@@ -26,11 +26,50 @@ interface ActivityItem {
     backfill?: boolean
     /** Imported saved watch state; same exclusion as backfill. */
     importedSavedState?: boolean
+    timeApproximate?: boolean
     marked?: boolean
 }
 const subDays = (d: Date, n: number) => new Date(d.getTime() - n * 864e5)
 const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
-const BINGE_GAP_MINUTES = 90
+const SESSION_GAP_MS = 90 * 60_000
+
+function watchSessions(items: ActivityItem[]) {
+    const byAccount = new Map<string, ActivityItem[]>()
+    for (const item of items) {
+        if (item.backfill || item.importedSavedState || item.timeApproximate || item.timestamp.getTime() < MIN_PLAUSIBLE_WATCH_MS) continue
+        const rows = byAccount.get(item.accountId)
+        if (rows) rows.push(item)
+        else byAccount.set(item.accountId, [item])
+    }
+
+    const longest = new Map<string, ActivityItem[]>()
+    const lengths: number[] = []
+    for (const [accountId, rows] of byAccount) {
+        rows.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())
+        let session: ActivityItem[] = []
+        let best: ActivityItem[] = []
+        const finish = () => {
+            if (!session.length) return
+            lengths.push(session.length)
+            if (session.length > best.length) best = session
+            session = []
+        }
+
+        for (let start = 0; start < rows.length;) {
+            let end = start + 1
+            while (end < rows.length && rows[end].timestamp.getTime() - rows[end - 1].timestamp.getTime() < IMPORT_BURST_GAP_MS) end++
+            if (end - start < IMPORT_BURST_MIN_ITEMS) {
+                const last = session[session.length - 1]
+                if (last && rows[start].timestamp.getTime() - last.timestamp.getTime() >= SESSION_GAP_MS) finish()
+                for (let i = start; i < end; i++) session.push(rows[i])
+            }
+            start = end
+        }
+        finish()
+        if (best.length) longest.set(accountId, best.reverse())
+    }
+    return { longest, lengths }
+}
 
 // Keyword lists are constant, so they are lowercased once here instead of once per
 // keyword per row on every message.
@@ -411,45 +450,12 @@ export function computeMetrics(
     }
     const totalMs = periodTotalMs + rollupMinutesTotal * 60000
 
-    // Synthetic or missing timestamps would chain fake sessions.
-    const bingeEligible = normalizedItems.filter(h =>
-        !h.backfill && !h.importedSavedState && h.timestamp.getTime() >= MIN_PLAUSIBLE_WATCH_MS)
-    const chronoHistory = [...bingeEligible].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())
-    const tempBingeTracker: Record<string, { currentChain: ActivityItem[], lastTime: Date }> = {}
-    const userBinges: Record<string, { duration: number; items: ActivityItem[] }> = {}
-
-    chronoHistory.forEach((h: ActivityItem) => {
-        const bingeKey = `${h.accountId}`
-        if (!tempBingeTracker[bingeKey]) {
-            tempBingeTracker[bingeKey] = { currentChain: [h], lastTime: h.timestamp }
-        } else {
-            const tracker = tempBingeTracker[bingeKey]
-            const diff = (h.timestamp.getTime() - tracker.lastTime.getTime()) / 60000
-            if (diff < BINGE_GAP_MINUTES) {
-                tracker.currentChain.push(h)
-                tracker.lastTime = h.timestamp
-            } else {
-                const duration = tracker.currentChain.length
-                const uid = h.accountId
-                if (!userBinges[uid] || duration > userBinges[uid].duration) {
-                    userBinges[uid] = { duration, items: [...tracker.currentChain].reverse() }
-                }
-                tracker.currentChain = [h]
-                tracker.lastTime = h.timestamp
-            }
-        }
-    })
-    Object.keys(tempBingeTracker).forEach(uid => {
-        const tracker = tempBingeTracker[uid]
-        if (!userBinges[uid] || tracker.currentChain.length > userBinges[uid].duration) {
-            userBinges[uid] = { duration: tracker.currentChain.length, items: [...tracker.currentChain].reverse() }
-        }
-    })
+    const sessions = watchSessions(normalizedItems)
 
     // Personas & Traits
     const userPersonas = Object.entries(userAwardMap).map(([id, data]) => {
         const completionRate = data.totalStarts > 0 ? (data.totalFinishes / data.totalStarts) * 100 : 0
-        const bingeLen = userBinges[id]?.duration || 0
+        const bingeLen = sessions.longest.get(id)?.length || 0
         const u = userStats[id]
         const badges = []
         if (completionRate > 80 && data.totalFinishes > 10) badges.push({ type: 'The Completer', icon: 'CheckCircle', color: 'emerald' })
@@ -510,12 +516,12 @@ export function computeMetrics(
             const yesterdayLocal = toLocalDayKey(Date.now() - 864e5)
             if (lastActiveLocal === todayLocal || lastActiveLocal === yesterdayLocal) currentStreak = tempStreak
         }
-        const binge = userBinges[uid] || { duration: 0, items: [] }
+        const bingeItems = sessions.longest.get(uid) ?? []
         const avatarChar = (u.name && u.name.length > 0) ? u.name[0].toUpperCase() : '?'
         return {
             id: uid, name: u.name, currentStreak, bestStreak,
             count: u.count, duration: u.duration, recentHistory: u.recentHistory,
-            bingeDuration: binge.duration, bingeItems: binge.items,
+            bingeDuration: bingeItems.length, bingeItems,
             avatarChar
         }
     })
@@ -593,7 +599,6 @@ export function computeMetrics(
 
     const dailyActivity: Record<string, number> = {}
     const weeklyRhythm = new Array(7).fill(0)
-    const allSessionLengths: number[] = []
 
     normalizedItems.forEach((h: ActivityItem) => {
         const ts = h.timestamp instanceof Date ? h.timestamp : new Date(h.timestamp)
@@ -604,34 +609,13 @@ export function computeMetrics(
         weeklyRhythm[dow]++
     })
 
-    // Session depths use the same eligibility rule as binge chains: synthetic
-    // timestamps never lengthen a "session".
-    const chronoForSessions = [...bingeEligible].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())
-    let sessionCount = 0
-    let lastSessionTime: Date | null = null
-    chronoForSessions.forEach((h: ActivityItem) => {
-        if (lastSessionTime) {
-            const gap = (h.timestamp.getTime() - lastSessionTime.getTime()) / 60000
-            if (gap >= BINGE_GAP_MINUTES) {
-                if (sessionCount > 0) allSessionLengths.push(sessionCount)
-                sessionCount = 1
-            } else {
-                sessionCount++
-            }
-        } else {
-            sessionCount = 1
-        }
-        lastSessionTime = h.timestamp
-    })
-    if (sessionCount > 0) allSessionLengths.push(sessionCount)
-
     const sessionBuckets = [
         { label: '1 episode', min: 1, max: 1, count: 0 },
         { label: '2-3 eps', min: 2, max: 3, count: 0 },
         { label: '4-6 eps', min: 4, max: 6, count: 0 },
         { label: '7+ eps', min: 7, max: Infinity, count: 0 },
     ]
-    allSessionLengths.forEach(len => {
+    sessions.lengths.forEach(len => {
         const bucket = sessionBuckets.find(b => len >= b.min && len <= b.max)
         if (bucket) bucket.count++
     })

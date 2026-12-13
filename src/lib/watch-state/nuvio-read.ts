@@ -84,7 +84,7 @@ async function watchedFallback(rpc: NuvioPullFn, profileIndex: number, signal: A
 async function progressFallback(rpc: NuvioPullFn, profileIndex: number, signal: AbortSignal): Promise<NuvioRawRows> {
     const rows: Record<string, unknown>[] = []
     let complete = true
-    let cursor = 0
+    let cursor: number | null = null
     let seen = 0
     let previousPageKey: string | null = null
     for (let page = 1; page <= NUVIO_MAX_PAGES; page++) {
@@ -102,7 +102,7 @@ async function progressFallback(rpc: NuvioPullFn, profileIndex: number, signal: 
         }
         rows.push(...pageRows)
         seen += pageRows.length
-        if (pageMax !== null && pageMax <= cursor) { complete = false; break }
+        if (pageMax !== null && cursor !== null && pageMax <= cursor) { complete = false; break }
         // p_since_last_watched is a strict '>' cursor, so a full page can always hide a tied row.
         if (pageRows.length >= NUVIO_PAGE_SIZE) complete = false
         if (pageRows.length < NUVIO_PAGE_SIZE) break
@@ -118,7 +118,7 @@ export async function pullNuvioRawRows(profileIndex: number, rpc: NuvioPullFn, s
             ? pagedRows('sync_pull_watched_items', { p_profile_id: profileIndex, p_page: 1, p_page_size: NUVIO_READ_LIMIT }, rpcPage, watchedRowKey, signal)
             : watchedFallback(rpc, profileIndex, signal),
         rpcPage
-            ? pagedRows('sync_pull_watch_progress', { p_profile_id: profileIndex, p_since_last_watched: 0, p_limit: NUVIO_READ_LIMIT }, rpcPage, progressRowKey, signal)
+            ? pagedRows('sync_pull_watch_progress', { p_profile_id: profileIndex, p_since_last_watched: null, p_limit: NUVIO_READ_LIMIT }, rpcPage, progressRowKey, signal)
             : progressFallback(rpc, profileIndex, signal),
     ])
     return { watched, progress }

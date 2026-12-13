@@ -303,6 +303,7 @@ async function exportConnectionForBackup(c: Connection, includeCredentialsValue:
         driverConfig: c.driverConfig,
         displayName: c.displayName,
         mediaServer: c.mediaServer,
+        ...(forSync && c.platform === 'jellyfin' && c.watchDateCorrections !== undefined ? { watchDateCorrections: c.watchDateCorrections } : {}),
         // Incarnation token (R2-06): rides the backup and the cloud envelope so a
         // removal on the importing device can claim this incarnation's server rows.
         ...(c.generation ? { generation: c.generation } : {}),
@@ -1024,6 +1025,10 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                 }
                 const incomingCanonicalId = resolvePrimaryStremio(ra.connections as Connection[], ra.primaryConnectionId)?.id
                 ra.connections = await Promise.all(ra.connections.map(async c => {
+                    if (accountList !== 'sync' && c.watchDateCorrections !== undefined) {
+                        c = { ...c }
+                        delete c.watchDateCorrections
+                    }
                     const adopted = await adoptIncomingAddonConnection(c, {
                         readKey: getReadEncryptionKey(),
                         writeKey: getWriteEncryptionKey(),

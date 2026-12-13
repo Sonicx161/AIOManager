@@ -121,6 +121,13 @@ export function watchStateFields(record: Omit<WatchStateRecord, 'fingerprint'>):
     }
 }
 
+export function reportedWatchDate(value: unknown): number | null | undefined {
+    if (value == null || value === '') return null
+    if (typeof value !== 'string') return undefined
+    if (/^0001-01-01T00:00:00(?:\.0+)?Z$/.test(value)) return null
+    return sourceTime(value) ?? undefined
+}
+
 export async function watchRecordFromItem(item: JellyfinItem, seriesProviders?: unknown): Promise<WatchStateRecord> {
     const userData = isRecord(item.UserData) ? item.UserData : undefined
     const type: WatchMediaType | 'unknown' =
@@ -141,6 +148,10 @@ export async function watchRecordFromItem(item: JellyfinItem, seriesProviders?: 
     } else {
         notes.push('Only movies and episodes can be matched.')
     }
+    const date = reportedWatchDate(userData?.LastPlayedDate)
+    const ticks = userData?.PlaybackPositionTicks
+    const invalidWatchState = date === undefined || (userData?.PlayCount != null && watchPlayCount(userData) === undefined)
+        || (ticks != null && ticks !== 0 && !ticksToMs(ticks))
     const record: Omit<WatchStateRecord, 'fingerprint'> = {
         id: item.Id,
         title: typeof item.Name === 'string' && item.Name !== '' ? item.Name : typeof item.SeriesName === 'string' && item.SeriesName !== '' ? item.SeriesName : item.Id,
@@ -153,7 +164,8 @@ export async function watchRecordFromItem(item: JellyfinItem, seriesProviders?: 
         watched: userData === undefined ? undefined : userData.Played === true ? true : userData.Played === false ? false : undefined,
         positionMs: userData === undefined ? undefined : ticksToMs(userData.PlaybackPositionTicks),
         durationMs: ticksToMs(item.RunTimeTicks),
-        playedAt: userData === undefined ? null : sourceTime(userData.LastPlayedDate),
+        playedAt: date ?? null,
+        ...(invalidWatchState ? { invalidWatchState: true } : {}),
         playCount: userData === undefined ? undefined : watchPlayCount(userData),
         rating: userData === undefined ? undefined : watchRating(userData.Rating),
         favorite: userData?.IsFavorite === true ? true : undefined,

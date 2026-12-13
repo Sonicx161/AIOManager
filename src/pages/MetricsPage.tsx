@@ -312,7 +312,7 @@ export function MetricsPage() {
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             {[
                                 { icon: Activity, label: 'Total Plays', value: stats.totalItems, enter: entrance?.totalItems, color: 'text-primary', bg: 'bg-primary/12', border: 'border-primary/15', tooltip: 'Total items watched in period' },
-                                { icon: Zap, label: 'Max Binge Session', value: stats.bingeMasters?.[0]?.bingeDuration || 0, enter: entrance?.binge, color: 'text-warning', bg: 'bg-warning/10', border: 'border-warning/15', tooltip: 'Most titles in one session' },
+                                { icon: Zap, label: 'Max Binge Session', value: stats.bingeMasters?.[0]?.bingeDuration || 0, enter: entrance?.binge, color: 'text-warning', bg: 'bg-warning/10', border: 'border-warning/15', tooltip: 'Most titles watched in one session. Approximate watch times and likely bulk imports are excluded.' },
                                 { icon: Clock, label: 'Hours Watched', value: stats.totalHours, enter: entrance?.hours, palette: 'cyan', tooltip: `Total hours of content watched (${formatHoursAsDays(stats.totalHours)})` },
                                 { icon: Users, label: 'Active Profiles', value: stats.leaderboard?.length || 0, enter: entrance?.profiles, color: 'text-success', bg: 'bg-success/10', border: 'border-success/15', tooltip: 'Accounts with watch activity' },
                             ].map((card) => {
@@ -403,7 +403,7 @@ export function MetricsPage() {
                                 <CardHeader className="pb-3">
                                     <CardTitle className="flex items-center justify-between gap-2 text-sm">
                                         Binge Mastery
-                                        <Tooltip content="Highest binge session in selected time period" side="top">
+                                        <Tooltip content="Longest session for one account. A gap of 90 minutes starts a new session." side="top">
                                             <StatusChip variant="warning">Top session</StatusChip>
                                         </Tooltip>
                                     </CardTitle>
@@ -413,7 +413,9 @@ export function MetricsPage() {
                                         <div className="text-4xl font-bold"><StatNumber value={stats.bingeMasters?.[0]?.bingeDuration || 0} animate={ticked(stats.bingeMasters?.[0]?.bingeDuration || 0, entrance?.binge)} /></div>
                                         <div className="text-xs font-medium text-muted-foreground uppercase">Titles in one session</div>
                                         <p className="text-sm mt-3 text-muted-foreground">
-                                            <span className="font-bold text-primary">{maskAccountName(stats.bingeMasters?.[0]?.name || '')}</span> is currently holding the crown for the most intense watch session.
+                                            {stats.bingeMasters?.[0]?.bingeDuration
+                                                ? <><span className="font-bold text-primary">{maskAccountName(stats.bingeMasters[0].name)}</span> had the longest session.</>
+                                                : 'No sessions with reliable watch times in this period.'}
                                         </p>
                                     </div>
                                     <div className="flex -space-x-4">
@@ -939,7 +941,7 @@ export function MetricsPage() {
                                                 </div>
 
                                                 <div className="flex items-center gap-2 self-end sm:self-center">
-                                                    {stats.bingeMasters?.[0]?.id === user.id && (
+                                                    {user.bingeDuration > 0 && stats.bingeMasters?.[0]?.id === user.id && (
                                                         <Badge variant="outline" className="bg-primary/12 text-primary border-primary/25 px-2 py-0.5 text-xs sm:text-xs font-bold italic">
                                                             BINGE KING
                                                         </Badge>
@@ -1228,7 +1230,7 @@ export function MetricsPage() {
                         <Card className="rounded-2xl border-border/40 bg-card/50 shadow-sm">
                             <CardHeader className="pb-3">
                                 <CardTitle className="flex items-center gap-2 text-sm">
-                                    <Tooltip content="How many episodes you watch per sitting" side="top">
+                                    <Tooltip content="Titles watched per session for each account. Approximate watch times and likely bulk imports are excluded." side="top">
                                         <span className="cursor-help">Session Depth</span>
                                     </Tooltip>
                                 </CardTitle>
