@@ -1297,15 +1297,18 @@ export function createReconciler(fastify) {
             const connId = row.connection_id || `${row.account_id}:${type}`
             add(row.account_id, connId)
         }
-        const rules = await db.query('SELECT account_id, connection_id, platform FROM autopilot_rules WHERE owner_sync_user = $1', [syncUser])
+        const rules = await db.query('SELECT account_id, connection_id, platform, auth_key FROM autopilot_rules WHERE owner_sync_user = $1', [syncUser])
         for (const row of rules) {
             if (!row.account_id) continue
-            // The synthetic account-level Stremio identity belongs to unified Stremio
-            // rules only (platform stremio, or a legacy row with neither platform nor
-            // connection); a connection-scoped rule owns exactly its own connection id.
-            const platform = row.platform || 'stremio'
-            if (!row.connection_id && platform === 'stremio') add(row.account_id, `${row.account_id}:stremio`)
-            if (row.connection_id) add(row.account_id, row.connection_id)
+            // A rule bound to a connection owns exactly that connection's identity.
+            if (row.connection_id) {
+                add(row.account_id, row.connection_id)
+                continue
+            }
+            // Only a genuinely legacy unlabelled row is the synthetic Stremio target, and
+            // only with a Stremio auth key: no key is no evidence of a Stremio login.
+            const platform = row.platform ? String(row.platform).toLowerCase() : null
+            if (platform === 'stremio' || (!platform && row.auth_key)) add(row.account_id, `${row.account_id}:stremio`)
         }
         return [...keys.values()]
     }

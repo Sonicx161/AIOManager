@@ -149,6 +149,33 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             fastify.log.warn({ category: 'Autopilot' }, `Failed to upsert credential for ${maskContext(accountId)}: ${credErr.message}`)
         }
     }
+
+    // A platform label names the target, never the driver. Connection kinds such as
+    // 'native' or 'hydra-outbound' are how a driver talks, so they are not platforms.
+    const CONNECTION_KIND_LABELS = new Set(['native', 'hydra-inbound', 'hydra-outbound'])
+    const normalizePlatformLabel = (value) => {
+        const label = typeof value === 'string' ? value.trim().toLowerCase() : ''
+        return CONNECTION_KIND_LABELS.has(label) ? '' : label
+    }
+
+    // A rule's platform is stated, never guessed: the payload label, else the bound
+    // connection's type. 'stremio' is only a raw Stremio key with no connection and no label.
+    const resolveRulePlatform = async (conn, owner, accountId, { platform, credentialType, connectionId, authKey, existingRule } = {}) => {
+        const explicit = normalizePlatformLabel(platform) || normalizePlatformLabel(credentialType)
+        if (explicit) return explicit
+        const boundConnectionId = connectionId || existingRule?.connection_id || null
+        if (boundConnectionId) {
+            const row = await conn.get(
+                `SELECT credential_type FROM server_credentials WHERE sync_user = $1 AND account_id = $2 AND connection_id = $3 ORDER BY updated_at DESC LIMIT 1`,
+                [owner, accountId, boundConnectionId]
+            )
+            const type = normalizePlatformLabel(row?.credential_type)
+            if (type) return type
+        }
+        const existing = normalizePlatformLabel(existingRule?.platform)
+        if (existing) return existing
+        return authKey ? 'stremio' : null
+    }
     const { sendNotification, syncStremioLive, fenceWorker, getRuleRuntimeState, getRuleCheckError, getRuleRevision, clearRuleRuntimeState, clearAccountRuleRuntimeState, decryptRuleField, beginRuleCacheRead, endRuleCacheRead, retireRuleCaches, retireRuleSecrets } = autopilotEngine
     // Engine's versioned decrypt cache (keyed by rule id + updated_at, ciphertext
     // revalidated before reuse). Falls back to a plain decrypt when a harness passes
@@ -287,13 +314,14 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
 
     // Moving an automatic rule to another platform or connection would push its stored
     // engine-owned addon list to the new target, so a re-send may never retarget it.
+    // existingPlatform is the stored row's resolved platform; without it, label or Stremio.
     const RULE_RETARGET_REFUSED = 'Rule target cannot change'
-    const retargetsEngineOwnedRule = (existingRule, { platform, connectionId, is_automatic }) =>
+    const retargetsEngineOwnedRule = (existingRule, { platform, connectionId, is_automatic }, existingPlatform = null) =>
         Boolean(existingRule && existingRule.is_automatic === 1 && is_automatic && existingRule.addon_list)
-        && ((existingRule.platform || 'stremio').toLowerCase() !== (platform || 'stremio').toLowerCase()
+        && ((normalizePlatformLabel(existingPlatform) || normalizePlatformLabel(existingRule.platform) || 'stremio') !== (normalizePlatformLabel(platform) || 'stremio')
             || (existingRule.connection_id || null) !== (connectionId || null))
 
-    async function checkPlaintextEqual(existingRule, { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }) {
+    async function checkPlaintextEqual(existingRule, { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls, platform, connectionId }) {
         if (!existingRule) return false
         const existingAuthKey = existingRule.auth_key ? decrypt(existingRule.auth_key, FALLBACK_KEYS) : ''
         const existingChainStr = existingRule.priority_chain ? decrypt(existingRule.priority_chain, FALLBACK_KEYS) : ''
@@ -322,11 +350,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             (existingRule.cooldown_ms ?? null) === (cooldown_ms ?? null) &&
             (existingRule.message_template ?? null) === (messageTemplate ?? null) &&
             existingRule.name === name &&
+            normalizePlatformLabel(existingRule.platform) === normalizePlatformLabel(platform) &&
+            (existingRule.connection_id || null) === (connectionId || null) &&
             JSON.stringify(normCustomChecks(existingCustomCheckUrls)) === JSON.stringify(normCustomChecks(customCheckUrls))
     }
 
     async function upsertRuleRecord({ id, accountId, name, authKey, priorityChain, activeUrl, addonList, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, platform, connectionId, customCheckUrls, connectionGeneration }, existingRule, authUser, preserveEngineOwned = false, conn = db) {
-        const effectivePlatform = (platform || 'stremio').toLowerCase()
+        const effectivePlatform = normalizePlatformLabel(platform) || (authKey ? 'stremio' : null)
         const encryptedAuthKey = authKey ? encrypt(authKey, PRIMARY_KEY) : null
         const encryptedChain = encrypt(JSON.stringify(priorityChain), PRIMARY_KEY)
         // preserveEngineOwned (spec F4): the stored addon_list/active_url blobs are
@@ -524,7 +554,10 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             stabilization: runtime?.stabilization ?? parseStabilization(rule, readToken),
             customCheckUrls: Array.isArray(customCheckUrls) ? customCheckUrls : [],
             messageTemplate: rule.message_template || null,
-            platform: rule.platform || null,
+            // Only a genuinely unbound Stremio-keyed row reports 'stremio'; a bound row
+            // without a resolvable type reports null instead of guessing.
+            platform: normalizePlatformLabel(rule.platform) || normalizePlatformLabel(rule.connection_type)
+                || (rule.connection_id ? null : (Number(rule.has_key) === 1 ? 'stremio' : null)),
             connectionId: rule.connection_id || null,
             connectionGeneration: rule.connection_generation || null,
             skipReason: resolveRuleSkipReason(rule, runtime, priorityChain),
@@ -669,7 +702,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         // Route sync is user initiated; enforce immediately so backups are hidden
         // without waiting for the next worker pass or a frontend refresh.
         Promise.resolve()
-            .then(() => syncStremioLive({ authKey, platform: (platform || 'stremio').toLowerCase(), connectionId, accountId, ownerSyncUser }, safeChain, targetActiveUrl, accountId, id, storedAddons, false, ownerSyncUser, mode))
+            .then(() => syncStremioLive({ authKey, platform: normalizePlatformLabel(platform), connectionId, accountId, ownerSyncUser }, safeChain, targetActiveUrl, accountId, id, storedAddons, false, ownerSyncUser, mode))
             .then(async (reconciledList) => {
                 if (id && Array.isArray(reconciledList)) {
                     const storedAddonList = await loadStoredAddonList(id, ownerSyncUser)
@@ -697,7 +730,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     }
 
     fastify.post('/api/autopilot/sync', { bodyLimit: AUTOPILOT_BODY_LIMIT, config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req) => 'apsync:' + req.ip } } }, async (request, reply) => {
-        let { id, accountId, name, authKey, connectionId, platform, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = request.body
+        let { id, accountId, name, authKey, connectionId, platform, credentialType, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = request.body
         const connectionGenerationToken = readConnectionGeneration(connectionGeneration)
         const start = Date.now()
         trace('autopilot', 'sync.start', { ruleId: id, accountId })
@@ -740,12 +773,16 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 reply.status(409)
                 return { error: 'Rule account cannot change' }
             }
+            const effectivePlatform = await resolveRulePlatform(conn, authUser, accountId, { platform, credentialType, connectionId, authKey, existingRule })
+            const existingPlatform = existingRule
+                ? await resolveRulePlatform(conn, existingRule.owner_sync_user || authUser, accountId, { platform: existingRule.platform, connectionId: existingRule.connection_id, authKey: existingRule.auth_key, existingRule })
+                : null
             const overlapError = await newOverlapError(conn, authUser, accountId, id, priorityChain, addonList, existingRule)
             if (overlapError) {
                 reply.status(409)
                 return { ...overlapError, error: overlapError.message }
             }
-            if (retargetsEngineOwnedRule(existingRule, { platform, connectionId, is_automatic })) {
+            if (retargetsEngineOwnedRule(existingRule, { platform: effectivePlatform, connectionId, is_automatic }, existingPlatform)) {
                 reply.status(409)
                 return { error: RULE_RETARGET_REFUSED }
             }
@@ -762,7 +799,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 activeUrl = engineOwnedSyncFieldsResult.activeUrl
             }
 
-            const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
+            const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls, platform: effectivePlatform, connectionId }
 
             try {
                 const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
@@ -771,12 +808,12 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                     if (connectionGenerationToken && existingRule.connection_generation !== connectionGenerationToken) {
                         await refreshRuleConnectionGeneration(conn, existingRule.owner_sync_user || authUser, id, connectionId, connectionGenerationToken)
                     }
-                    if (authKey) {
+                    if (authKey && effectivePlatform === 'stremio') {
                         const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                        await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null, conn, connectionGenerationToken)
+                        await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken)
                     }
                     if (!engineOwnedBlocked) {
-                        await enforceAfterSave({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                        await enforceAfterSave({ id, accountId, authKey, connectionId, platform: effectivePlatform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
                     }
                     trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: true, timing: Date.now() - start })
                     return engineOwnedBlocked ? { success: true, skipped: true, warning: STORED_STATE_UNREADABLE } : { success: true, skipped: true }
@@ -785,13 +822,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
             }
 
-            const saved = await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId, connectionGeneration: connectionGenerationToken }, existingRule, authUser, engineOwnedBlocked, conn)
+            const saved = await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform: effectivePlatform, connectionId, connectionGeneration: connectionGenerationToken }, existingRule, authUser, engineOwnedBlocked, conn)
             retireRuleSecrets?.(id, saved.updatedAt)
 
             fastify.log.info({ category: 'Autopilot' }, `[${maskContext(accountId)}] Rule synced to server (Swap & Hide Mode).`)
             if (!engineOwnedBlocked) {
                 clearRuleRuntimeState?.(id)
-                await enforceAfterSave({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                await enforceAfterSave({ id, accountId, authKey, connectionId, platform: effectivePlatform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
             }
             trace('autopilot', 'sync.success', { ruleId: id, accountId, skipped: false, timing: Date.now() - start })
             return engineOwnedBlocked ? { success: true, warning: STORED_STATE_UNREADABLE } : { success: true }
@@ -823,7 +860,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 results.push({ id: ruleData.id || null, ok: false, error: ruleLimited.error, retryAfterMs: ruleLimited.retryAfterMs })
                 continue
             }
-            let { id, accountId, name, authKey, connectionId, platform, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = ruleData
+            let { id, accountId, name, authKey, connectionId, platform, credentialType, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = ruleData
             const connectionGenerationToken = readConnectionGeneration(connectionGeneration)
 
             const validationError = await validateRulePayload({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls })
@@ -854,12 +891,16 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                         results.push({ id, ok: false, error: 'Rule account cannot change' })
                         return
                     }
+                    const effectivePlatform = await resolveRulePlatform(conn, authUser, accountId, { platform, credentialType, connectionId, authKey, existingRule })
+                    const existingPlatform = existingRule
+                        ? await resolveRulePlatform(conn, existingRule.owner_sync_user || authUser, accountId, { platform: existingRule.platform, connectionId: existingRule.connection_id, authKey: existingRule.auth_key, existingRule })
+                        : null
                     const overlapError = await newOverlapError(conn, authUser, accountId, id, priorityChain, addonList, existingRule)
                     if (overlapError) {
                         results.push({ id, ok: false, ...overlapError, error: overlapError.message })
                         return
                     }
-                    if (retargetsEngineOwnedRule(existingRule, { platform, connectionId, is_automatic })) {
+                    if (retargetsEngineOwnedRule(existingRule, { platform: effectivePlatform, connectionId, is_automatic }, existingPlatform)) {
                         results.push({ id, ok: false, error: RULE_RETARGET_REFUSED })
                         return
                     }
@@ -873,7 +914,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                         activeUrl = engineOwned.activeUrl
                     }
 
-                    const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls }
+                    const rulePayload = { authKey, priorityChain, addonList, activeUrl, webhookUrl, notifyEnabled, is_active, is_automatic, cooldown_ms, messageTemplate, name, customCheckUrls, platform: effectivePlatform, connectionId }
 
                     try {
                         const isEqual = await checkPlaintextEqual(existingRule, rulePayload)
@@ -881,15 +922,15 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                             if (connectionGenerationToken && existingRule.connection_generation !== connectionGenerationToken) {
                                 await refreshRuleConnectionGeneration(conn, existingRule.owner_sync_user || authUser, id, connectionId, connectionGenerationToken)
                             }
-                            if (authKey) {
+                            if (authKey && effectivePlatform === 'stremio') {
                                 const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                                await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, (platform || 'stremio').toLowerCase(), connectionId || null, conn, connectionGenerationToken)
+                                await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken)
                             }
                             if (engineOwnedBlocked) {
                                 results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
                                 return
                             }
-                            await enforceAfterSave({ id, accountId, authKey, connectionId, platform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                            await enforceAfterSave({ id, accountId, authKey, connectionId, platform: effectivePlatform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
                             results.push({ id, ok: true, skipped: true })
                             return
                         }
@@ -897,7 +938,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                         fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(accountId)}] Plaintext comparison failed, falling back to upsert: ${cmpErr.message}`)
                     }
 
-                    const saved = await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform, connectionId, connectionGeneration: connectionGenerationToken }, existingRule, authUser, engineOwnedBlocked, conn)
+                    const saved = await upsertRuleRecord({ id, accountId, name, ...rulePayload, platform: effectivePlatform, connectionId, connectionGeneration: connectionGenerationToken }, existingRule, authUser, engineOwnedBlocked, conn)
                     retireRuleSecrets?.(id, saved.updatedAt)
                     if (engineOwnedBlocked) {
                         results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
@@ -905,7 +946,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                     }
 
                     clearRuleRuntimeState?.(id)
-                    await enforceAfterSave({ id, accountId, authKey, connectionId, platform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
+                    await enforceAfterSave({ id, accountId, authKey, connectionId, platform: effectivePlatform, ownerSyncUser: authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
                     results.push({ id, ok: true })
                 } catch (e) {
                     fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId || id)}] Batch sync failed: ${e.message}`)
@@ -937,7 +978,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 SELECT r.id, r.updated_at, r.priority_chain, r.active_url, r.webhook_url, r.notify_enabled, r.is_active, r.is_automatic,
                        COALESCE(s.last_check, r.last_check) AS last_check,
                        COALESCE(s.stabilization, r.stabilization) AS stabilization,
-                       r.name, r.cooldown_ms, r.custom_check_urls, r.message_template, r.platform, r.connection_id, r.connection_generation, CASE WHEN r.auth_key IS NULL AND r.connection_id IS NULL THEN 1 ELSE 0 END AS unmonitored
+                       (SELECT c.credential_type FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id AND c.connection_id = r.connection_id AND c.connection_id IS NOT NULL ORDER BY c.updated_at DESC LIMIT 1) AS connection_type,
+                       r.name, r.cooldown_ms, r.custom_check_urls, r.message_template, r.platform, r.connection_id, r.connection_generation, CASE WHEN r.auth_key IS NOT NULL AND r.auth_key <> '' THEN 1 ELSE 0 END AS has_key, CASE WHEN r.auth_key IS NULL AND r.connection_id IS NULL THEN 1 ELSE 0 END AS unmonitored
                 FROM autopilot_rules r
                 LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
                 WHERE r.account_id = $1 AND r.owner_sync_user = $2
@@ -1292,22 +1334,34 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }))
         const ruleRows = await db.query(
             `SELECT r.id, r.account_id, r.platform, r.connection_id, r.edited_at,
-                    CASE WHEN r.auth_key IS NOT NULL AND r.auth_key <> '' AND COALESCE(r.platform, 'stremio') = 'stremio' THEN 1 ELSE 0 END AS has_stremio_key,
+                    CASE WHEN r.auth_key IS NOT NULL AND r.auth_key <> '' THEN 1 ELSE 0 END AS has_key,
                     CASE WHEN EXISTS (SELECT 1 FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id
                         AND ((r.connection_id IS NOT NULL AND c.connection_id = r.connection_id)
-                            OR (r.connection_id IS NULL AND (c.credential_type = 'stremio' OR c.credential_type IS NULL)))) THEN 1 ELSE 0 END AS has_connection
+                            OR (r.connection_id IS NULL AND (c.credential_type = 'stremio' OR c.credential_type IS NULL)))) THEN 1 ELSE 0 END AS has_connection,
+                    (SELECT c.credential_type FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id
+                        AND c.connection_id = r.connection_id AND c.connection_id IS NOT NULL ORDER BY c.updated_at DESC LIMIT 1) AS connection_type
              FROM autopilot_rules r WHERE r.owner_sync_user = $1 ORDER BY r.account_id, r.id`,
             [authUser]
         )
-        const rules = ruleRows.map(row => ({
-            ruleId: row.id,
-            accountId: row.account_id,
-            platform: row.platform || 'stremio',
-            connectionId: row.connection_id || null,
-            hasConnection: Number(row.has_connection) === 1,
-            hasStremioKey: Number(row.has_stremio_key) === 1,
-            editedAt: Number(row.edited_at) || 0,
-        }))
+        const rules = ruleRows.map(row => {
+            // The explicit label wins; a bound connection's credential type is next. A row
+            // with neither is only Stremio when it is genuinely unbound and keyed.
+            const platform = normalizePlatformLabel(row.platform)
+                || normalizePlatformLabel(row.connection_type)
+                || (row.connection_id ? null : (Number(row.has_key) === 1 ? 'stremio' : null))
+            const hasCredential = Number(row.has_connection) === 1
+            return {
+                ruleId: row.id,
+                accountId: row.account_id,
+                platform,
+                connectionId: row.connection_id || null,
+                hasConnection: hasCredential,
+                hasCredential,
+                // Backwards compatible and honest: a Nuvio-bound rule never reports a Stremio key.
+                hasStremioKey: Number(row.has_key) === 1 && platform === 'stremio',
+                editedAt: Number(row.edited_at) || 0,
+            }
+        })
         return { accounts: accounts.sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0)), rules }
     })
 
@@ -1536,6 +1590,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 `SELECT r.id, r.updated_at, r.account_id, r.priority_chain, r.active_url, r.webhook_url, r.notify_enabled, r.is_active, r.is_automatic,
                         COALESCE(s.last_check, r.last_check) AS last_check,
                         COALESCE(s.stabilization, r.stabilization) AS stabilization,
+                        (SELECT c.credential_type FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id AND c.connection_id = r.connection_id AND c.connection_id IS NOT NULL ORDER BY c.updated_at DESC LIMIT 1) AS connection_type,
                         r.name, r.cooldown_ms, r.custom_check_urls, r.message_template, r.platform, r.connection_id, r.connection_generation, CASE WHEN r.auth_key IS NULL AND r.connection_id IS NULL THEN 1 ELSE 0 END AS unmonitored
                  FROM autopilot_rules r
                  LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id

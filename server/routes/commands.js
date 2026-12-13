@@ -2,17 +2,22 @@ import crypto from 'crypto'
 import db from '../db.js'
 import { verifyAuth } from '../auth.js'
 import { createStremioDriver } from '../providers/stremio-driver.js'
+import { createReconciler } from '../providers/reconciler.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { resolveStremioAuthKey } from '../lib/stremio-credentials.js'
 import { assertAccountActive, assertWritablePrimary, gateCode } from '../admin/account-state.js'
-import { invalidateAccountLiveRead } from '../autopilot/v1/cycle-cache.js'
+import { invalidateAccountLiveRead, invalidateAccountPlatformReads } from '../autopilot/v1/cycle-cache.js'
+import { loadCanonicalSnapshot } from '../autopilot/v1/current-canonical.js'
+import { resolveCanonicalAuthority } from '../lib/canonical-authority.js'
+import { withAccountWriteLock } from '../lib/account-tombstones.js'
+import { writeEncryptedIfChanged } from '../db-guards.js'
+import { invalidateCanonicalAddons } from '../hydra/canonical-cache.js'
+import { withStremioWriteLock } from '../lib/stremio-write-lock.js'
 
 // Phase 1b proof commands. Registry ids from src/components/accounts/bulk-actions/registry.ts
 // are the command names; only the subset the server can execute on its own is wired here.
-// protect-all / unprotect-all work by rewriting the account's Stremio addon collection
-// (flags.protected round-trips through addonCollectionGet/Set - the client pushes the same
-// shape), which requires a stored server credential for the account. Accounts without one
-// are reported per-account as failed rather than blocking the job.
+// protect-all / unprotect-all rewrite addons on every server-side target: the Stremio
+// login and each native connection (persisted in the hub canonical list). No usable credential fails per account.
 const COMMAND_HANDLERS = {
     'protect-all': (fastify, syncUser, accountId) => applyProtection(fastify, syncUser, accountId, true),
     'unprotect-all': (fastify, syncUser, accountId) => applyProtection(fastify, syncUser, accountId, false),
@@ -55,31 +60,136 @@ async function runWithConcurrency(items, limit, worker) {
     return results
 }
 
-async function applyProtection(fastify, syncUser, accountId, isProtected) {
-    const authKey = await resolveStremioAuthKey(accountId, syncUser)
-    if (!authKey) {
-        return {
-            accountId,
-            ok: false,
-            error: 'No server-side Stremio credential for this account. Connect it (Connections tab or autopilot rule) so the server can act on it.'
-        }
-    }
-
-    const driver = createStremioDriver()
-    const addons = await driver.readAddons(authKey)
+function protectAddons(addons, isProtected) {
     let changed = 0
-    const updatedAddons = (addons || []).map((addon) => {
-        const alreadyProtected = Boolean(addon?.flags?.protected)
-        if (alreadyProtected === isProtected) return addon
+    const list = (addons || []).map((addon) => {
+        if (Boolean(addon?.flags?.protected) === isProtected) return addon
         changed++
         return { ...addon, flags: { ...addon?.flags, protected: isProtected } }
     })
-    if (changed > 0) {
-        await driver.writeAddons(authKey, updatedAddons)
-        // The account's live collection changed outside a cycle: retire its memoized read.
-        invalidateAccountLiveRead(accountId)
+    return { list, changed }
+}
+
+async function persistCanonicalAddons(accountId, syncUser, addons) {
+    const now = Date.now()
+    const result = await writeEncryptedIfChanged(
+        'account_canonical_addons',
+        { sql: 'account_id = $1 AND sync_user = $2', params: [accountId, syncUser] },
+        'addon_list',
+        JSON.stringify(addons),
+        { alsoSet: { sync_user: syncUser, updated_at: now } }
+    )
+    invalidateCanonicalAddons(accountId, syncUser)
+    return result
+}
+
+// The `deps` seam exists for tests: production always builds the real drivers.
+export async function applyProtection(fastify, syncUser, accountId, isProtected, deps = {}) {
+    const reconciler = deps.reconciler || createReconciler(fastify)
+    const stremioDriver = deps.stremioDriver || createStremioDriver()
+    const authKey = await resolveStremioAuthKey(accountId, syncUser)
+    const connections = (await reconciler.resolveConnections(accountId, syncUser) || [])
+        .filter(connection => connection.enabled && connection.platform !== 'realstream')
+    const nativeTargets = connections.filter(connection => connection.platform !== 'stremio')
+
+    // Every Stremio login the account has: the canonical account-level key plus the
+    // per-connection logins the resolver reports. Dedupe by key so one login is one write.
+    const stremioKeys = new Map()
+    if (authKey) stremioKeys.set(authKey, `${accountId}:stremio`)
+    for (const connection of connections) {
+        const key = connection.platform === 'stremio' ? connection.credentials?.authKey : null
+        if (key && !stremioKeys.has(key)) stremioKeys.set(key, connection.id)
     }
-    return { accountId, ok: true, changed, total: updatedAddons.length }
+
+    if (stremioKeys.size === 0 && nativeTargets.length === 0) {
+        return {
+            accountId,
+            ok: false,
+            error: 'No server-side credential for this account. Connect a provider (Connections tab or autopilot rule) so the server can act on it.'
+        }
+    }
+
+    let changed = 0
+    let total = 0
+    const failures = []
+
+    // Stremio keeps its own read-modify-write: the flag round-trips through the
+    // collection API, so the platform itself is the store.
+    for (const key of stremioKeys.keys()) {
+        try {
+            const result = await withStremioWriteLock({ accountId, authKey: key }, async () => {
+                const { list, changed: legChanged } = protectAddons(await stremioDriver.readAddons(key), isProtected)
+                if (legChanged > 0) await stremioDriver.writeAddons(key, list)
+                return { changed: legChanged, total: list.length }
+            })
+            changed += result.changed
+            total = Math.max(total, result.total)
+            if (result.changed > 0) invalidateAccountLiveRead(accountId)
+        } catch (err) {
+            failures.push(`Stremio: ${err?.message || 'protection failed'}`)
+        }
+    }
+
+    // Native connections do not store the flag: the hub canonical list is the store.
+    // Read it (or the live target), flip the flags, persist, then push via the reconciler.
+    if (nativeTargets.length > 0) {
+        const labels = nativeTargets.map(connection => connection.platform).join(', ')
+        try {
+            const outcome = await withAccountWriteLock(syncUser || '', [accountId], async () => {
+                const snapshot = await loadCanonicalSnapshot(accountId, syncUser)
+                // A pending review owns the canonical row until it is resolved: never
+                // overwrite its addon list or destinations underneath the reviewer.
+                if (snapshot.reviewPending) {
+                    return { refused: 'A pending addon review blocks protection updates. Resolve the review first.' }
+                }
+                const stored = snapshot.addons
+                let base = stored
+                if (base == null) {
+                    const live = await reconciler.readAccountAddons(accountId, syncUser)
+                    base = live?.addons ?? []
+                }
+                // Push through the same destination overlay Autopilot uses, so an addon
+                // excluded from a connection is never pushed to it.
+                const pushBase = Array.isArray(stored)
+                    ? (await resolveCanonicalAuthority({ db, accountId, syncUser, stored })).addons ?? base
+                    : base
+                const protectedPush = protectAddons(pushBase, isProtected)
+                const protectedStored = protectAddons(base, isProtected)
+                if (protectedPush.list.length === 0) return { changed: 0, total: 0 }
+                const enforceOutcome = await reconciler.enforceAccount(accountId, nativeTargets, protectedPush.list, {})
+                const syncedIds = new Set(enforceOutcome?.syncedIds || [])
+                if (syncedIds.size === 0) {
+                    return { changed: 0, total: protectedPush.list.length, failed: `${labels}: push was skipped or failed` }
+                }
+                // Persist only after a target accepted the write, and keep the stored
+                // structure (destination metadata included) rather than the projected list.
+                if (Array.isArray(stored) && protectedStored.changed > 0) {
+                    await persistCanonicalAddons(accountId, syncUser, protectedStored.list)
+                }
+                invalidateAccountPlatformReads(accountId)
+                const missed = nativeTargets.filter(connection => !syncedIds.has(connection.id))
+                return {
+                    changed: Array.isArray(stored) ? protectedStored.changed : protectedPush.changed,
+                    total: protectedPush.list.length,
+                    failed: missed.length > 0 ? missed.map(connection => `${connection.platform}: push failed`).join('; ') : null
+                }
+            })
+            if (outcome.refused) failures.push(outcome.refused)
+            else if (outcome.failed) failures.push(outcome.failed)
+            changed += outcome.changed || 0
+            total = Math.max(total, outcome.total || 0)
+        } catch (err) {
+            failures.push(`${labels}: ${err?.message || 'protection failed'}`)
+        }
+    }
+
+    return {
+        accountId,
+        ok: failures.length === 0,
+        changed,
+        total,
+        ...(failures.length > 0 ? { error: failures.join('; ') } : {})
+    }
 }
 
 // Jobs are rare bulk operations, so v1 runs them sequentially (one at a time) while each

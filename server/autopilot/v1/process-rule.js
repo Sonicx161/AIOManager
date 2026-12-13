@@ -424,18 +424,21 @@ export function createProcessRule({
         const ensureUpdatedAddonList = async () => {
             const existing = writePlanFor(rule)
             if (existing) return existing.addons
-            const loaded = await ensureAddonList()
+            // The hub canonical row is the write base, resolved before the per-rule
+            // snapshot: a canonical rule never decrypts a Stremio list it will not use.
+            const source = await loadCanonicalWriteSource(rule.account_id, rule.owner_sync_user)
+            if (source.reviewPending) {
+                writePlans.set(rule, source)
+                return source.addons
+            }
+            // Only a legacy rule without a canonical row falls back to its stored snapshot.
+            const loaded = source.addons == null ? await ensureAddonList() : null
             siblingPlans = await siblingChainPlans(rule.account_id, rule.id, chain, rule.owner_sync_user, siblingPlans.sourceRows || siblingRows, loaded)
             if (siblingPlans.readFailed) throw new Error('Sibling rule state could not be read safely. Enforcement will retry.')
             preserveUrls = siblingPlans.contestedUrls || preserveUrls
             overlapUrls = siblingPlans.overlapUrls || overlapUrls
             // Switch only the chain flags on the owner’s saved library.
             // A legacy rule without a saved library retains its own snapshot.
-            const source = await loadCanonicalWriteSource(rule.account_id, rule.owner_sync_user)
-            if (source.reviewPending) {
-                writePlans.set(rule, source)
-                return source.addons
-            }
             // A legacy rule with no saved canonical row and an unreadable snapshot has
             // no safe base: fail closed rather than writing an empty/guessed list.
             if (source.addons == null && addonListUnreadable) {

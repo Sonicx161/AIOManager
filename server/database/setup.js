@@ -25,6 +25,44 @@ export async function migrateKvStoreColumns(log = console) {
     }
 }
 
+// A bound rule's platform comes from its connection's credential type; connection
+// kinds like 'native' or 'hydra-outbound' describe the driver, so they are never stored.
+const RULE_PLATFORM_TYPES = `('stremio', 'nuvio', 'hydra', 'fusion')`
+
+// Legacy NULL rows: an unbound Stremio-keyed row becomes 'stremio', a bound row takes
+// its connection's platform, and everything else stays NULL and repairable.
+async function backfillRulePlatforms(log) {
+    try {
+        const legacy = await db.run(
+            `UPDATE autopilot_rules SET platform = 'stremio'
+             WHERE platform IS NULL AND connection_id IS NULL AND auth_key IS NOT NULL AND auth_key <> ''`
+        )
+        if (legacy?.changes > 0) {
+            log.info({ category: 'Database' }, `Autopilot Rules: backfilled platform='stremio' for ${legacy.changes} legacy rows.`)
+        }
+    } catch (e) { log.warn({ category: 'Database' }, `Platform backfill (legacy) failed: ${e.message}`) }
+    try {
+        const bound = await db.run(
+            `UPDATE autopilot_rules SET platform = (
+                 SELECT LOWER(COALESCE(c.credential_type, 'stremio')) FROM server_credentials c
+                 WHERE c.account_id = autopilot_rules.account_id
+                   AND (autopilot_rules.owner_sync_user IS NULL OR c.sync_user = autopilot_rules.owner_sync_user)
+                   AND c.connection_id = autopilot_rules.connection_id
+                   AND LOWER(COALESCE(c.credential_type, 'stremio')) IN ${RULE_PLATFORM_TYPES}
+                 ORDER BY c.updated_at DESC LIMIT 1)
+             WHERE platform IS NULL AND connection_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM server_credentials c
+                 WHERE c.account_id = autopilot_rules.account_id
+                   AND (autopilot_rules.owner_sync_user IS NULL OR c.sync_user = autopilot_rules.owner_sync_user)
+                   AND c.connection_id = autopilot_rules.connection_id
+                   AND LOWER(COALESCE(c.credential_type, 'stremio')) IN ${RULE_PLATFORM_TYPES})`
+        )
+        if (bound?.changes > 0) {
+            log.info({ category: 'Database' }, `Autopilot Rules: backfilled platform for ${bound.changes} connection-bound rows.`)
+        }
+    } catch (e) { log.warn({ category: 'Database' }, `Platform backfill (bound) failed: ${e.message}`) }
+}
+
 export async function initializeDatabase(fastify) {
     const dbPath = path.join(DATA_DIR, 'aio.db')
     if (db.type === 'sqlite') {
@@ -125,7 +163,7 @@ export async function initializeDatabase(fastify) {
         cooldown_ms INTEGER,
         message_template TEXT,
         owner_sync_user TEXT,
-        platform TEXT DEFAULT 'stremio',
+        platform TEXT,
         connection_id TEXT,
         connection_generation TEXT,
         custom_check_urls TEXT DEFAULT NULL,
@@ -707,7 +745,7 @@ export async function initializeDatabase(fastify) {
                 ['cooldown_ms', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS cooldown_ms INTEGER`],
                 ['message_template', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS message_template TEXT`],
                 ['owner_sync_user', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS owner_sync_user TEXT`],
-                ['platform', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS platform TEXT DEFAULT 'stremio'`],
+                ['platform', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS platform TEXT`],
                 ['connection_id', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS connection_id TEXT`],
                 ['connection_generation', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS connection_generation TEXT`],
                 ['custom_check_urls', `ALTER TABLE autopilot_rules ADD COLUMN IF NOT EXISTS custom_check_urls TEXT DEFAULT NULL`],
@@ -727,12 +765,19 @@ export async function initializeDatabase(fastify) {
                 } catch (e) { fastify.log.warn({ category: 'Database' }, `PG migration edited_at: ${e.message}`) }
             }
 
+            // Drop the old DEFAULT 'stremio' so a new row states its platform; NULL rows
+            // stay Stremio by the backfill, and DROP DEFAULT only runs when one exists.
             try {
-                const platformBackfill = await db.run(`UPDATE autopilot_rules SET platform = 'stremio' WHERE platform IS NULL`)
-                if (platformBackfill?.changes > 0) {
-                    fastify.log.info({ category: 'Database' }, `Autopilot Rules: backfilled platform='stremio' for ${platformBackfill.changes} rows.`)
+                const platformDefault = await db.get(
+                    `SELECT column_default FROM information_schema.columns
+                     WHERE table_schema = current_schema() AND table_name = 'autopilot_rules' AND column_name = 'platform'`
+                )
+                if (platformDefault?.column_default) {
+                    await db.run(`ALTER TABLE autopilot_rules ALTER COLUMN platform DROP DEFAULT`)
                 }
-            } catch (e) { fastify.log.warn({ category: 'Database' }, `PG migration platform backfill: ${e.message}`) }
+            } catch (e) { fastify.log.warn({ category: 'Database' }, `PG migration platform default: ${e.message}`) }
+
+            await backfillRulePlatforms(fastify.log)
 
             // Migration: Ensure columns are TEXT/VARCHAR for encrypted strings, not JSONB
             // We use try/catch to avoid aborting if the types are already correct
@@ -858,7 +903,9 @@ export async function initializeDatabase(fastify) {
             }
             const hasPlatform = tableInfo.some(col => col.name === 'platform')
             if (!hasPlatform) {
-                await db.run(`ALTER TABLE autopilot_rules ADD COLUMN platform TEXT DEFAULT 'stremio'`)
+                // No DEFAULT, like Postgres; existing rows are backfilled below. SQLite
+                // cannot drop a default in place, but every insert states its platform.
+                await db.run(`ALTER TABLE autopilot_rules ADD COLUMN platform TEXT`)
                 fastify.log.info({ category: 'Database' }, 'Migrated: Added platform column to autopilot_rules')
             }
             const hasConnectionId = tableInfo.some(col => col.name === 'connection_id')
@@ -886,14 +933,9 @@ export async function initializeDatabase(fastify) {
                 await db.run(`UPDATE autopilot_rules SET edited_at = updated_at WHERE edited_at IS NULL`)
                 fastify.log.info({ category: 'Database' }, 'Migrated: Added edited_at column to autopilot_rules')
             }
-            if (!hasPlatform) {
-                try {
-                    const platformBackfill = await db.run(`UPDATE autopilot_rules SET platform = 'stremio' WHERE platform IS NULL`)
-                    if (platformBackfill?.changes > 0) {
-                        fastify.log.info({ category: 'Database' }, `Autopilot Rules: backfilled platform='stremio' for ${platformBackfill.changes} rows.`)
-                    }
-                } catch (e) { fastify.log.warn({ category: 'Database' }, `SQLite migration platform backfill: ${e.message}`) }
-            }
+            // Backfill runs on every boot, as in the Postgres branch: legacy Stremio-keyed
+            // rows are labelled once and bound rows take their connection's platform.
+            await backfillRulePlatforms(fastify.log)
             await migrateKvStoreColumns(fastify.log)
             await ensureKvHeadIndex(fastify.log)
             const fhTableInfo = await db.query(`PRAGMA table_info(failover_history)`)
@@ -1235,7 +1277,9 @@ export async function backfillServerCredentialsFromRules(db) {
     const credsCount = await db.get('SELECT COUNT(*) as c FROM server_credentials')
     if (Number(credsCount?.c || 0) !== 0) return { seeded: 0, skipped: 0 }
     const rules = await db.query(
-        `SELECT DISTINCT r.account_id, r.auth_key, r.owner_sync_user FROM autopilot_rules r WHERE r.auth_key IS NOT NULL AND r.owner_sync_user IS NOT NULL AND (r.platform IS NULL OR r.platform = 'stremio')`
+        `SELECT DISTINCT r.account_id, r.auth_key, r.owner_sync_user FROM autopilot_rules r
+         WHERE r.auth_key IS NOT NULL AND r.owner_sync_user IS NOT NULL
+           AND (r.platform = 'stremio' OR (r.platform IS NULL AND r.connection_id IS NULL))`
     )
     const existing = db.type === 'postgres' ? 'server_credentials.' : ''
     let seeded = 0
