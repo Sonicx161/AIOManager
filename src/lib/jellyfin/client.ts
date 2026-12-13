@@ -35,6 +35,7 @@ import type {
     JellyfinUserDataUpdate,
     JellyfinUser,
 } from './types.ts'
+import { liveObservationFresh } from './now-status.ts'
 
 export type * from './types.ts'
 
@@ -54,9 +55,6 @@ const RESUME_PAGE_LIMIT = 50
 const PLAYED_MAX_ITEMS = 500
 /** Head pages stay at 250 rows on every product; only archive windows grow on native Jellyfin. */
 export const PLAYED_PAGE_SIZE = 250
-const SESSION_FRESH_MS = 120000
-/** A check-in further than this into the future is clock skew or fabricated. */
-const SESSION_FUTURE_SKEW_MS = 5000
 const PLAYED_ALL_MAX_ITEMS = 50_000
 const RESUME_ALL_MAX_ITEMS = 10_000
 const RESUME_ALL_PAGE_SIZE = 50
@@ -1370,19 +1368,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return (await queryUserItemsPage(accessToken, userId, query, signal)).items
     }
 
-    /**
-     * Fresh, client-reported playback rows for the explicit user only. A row
-     * counts as live playback when it carries a NowPlayingItem with a real
-     * identity (non-empty string Id), a PlayState whose PositionTicks (when
-     * present) is a finite nonnegative number and whose IsPaused (when present)
-     * is a boolean, and a LastPlaybackCheckIn within the 120s freshness window
-     * and no more than 5s in the future. Synthetic rows (e.g. the AIOMetadata
-     * caller describing the requesting client itself) carry none of these and
-     * never count, so callers cannot invent capabilities from them.
-     */
     async function readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]> {
-        // ActiveWithinSeconds shrinks the answer on genuine Jellyfin servers;
-        // facades that ignore it are filtered client-side exactly as before.
         const res = await request({ label: 'Sessions', path: '/Sessions?ActiveWithinSeconds=120', token: accessToken, signal })
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
         const now = Date.now()
@@ -1403,9 +1389,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             }
             if (playState.IsPaused !== undefined && typeof playState.IsPaused !== 'boolean') continue
             const checkIn = typeof row.LastPlaybackCheckIn === 'string' ? Date.parse(row.LastPlaybackCheckIn) : Number.NaN
-            if (!Number.isFinite(checkIn)) continue
-            if (now - checkIn > SESSION_FRESH_MS) continue
-            if (checkIn - now > SESSION_FUTURE_SKEW_MS) continue
+            if (!liveObservationFresh(now, checkIn, playState.IsPaused === true, now)) continue
             live.push(row as JellyfinSession)
         }
         return live

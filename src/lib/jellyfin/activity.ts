@@ -141,10 +141,10 @@ export function mediaDeletedAt(deleted: Record<string, number>, scope: string, c
     return a === undefined ? b : b === undefined ? a : Math.max(a, b)
 }
 
-function fresh(session: JellyfinSession, userId: string, now: number) {
+function fresh(session: JellyfinSession, userId: string, now: number, checkedAt: number) {
     const checked = Date.parse(session.LastPlaybackCheckIn || '')
     return session.UserId === userId && !!session.NowPlayingItem && !!session.PlayState
-        && Number.isFinite(checked) && checked <= now + 5_000 && now - checked <= 120_000
+        && liveObservationFresh(checkedAt, checked, session.PlayState?.IsPaused === true, now)
 }
 
 function libraryActivity(account: MediaAccount, colorIndex: number, connection: Connection, reads: JellyfinMediaReads | null, now: number): MediaActivity {
@@ -202,7 +202,7 @@ function appendSessions(result: MediaActivity, account: MediaAccount, colorIndex
     if (!connection.mediaServer?.userId) return
     if (reads.sessions.status === 'success') {
         for (const session of reads.sessions.data) {
-            if (!fresh(session, connection.mediaServer.userId, now)) continue
+            if (!fresh(session, connection.mediaServer.userId, now, reads.sessions.checkedAt)) continue
             const resume = reads.resume.status === 'success' ? reads.resume.data.items.find(item => item.Id === session.NowPlayingItem?.Id) : undefined
             const seriesProviderIds = liveSeriesProviderIds(session.NowPlayingItem, resume, reads)
             const item = activityItem(account, colorIndex, connection, { ...resume, ...session.NowPlayingItem, ...(seriesProviderIds ? { SeriesProviderIds: seriesProviderIds } : {}) }, 'live', reads.sessions.checkedAt, now, session.PlayState?.PositionTicks)
@@ -511,7 +511,7 @@ export function isReadOnlyMediaActivity(item: Pick<ActivityItem, 'source' | 'rea
 }
 
 export { activityNowStatus, accountRecentActivity, preferLiveRow, RECENT_ACTIVITY_WINDOW_MS, type ActivityNowStatus } from './now-status.ts'
-import { activityNowStatus, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
+import { activityNowStatus, liveObservationFresh, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
 
 /** Inputs of the now-status scan that depend only on the two history lists, not on the clock. */
 interface NowStatusInputs {

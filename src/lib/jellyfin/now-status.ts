@@ -4,15 +4,25 @@ import type { ActivityItem } from '../../types/activity.ts'
 
 export const RECENT_ACTIVITY_WINDOW_MS = 5 * 60_000
 
+const LIVE_FRESH_MS = 120_000
+const LIVE_FUTURE_SKEW_MS = 5_000
+
+export function liveObservationFresh(checkedAt: number, reportedAt: number | undefined, isPaused: boolean, now: number): boolean {
+    if (reportedAt !== undefined && (!Number.isFinite(reportedAt) || reportedAt > now + LIVE_FUTURE_SKEW_MS)) return false
+    const observedAt = isPaused ? checkedAt : reportedAt ?? checkedAt
+    const age = now - observedAt
+    return Number.isFinite(age) && age < LIVE_FRESH_MS && age >= -LIVE_FUTURE_SKEW_MS
+}
+
 /** Live badge state; 'paused' is platform-neutral and still counts as "now". */
 export type ActivityNowStatus = 'playing' | 'paused' | 'recent'
 
 /** "Now" is recent activity; only an actual player report establishes live playback. */
 export function activityNowStatus(item: ActivityItem, now = Date.now()): ActivityNowStatus | undefined {
     if (item.mediaObservation?.kind === 'live') {
-        const age = now - (item.mediaObservation.reportedAt ?? item.mediaObservation.checkedAt)
-        if (age < -5_000 || age >= 120_000) return undefined
-        return item.mediaObservation.isPaused ? 'paused' : 'playing'
+        const observation = item.mediaObservation
+        if (!liveObservationFresh(observation.checkedAt, observation.reportedAt, observation.isPaused === true, now)) return undefined
+        return observation.isPaused ? 'paused' : 'playing'
     }
     // 95 mirrors the row model's own in-progress cap (transformLibraryItemToActivityItem);
     // a 90-94.9% resume row is unfinished and must keep its Now badge.

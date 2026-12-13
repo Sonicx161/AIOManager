@@ -213,10 +213,6 @@ export interface JellyfinPlayState {
     [key: string]: unknown
 }
 
-/**
- * Raw /Sessions row. Only rows carrying NowPlayingItem + PlayState + a fresh
- * LastPlaybackCheckIn are treated as live playback by readSessions.
- */
 export interface JellyfinSession {
     Id?: string
     UserId?: string
