@@ -3,6 +3,7 @@ import type { AddonDescriptor } from '@/types/addon'
 import { ACCOUNT_CONTEXT_CLEAR_ALL } from './account-contexts.ts'
 import { normalizeForSearch } from './utils.ts'
 import { effectiveAddonsFor, excludedUrlsFor } from './addon-destinations.ts'
+import { orderAutopilotAddons } from './autopilot-order.ts'
 import { planStremioAccountWrites, resolvePrimaryStremio, stremioConnectionsOf, type StremioWriteTarget } from './connection-identity.ts'
 
 export function accountMatchesQuery(account: Account, rawQuery: string): boolean {
@@ -87,6 +88,8 @@ export async function pushAddonsToStremioConnections(
     const targets: StremioWriteTarget[] = planStremioAccountWrites(account)
     if (targets.length === 0) return { written: [], failed: [] }
     const { getCachedAuthKey, getEncryptionKey } = await import('@/store/accountStore')
+    const { useFailoverStore } = await import('@/store/failoverStore')
+    const autopilotRules = useFailoverStore.getState().rules.filter(rule => rule.accountId === account.id)
     const { updateAddons } = await import('@/api/addons')
     const encryptionKey = getEncryptionKey()
     const context = options?.allowCollectionShrink ? ACCOUNT_CONTEXT_CLEAR_ALL : account.id
@@ -96,10 +99,11 @@ export async function pushAddonsToStremioConnections(
     for (const target of targets) {
         const destination = { platform: 'stremio', connectionId: target.connectionId }
         const projected = effectiveAddonsFor(addons, destination)
+        const ordered = orderAutopilotAddons(projected, addons, autopilotRules)
         const authorizedRemovals = excludedUrlsFor(addons, destination)
         try {
             const authKey = await getCachedAuthKey(target.encryptedAuthKey, encryptionKey)
-            await updateAddons(authKey, projected, context, target.isPrimary
+            await updateAddons(authKey, ordered, context, target.isPrimary
                 ? { ...writeOptions, authorizedRemovals }
                 : { allowCollectionShrink: writeOptions.allowCollectionShrink, authorizedRemovals })
             written.push(target.connectionId)

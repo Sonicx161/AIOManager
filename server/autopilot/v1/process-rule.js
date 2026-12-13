@@ -612,7 +612,7 @@ export function createProcessRule({
                             reconciledList = built.canonical
                             const stremioWriter = async (conn) => {
                                 try {
-                                    await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, healthSwap: hasChanged, heldSwap, canWrite: () => canWriteWithFence(rule), preserveUrls: built.preserveUrls || [] })
+                                    await writeStremioCollection(conn.credentials.authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId: rule.account_id, syncUser: rule.owner_sync_user, connectionId: conn.id, ruleId: rule.id, chain, managedChains: built.managedChains || null, healthSwap: hasChanged, heldSwap, canWrite: () => canWriteWithFence(rule), preserveUrls: built.preserveUrls || [] })
                                 } catch (err) {
                                     if (err.status === 401) {
                                         fastify.log.error({ category: 'Autopilot', fmt: 'ap.auth_expired', acct: rule.account_id }, `[${maskContext(rule.account_id)}] Auth Key Expired (401). Disabling rule.`)

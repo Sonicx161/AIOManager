@@ -152,6 +152,9 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
         const normalizedChain = chain.map(u => normalizeAddonUrl(u).toLowerCase());
         const normalizedChainSet = new Set(normalizedChain);
         const normalizedActive = normalizeAddonUrl(activeUrl).toLowerCase();
+        // Both the filtered chain above and siblingChainPlans omit protected URLs.
+        // Keep this rule first so a held echo can still order its siblings.
+        const managedChains = [{ urls: chain, target: activeUrl }, ...plans]
 
         // The saved hub already contains the complete membership, order and
         // destination metadata. A provider read is only a comparison for dispatch.
@@ -160,7 +163,7 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
                 throw Object.assign(new Error('The selected addon is missing from the saved library'), { code: 'missing_chain_target' })
             }
             const { list } = applyOneActiveFlags(storedAddonList, normalizedChain, normalizedActive, preserved)
-            return { canonical: preserveLiveMembers(list, remoteAddons, preserved), remoteAddons, normalizedActive, preserveUrls: preserved }
+            return { canonical: preserveLiveMembers(list, remoteAddons, preserved), remoteAddons, normalizedActive, preserveUrls: preserved, managedChains }
         }
 
         // Only legacy snapshots need provider reconciliation and variant recovery.
@@ -336,7 +339,7 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
             await recordFailoverHistory({ id: ruleId, account_id: accountId }, 'self-healing', `Repaired chain state: ${drifted.map(d => `${d.enabled ? 'enabled' : 'disabled'} ${d.url}`).join(', ')}.`, '', '', { driftRepair: drifted })
         }
 
-        return { canonical: preserveLiveMembers(auditedAddons, remoteAddons, preserved), remoteAddons, normalizedActive, ...(preserved.length > 0 ? { preserveUrls: preserved } : {}) }
+        return { canonical: preserveLiveMembers(auditedAddons, remoteAddons, preserved), remoteAddons, normalizedActive, ...(preserved.length > 0 ? { preserveUrls: preserved } : {}), managedChains }
     }
 
     return { mergeAddons, buildReconciledList }

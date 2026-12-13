@@ -1,5 +1,6 @@
 import { autopilotDb as db } from '../write-tripwire.js'
 import { normalizeAddonUrl } from '../../utils/addon-url.js'
+import { orderManagedGroups } from '../../utils/addon-order.js'
 import { maskContext } from '../../utils/log-helpers.js'
 import { ownerPredicate } from './owner-scope.js'
 import { nextRuleVersion } from './rule-version.js'
@@ -48,7 +49,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
         return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${sql} LIMIT 1`, [ruleId, accountId, ...params])
     }
     const writeStremioCollection = async (authKey, canonical, writeOpts) => {
-        const { remoteAddons = [], normalizedActive, accountId, syncUser, connectionId, ruleId, preserveUrls = [], chain = null, healthSwap = false, heldSwap = null, echo = false } = writeOpts
+        const { remoteAddons = [], normalizedActive, accountId, syncUser, connectionId, ruleId, preserveUrls = [], chain = null, managedChains = null, healthSwap = false, heldSwap = null, echo = false } = writeOpts
         const preserved = preserveLiveMembers(canonical || [], remoteAddons, preserveUrls)
         const refreshedMerged = await mapConcurrent(preserved, 5, async addon => {
             const normUrl = normalizeAddonUrl(addon.transportUrl).toLowerCase()
@@ -72,7 +73,9 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             ? refreshedMerged.filter(a => !stremioExcluded.has(normalizeAddonUrl(a.transportUrl || '').toLowerCase()))
             : refreshedMerged
 
-        const finalAddons = prepareAddonsForStremio(policyFiltered)
+        // Assign priority only on the outgoing list. The saved list keeps every backup in place.
+        const prepared = prepareAddonsForStremio(policyFiltered)
+        const finalAddons = managedChains?.length ? orderManagedGroups(prepared, canonical, managedChains) : prepared
 
         if (finalAddons.length === 0 && remoteAddons.length > 0) {
             // Policy-aware empty guard: an empty result is allowed only when every
@@ -106,7 +109,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
                     if (!chainUrls.has(url) || heldChain.includes(url)) return addon
                     return { ...addon, flags: { ...(addon.flags || {}), enabled: false } }
                 })
-                return writeStremioCollection(authKey, heldCanonical, { ...writeOpts, preserveUrls: [...new Set([...preserveUrls, ...heldChain])], chain: null })
+                return writeStremioCollection(authKey, heldCanonical, { ...writeOpts, preserveUrls: [...new Set([...preserveUrls, ...heldChain])], chain: null, managedChains: managedChains?.slice(1) })
             }
             if (fight.hold) {
                 throw Object.assign(new Error('Another writer keeps changing these addons. Enforcement is paused.'), {
@@ -266,7 +269,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             return await withStremioWriteLock({ syncUser: owner, accountId, authKey }, async () => {
                 const built = await buildReconciledList(authKey, chain, activeUrl, accountId, ruleId, storedAddonList, forceReinstall, owner, descriptor.connectionId, writeMode)
                 built.canonical = await withCurrentDestinations(built.canonical, accountId, owner, cycleCache)
-                await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, canWrite: writeMode.canWrite || null, preserveUrls: built.preserveUrls || [] })
+                await writeStremioCollection(authKey, built.canonical, { remoteAddons: built.remoteAddons, normalizedActive: built.normalizedActive, accountId, syncUser: owner, connectionId: descriptor.connectionId, ruleId, chain, managedChains: built.managedChains || null, healthSwap: writeMode.healthSwap === true, heldSwap: writeMode.heldSwap || null, echo: writeMode.echo === true, canWrite: writeMode.canWrite || null, preserveUrls: built.preserveUrls || [] })
                 runtimeState?.conflicts.recordWrite({ id: ruleId, account_id: accountId, owner_sync_user: owner }, chain.filter(url => !(built.preserveUrls || []).includes(normalizeAddonUrl(url))), activeUrl, ['stremio'])
                 return built.canonical
             })
