@@ -1369,7 +1369,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     }
 
     async function readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]> {
-        const res = await request({ label: 'Sessions', path: '/Sessions?ActiveWithinSeconds=120', token: accessToken, signal })
+        const res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
         const now = Date.now()
         const live: JellyfinSession[] = []

@@ -9,6 +9,10 @@ export function correctionScope(accountId: string, connection: Connection): stri
     return JSON.stringify([accountId, connection.id, connection.generation, server?.product, server?.serverId || server?.serverName, server?.userId])
 }
 
+// Cross-device clocks disagree by seconds; tolerate one minute like the
+// Jellyfin activity reads so one skewed entry cannot discard the batch.
+const FUTURE_SKEW_MS = 60_000
+
 export function dateCorrections(accountId: string, connection: Connection, now = Date.now()): Map<string, WatchDateCorrection> {
     const saved = connection.watchDateCorrections
     const items = new Map<string, WatchDateCorrection>()
@@ -16,9 +20,9 @@ export function dateCorrections(accountId: string, connection: Connection, now =
     for (const entry of saved.items) {
         if (!entry || typeof entry.id !== 'string' || !entry.id || items.has(entry.id)
             || !Array.isArray(entry.identities) || !entry.identities.length || entry.identities.length > 3 || !entry.identities.every(id => typeof id === 'string')
-            || !Number.isSafeInteger(entry.after) || entry.after < MIN_PLAUSIBLE_WATCH_MS || entry.after > now
+            || !Number.isSafeInteger(entry.after) || entry.after < MIN_PLAUSIBLE_WATCH_MS || entry.after > now + FUTURE_SKEW_MS
             || (entry.before !== null && (!Number.isSafeInteger(entry.before) || entry.before <= entry.after))
-            || (entry.playCount !== undefined && entry.playCount !== 0 && entry.playCount !== 1)) return new Map()
+            || (entry.playCount !== undefined && entry.playCount !== 0 && entry.playCount !== 1)) continue
         items.set(entry.id, entry)
     }
     return items

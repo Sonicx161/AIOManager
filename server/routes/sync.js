@@ -1264,7 +1264,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
                     const lock = db.type === 'postgres' ? ' FOR UPDATE' : ''
                     const rows = await tx.query(
-                        `SELECT * FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
+                        `SELECT account_id, addon_list, review_hold FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
                         [id, ...ids],
                     )
                     for (const row of rows) storedCanonical.set(row.account_id, row)
@@ -1317,8 +1317,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         if (resolving) canonicalReviewResolved = held.id
                         continue
                     }
+                    const clearStaleHold = !held && currentRow?.review_hold != null ? ', review_hold = NULL' : ''
                     const result = await tx.run(
-                        'UPDATE account_canonical_addons SET addon_list = $1, sync_user = $2, updated_at = $3 WHERE account_id = $4 AND sync_user = $5',
+                        `UPDATE account_canonical_addons SET addon_list = $1, sync_user = $2, updated_at = $3${clearStaleHold} WHERE account_id = $4 AND sync_user = $5`,
                         [encrypt(stored, PRIMARY_KEY), id, now, accountId, id],
                     )
                     if ((result?.changes || 0) > 0) {

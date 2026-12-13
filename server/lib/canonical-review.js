@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { addonActionUrlKey } from './addon-actions.js'
@@ -37,11 +38,14 @@ export function readCanonicalHold(rawHold) {
 export function activeCanonicalReview(rawHold, addons) {
     if (rawHold == null) return null
     const list = Array.isArray(addons) ? addons : []
+    if (list.length === 0) return null
     let hold
     try {
         hold = readCanonicalHold(rawHold)
     } catch {
-        return { id: '', positions: list.map((_, index) => index) }
+        const raw = Buffer.isBuffer(rawHold) ? rawHold : Buffer.from(String(rawHold))
+        const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+        return { id: `corrupt:${digest}`, positions: list.map((_, index) => index) }
     }
     if (!hold) return null
     const positions = resolveCanonicalPositions(hold.keys, list)

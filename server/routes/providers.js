@@ -791,7 +791,7 @@ export function registerProviderRoutes(fastify, reconciler) {
             }
             return conn.tx(async (tx) => {
                 const row = await tx.get(
-                    `SELECT * FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2${db.type === 'postgres' ? ' FOR UPDATE' : ''}`,
+                    `SELECT account_id, addon_list, updated_at, review_hold FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2${db.type === 'postgres' ? ' FOR UPDATE' : ''}`,
                     [accountId, authUser]
                 )
                 if (!row || !row.addon_list) {
@@ -817,15 +817,20 @@ export function registerProviderRoutes(fastify, reconciler) {
                 if (positions.some(index => index >= addons.length)) { reply.code(400); return { error: 'Invalid positions' } }
                 const incoming = positions.map(index => addonHoldKey(addons[index]))
                 if (incoming.some(key => !key)) { reply.code(400); return { error: 'Addon has no URL' } }
-                let existing
+                let existing = null
+                let unreadable = false
                 try {
                     existing = readCanonicalHold(row.review_hold)
                 } catch {
-                    reply.code(409); return { error: 'Canonical review is unreadable. Reload and try again.' }
+                    // An unreadable hold cannot be merged with, but must not be dropped:
+                    // rewrite a readable one in this transaction to keep fail-closed state.
+                    unreadable = true
                 }
                 const surviving = existing ? resolveCanonicalPositions(existing.keys, addons).map(index => addonHoldKey(addons[index])) : []
-                const keys = [...new Set([...surviving, ...incoming])]
-                const changed = surviving.length !== existing?.keys.length || keys.length !== surviving.length
+                const keys = unreadable
+                    ? [...new Set([...addons.map(addonHoldKey).filter(Boolean), ...incoming])]
+                    : [...new Set([...surviving, ...incoming])]
+                const changed = unreadable || surviving.length !== existing?.keys.length || keys.length !== surviving.length
                 const id = changed ? randomUUID() : existing.id
                 if (changed) {
                     await tx.run(
@@ -846,7 +851,7 @@ export function registerProviderRoutes(fastify, reconciler) {
 
         const wantsActions = String(request.query?.actions ?? '') === '1'
         const conditional = !!request.headers['if-none-match']
-        const columns = conditional ? 'account_id, updated_at, review_hold' : '*'
+        const columns = conditional ? 'account_id, updated_at, review_hold' : 'account_id, addon_list, updated_at, review_hold'
         const metadata = await db.query(
             `SELECT ${columns} FROM account_canonical_addons WHERE sync_user = $1 ORDER BY account_id`, [authUser]
         )
@@ -865,7 +870,7 @@ export function registerProviderRoutes(fastify, reconciler) {
         }
 
         const rows = conditional
-            ? await db.query('SELECT * FROM account_canonical_addons WHERE sync_user = $1', [authUser])
+            ? await db.query('SELECT account_id, addon_list, updated_at, review_hold FROM account_canonical_addons WHERE sync_user = $1', [authUser])
             : metadata
         const canonical = {}
         for (const row of rows) {

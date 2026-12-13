@@ -64,7 +64,7 @@ export async function loadCanonicalSnapshot(accountId, syncUser) {
         if (owned) throw new Error('A rule owner is required to read the canonical addon collection')
     }
     const row = await db.get(
-        'SELECT * FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
+        'SELECT addon_list, updated_at, review_hold FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2',
         [accountId, owner],
     )
     if (row?.addon_list == null) return { addons: null, provenance: 'legacy', version: 'missing' }

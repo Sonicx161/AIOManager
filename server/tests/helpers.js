@@ -240,7 +240,8 @@ CREATE TABLE IF NOT EXISTS account_canonical_addons (
   account_id TEXT PRIMARY KEY,
   sync_user TEXT NOT NULL DEFAULT '',
   addon_list TEXT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  review_hold TEXT
 );
 CREATE TABLE IF NOT EXISTS account_addon_destinations (
   account_id TEXT NOT NULL,
