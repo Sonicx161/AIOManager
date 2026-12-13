@@ -4,8 +4,7 @@ import { createHash } from 'node:crypto'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { isSafeUrlResolved } from '../utils/ssrf.js'
-import { normalizeAddonUrl } from '../utils/addon-url.js'
-import { applyOneActiveFlags } from '../autopilot/one-active.js'
+import { applyManagedChainOverlay } from '../autopilot/managed-chain-overlay.js'
 import { listStremioCredentialedAccountIds, listServerCredentialSummary, platformCredentialFingerprint } from '../lib/stremio-credentials.js'
 import { mapNuvioLoginError, nuvioDriverFrom } from './nuvio-route-helpers.js'
 import { ACCOUNT_DELETED_ERROR, isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
@@ -84,39 +83,6 @@ export function registerProviderRoutes(fastify, reconciler) {
         return { rules, failClosed: false }
     }
 
-    function applyManagedChainOverlay(clientAddons, matchedRules) {
-        const chainUrlSet = new Set()
-        for (const rule of matchedRules) {
-            for (const url of rule.chain) chainUrlSet.add(normalizeAddonUrl(url))
-        }
-        const base = (clientAddons || []).filter(a => a && !chainUrlSet.has(normalizeAddonUrl(a.transportUrl)))
-        // Destination policy home is the CLIENT's canonical row: stored rule lists may
-        // predate a policy edit, so the overlay grafts the client row's destinations
-        // onto every chain member it re-derives — the per-connection projection in
-        // reconcileAccount then reads the intended policy (overlay-then-filter, R3).
-        const clientDestinationsByUrl = new Map()
-        for (const a of (clientAddons || [])) {
-            if (a?.destinations) clientDestinationsByUrl.set(normalizeAddonUrl(a.transportUrl), a.destinations)
-        }
-        // Union of chains across ALL matched rules; the first rule (stable id order)
-        // to claim a URL wins a multi-rule overlap.
-        const claimed = new Map()
-        for (const rule of matchedRules) {
-            const derived = applyOneActiveFlags(rule.storedList, rule.chain, rule.activeUrl)
-            const normalizedActive = normalizeAddonUrl(rule.activeUrl)
-            for (const url of rule.chain) {
-                const norm = normalizeAddonUrl(url)
-                if (claimed.has(norm)) continue
-                const member = derived.list.find(a => normalizeAddonUrl(a.transportUrl) === norm)
-                const destinations = clientDestinationsByUrl.get(norm)
-                claimed.set(norm, member
-                    ? (destinations ? { ...member, destinations } : member)
-                    : { transportUrl: url, ...(destinations ? { destinations } : {}), flags: { enabled: norm === normalizedActive } })
-            }
-        }
-        return [...base, ...claimed.values()]
-    }
-
     fastify.post('/api/providers/sync/:accountId', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
     }, async (request, reply) => {
@@ -156,12 +122,14 @@ export function registerProviderRoutes(fastify, reconciler) {
             // just the active tier, dropping every non-chain platform addon.
             let effectiveAddons = addons
             let overlayBlocked = false
+            let overlayChains = []
             if (Array.isArray(addons) && addons.length > 0) {
                 const overlay = await loadManagedChainRules(accountId, authUser, resolvedConnections.map(c => c.id))
                 if (overlay.failClosed) {
                     overlayBlocked = true
                 } else if (overlay.rules.length > 0) {
                     effectiveAddons = applyManagedChainOverlay(addons, overlay.rules)
+                    overlayChains = overlay.rules.map(rule => ({ urls: rule.chain, target: rule.activeUrl }))
                 }
             }
 
@@ -172,7 +140,11 @@ export function registerProviderRoutes(fastify, reconciler) {
                     primaryConnectionId,
                     resolvedConnections,
                     effectiveAddons,
-                    { allowCollectionShrink: allowCollectionShrink === true, canWrite: ownerCanWriteState }
+                    {
+                        allowCollectionShrink: allowCollectionShrink === true,
+                        canWrite: ownerCanWriteState,
+                        ...(overlayChains.length ? { managedChains: overlayChains } : {}),
+                    }
                 )
 
             if (result.changes.length > 0) {

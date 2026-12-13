@@ -706,7 +706,7 @@ export function createProcessRule({
                                 const baseList = reconciledList ?? await withCurrentDestinations(updatedAddonList, rule.account_id, rule.owner_sync_user, cycleCache)
                                 const outcome = preserveUrls.length > 0
                                     ? await reconciler.enforceAccount(rule.account_id, targets, baseList, { requiredUrls: chain, requiredActiveUrl: targetActiveUrl, preserveUrls, canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
-                                    : await reconciler.reconcileAccount(rule.account_id, null, conns, baseList, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead })
+                                    : await reconciler.reconcileAccount(rule.account_id, null, conns, baseList, { canWrite: () => canWriteWithFence(rule), workerFence, platformRead: cycleCache?.platformRead, managedChains: [{ urls: chain, target: targetActiveUrl }, ...siblingPlans] })
                                 await ensureWorkerFence()
                                 // Success is only what a target positively confirmed. The
                                 // reconcile contract reports per-connection written/unchanged/

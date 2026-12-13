@@ -4,6 +4,7 @@ import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { trace, traceEnabled } from '../utils/trace.js'
 import { connectionEffectiveAddons, connectionExcludedUrls, chainGuardFailureWithExclusions } from '../utils/addon-destinations.js'
+import { orderRowEnabled, planNuvioRows, orderManagedGroups } from '../utils/addon-order.js'
 import { pruneUnmanagedLive } from '../utils/live-addon-prune.js'
 import { REFRESH_BUFFER_MS, baseUrlOutranks, readNuvioSealedBundles } from './token-refresh.js'
 import { invalidateCredentialBundleCache } from './credential-bundle-cache.js'
@@ -479,7 +480,7 @@ function enqueuePlatformWrite(connection, run) {
 // resurrect a deletion this write is supposed to land.
 // `excludedUrls` (normalized) are this connection's destination-policy removals: a
 // deliberately excluded member must never be mirrored back as a foreign row either.
-async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false, pruneState = null, platformRead = null, authoritativeUrls = null) {
+async function reconcileForeignChains(driver, connection, canonical, requiredUrls, foreignChainUrls, excludedUrls = null, managedChains = null, preserveUrls = null, observeLive = null, preserveLiveChain = false, pruneState = null, platformRead = null, authoritativeUrls = null, orderReference = null) {
     const foreign = new Set((Array.isArray(foreignChainUrls) ? foreignChainUrls : []).map(u => normalizeUrl(u)))
     const own = new Set((Array.isArray(requiredUrls) ? requiredUrls : []).map(u => normalizeUrl(u)))
     const preserved = new Set((Array.isArray(preserveUrls) ? preserveUrls : []).map(normalizeUrl).filter(Boolean))
@@ -510,7 +511,11 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
     }
     const conflict = typeof observeLive === 'function' ? observeLive(connection.id, live, [...(excluded || []), ...preserved]) : null
     if (conflict) return { conflict }
-    if (live.length === 0 && preserved.size === 0) return canonical
+    if (live.length === 0 && preserved.size === 0) {
+        return connection.platform === 'nuvio' && managedChains?.length
+            ? orderManagedGroups(canonical, orderReference, managedChains, normalizeUrl)
+            : canonical
+    }
 
     let out = canonical.filter(a => !foreign.has(urlOf(a)))
     // Connection-only enforcement: the stored snapshot is the account's whole addon list, so
@@ -632,6 +637,13 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
             used.add(url)
         }
         out = rebuilt
+    }
+    // Native Nuvio keeps the saved list's order: disabled members that Nuvio already
+    // carries stay in their saved slots (never re-appended at the tail), dormant rows
+    // are not newly installed, and active priority is anchored on each group's
+    // primary. Stremio/Hydra are untouched.
+    if (connection.platform === 'nuvio' && managedChains?.length && Array.isArray(orderReference)) {
+        out = planNuvioRows({ out, live, savedReference: orderReference, chains: managedChains, excludedUrls: excluded, normalize: normalizeUrl })
     }
     trace('reconciler', 'reconcileForeignChains.merged', { platform: connection.platform, foreign: foreign.size, count: out.length })
     return out
@@ -856,7 +868,10 @@ export function createReconciler(fastify) {
     const reconcileAccount = async (accountId, primaryConnectionId, connections, canonicalAddons, opts = {}) => {
         tickCycleCounter(accountId)
         const start = Date.now()
-        const canonical = (Array.isArray(canonicalAddons) ? canonicalAddons : []).filter(a => a?.flags?.enabled !== false)
+        // The unfiltered saved list is the ORDER authority for the native write; the
+        // enabled-only projection below stays the membership source for every platform.
+        const orderReference = Array.isArray(canonicalAddons) ? canonicalAddons : []
+        const canonical = orderReference.filter(a => a?.flags?.enabled !== false)
         trace('reconciler', 'reconcileAccount.start', { accountId, canonicalCount: canonical.length })
 
         // Stremio uses client-side sync pipeline, not server-side reconciliation
@@ -911,15 +926,29 @@ export function createReconciler(fastify) {
                 const compared = hydraOutbound
                     ? effective.filter(a => !isLocalHostname(a?.transportUrl || a?.url || ''))
                     : effective
-                const effectiveUrlSet = new Set(compared.map(a => normalizeUrl(a.transportUrl)))
 
                 let needsWrite = true
+                let nuvioWriteList = null
                 try {
                     const platformAddons = await readPlatformAddons(driver, connection, opts.platformRead)
+                    // Nuvio keeps disabled members in place; the write list is the saved
+                    // order (dormant rows only when Nuvio already carries them).
+                    if (connection.platform === 'nuvio' && opts.managedChains?.length) {
+                        nuvioWriteList = planNuvioRows({
+                            out: effective,
+                            live: platformAddons,
+                            savedReference: orderReference,
+                            chains: opts.managedChains,
+                            normalize: normalizeUrl,
+                            excludedUrls: connectionExcludedUrls(orderReference, connection),
+                        })
+                    }
+                    const desired = nuvioWriteList || compared
+                    const desiredUrlSet = new Set(desired.map(a => normalizeUrl(a.transportUrl)))
                     const platformUrlSet = new Set(platformAddons.map(a => normalizeUrl(a.transportUrl || a.url)))
                     // E2 enforcement lives here: a platform row the policy excludes
                     // makes the sets differ, so the projected write REMOVES it.
-                    const sameUrls = platformUrlSet.size === effectiveUrlSet.size && [...effectiveUrlSet].every(u => platformUrlSet.has(u))
+                    const sameUrls = platformUrlSet.size === desiredUrlSet.size && [...desiredUrlSet].every(u => platformUrlSet.has(u))
                     if (sameUrls) {
                         const nameMismatch = customNameByUrl.size > 0 && platformAddons.some(p => {
                             const url = normalizeUrl(p.transportUrl || p.url)
@@ -940,13 +969,16 @@ export function createReconciler(fastify) {
                         })
                         // Nuvio stores sort_order and reads it back ordered, so a reorder converges after one write.
                         const orderMismatch = connection.platform === 'nuvio' &&
-                            orderedUrls(platformAddons).join('\n') !== orderedUrls(compared).join('\n')
-                        needsWrite = nameMismatch || manifestMismatch || orderMismatch
+                            orderedUrls(platformAddons).join('\n') !== orderedUrls(desired).join('\n')
+                        // Same URLs and order can still represent a different active tier.
+                        const flagMismatch = connection.platform === 'nuvio' &&
+                            platformAddons.some((row, i) => orderRowEnabled(row) !== orderRowEnabled(desired[i]))
+                        needsWrite = nameMismatch || manifestMismatch || orderMismatch || flagMismatch
                     }
                 } catch { /* can't read, assume needs write */ }
 
                 if (needsWrite) {
-                    const outcome = await writePlatformAddons(driver, connection, effective, 'reconcile', opts.canWrite ? async list => {
+                    const outcome = await writePlatformAddons(driver, connection, nuvioWriteList || effective, 'reconcile', opts.canWrite ? async list => {
                         if (!await opts.canWrite()) return { skip: true, reason: 'rule-paused' }
                         return { list }
                     } : null, opts.workerFence, opts.platformRead)
@@ -1071,7 +1103,7 @@ export function createReconciler(fastify) {
                     if (!driver) continue
                     const pruneState = opts.pruneUnmanagedLive ? { liveCount: 0, pruned: [] } : null
                     const outcome = await writePlatformAddons(driver, connection, effective, 'enforce', async (list) => {
-                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain, pruneState, opts.platformRead, authoritativeUrls)
+                        const merged = await reconcileForeignChains(driver, connection, list, requiredUrls, opts.foreignChainUrls, excludedUrls, managedChains, opts.preserveUrls, opts.observeLive, opts.preserveLiveChain, pruneState, opts.platformRead, authoritativeUrls, canonical)
                         if (merged?.conflict) {
                             conflictHolds[connId] = merged.conflict
                             return { skip: true, reason: 'contested_by_other_writer' }
@@ -1100,9 +1132,11 @@ export function createReconciler(fastify) {
                             return { skip: true, reason: failure }
                         }
                         const canonicalUrls = new Set((list || []).map(urlOf).filter(Boolean))
+                        // Only enabled rows are recoveries: a disabled saved member re-inserted
+                        // for Nuvio order is already in the saved list, not a new discovery.
                         recoveredAddons = finalList.filter(row => {
                             const url = urlOf(row)
-                            return url && !canonicalUrls.has(url)
+                            return url && !canonicalUrls.has(url) && (connection.platform !== 'nuvio' || orderRowEnabled(row))
                         })
                         if (opts.canWrite && !await opts.canWrite()) return { skip: true, reason: 'Rule was paused or removed.' }
                         return { list: finalList }
