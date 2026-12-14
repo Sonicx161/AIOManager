@@ -26,6 +26,7 @@ import { globalWebhookKey } from '../autopilot/global-webhook.js'
 import { isAcceptableNewId } from '../lib/ids.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
+import { appendWatchDelta, normalizeWatchDelta, storedWatchBaseDigest, storedWatchDeltaChain } from '../lib/watch-delta-chain.js'
 import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
 
@@ -690,7 +691,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             reply.status(400);
             return { error: 'Missing ID or Password header' }
         }
-        if (Object.hasOwn(data, 'watchSectionRef')) return reply.code(400).send({ error: 'Reserved checkpoint field' })
+        if (Object.hasOwn(data, 'watchSectionRef') || Object.hasOwn(data, 'watchDeltas') || Object.hasOwn(data, 'watchBaseDigest')) {
+            return reply.code(400).send({ error: 'Reserved checkpoint field' })
+        }
 
         if (primaryOnly && (typeof data.data !== 'string' || !data.data || data.data.length > PRIMARY_DATA_LIMIT
             || typeof data.compressed !== 'boolean' || typeof data.syncSalt !== 'string' || !data.syncSalt
@@ -814,7 +817,13 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             }
             return map
         })()
-        const retainingWatch = splitWatch && data.retainWatchBlob === true
+        const incomingWatchDelta = splitWatch && data.watchDelta !== undefined ? normalizeWatchDelta(data.watchDelta) : null
+        if (splitWatch && data.watchDelta !== undefined && (!incomingWatchDelta || data.retainWatchBlob !== undefined)) {
+            reply.code(400)
+            return { error: 'Invalid watch delta' }
+        }
+        const deltaWatch = !!incomingWatchDelta && !disabled('HILLCLIMB_WATCH_DELTAS')
+        const retainingWatch = splitWatch && (data.retainWatchBlob === true || deltaWatch)
         if (splitWatch && (
             data.isEncrypted !== true || typeof data.data !== 'string' || !data.data ||
             typeof data.syncSalt !== 'string' || !data.syncSalt ||
@@ -902,6 +911,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         delete storedData.baseContentHash
         delete storedData.contentHint
         delete storedData.retainWatchBlob
+        delete storedData.watchDelta
         delete storedData.canonicalBaseVersions
         const storedStr = JSON.stringify(storedData)
         let writtenLength = storedStr.length
@@ -1067,9 +1077,33 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         return { success: true, conflict: true, syncedAt: currentSyncedAt,
                             contentHash: row.content_hash, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
                     }
-                    persisted = JSON.stringify(previousRef
-                        ? { ...storedData, watchSectionRef: previousRef }
-                        : { ...storedData, watchBlob: previous.watchBlob })
+                    const retainedWatch = previousRef ? { watchSectionRef: previousRef } : { watchBlob: previous.watchBlob }
+                    if (deltaWatch) {
+                        const appended = appendWatchDelta(previous, incomingWatchDelta)
+                        if (!appended.ok) {
+                            reply.code(409)
+                            return { error: 'Watch delta rejected', watchDeltaRejected: true, code: `watch-delta-${appended.reason}` }
+                        }
+                        persisted = JSON.stringify({
+                            ...storedData,
+                            ...retainedWatch,
+                            watchBaseDigest: appended.base,
+                            watchDeltas: appended.chain,
+                        })
+                    } else {
+                        // A plain retain keeps any chain another device built on top of
+                        // this base; dropping it would lose their events everywhere.
+                        // A corrupt stored chain (null) is dropped whole instead:
+                        // its digest gap could never replay, so the retained blob
+                        // stands alone as the base for the next full/delta round.
+                        const chain = storedWatchDeltaChain(previous)
+                        const baseDigest = storedWatchBaseDigest(previous)
+                        persisted = JSON.stringify({
+                            ...storedData,
+                            ...retainedWatch,
+                            ...(chain && chain.length > 0 ? { watchBaseDigest: baseDigest, watchDeltas: chain } : {}),
+                        })
+                    }
                     writtenLength = persisted.length
                 } else if (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string') {
                     const { watchBlob, ...otherFields } = storedData

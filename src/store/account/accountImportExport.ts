@@ -678,7 +678,7 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         const { useFailoverStore } = await import('@/store/failoverStore')
         const { useProfileStore } = await import('@/store/profileStore')
         const { useVaultStore } = await import('@/store/vaultStore')
-        const { useWatchEventStore } = await import('@/store/watchEventStore')
+        const { useWatchEventStore, flushWatchPersistence } = await import('@/store/watchEventStore')
         const { useNotesStore } = await import('@/store/notesStore')
         // Snapshots are gated on the payload keys their sub-imports are gated on (the
         // unconditional importLibrary/importRules calls keep unconditional snapshots);
@@ -726,8 +726,11 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                         localforage.setItem('aioman:account-addons', useAddonStore.getState().accountStates),
                         localforage.setItem('aioman:failover-rules', useFailoverStore.getState().rules),
                         localforage.setItem('aioman:profiles', useProfileStore.getState().profiles),
+                        // Roll back through the chunked v3 storage: writing the
+                        // legacy monolith here would be ignored by the v3
+                        // manifest (and could resurrect on a later migration).
                         preImport.watchEvents !== null
-                            ? localforage.setItem('aio_watch_events_v2', { events: useWatchEventStore.getState().events, snapshot: useWatchEventStore.getState().snapshot })
+                            ? flushWatchPersistence()
                             : Promise.resolve(),
                         preImport.changelog !== null ? localforage.setItem(CHANGELOG_KEY, store.getState().changelog) : Promise.resolve(),
                         preImport.notesIndex !== null ? localforage.setItem(notesModule.NOTES_INDEX_KEY, useNotesStore.getState().notes) : Promise.resolve(),

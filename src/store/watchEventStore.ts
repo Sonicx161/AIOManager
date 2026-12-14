@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import localforage from 'localforage'
 import { WatchEvent, SnapshotItem, LibraryItem } from '@/types/activity'
 import { Account } from '@/types/account'
 import { getSeasonEpisode, isActuallyWatched, isDatelessSavedWatchState, isResumeDismissal, getLocalDayKey, getEpisodeIdentity, watchContextKey, parseScopedAccountId, tombstoneReplayProven } from '@/lib/activity-utils'
@@ -15,9 +14,9 @@ import { EventRollups, emptyRollups, capWatchEventsWithRollups, mergeRollups } f
 import { isIdentityDeleted, isSyntheticBackfillEvent, mergeBackfillDuplicates, mergeBackfillEvent, mergeWatchEventsById } from '@/lib/event-tombstones'
 import { aliasIdentityKeys, aliasDeletedAt, canonicalEpisodeIdentity } from '@/lib/activity-id-alias'
 import { createBackfillProcessed } from './backfill-processed.ts'
-import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
-
-const STORAGE_KEY = 'aio_watch_events_v2'
+import { getActiveWorkspaceId, getWorkspacePersistence, workspaceDbName } from '@/lib/workspace-persistence'
+import { createWatchEventStorage, LEGACY_WATCH_STORAGE_KEY, type WatchStorageState } from '@/lib/watch-event-storage'
+import { writeWorkspaceEntriesAtomic } from '@/lib/workspace-idb'
 
 /** Own-bit results per item; pending lists items whose bit is unknown only because the episode list was not cached. */
 export type OwnEpisodeBits = Map<string, boolean> & { pending?: ReadonlySet<string> }
@@ -267,19 +266,84 @@ const PERSIST_DEBOUNCE_MS = 300
 let _persistTimer: ReturnType<typeof setTimeout> | null = null
 let _pendingDeleted: Record<string, number> | null = null
 
+// Storage is bound per workspace: each workspace gets its own storage instance
+// over its dedicated persistence instance (never the mutable localforage
+// forwarder, which resolves the *active* workspace at call time). A save
+// enqueued for workspace A therefore keeps writing to A's database even if the
+// active workspace switches to B mid-save, and can never write into or delete
+// keys from B's database. Saves are tracked per workspace, one chain each.
+const _storagesByWorkspace = new Map<string, ReturnType<typeof createWatchEventStorage>>()
+function storageForWorkspace(workspace: string) {
+    let storage = _storagesByWorkspace.get(workspace)
+    if (!storage) {
+        storage = createWatchEventStorage(getWorkspacePersistence(workspace), {
+            lockName: `aio_watch_events_v3:${workspace}`,
+            batch: (writes, deletes) => writeWorkspaceEntriesAtomic(writes, deletes, workspaceDbName(workspace)),
+        })
+        _storagesByWorkspace.set(workspace, storage)
+    }
+    return storage
+}
+
+// One pending snapshot per workspace (a flush during a save only replaces it),
+// serialized on that workspace's chain. A reset bumps only its own workspace's
+// generation, fencing saves enqueued before it; an in-flight save finishes into
+// its own workspace and the reset's clear is chained behind it.
+const _saveChains = new Map<string, Promise<void>>()
+const _savePendingByWorkspace = new Map<string, { state: WatchStorageState; generation: number }>()
+const _saveGenerations = new Map<string, number>()
+function saveGenerationFor(workspace: string): number {
+    return _saveGenerations.get(workspace) ?? 0
+}
+function swallow(promise: Promise<unknown>): Promise<void> {
+    return promise.then(() => undefined, () => undefined)
+}
+function enqueueWatchSave(state: WatchStorageState, workspace: string = getActiveWorkspaceId()): Promise<void> {
+    _savePendingByWorkspace.set(workspace, { state, generation: saveGenerationFor(workspace) })
+    const previous = _saveChains.get(workspace) ?? Promise.resolve()
+    const run = previous.then(async () => {
+        for (;;) {
+            const next = _savePendingByWorkspace.get(workspace)
+            if (!next) return
+            _savePendingByWorkspace.delete(workspace)
+            if (next.generation !== saveGenerationFor(workspace)) continue
+            try {
+                await storageForWorkspace(workspace).save(next.state)
+            } catch (e) {
+                if (import.meta.env.DEV) console.error('[watchEventStore] persist failed:', e)
+            }
+        }
+    })
+    _saveChains.set(workspace, swallow(run))
+    return run
+}
+
 async function persistWatchEventsNow() {
     _persistTimer = null
+    const workspace = getActiveWorkspaceId()
     const { events, snapshot, snapshotOwners, rollups } = useWatchEventStore.getState()
     const deleted = _pendingDeleted
     _pendingDeleted = null
-    // Both writes start now so they land in the same workspace even if it changes mid-flush.
-    const eventsWrite = localforage.setItem(STORAGE_KEY, { events, snapshot, snapshotOwners, rollups, backfillProcessed: backfillProcessed.export(), verifiedBackfills: Array.from(trustedBackfills), backfillRetries: Array.from(backfillRetries) })
-        .catch(e => { if (import.meta.env.DEV) console.error('[watchEventStore] persist failed:', e) })
+    // Both writes are bound to the workspace captured now, so they land in that
+    // workspace's database even if the active workspace changes mid-flush.
+    const eventsWrite = enqueueWatchSave({ events, snapshot, snapshotOwners, rollups, backfillProcessed: backfillProcessed.export(), verifiedBackfills: Array.from(trustedBackfills), backfillRetries: Array.from(backfillRetries) }, workspace)
     const deletedWrite = deleted
-        ? localforage.setItem(DELETED_EVENTS_KEY, deleted).catch(e => { if (import.meta.env.DEV) console.error('[watchEventStore] persist tombstones failed:', e) })
+        ? getWorkspacePersistence(workspace).setItem(DELETED_EVENTS_KEY, deleted).catch(e => { if (import.meta.env.DEV) console.error('[watchEventStore] persist tombstones failed:', e) })
         : null
     await eventsWrite
     await deletedWrite
+}
+
+// Immediate flush through the chunked storage (used by import rollback, which
+// must not resurrect the legacy monolith key a v3 manifest would ignore).
+export async function flushWatchPersistence(): Promise<void> {
+    const workspace = getActiveWorkspaceId()
+    cancelPendingPersist()
+    const { events, snapshot, snapshotOwners, rollups, deletedEventKeys } = useWatchEventStore.getState()
+    await enqueueWatchSave({ events, snapshot, snapshotOwners, rollups, backfillProcessed: backfillProcessed.export(), verifiedBackfills: Array.from(trustedBackfills), backfillRetries: Array.from(backfillRetries) }, workspace)
+    const store = getWorkspacePersistence(workspace)
+    await store.setItem(DELETED_EVENTS_KEY, deletedEventKeys).catch(() => { /* tombstones re-persist on the next flush */ })
+    await store.removeItem(LEGACY_WATCH_STORAGE_KEY).catch(() => { /* a stale monolith is ignored while a manifest exists */ })
 }
 
 function persistWatchEvents() {
@@ -431,7 +495,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         try {
             // Beta candidates briefly persisted {deleted, pinned}; reads tolerate that
             // shape so their tombstones survive, writes use the shipped flat map.
-            const storedDeleted = await localforage.getItem<unknown>(DELETED_EVENTS_KEY)
+            const storedDeleted = await getWorkspacePersistence(workspace).getItem<unknown>(DELETED_EVENTS_KEY)
             if (getActiveWorkspaceId() !== workspace) return
             let deleted: Record<string, number> = {}
             if (storedDeleted && typeof storedDeleted === 'object' && !Array.isArray(storedDeleted)) {
@@ -440,18 +504,28 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     ? inner
                     : storedDeleted) as Record<string, number>
             }
-            const stored = await localforage.getItem<{ events: WatchEvent[]; snapshot: Snapshot; snapshotOwners?: Record<string, string>; rollups?: EventRollups; backfillProcessed?: Record<string, string>; verifiedBackfills?: Array<[string, TrustedBackfill]>; backfillRetries?: Array<[string, { watched: string; at: number; conflict?: boolean }]> }>(STORAGE_KEY)
+            const loaded = await storageForWorkspace(workspace).load()
             if (getActiveWorkspaceId() !== workspace) return
+            // A thrown read is not an empty store: abort without marking
+            // initialized and without persisting any truncated state, so the
+            // next load() retries against the intact manifest.
+            if (loaded.unreadable) return
+            if (loaded.repaired) persistWatchEvents()
+            const stored = loaded.state
             if (stored && stored.events) {
                 const verified = Array.isArray(stored.verifiedBackfills)
                 backfillProcessed.load(verified ? stored.backfillProcessed || {} : {})
                 for (const entry of (Array.isArray(stored.verifiedBackfills) ? stored.verifiedBackfills.slice(-TRUSTED_BACKFILL_CAP) : [])) {
                     if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
-                    const v = entry[1]
+                    const v = entry[1] as TrustedBackfill | undefined
                     if (!v || typeof v.scope !== 'string' || typeof v.show !== 'string' || typeof v.watched !== 'string' || !Array.isArray(v.ids) || v.ids.length > 10000 || !v.ids.every(id => typeof id === 'string') || !Number.isFinite(v.confirmedAt)) continue
                     rememberTrustedBackfill(entry[0], v)
                 }
-                for (const entry of (verified && Array.isArray(stored.backfillRetries) ? stored.backfillRetries.slice(-TRUSTED_BACKFILL_CAP) : [])) if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1].watched === 'string' && Number.isFinite(entry[1].at)) rememberBackfillRetry(entry[0], entry[1].watched, entry[1].at, entry[1].conflict === true)
+                for (const entry of (verified && Array.isArray(stored.backfillRetries) ? stored.backfillRetries.slice(-TRUSTED_BACKFILL_CAP) : [])) {
+                    if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
+                    const v = entry[1] as { watched: string; at: number; conflict?: boolean } | undefined
+                    if (v && typeof v.watched === 'string' && Number.isFinite(v.at)) rememberBackfillRetry(entry[0], v.watched, v.at, v.conflict === true)
+                }
                 const cleaned = stored.events.filter(e => {
                     const isSeries = e.type === 'series' || e.type === 'anime' || e.type === 'episode'
                     if (isSeries && e.season != null && e.season > 100) return false
@@ -1189,7 +1263,20 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
     }),
 
     reset: (options) => {
+        const workspace = getActiveWorkspaceId()
         cancelPendingPersist()
+        // Fence this workspace's not-yet-started saves, then chain the clear
+        // behind any in-flight save for the same workspace: the clear runs
+        // last (also serialized inside the storage instance), so Clear
+        // Activity can never be repopulated by a write that started before it.
+        _saveGenerations.set(workspace, saveGenerationFor(workspace) + 1)
+        _savePendingByWorkspace.delete(workspace)
+        if (!options?.memoryOnly) {
+            const previous = _saveChains.get(workspace) ?? Promise.resolve()
+            const clearing = previous.then(() => storageForWorkspace(workspace).clear())
+            _saveChains.set(workspace, swallow(clearing))
+            void clearing.catch(() => { /* clear is best-effort */ })
+        }
         // Deletes are durable: reset clears watch data but NEVER the tombstones; wiping
         // them would resurrect every deleted event on the next pull.
         const deleted = options?.memoryOnly ? {} : get().deletedEventKeys
@@ -1198,7 +1285,6 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         backfillRetries.clear()
         set({ events: [], snapshot: {}, snapshotOwners: {}, deletedEventKeys: deleted, rollups: emptyRollups(), initialized: false })
         // memoryOnly: forget an outgoing workspace without touching its disk.
-        if (!options?.memoryOnly) localforage.removeItem(STORAGE_KEY).catch(() => {})
         if (Object.keys(deleted).length > 0) persistDeletedEvents(deleted)
     },
 

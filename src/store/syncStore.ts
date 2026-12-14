@@ -15,7 +15,8 @@ import { resilientFetch, syncUploadTimeoutMs, SYNC_PULL_TIMEOUT_MS } from '@/lib
 import { compressSyncPayload, decompressSyncPayload } from '@/lib/sync-payload-codec'
 import { dedupeCanonicalAddons } from '@/lib/canonical-addons-dedup'
 import * as capability from '@/lib/canonical-v2-capability'
-import { decodeSyncBlob, isValidAvatarPayload, isValidWatchPayload } from '@/lib/sync-blob-decode'
+import { decodeSyncBlob, isValidAvatarPayload, isValidWatchPayload, type SyncBlobKeys } from '@/lib/sync-blob-decode'
+import type { WatchDelta, WatchSyncPayload } from '@/lib/watch-sync-delta'
 import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snapshotSyncedSettingsValues } from '@/lib/synced-settings'
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
 import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
@@ -96,7 +97,12 @@ type WatchExport = ReturnType<ReturnType<typeof useWatchEventStore.getState>['ex
 type FastRetainedPush = { startedAt: number; originalDeadline: number }
 type PullContext = { kind: 'notification' } | { kind: 'recovery'; ownership: SyncOwnership; priorWorkspace: string }
 const WATCH_REPLY_MAX_BYTES = 4 * 1024 * 1024
+// Delta chain bounds: the client stops appending before the server caps, and a
+// rejected/full chain simply falls back to a full watch snapshot.
+const WATCH_DELTA_CLIENT_MAX_ENTRIES = 48
+const WATCH_DELTA_CLIENT_MAX_BYTES = 128 * 1024
 let certifiedWatchReply: { scope: string; salt: string; blob: string; digest: string } | null = null
+let watchDeltaChain: { count: number; target: string } | null = null
 let savedPrimary: SavedPrimary | null = null
 type NoteProjection = NonNullable<Awaited<ReturnType<typeof accountNoteProjection>>>
 let certifiedNoteBase: {
@@ -246,10 +252,55 @@ let retainedWatch: {
     digest: string
     credentialProof: string
     watch: WatchExport
+    // The exact canonical payload (merged remoteDeleted included) whose hash is
+    // `digest`: the only correct base for encoding the next delta. Retaining
+    // the raw local export instead would encode against a different base than
+    // the digest advertises.
+    canonicalWatch: WatchSyncPayload
     remoteDeleted: typeof syncRuntime.lastPulledDeletedWatchEvents
     primaryBytes: number
     watchBytes: number
 } | null = null
+
+type WatchDeltaEntry = { base: string; target: string; blob: string }
+const WATCH_DIGEST = /^[a-f0-9]{64}$/
+
+function readWatchDeltaEntries(raw: unknown): WatchDeltaEntry[] {
+    if (!Array.isArray(raw)) return []
+    const entries: WatchDeltaEntry[] = []
+    for (const value of raw) {
+        if (!value || typeof value !== 'object') return []
+        const entry = value as Record<string, unknown>
+        if (typeof entry.base !== 'string' || !WATCH_DIGEST.test(entry.base)
+            || typeof entry.target !== 'string' || !WATCH_DIGEST.test(entry.target)
+            || typeof entry.blob !== 'string' || !entry.blob) return []
+        entries.push({ base: entry.base, target: entry.target, blob: entry.blob })
+    }
+    return entries
+}
+
+// Replays the delta chain a newer device appended on top of the base watch blob.
+// Returns null on any decode failure or a chain that misses its advertised target.
+async function applyPulledWatchDeltas(baseJson: string, entries: WatchDeltaEntry[], keys: SyncBlobKeys): Promise<{ json: string; target: string } | null> {
+    const { applyWatchDeltaChain, canonicalWatchJson, parseWatchPayload } = await import('@/lib/watch-sync-delta')
+    const base = parseWatchPayload(baseJson)
+    if (!base) return null
+    let head = await computeHash(canonicalWatchJson(base))
+    const deltas: WatchDelta[] = []
+    for (const entry of entries) {
+        if (entry.base !== head) return null
+        const decoded = await decodeSyncBlob(entry.blob, keys)
+        if (!decoded) return null
+        let delta: WatchDelta
+        try { delta = JSON.parse(decoded) as WatchDelta } catch { return null }
+        if (!delta || delta.v !== 1 || delta.base !== entry.base || delta.target !== entry.target) return null
+        deltas.push(delta)
+        head = entry.target
+    }
+    const json = applyWatchDeltaChain(canonicalWatchJson(base), deltas)
+    if (!json || await computeHash(json) !== head) return null
+    return { json, target: head }
+}
 
 // Random per-session identity for retained-watch reuse. It is never derived
 // from the password, so no password verifier is held in memory.
@@ -267,6 +318,7 @@ function sameWatchInputs(left: WatchExport, right: WatchExport): boolean {
 function clearVaultSyncRuntime() {
     queuedAutoPush = null
     retainedWatch = null
+    watchDeltaChain = null
     credentialProofNonce = null
     savedPrimary = null
     certifiedWatchReply = null
@@ -728,6 +780,7 @@ export const useSyncStore = create<SyncState>()(
                     // restored after the inner state applies (function-scope on purpose).
                     let avatarBlobWire: string | undefined
                     let watchBlobWire: string | undefined
+                    let watchDeltasWire: unknown[] | null = null
                     let watchBlobSalt: string | null = null
                     let projection: NoteProjection | null = null
                     let retainedWatchOnWire = false
@@ -860,6 +913,7 @@ export const useSyncStore = create<SyncState>()(
                         responseSyncedAt = readServerSyncTimestamp(raw.syncedAt)
                         avatarBlobWire = typeof raw.avatarBlob === 'string' ? raw.avatarBlob : undefined
                         watchBlobWire = typeof raw.watchBlob === 'string' ? raw.watchBlob : undefined
+                        watchDeltasWire = Array.isArray(raw.watchDeltas) ? raw.watchDeltas : null
                         watchBlobSalt = typeof raw.syncSalt === 'string' ? raw.syncSalt : null
                         if (raw.retainedWatchBlob !== undefined) {
                             if (!knownWatch || raw.retainedWatchBlob !== knownWatch.digest || raw.isEncrypted !== true
@@ -988,6 +1042,7 @@ export const useSyncStore = create<SyncState>()(
 
                     const noteBase = certifiedNoteBase
                     if (context?.kind === 'notification' && projection && responseEtag && responseSyncedAt && sendPullEtag && watchBlobSalt
+                        && !(watchDeltasWire?.length)
                         && noteBase?.scope === watchReplyScope && noteBase.etag === storedEtag
                         && noteBase.salt === watchBlobSalt && noteBase.avatar === avatarBlobWire
                         && (noteBase.hasWatchBlob ? retainedWatchOnWire : !watchBlobWire)) {
@@ -1219,14 +1274,30 @@ export const useSyncStore = create<SyncState>()(
                             if (import.meta.env.DEV) console.warn('[Sync] Watch blob restore failed; falling back to inner state.')
                         } else {
                             try {
-                                const parsed = JSON.parse(decoded) as unknown
+                                let parsed = JSON.parse(decoded) as unknown
                                 // Wrong-shaped watch data is an incomplete cloud slice.
                                 if (!isValidWatchPayload(parsed)) {
                                     watchBlobBroken = true
                                     pullIncomplete = 'Cloud watch history decoded but was not the expected structure; this pull is incomplete.'
                                     if (import.meta.env.DEV) console.warn('[Sync] Watch blob content was not the expected structure; falling back to inner state.')
                                 } else {
-                                    secondary = { ...syncData, ...parsed }
+                                    const deltaEntries = readWatchDeltaEntries(watchDeltasWire)
+                                    if (watchDeltasWire && watchDeltasWire.length > 0 && deltaEntries.length !== watchDeltasWire.length) {
+                                        watchBlobBroken = true
+                                        pullIncomplete = 'Cloud watch history carried an unreadable delta chain; this pull is incomplete.'
+                                    } else if (deltaEntries.length > 0) {
+                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, responseKey)
+                                        if (!replayed) {
+                                            watchBlobBroken = true
+                                            pullIncomplete = 'Cloud watch history delta chain did not verify; this pull is incomplete.'
+                                        } else {
+                                            parsed = JSON.parse(replayed.json) as unknown
+                                            watchDeltaChain = { count: deltaEntries.length, target: replayed.target }
+                                        }
+                                    } else {
+                                        watchDeltaChain = null
+                                    }
+                                    if (!watchBlobBroken) secondary = { ...syncData, ...(parsed as Record<string, unknown>) }
                                 }
                             } catch (e) {
                                 watchBlobBroken = true
@@ -1990,9 +2061,10 @@ export const useSyncStore = create<SyncState>()(
                     const { syncSaltB64 } = get()
                     const splitSalt = import.meta.env.VITE_HILLCLIMB_RETAINED_WATCH !== '0'
                         && watchExport.events.length >= 2000 ? syncSaltB64 : null
-                    const splitInput = splitSalt ? (() => {
+                    const watchDeltaMod = splitSalt ? await import('@/lib/watch-sync-delta') : null
+                    const splitInput = splitSalt && watchDeltaMod ? (() => {
                         const { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents, ...primary } = state
-                        return { primary, watchJson: JSON.stringify({ watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }) }
+                        return { primary, watch: { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }, watchJson: watchDeltaMod.canonicalWatchJson({ watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }) }
                     })() : null
                     const { full: serializedPrimary, skipInput } = serializeStateForPush(splitInput?.primary ?? state)
                     // Joining two JSON objects with a comma drops one interior brace byte.
@@ -2057,17 +2129,33 @@ export const useSyncStore = create<SyncState>()(
                     const credentialProof = splitSalt && (auth.password || sessionCred)
                         ? currentCredentialProof()
                         : null
-                    let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } } | null = null
+                    let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } | { watchDelta: WatchDeltaEntry } } | null = null
                     let encrypted: { data: string; compressed: boolean }
                     if (splitInput && watchDigest) {
                         const previous = retainedWatch
-                        const reuse = !forcePush && credentialProof && previous?.credentialProof === credentialProof
+                        const baseUsable = !forcePush && !!credentialProof && !!previous
+                            && previous.credentialProof === credentialProof
                             && previous.scope === scope && previous.salt === splitSalt
-                            && previous.revision === get().lastSyncedCloudEtag && previous.digest === watchDigest
+                            && previous.revision === get().lastSyncedCloudEtag
+                        const reuse = baseUsable && previous.digest === watchDigest
                         encrypted = await seal(JSON.stringify({ ...splitInput.primary, syncedAt }))
-                        splitWatch = { digest: watchDigest, body: reuse
-                            ? { retainWatchBlob: true }
-                            : { watchBlob: (await seal(splitInput.watchJson)).data } }
+                        if (reuse) {
+                            splitWatch = { digest: watchDigest, body: { retainWatchBlob: true } }
+                        } else {
+                            if (baseUsable && previous
+                                && (watchDeltaChain ? watchDeltaChain.target === previous.digest : true)
+                                && (watchDeltaChain?.count ?? 0) < WATCH_DELTA_CLIENT_MAX_ENTRIES) {
+                                const patch = watchDeltaMod?.encodeWatchDelta(previous.canonicalWatch, splitInput.watch) ?? null
+                                if (patch) {
+                                    const deltaJson = JSON.stringify({ ...patch, base: previous.digest, target: watchDigest })
+                                    if (deltaJson.length <= WATCH_DELTA_CLIENT_MAX_BYTES && deltaJson.length * 4 < splitInput.watchJson.length) {
+                                        const sealedDelta = await seal(deltaJson)
+                                        splitWatch = { digest: watchDigest, body: { watchDelta: { base: previous.digest, target: watchDigest, blob: sealedDelta.data } } }
+                                    }
+                                }
+                            }
+                            if (!splitWatch) splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(splitInput.watchJson)).data } }
+                        }
                     } else {
                         encrypted = await seal(stampFullState(serializedPrimary))
                     }
@@ -2184,6 +2272,17 @@ export const useSyncStore = create<SyncState>()(
 
                         if (!res.ok) {
                             const errorData = await res.text().then(t => { try { return JSON.parse(t) } catch { return {} } }).catch(() => ({}))
+                            // Only a genuine delta-chain rejection (the server's
+                            // watchDeltaRejected/code flag, or a 400) falls back to
+                            // a full snapshot. A bare 409 (e.g. "no watch snapshot
+                            // to retain" for a deleted account) must NOT retry as a
+                            // full push: that would resurrect the server row.
+                            const genuineDeltaRejection = errorData.watchDeltaRejected === true
+                                || (typeof errorData.code === 'string' && errorData.code.startsWith('watch-delta-'))
+                            if (splitWatch && 'watchDelta' in splitWatch.body
+                                && (genuineDeltaRejection || res.status === 400)) {
+                                return { watchDeltaRejected: true }
+                            }
                             throw new Error(errorData.message || `Server Error: ${res.status}`)
                         }
 
@@ -2229,6 +2328,15 @@ export const useSyncStore = create<SyncState>()(
                         resData = await sendPush(pushBody)
                     }
                     if (!resData) return false
+                    if (resData.watchDeltaRejected === true && splitInput && watchDigest) {
+                        // Fall back to a full watch snapshot for THIS push only: a
+                        // full blob resets the server chain, so deltas stay enabled
+                        // for subsequent edits (a chain-full rejection is benign).
+                        splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(splitInput.watchJson)).data } }
+                        pushBody = await buildPushBody(useCanonicalV2, revision)
+                        resData = await sendPush(pushBody)
+                        if (!resData) return false
+                    }
                     if (capability.canonicalV2PushOutcome(useCanonicalV2, resData) === 'retry-legacy') {
                         // The blob landed but the server ignored the V2 canonical field (a
                         // rollback or a server that predates the acknowledgment). Hold
@@ -2288,14 +2396,24 @@ export const useSyncStore = create<SyncState>()(
                     })
                     if (typeof resData.contentHash === 'string') {
                         set({ lastSyncedCloudEtag: resData.contentHash })
-                        if (splitWatch && splitSalt && credentialProof && resData.skipped !== true) {
-                            const sentWatchBytes = 'watchBlob' in splitWatch.body ? splitWatch.body.watchBlob.length : 0
+                        if (splitWatch && splitInput && splitSalt && credentialProof && resData.skipped !== true) {
+                            const sentWatchBytes = 'watchBlob' in splitWatch.body ? splitWatch.body.watchBlob.length
+                                : 'watchDelta' in splitWatch.body ? splitWatch.body.watchDelta.blob.length : 0
                             retainedWatch = {
                                 scope, salt: splitSalt, revision: resData.contentHash, digest: splitWatch.digest,
-                                credentialProof, watch: watchExport, remoteDeleted,
+                                credentialProof, watch: watchExport, canonicalWatch: splitInput.watch, remoteDeleted,
                                 primaryBytes: pushBody.length - sentWatchBytes,
                                 watchBytes: sentWatchBytes || retainedWatch?.watchBytes || 0,
                             }
+                            if ('watchDelta' in splitWatch.body) {
+                                watchDeltaChain = { count: (watchDeltaChain?.count ?? 0) + 1, target: splitWatch.digest }
+                            } else if ('watchBlob' in splitWatch.body) {
+                                watchDeltaChain = null
+                            }
+                        } else if (splitWatch && splitInput && retainedWatch && resData.skipped === true) {
+                            // The logical state was already stored: the chain head already
+                            // equals this target, so do not count a delta that never landed.
+                            retainedWatch = { ...retainedWatch, digest: splitWatch.digest, watch: watchExport, canonicalWatch: splitInput.watch }
                         }
                     }
                     adoptPushResponseCredentials(forceCanonicalRepublish, resData.serverStremioCredentialedAccounts, resData.serverCredentialedPlatforms)
@@ -2493,6 +2611,7 @@ export const useSyncStore = create<SyncState>()(
                     fence()
                     const avatarBlobWire = typeof raw.avatarBlob === 'string' ? raw.avatarBlob : undefined
                     const watchBlobWire = typeof raw.watchBlob === 'string' ? raw.watchBlob : undefined
+                    const watchDeltasWire = Array.isArray(raw.watchDeltas) ? raw.watchDeltas : null
                     const remoteSyncSalt = raw.syncSalt && typeof raw.syncSalt === 'string'
                         ? Uint8Array.from(atob(raw.syncSalt), c => c.charCodeAt(0))
                         : undefined
@@ -2546,14 +2665,27 @@ export const useSyncStore = create<SyncState>()(
                             if (import.meta.env.DEV) console.warn('[Sync] Mirror: watch blob restore failed; falling back to inner state.')
                         } else {
                             try {
-                                const parsed = JSON.parse(decoded) as unknown
+                                let parsed = JSON.parse(decoded) as unknown
                                 // Wrong-shaped watch data is an incomplete cloud slice.
                                 if (!isValidWatchPayload(parsed)) {
                                     watchBlobBroken = true
                                     mirrorIncomplete.push('cloud watch history')
                                     if (import.meta.env.DEV) console.warn('[Sync] Mirror: watch blob content was not the expected structure; falling back to inner state.')
                                 } else {
-                                    secondary = { ...data, ...parsed }
+                                    const deltaEntries = readWatchDeltaEntries(watchDeltasWire)
+                                    if (watchDeltasWire && watchDeltasWire.length > 0 && deltaEntries.length !== watchDeltasWire.length) {
+                                        watchBlobBroken = true
+                                        mirrorIncomplete.push('cloud watch history')
+                                    } else if (deltaEntries.length > 0) {
+                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, mirrorBlobKeys)
+                                        if (!replayed) {
+                                            watchBlobBroken = true
+                                            mirrorIncomplete.push('cloud watch history')
+                                        } else {
+                                            parsed = JSON.parse(replayed.json) as unknown
+                                        }
+                                    }
+                                    if (!watchBlobBroken) secondary = { ...data, ...(parsed as Record<string, unknown>) }
                                 }
                             } catch (e) {
                                 watchBlobBroken = true

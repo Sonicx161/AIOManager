@@ -88,6 +88,13 @@ export function getActivePersistence(): AsyncKV {
     return workspaceStoreFor(activeWorkspaceId)
 }
 
+// The dedicated persistence instance for one workspace, regardless of which
+// workspace is currently active. Long-running work captures this at enqueue
+// time so a workspace switch mid-flight cannot redirect its writes.
+export function getWorkspacePersistence(id: string): AsyncKV {
+    return workspaceStoreFor(id)
+}
+
 function workspaceStoreFor(id: string): AsyncKV {
     const key = sanitizeWorkspaceId(id)
     let store = workspaceStores.get(key)
