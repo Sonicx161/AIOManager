@@ -32,6 +32,7 @@ interface ActivityItem {
 const subDays = (d: Date, n: number) => new Date(d.getTime() - n * 864e5)
 const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
 const SESSION_GAP_MS = 90 * 60_000
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 function watchSessions(items: ActivityItem[]) {
     const byAccount = new Map<string, ActivityItem[]>()
@@ -45,7 +46,14 @@ function watchSessions(items: ActivityItem[]) {
     const longest = new Map<string, ActivityItem[]>()
     const lengths: number[] = []
     for (const [accountId, rows] of byAccount) {
-        rows.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())
+        const sorted = rows
+            .map((item, index) => ({ item, time: item.timestamp.getTime(), index }))
+            .sort((a, b) => a.time - b.time || a.index - b.index)
+        const rowTimes: number[] = new Array(sorted.length)
+        for (let i = 0; i < sorted.length; i++) {
+            rowTimes[i] = sorted[i].time
+            rows[i] = sorted[i].item
+        }
         let session: ActivityItem[] = []
         let best: ActivityItem[] = []
         const finish = () => {
@@ -57,10 +65,10 @@ function watchSessions(items: ActivityItem[]) {
 
         for (let start = 0; start < rows.length;) {
             let end = start + 1
-            while (end < rows.length && rows[end].timestamp.getTime() - rows[end - 1].timestamp.getTime() < IMPORT_BURST_GAP_MS) end++
+            while (end < rows.length && rowTimes[end] - rowTimes[end - 1] < IMPORT_BURST_GAP_MS) end++
             if (end - start < IMPORT_BURST_MIN_ITEMS) {
                 const last = session[session.length - 1]
-                if (last && rows[start].timestamp.getTime() - last.timestamp.getTime() >= SESSION_GAP_MS) finish()
+                if (last && rowTimes[start] - last.timestamp.getTime() >= SESSION_GAP_MS) finish()
                 for (let i = start; i < end; i++) session.push(rows[i])
             }
             start = end
@@ -89,6 +97,22 @@ function toLocalDayKey(ts: number): string {
     const m = String(d.getMonth() + 1).padStart(2, '0')
     const day = String(d.getDate()).padStart(2, '0')
     return `${y}-${m}-${day}`
+}
+
+// Same key from a Date already in hand: no extra Date allocation per row.
+function toLocalDayKeyOfDate(d: Date): string {
+    if (isNaN(d.getTime())) return 'unknown'
+    const y = d.getFullYear()
+    const m = d.getMonth() + 1
+    const day = d.getDate()
+    return `${y}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`
+}
+
+// Local calendar day as an integer, so day-difference math never parses strings.
+function localDayNumber(d: Date): number {
+    const t = d.getTime()
+    if (t !== t) return NaN
+    return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000)
 }
 
 function stableHashIndex(str: string, count: number): number {
@@ -251,7 +275,7 @@ export function computeMetrics(
         duration: number
         lastActive: Date
         recentHistory: ActivityItem[]
-        allDates: Date[]
+        allDays: Set<string>
         hourlyActivity: number[]
         formatCounts: { movie: number; series: number }
     }> = {}
@@ -274,6 +298,20 @@ export function computeMetrics(
     const userAwardMap: Record<string, { midnightPlays: number, weekendPlays: number, totalStarts: number, datedStarts: number, totalFinishes: number }> = {}
     const franchiseCounts: Record<string, number> = {}
     franchises.forEach(f => franchiseCounts[f.name] = 0)
+    const franchiseNameCache = new Map<string, string[]>()
+    const sevenDaysMs = sevenDaysAgo.getTime()
+    const fourteenDaysMs = fourteenDaysAgo.getTime()
+    const thirtyDaysMs = thirtyDaysAgo.getTime()
+    // Accumulated in the main row pass instead of re-scanning the array per stat.
+    const dailyActivity: Record<string, number> = {}
+    const weeklyRhythm = new Array(7).fill(0)
+    const streakMap = new Array(30).fill(0)
+    const todayDayNum = localDayNumber(now)
+    const playsByItemId = new Map<string, ActivityItem[]>()
+    let thisWeekCount = 0
+    let lastWeekCount = 0
+    let seriesItemCount = 0
+    let engagedCount = 0
 
     // One pass per row: the normalized row (rows arrive cloned over postMessage, so the
     // spread is skipped when the timestamp is already a Date) and its watch-hours credit
@@ -319,7 +357,6 @@ export function computeMetrics(
         normalizedItems.push(h)
         periodMs.push(hours.rowMs[index])
     })
-    const minutesByRow = periodMs.map(ms => ms / 60000)
 
     normalizedItems.forEach((h: ActivityItem, index: number) => {
         const timestamp = h.timestamp
@@ -330,19 +367,28 @@ export function computeMetrics(
         const day = undated ? -1 : timestamp.getDay()
 
         // 1. Totals
-        const minutes = minutesByRow[index]
+        const minutes = periodMs[index] / 60000
         if (!undated) itemsByHour[hour]++
 
         // 2. Types
         if (h.type === 'movie') typeCounts.movie++
-        else if (isSeriesType(h.type)) typeCounts.series++
-        else typeCounts.other++
+        else if (isSeriesType(h.type)) {
+            typeCounts.series++
+            seriesItemCount++
+        } else typeCounts.other++
+        if (h.progress >= 50) engagedCount++
 
         // 3. Franchises
         const nameLower = h.name.toLowerCase()
-        for (const f of franchiseKeywordsLower) {
-            if (f.keywords.some(k => nameLower.includes(k))) franchiseCounts[f.name]++
+        let matchedFranchises = franchiseNameCache.get(nameLower)
+        if (matchedFranchises === undefined) {
+            matchedFranchises = []
+            for (const f of franchiseKeywordsLower) {
+                if (f.keywords.some(k => nameLower.includes(k))) matchedFranchises.push(f.name)
+            }
+            franchiseNameCache.set(nameLower, matchedFranchises)
         }
+        for (let fi = 0; fi < matchedFranchises.length; fi++) franchiseCounts[matchedFranchises[fi]]++
 
         // 4. User Stats & Awards
         if (!userStats[h.accountId]) {
@@ -352,7 +398,7 @@ export function computeMetrics(
                 duration: 0,
                 lastActive: undated ? new Date(0) : h.timestamp,
                 recentHistory: [],
-                allDates: [],
+                allDays: new Set(),
                 hourlyActivity: new Array(24).fill(0),
                 formatCounts: { movie: 0, series: 0 }
             }
@@ -365,10 +411,17 @@ export function computeMetrics(
         u.count++
         u.duration += minutes
         if (!undated) {
-            u.allDates.push(h.timestamp)
+            const dayKey = toLocalDayKeyOfDate(h.timestamp)
+            u.allDays.add(dayKey)
             if (h.timestamp > u.lastActive) u.lastActive = h.timestamp
             u.hourlyActivity[hour]++
+            dailyActivity[dayKey] = (dailyActivity[dayKey] || 0) + 1
+            weeklyRhythm[day]++
+            const diff = todayDayNum - localDayNumber(h.timestamp)
+            if (diff >= 0 && diff < 30) streakMap[29 - diff]++
         }
+        if (hTime > sevenDaysMs) thisWeekCount++
+        else if (hTime > fourteenDaysMs) lastWeekCount++
 
         if (h.type === 'movie') u.formatCounts.movie++
         else if (isSeriesType(h.type)) u.formatCounts.series++
@@ -387,8 +440,12 @@ export function computeMetrics(
 
         if (undated) return
 
+        const plays = playsByItemId.get(h.itemId)
+        if (plays) plays.push(h)
+        else playsByItemId.set(h.itemId, [h])
+
         // 5. Trending (Last 14d). A wider window keeps the rail useful on quiet days.
-        if (hTime > fourteenDaysAgo.getTime()) {
+        if (hTime > fourteenDaysMs) {
             if (!trendingItems[h.itemId]) trendingItems[h.itemId] = { count: 0, item: h }
             trendingItems[h.itemId].count++
         }
@@ -422,7 +479,7 @@ export function computeMetrics(
         if (h.timestamp < cs.firstSeen) cs.firstSeen = h.timestamp
         if (h.timestamp > cs.lastSeen) cs.lastSeen = h.timestamp
 
-        if (h.progress > 0 && h.progress < 15 && hTime < thirtyDaysAgo.getTime() && h.poster) {
+        if (h.progress > 0 && h.progress < 15 && hTime < thirtyDaysMs && h.poster) {
             if (h.type === 'movie') abandonedMovies.push(h)
             else abandonedSeries.push(h)
         }
@@ -433,7 +490,6 @@ export function computeMetrics(
     let rollupMinutesTotal = 0
     let rollupEarliestMs = Infinity
     if (rollups) {
-        const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/
         for (const [key, entry] of Object.entries(rollups.byMonth)) {
             if (!entry || typeof entry.count !== 'number' || typeof entry.minutes !== 'number') continue
             const lastColon = key.lastIndexOf(':')
@@ -443,8 +499,7 @@ export function computeMetrics(
             const itemId = key.slice(firstColon + 1, lastColon)
             rollupCountByItem.set(itemId, (rollupCountByItem.get(itemId) || 0) + entry.count)
             rollupMinutesTotal += entry.minutes
-            const [y, m] = month.split('-').map(Number)
-            const monthStart = new Date(y, m - 1, 1).getTime()
+            const monthStart = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getTime()
             if (monthStart < rollupEarliestMs) rollupEarliestMs = monthStart
         }
     }
@@ -491,10 +546,12 @@ export function computeMetrics(
     })
 
     // Streaks
+    const todayLocal = toLocalDayKey(Date.now())
+    const yesterdayLocal = toLocalDayKey(Date.now() - 864e5)
     const streakStats = Object.keys(userStats).map(uid => {
         const u = userStats[uid]
         const localDays = [...new Set<string>([
-            ...u.allDates.map((d: Date) => toLocalDayKey(d instanceof Date ? d.getTime() : new Date(d).getTime())),
+            ...u.allDays,
             ...(rollups?.daysByAccount?.[uid] || []),
         ])]
         localDays.sort()
@@ -511,9 +568,7 @@ export function computeMetrics(
                 else { bestStreak = Math.max(bestStreak, tempStreak); tempStreak = 1 }
             }
             bestStreak = Math.max(bestStreak, tempStreak)
-            const lastActiveLocal = toLocalDayKey(u.lastActive instanceof Date ? u.lastActive.getTime() : new Date(u.lastActive).getTime())
-            const todayLocal = toLocalDayKey(Date.now())
-            const yesterdayLocal = toLocalDayKey(Date.now() - 864e5)
+            const lastActiveLocal = u.lastActive instanceof Date ? toLocalDayKeyOfDate(u.lastActive) : toLocalDayKey(new Date(u.lastActive).getTime())
             if (lastActiveLocal === todayLocal || lastActiveLocal === yesterdayLocal) currentStreak = tempStreak
         }
         const bingeItems = sessions.longest.get(uid) ?? []
@@ -560,31 +615,16 @@ export function computeMetrics(
         .sort((a, b) => b.velocity - a.velocity)
         .slice(0, 10)
 
-    const streakMap = new Array(30).fill(0)
-    const todayKey = toLocalDayKey(Date.now())
-    const todayParts = todayKey.split('-').map(Number)
-    const todayDate = new Date(todayParts[0], todayParts[1] - 1, todayParts[2])
-    normalizedItems.forEach(h => {
-        const hKey = toLocalDayKey(h.timestamp instanceof Date ? h.timestamp.getTime() : new Date(h.timestamp).getTime())
-        const hParts = hKey.split('-').map(Number)
-        const hDate = new Date(hParts[0], hParts[1] - 1, hParts[2])
-        const diff = Math.round((todayDate.getTime() - hDate.getTime()) / 864e5)
-        if (diff >= 0 && diff < 30) streakMap[29 - diff]++
-    })
-
     const topPilot = leaderboard[0] || null
     const theLoop = topAllTime[0] || null
 
-    const seriesItems = normalizedItems.filter(h => isSeriesType(h.type))
     const topSeriesContentCount = Object.values(contentStats)
         .filter((cs) => isSeriesType(cs.item.type))
         .sort((a, b) => b.count - a.count)
         .slice(0, 5)
         .reduce((sum, cs) => sum + cs.count, 0)
-    const seriesLoyalty = seriesItems.length > 0 ? (topSeriesContentCount / seriesItems.length) * 100 : 0
+    const seriesLoyalty = seriesItemCount > 0 ? (topSeriesContentCount / seriesItemCount) * 100 : 0
 
-    const thisWeekCount = normalizedItems.filter(h => h.timestamp > sevenDaysAgo).length
-    const lastWeekCount = normalizedItems.filter(h => h.timestamp > fourteenDaysAgo && h.timestamp <= sevenDaysAgo).length
     const weekOverWeek = lastWeekCount > 0 ? Math.round(((thisWeekCount - lastWeekCount) / lastWeekCount) * 100) : (thisWeekCount > 0 ? 100 : 0)
 
     const allContentFirsts = Object.values(contentStats)
@@ -597,18 +637,6 @@ export function computeMetrics(
             : allContentFirsts[0].firstSeen
     } : null
 
-    const dailyActivity: Record<string, number> = {}
-    const weeklyRhythm = new Array(7).fill(0)
-
-    normalizedItems.forEach((h: ActivityItem) => {
-        const ts = h.timestamp instanceof Date ? h.timestamp : new Date(h.timestamp)
-        if (!(ts.getTime() >= MIN_PLAUSIBLE_WATCH_MS)) return
-        const dayKey = toLocalDayKey(ts.getTime())
-        dailyActivity[dayKey] = (dailyActivity[dayKey] || 0) + 1
-        const dow = ts.getDay()
-        weeklyRhythm[dow]++
-    })
-
     const sessionBuckets = [
         { label: '1 episode', min: 1, max: 1, count: 0 },
         { label: '2-3 eps', min: 2, max: 3, count: 0 },
@@ -620,14 +648,6 @@ export function computeMetrics(
         if (bucket) bucket.count++
     })
 
-    // Group once; scanning all history for every repeated title makes this pass quadratic.
-    const playsByItemId = new Map<string, ActivityItem[]>()
-    for (const item of normalizedItems) {
-        if (!(item.timestamp.getTime() >= MIN_PLAUSIBLE_WATCH_MS)) continue
-        const plays = playsByItemId.get(item.itemId)
-        if (plays) plays.push(item)
-        else playsByItemId.set(item.itemId, [item])
-    }
     const comebackTitles: { name: string; gap: number; poster: string }[] = []
     Object.values(contentStats).forEach(cs => {
         if (cs.count < 2) return
@@ -648,6 +668,7 @@ export function computeMetrics(
         ? Math.round(abandonedSeriesStats.reduce((sum, cs) => sum + cs.uniqueEpisodes.size, 0) / abandonedSeriesStats.length * 10) / 10
         : 0
 
+    const multiUser = Object.keys(userStats).length > 1
     const result: MetricsResult = {
         totalItems: normalizedItems.length,
         totalHours: msToHours(totalMs),
@@ -659,7 +680,7 @@ export function computeMetrics(
         topAllTime,
         funnel: {
             started: Object.values(userAwardMap).reduce((a, b) => a + b.totalStarts, 0),
-            engaged: normalizedItems.filter(h => h.progress >= 50).length,
+            engaged: engagedCount,
             finished: Object.values(userAwardMap).reduce((a, b) => a + b.totalFinishes, 0),
         },
         abandonedSeries,
@@ -684,7 +705,7 @@ export function computeMetrics(
         rareFinds: Object.values(contentStats)
             .filter((cs) => {
                 if (cs.item.type !== 'movie' && !isSeriesType(cs.item.type)) return false
-                if (Object.keys(userStats).length > 1) {
+                if (multiUser) {
                     return cs.accounts.size === 1 && cs.count === 1
                 }
                 return cs.count === 1

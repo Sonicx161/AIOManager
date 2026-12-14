@@ -12,7 +12,8 @@ import { usePacedValue } from '@/hooks/usePacedValue'
 import { tmdbAliasVersion } from '@/lib/activity-id-alias'
 import { stremioConnectionsOf, stremioScopeResolver } from '@/lib/connection-identity'
 import { createWorkspaceResetSubscription } from '@/lib/workspace-reset-subscription'
-import { deriveWatchHistory, type DerivedWatchHistory } from '@/lib/watch-history-derive'
+import type { DerivedWatchHistory } from '@/lib/watch-history-derive'
+import { createIncrementalWatchHistoryDeriver } from '@/lib/watch-history-incremental'
 import { sortByDescendingKey } from '@/lib/sort-keys'
 
 const GENRE_CACHE_STORAGE_KEY = 'aio-genre-map-v1'
@@ -51,12 +52,14 @@ let historyIdentityCache: { accounts: HistoryAccounts; key: string; value: Histo
 let savedEpisodeIndexCache: { events: WatchEvents; key: string; ctxOf: ScopeOf; value: SavedEpisodeIndex } | null = null
 let derivedHistoryCache: { deps: unknown[]; value: DerivedWatchHistory } | null = null
 let combinedHistoryCache: { deps: unknown[]; genreMap: Map<string, string[]>; value: HistoryEntry[] } | null = null
+const incrementalDeriver = createIncrementalWatchHistoryDeriver()
 
 export function resetWatchHistoryCaches(): void {
     historyIdentityCache = null
     savedEpisodeIndexCache = null
     derivedHistoryCache = null
     combinedHistoryCache = null
+    incrementalDeriver.reset()
     workspaceSubscription.release()
 }
 
@@ -335,7 +338,7 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
             baseDerivationRef.current = cached
             return cached.value
         }
-        const value = deriveWatchHistory({ events, liveItems, accounts: historyIdentity.accounts, ctxOf, accountId, deletedEventKeys, savedEpisodeEvents, rollupMonths })
+        const value = incrementalDeriver.derive({ events, liveItems, accounts: historyIdentity.accounts, ctxOf, accountId, deletedEventKeys, savedEpisodeEvents, rollupMonths })
         baseDerivationRef.current = { deps, value }
         if (enabled) derivedHistoryCache = baseDerivationRef.current
         return value
