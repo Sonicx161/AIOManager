@@ -266,7 +266,7 @@ export interface AddonStore {
   ) => Promise<BulkResult>
   bulkReinstallAllOnAccount: (accountId: string, accountAuthKey: string) => Promise<BulkResult>
 
-  syncAccountState: (accountId: string, accountAuthKey: string, addons?: AddonDescriptor[]) => Promise<void>
+  syncAccountState: (accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[]) => Promise<void>
   syncAllAccountStates: (accounts: Account[]) => Promise<void>
   lastHealthCheck?: number
 

@@ -23,9 +23,9 @@ export const StremioCredentialRepairNotice = memo(function StremioCredentialRepa
         <div className={cn('flex flex-col gap-1.5', className)}>
             <p className="flex items-start gap-1.5 text-xs font-medium text-warning">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                This server is missing its Stremio sign-in
+                This server is missing a saved sign-in
             </p>
-            <p className="text-xs leading-relaxed text-muted-foreground">Your API key works, but changes from other apps can’t reach Stremio yet. Repair the connection using your saved sign-in.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">Your API key works, but changes from other apps can’t reach every connected platform yet. Repair the connection using your saved sign-ins.</p>
             <div className="flex flex-wrap items-center gap-2">
                 <Button
                     variant="outline"
@@ -37,7 +37,7 @@ export const StremioCredentialRepairNotice = memo(function StremioCredentialRepa
                     {isRepairing
                         ? <Loader2 className="h-3 w-3 animate-spin" />
                         : <CloudUpload className="h-3 w-3" />}
-                    {isRepairing ? 'Repairing…' : 'Repair Stremio sync'}
+                    {isRepairing ? 'Repairing…' : 'Repair sync'}
                 </Button>
                 <p className="text-[11px] text-muted-foreground">Keeps your current API key.</p>
             </div>

@@ -3,6 +3,7 @@ import { filterResurrected } from '@/lib/addon-tombstones'
 import { evaluateAbsorbOutcome } from './absorb-outcome'
 import { trace } from '@/lib/trace'
 import { mapConcurrent } from '@/lib/concurrency'
+import { isReadableNativeConnection } from '@/lib/read-source-health'
 import type { Account } from '@/types/account'
 import type { AddonDescriptor } from '@/types/addon'
 import type { CinemetaManifest } from '@/types/cinemeta'
@@ -44,9 +45,7 @@ function normalizeRawEntry(platform: string, raw: Record<string, unknown>): { ur
 }
 
 export async function discoverFromConnections(account: Account, accountId: string): Promise<DiscoveryResult> {
-    const connections = (account.connections || []).filter(
-        c => c.enabled && c.platform === 'nuvio'
-    )
+    const connections = (account.connections || []).filter(isReadableNativeConnection)
     const failedReadConnIds = new Set<string>()
     const failedReads = new Map<string, FailedRead>()
     if (connections.length === 0) return { discovered: [], failedReadConnIds, reads: [], failedReads }

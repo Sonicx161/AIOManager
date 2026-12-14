@@ -29,9 +29,10 @@ import type { ReplaceTransportUrlResult } from '@/store/accountStore'
 import { getEffectiveManifest } from '@/lib/addon-utils'
 import { getCachedManifest, setCachedManifest } from '@/lib/manifest-cache'
 import { mapConcurrent } from '@/lib/concurrency'
-import { getStremioAuthKey, getStremioConnection } from '@/lib/account-compat'
+import { getStremioConnection } from '@/lib/account-compat'
 import { effectiveAddonsFor, excludedUrlsFor } from '@/lib/addon-destinations'
 import { getOfficialFlag } from '@/lib/addon-official'
+import { hubAddonsOrUndefined } from '@/lib/addon-sync-input'
 
 function isStremioPushEnabled(account: Account | undefined | null): boolean {
     if (!account) return true
@@ -1715,14 +1716,16 @@ export async function bulkSyncOrder(
   }
 }
 
-export async function syncAccountState(accountId: string, accountAuthKey: string, addons?: AddonDescriptor[]): Promise<void> {
+export async function syncAccountState(accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[]): Promise<void> {
   const m = await import('../addonStore') as typeof import('../addonStore')
   const useAddonStore: StoreRef = m.useAddonStore
   const _outboundSyncInProgress: Set<string> = m._outboundSyncInProgress
+  const accountAuthKey = typeof accountAuthKeyOrAddons === 'string' ? accountAuthKeyOrAddons : ''
+  const providedAddons = Array.isArray(accountAuthKeyOrAddons) ? accountAuthKeyOrAddons : addons
   try {
     let currentAddons: AddonDescriptor[]
-    if (addons) {
-      currentAddons = addons
+    if (providedAddons) {
+      currentAddons = providedAddons
     } else if (accountAuthKey) {
       const authKey = await getCachedAuthKey(accountAuthKey, getEncryptionKey())
       currentAddons = await getAddons(authKey, accountId)
@@ -1874,12 +1877,9 @@ export async function syncAccountState(accountId: string, accountAuthKey: string
 export async function syncAllAccountStates(accounts: Account[]) {
   await mapConcurrent(accounts, SAVED_ADDON_ACCOUNT_CONCURRENCY, async (account) => {
     try {
-      const stremioKey = getStremioAuthKey(account)
-      if (stremioKey) {
-        await syncAccountState(account.id, stremioKey)
-      } else {
-        await syncAccountState(account.id, '', account.addons || [])
-      }
+      // The hub list is the source of truth; an empty hub falls back to the
+      // stored account list instead of wiping derived installed addons.
+      await syncAccountState(account.id, hubAddonsOrUndefined(account.addons))
     } catch (error) {
       if (import.meta.env.DEV) console.error(`Failed to sync account ${account.id}: `, error)
     }

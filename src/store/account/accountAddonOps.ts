@@ -32,7 +32,6 @@ import {
     acquireSyncMutex,
     isAuthError,
     getStremioAuthKey,
-    getStremioConnection,
     setAccountLoading,
     clearAccountLoading,
     hasPlatformConnection,
@@ -43,6 +42,7 @@ import { type Connection, isSyncEligibleConnection } from '@/types/connection'
 import { captureSyncOwnership, SyncOwnershipLostError, type SyncOwnership } from '../sync-store-helpers'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { resolveReinstallAuthKey } from './reinstall-auth'
+import { backgroundPushTargets } from '@/lib/account-credential-state'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
@@ -326,11 +326,11 @@ function backgroundSync(accountId: string, account: Account, updatedAddons: Addo
     }
     const promises: Promise<void>[] = []
 
-    const authKey = getStremioAuthKey(account)
-    const stremioConn = getStremioConnection(account)
-    const stremioPushEnabled = !stremioConn || stremioConn.enabled !== false
-    trace('backgroundSync', 'enter', { accountId, hasAuthKey: !!authKey, stremioPushEnabled, count: updatedAddons.length, allowCollectionShrink: !!options?.allowCollectionShrink, trigger, addons: briefAddons(updatedAddons) })
-    if (authKey && stremioPushEnabled) {
+    // One push target per connection: the canonical Stremio login and every
+    // enabled native addon connection are gated independently.
+    const pushTargets = backgroundPushTargets(account)
+    trace('backgroundSync', 'enter', { accountId, hasAuthKey: pushTargets.stremio, stremioPushEnabled: pushTargets.stremio, nativeTargets: pushTargets.native.length, count: updatedAddons.length, allowCollectionShrink: !!options?.allowCollectionShrink, trigger, addons: briefAddons(updatedAddons) })
+    if (pushTargets.stremio) {
         promises.push(
             (async () => {
                 // Fan out to every enabled Stremio login (canonical first); each login
@@ -361,7 +361,9 @@ function backgroundSync(accountId: string, account: Account, updatedAddons: Addo
         )
     }
 
-    promises.push(pushToConnections(accountId, { addons: updatedAddons, allowCollectionShrink: options?.allowCollectionShrink }).catch(err => { console.error('Failed to push to connections:', err) }))
+    if (pushTargets.native.length > 0) {
+        promises.push(pushToConnections(accountId, { addons: updatedAddons, allowCollectionShrink: options?.allowCollectionShrink }).catch(err => { console.error('Failed to push to connections:', err) }))
+    }
 
     Promise.all(promises).finally(() => {
         triggerSync()
@@ -433,7 +435,7 @@ export async function installAddonToAccount(accountId: string, addonUrl: string,
         backgroundSync(accountId, account, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, getStremioAuthKey(account), finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         const installedAddon = finalAddons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(addonUrl))
         if (installedAddon) {
@@ -533,7 +535,7 @@ export async function installAddonsToAccount(accountId: string, addonUrls: strin
         backgroundSync(accountId, account, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, getStremioAuthKey(account), finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         for (const fetchedAddon of fetchedAddons) {
             const installedAddon = finalAddons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(fetchedAddon.transportUrl))
@@ -947,7 +949,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
         backgroundSync(accountId, account, updatedAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, getStremioAuthKey(account), updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         if (updatedAddon?.manifest?.id && updatedAddon?.manifest?.version) {
             const { useAddonStore: addonStoreForVersions } = await import('@/store/addonStore')
@@ -1068,7 +1070,7 @@ export async function reinstallAddons(accountId: string, transportUrls: string[]
 
         const { useAddonStore } = await import('@/store/addonStore')
         const addonStore = useAddonStore.getState()
-        await addonStore.syncAccountState(accountId, getStremioAuthKey(account), updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await addonStore.syncAccountState(accountId, updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         if (Object.keys(latestVersions).length > 0) {
             addonStore.updateLatestVersions(latestVersions)

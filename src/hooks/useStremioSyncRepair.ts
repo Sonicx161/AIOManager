@@ -5,6 +5,7 @@ import { useAccountStore, getStremioConnection, getStremioConnections } from '@/
 import { useSyncStore } from '@/store/syncStore'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { syncCredentialsToServer } from '@/lib/activity-server'
+import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
 import {
     attemptStremioSyncRepair,
     type StremioSyncRepairFailureReason,
@@ -17,14 +18,14 @@ const FAILURE_COPY: Record<StremioSyncRepairFailureReason, string> = {
     'signed-out': "Sign in to your AIOManager cloud account, then retry the repair.",
     'vault-locked': "Unlock your vault, then retry the repair.",
     'precondition': "This account no longer needs a repair — the warning clears on its own.",
-    'disabled': "This account's primary Stremio login is disabled. Re-enable it, then retry the repair.",
+    'disabled': "This account's primary sign-in is disabled. Re-enable it, then retry the repair.",
     'context-switched': "Your account, workspace or vault changed during the repair. Check the current account, then retry.",
-    'not-confirmed': "The server didn't confirm this account's Stremio credential yet. Check your connection and retry in a moment.",
+    'not-confirmed': "The server didn't confirm this account's saved credential yet. Check your connection and retry in a moment.",
 }
 
 /** Store wiring for the guarded repair core: the session fingerprint mirrors the
  *  activity-server ownership guard (workspace, sync owner, server, vault key object),
- *  and the confirmation source is the authoritative learned server set. */
+ *  and the confirmation source is the authoritative learned server summary. */
 export async function repairStremioSyncForAccount(accountId: string): Promise<StremioSyncRepairResult> {
     return attemptStremioSyncRepair({
         accountId,
@@ -40,22 +41,20 @@ export async function repairStremioSyncForAccount(accountId: string): Promise<St
         },
         getAccountState: id => {
             const account = useAccountStore.getState().accounts.find(a => a.id === id)
-            if (!account) return { exists: false, stremio: null }
+            if (!account) return { exists: false, apiKey: '', stremio: null, native: [], heldPlatforms: [] }
             // Canonical selection mirrors the upload core (getStremioConnection):
             // the primary when it is Stremio, else the first stored login, else the
-            // synthetic legacy login for authKey-only accounts. Parity with the
-            // warning's hasClientStremioKey: the canonical's own sealed key must
-            // exist for the split-brain precondition to hold at all.
+            // synthetic legacy login for authKey-only accounts.
             const canonical = getStremioConnection(account)
-            if (!canonical || !canonical.credentials?.authKey) return { exists: true, stremio: null }
+            const hasStremio = !!canonical && !!canonical.credentials?.authKey
             return {
                 exists: true,
-                stremio: {
+                apiKey: account.apiKey ?? '',
+                stremio: hasStremio ? {
                     primaryConnectionId: account.primaryConnectionId ?? null,
                     canonicalConnectionId: canonical.id,
                     canonicalEnabled: canonical.enabled !== false,
                     accountAuthKey: account.authKey ?? '',
-                    apiKey: account.apiKey ?? '',
                     // Sealed values as stored — identity only, never decrypted.
                     logins: getStremioConnections(account).map(c => ({
                         connectionId: c.id,
@@ -63,11 +62,47 @@ export async function repairStremioSyncForAccount(accountId: string): Promise<St
                         authKey: c.credentials?.authKey ?? '',
                         userId: c.credentials?.userId ?? '',
                     })),
-                },
+                } : null,
+                native: nativeCredentialUploads(account).map(upload => ({
+                    connectionId: upload.connectionId,
+                    platform: upload.platform,
+                    enabled: account.connections?.find(c => c.id === upload.connectionId)?.enabled !== false,
+                    credentialType: upload.credentialType,
+                    generation: upload.generation ?? '',
+                    bundleIdentity: JSON.stringify(upload.bundle),
+                })),
+                heldPlatforms: clientCredentialPlatforms(account),
             }
         },
         syncCredentials: () => syncCredentialsToServer(),
+        syncNativeCredentials: async id => {
+            const { auth, serverUrl } = useSyncStore.getState()
+            const vaultKey = useAuthStore.getState().encryptionKey
+            const account = useAccountStore.getState().accounts.find(a => a.id === id)
+            if (!account || !vaultKey) return
+            const { fetchCanonical, storeConnectionCredential } = await import('@/api/hydra-providers')
+            let attempted = false
+            for (const entry of nativeCredentialUploads(account)) {
+                const now = useSyncStore.getState()
+                if (now.auth.id !== auth.id || now.serverUrl !== serverUrl || useAuthStore.getState().encryptionKey !== vaultKey) return
+                attempted = true
+                try {
+                    await storeConnectionCredential(id, entry.connectionId, entry.bundle, entry.credentialType, entry.generation, { createOnly: true })
+                } catch {
+                    continue
+                }
+            }
+            if (!attempted) return
+            const refreshed = await fetchCanonical(false, true).catch(() => null)
+            const after = useSyncStore.getState()
+            if (!refreshed || after.auth.id !== auth.id || after.serverUrl !== serverUrl || useAuthStore.getState().encryptionKey !== vaultKey) return
+            useSyncStore.setState({
+                ...(refreshed.serverCredentialedPlatforms ? { serverCredentialedPlatforms: refreshed.serverCredentialedPlatforms } : {}),
+                ...(refreshed.serverStremioCredentialedAccounts ? { serverStremioCredentialedAccounts: refreshed.serverStremioCredentialedAccounts } : {}),
+            })
+        },
         getServerCredentialedAccounts: () => useSyncStore.getState().serverStremioCredentialedAccounts,
+        getServerCredentialedPlatforms: () => useSyncStore.getState().serverCredentialedPlatforms,
     })
 }
 
@@ -89,13 +124,13 @@ export function useStremioSyncRepair(accountId: string) {
             if (result.status === 'repaired') {
                 toast({
                     variant: 'default',
-                    title: 'Stremio sync repaired',
-                    description: "The server now holds this account's Stremio credential — external Hydra writes reach its Stremio collection directly.",
+                    title: 'Sync repaired',
+                    description: "The server now holds this account's saved credentials, so external Hydra writes reach its connected platforms directly.",
                 })
             } else {
                 toast({
                     variant: 'warning',
-                    title: 'Stremio sync repair failed',
+                    title: 'Sync repair failed',
                     description: FAILURE_COPY[result.reason],
                     href: `/account/${encodeURIComponent(accountId)}`,
                 })

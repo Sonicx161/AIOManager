@@ -53,6 +53,7 @@ import {
 } from '../accountStore'
 import type { AccountStore } from '../accountStore'
 import { needsAddonRefresh } from './refreshWork'
+import { allReadSourcesFailed, deletionConnectionIds, isReadableNativeConnection } from '@/lib/read-source-health'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
@@ -317,8 +318,8 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     const account = getAccountById(store.getState().accounts, id)
     if (!account) throw new Error('Account not found')
 
-    // The canonical Stremio login drives the read/merge pipeline; secondary Stremio
-    // logins bound to the same account are write targets only (fan-out below).
+    // Stremio is one read source in the per-connection pipeline, never the axis.
+    // Secondary Stremio logins are write targets only (fan-out below).
     const stremioConn = getStremioConnection(account)
     const stremioEnabled = !account.connections?.length || stremioConn?.enabled !== false
     const accountAuthKey = getStremioAuthKey(account)
@@ -331,9 +332,11 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     let recoveredRead = false
     let stremioFailure: string | undefined
     const readConnections = skipExpiredNative
-        ? account.connections?.filter(c => c.platform !== 'nuvio' || c.status !== 'expired')
+        ? account.connections?.filter(c => !isSyncEligibleConnection(c) || c.status !== 'expired')
         : account.connections
-    const nativeEnabled = (readConnections || []).filter(c => c.enabled && c.platform === 'nuvio')
+    // Every enabled addon connection counts, not just Nuvio: Hydra outbound and any
+    // other native addon platform are read sources too.
+    const nativeEnabled = (readConnections || []).filter(c => c.enabled && isSyncEligibleConnection(c))
 
     trace('sync.core', 'start', { accountId: id, useStremio, hasConnections: !!currentAccount.connections?.some(c => c.enabled) })
 
@@ -405,7 +408,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         failedReads = absorb.failedReads ?? failedReads
         nativeReads = absorb.reads ?? []
         propagateDeletions = absorb.propagateDeletions
-        deletionConnIds = absorb.deletionConnIds?.size ? absorb.deletionConnIds : new Set(propagateDeletions ? nativeEnabled.map(c => c.id) : [])
+        deletionConnIds = absorb.deletionConnIds?.size ? absorb.deletionConnIds : deletionConnectionIds(nativeReads, propagateDeletions)
         if (absorb.changed) {
             finalAddons = absorb.addons
             discoveryChanged = true
@@ -449,8 +452,21 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
                 : p
         )
     }
-    // Every source this account reads failed: stamping it healthy would hide a dead connection.
-    const allReadsFailed = !stremioRead && nativeEnabled.length > 0 && nativeEnabled.every(c => failedReadConnIds.has(c.id))
+    // Only sources this pass actually attempted count: an unread write-only
+    // connection must never mask a real Stremio failure.
+    const readNative = nativeEnabled.filter(isReadableNativeConnection)
+    const readSources = [
+        ...(useStremio && stremioConn ? [{ id: stremioConn.id, platform: 'stremio' }] : []),
+        ...readNative.map(c => ({ id: c.id, platform: c.platform })),
+    ]
+    const allReadsFailed = allReadSourcesFailed({
+        sources: readSources,
+        failedIds: failedReadConnIds,
+        stremioRead: !!stremioRead,
+        nativeReadCount: nativeReads.length,
+        statusById: new Map(readNative.map(c => [c.id, c.status])),
+    })
+    const firstReadFailure = [...failedReads.values()][0]?.message || stremioFailure || 'Connection read failed'
     let updatedAccount: Account = {
         ...currentAccount,
         // A fingerprint-equal read keeps the stored addon identities so memoized
@@ -461,7 +477,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         ...(allReadsFailed
             ? {
                 status: 'error' as const,
-                lastError: failedReads.get(nativeEnabled[0].id)?.message || 'Connection read failed',
+                lastError: firstReadFailure,
                 lastErrorAt: Date.now(),
             }
             : { lastSync: new Date(), status: 'active' as const }),
@@ -489,7 +505,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     }
 
     const { useAddonStore } = await import('@/store/addonStore')
-    await useAddonStore.getState().syncAccountState(id, getStremioAuthKey(currentAccount), finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+    await useAddonStore.getState().syncAccountState(id, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
     if (!useAuthStore.getState().encryptionKey) return { changed: addonsChanged || discoveryChanged || authKeyRefreshed, authKeyRefreshed }
 
     const pushPromises: Promise<void>[] = []

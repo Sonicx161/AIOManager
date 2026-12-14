@@ -47,6 +47,12 @@ export function resolveRuleSyncTarget(rule: RuleBinding, account: Account, hasSt
     return candidates.length === 1 ? targetFor(candidates[0]) : null
 }
 
+/** Target resolution uses the DECRYPTED key: a sealed but unreadable Stremio login
+ *  must never resolve to a Stremio target that would sync an empty key. */
+export function resolveRuleSyncTargetForDecryptedKey(rule: RuleBinding, account: Account, decryptedStremioKey: string, selectNew = false): RuleSyncTarget | null {
+    return resolveRuleSyncTarget(rule, account, !!decryptedStremioKey, selectNew)
+}
+
 /** Mirroring is platform-neutral: the destination resolves its own binding, never the source's. */
 export function resolveMirrorRuleBinding(account: Account, hasStremioKey: boolean): RuleSyncTarget | null {
     return resolveRuleSyncTarget({}, account, hasStremioKey, true)

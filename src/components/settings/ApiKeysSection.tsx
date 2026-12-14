@@ -13,6 +13,7 @@ import { useAccountStore, getAccountEmail, getStremioAuthKey } from '@/store/acc
 import { useSyncStore } from '@/store/syncStore'
 import { useUIStore } from '@/store/uiStore'
 import { isSplitBrainAccount } from '@/lib/canonical-visibility'
+import { clientCredentialPlatforms } from '@/lib/account-credential-state'
 import { generateAccountApiKey, regenerateAccountApiKey } from '@/lib/account-api-key'
 import { maskEmailLevel, maskNameLevel, normalizeForSearch } from '@/lib/utils'
 
@@ -154,6 +155,7 @@ const ApiKeyRow = memo(function ApiKeyRow({ account, isSplitBrain }: ApiKeyRowPr
 export function ApiKeysSection() {
     const accounts = useAccountStore(s => s.accounts)
     const serverStremioCredentialedAccounts = useSyncStore(s => s.serverStremioCredentialedAccounts)
+    const serverCredentialedPlatforms = useSyncStore(s => s.serverCredentialedPlatforms)
     const [search, setSearch] = useState('')
     const activeKeyCount = accounts.filter(a => a.apiKey).length
 
@@ -245,7 +247,7 @@ export function ApiKeysSection() {
                                         <ApiKeyRow
                                             key={account.id}
                                             account={account}
-                                            isSplitBrain={isSplitBrainAccount(account, !!getStremioAuthKey(account), serverStremioCredentialedAccounts)}
+                                            isSplitBrain={isSplitBrainAccount(account, !!getStremioAuthKey(account), serverStremioCredentialedAccounts, serverCredentialedPlatforms, clientCredentialPlatforms(account))}
                                         />
                                     ))}
                                 </div>

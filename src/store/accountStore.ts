@@ -166,6 +166,7 @@ export const getAccountById = (accounts: Account[], id: string): Account | undef
   accounts.find(a => a.id === id)
 
 import { getStremioConnection, getStremioAuthKey, getAccountEmail, getStremioConnections } from '@/lib/account-compat'
+import { hasSyncEligibleTarget } from '@/lib/account-credential-state'
 import { scopeStremioKeyRotation } from '@/lib/connection-identity'
 export { getStremioConnection, getStremioAuthKey, getAccountEmail, getStremioConnections }
 
@@ -384,7 +385,9 @@ const scheduleSessionBoundAuthCheck = (accountId: string) => {
        setTimeout(() => {
              pendingSessionBoundChecks.delete(accountId)
              const account = getAccountById(useAccountStore.getState().accounts, accountId)
-              if (!account || !getStremioAuthKey(account) || account.status !== 'active' || account.password) return
+             // Any live target can expire, not only a Stremio login: a Nuvio or
+             // Hydra connection needs the same delayed health check.
+              if (!account || !hasSyncEligibleTarget(account) || account.status !== 'active' || account.password) return
             useAccountStore.getState().syncAccount(accountId).catch((error) => {
                   if (import.meta.env.DEV) console.warn('[Account] Delayed OAuth/auth-key health check failed:', error)
             })

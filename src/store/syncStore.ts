@@ -22,7 +22,8 @@ import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
 import { clearServerAddonReviews, getServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
 import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
-import { needsCredentialHeal } from '@/lib/credential-heal'
+import { needsCredentialHeal, healMissingCredentials } from '@/lib/credential-heal'
+import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
 import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
 import { shouldSendPullEtag, readServerSyncTimestamp, shouldMirrorAccountPull } from '@/lib/pull-restore'
@@ -2300,9 +2301,28 @@ export const useSyncStore = create<SyncState>()(
                     const serverCredentialedIds = Array.isArray(resData.serverStremioCredentialedAccounts)
                         ? resData.serverStremioCredentialedAccounts as string[]
                         : null
-                    if (needsCredentialHeal(serverCredentialedIds, useAccountStore.getState().accounts.map(a => ({ id: a.id, hasClientStremioKey: !!getStremioAuthKey(a) })))) {
-                        import('@/lib/activity-server').then(m => {
-                            if (pushCurrent()) return m.syncCredentialsToServer()
+                    const serverPlatforms = resData.serverCredentialedPlatforms && typeof resData.serverCredentialedPlatforms === 'object' && !Array.isArray(resData.serverCredentialedPlatforms)
+                        ? resData.serverCredentialedPlatforms as Record<string, string[]>
+                        : null
+                    const healAccounts = useAccountStore.getState().accounts.map(a => ({
+                        id: a.id,
+                        hasClientStremioKey: !!getStremioAuthKey(a),
+                        clientPlatforms: clientCredentialPlatforms(a),
+                        nativeUploads: nativeCredentialUploads(a),
+                    }))
+                    if (needsCredentialHeal(serverCredentialedIds, healAccounts, serverPlatforms)) {
+                        healMissingCredentials(serverCredentialedIds, serverPlatforms, healAccounts, {
+                            stremio: () => import('@/lib/activity-server').then(m => m.syncCredentialsToServer()),
+                            native: async (accountId, entry) => {
+                                const { storeConnectionCredential } = await import('@/api/hydra-providers')
+                                await storeConnectionCredential(accountId, entry.connectionId, entry.bundle, entry.credentialType, entry.generation, { createOnly: true })
+                            },
+                        }).then(async outcome => {
+                            if (!pushCurrent() || outcome.nativeUploaded.length === 0) return
+                            const { fetchCanonical } = await import('@/api/hydra-providers')
+                            const refreshed = await fetchCanonical(false, true).catch(() => null)
+                            if (!pushCurrent() || !refreshed?.serverCredentialedPlatforms) return
+                            useSyncStore.setState({ serverCredentialedPlatforms: refreshed.serverCredentialedPlatforms })
                         }).catch(() => { })
                     }
 

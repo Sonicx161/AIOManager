@@ -17,7 +17,7 @@ import { findScopedChecksAtRisk } from '@/lib/failover-scope'
 import { resilientFetch } from '@/lib/api-resilience'
 import { useAuthStore } from '@/store/authStore'
 import { toast } from '@/hooks/use-toast'
-import { resolveImportedRuleBinding, resolveMirrorRuleBinding, resolveRuleSyncTarget, serverRuleBinding, type RuleSyncTarget } from '@/lib/autopilot-binding'
+import { resolveImportedRuleBinding, resolveMirrorRuleBinding, resolveRuleSyncTarget, resolveRuleSyncTargetForDecryptedKey, serverRuleBinding, type RuleSyncTarget } from '@/lib/autopilot-binding'
 import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
 import { isSyncEligibleConnection } from '@/types/connection'
 import { findRuleOverlaps, getRuleMissingConnection } from '@/lib/autopilot-conflicts'
@@ -558,6 +558,33 @@ function trackRuleSubmission(rules: readonly FailoverRule[], sameOwner: () => bo
     }
 }
 
+// Resolve a rule's server credential from its own target: a bound login uses that
+// connection's sealed key, an unbound Stremio rule the canonical login, a native target none.
+async function ruleSyncCredential(
+    rule: FailoverRule,
+    account: import('@/types/account').Account,
+    sessionKey: CryptoKey,
+): Promise<{ target: RuleSyncTarget; authKey: string } | null> {
+    const stremioKey = getStremioAuthKey(account)
+    let stremioAuthKey = ''
+    if (stremioKey) {
+        try { stremioAuthKey = await getCachedAuthKey(stremioKey, sessionKey) } catch { stremioAuthKey = '' }
+    }
+    const target = resolveRuleSyncTargetForDecryptedKey(rule, account, stremioAuthKey)
+    if (!target) return null
+    const bound = target.connectionId ? account.connections?.find(c => c.id === target.connectionId) : undefined
+    const encrypted = bound
+        ? bound.credentials?.authKey || ''
+        : target.platform === 'stremio' ? stremioKey : ''
+    let authKey = !bound && target.platform === 'stremio' ? stremioAuthKey : ''
+    if (!authKey && encrypted) {
+        try { authKey = await getCachedAuthKey(encrypted, sessionKey) } catch { authKey = '' }
+    }
+    // A Stremio target with no readable key must fail cleanly instead of syncing ''.
+    if (target.platform === 'stremio' && !authKey) return null
+    return { target, authKey }
+}
+
 const syncRuleToServer = async (rule: FailoverRule, opts?: { strict?: boolean; removedUrl?: string }): Promise<'synced' | 'local-only'> => {
     const strict = opts?.strict === true
     try {
@@ -575,13 +602,9 @@ const syncRuleToServer = async (rule: FailoverRule, opts?: { strict?: boolean; r
         const sessionKey = await loadSessionKey()
         if (!sessionKey) throw new Error('Encryption key not found')
 
-        let authKey = ''
-        const stremioKey = rule.connectionId ? '' : getStremioAuthKey(account)
-        if (stremioKey) {
-            try { authKey = await getCachedAuthKey(stremioKey, sessionKey) } catch { authKey = '' }
-        }
-        const target = resolveRuleSyncTarget(rule, account, !!authKey)
-        if (!target) throw new Error(NO_SERVER_SIGN_IN)
+        const resolved = await ruleSyncCredential(rule, account, sessionKey)
+        if (!resolved) throw new Error(NO_SERVER_SIGN_IN)
+        const { target, authKey } = resolved
         const { connectionId, connectionGeneration, credentialType, platform } = target
         const baseUrl = serverUrl || ''
         const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
@@ -664,13 +687,9 @@ const syncRulesToServerBatch = async (rules: FailoverRule[]): Promise<RuleBatchO
         for (const rule of rules) {
             const account = useAccountStore.getState().accounts.find(a => a.id === rule.accountId)
             if (!account || awaitingRestore.has(rule.accountId)) continue
-            let authKey = ''
-            const stremioKey = rule.connectionId ? '' : getStremioAuthKey(account)
-            if (stremioKey) {
-                try { authKey = await getCachedAuthKey(stremioKey, sessionKey) } catch { authKey = '' }
-            }
-            const target = resolveRuleSyncTarget(rule, account, !!authKey)
-            if (!target) continue
+            const resolved = await ruleSyncCredential(rule, account, sessionKey)
+            if (!resolved) continue
+            const { target, authKey } = resolved
             resolvedTargets.set(rule.id, target)
             const { connectionId, connectionGeneration, credentialType, platform } = target
             const addonList = account.addons || []

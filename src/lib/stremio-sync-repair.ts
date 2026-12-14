@@ -25,9 +25,11 @@
 // the upload core itself checks (activity-server stremioIdentityStamp); that core
 // guard remains in force unchanged.
 //
-// Import-free and dependency-injected on purpose so `node --test` can exercise every
+// Import-light and dependency-injected on purpose so `node --test` can exercise every
 // guard without pulling the store graph; the store wiring lives in
 // useStremioSyncRepair, which owns the same guards' real-data sources.
+
+import { serverHasPlatformCredential } from './canonical-visibility.ts'
 
 export type StremioSyncRepairFailureReason =
     | 'signed-out'
@@ -61,10 +63,17 @@ export interface StremioSyncLoginFacts {
     userId: string
 }
 
-/** Exact per-account Stremio credential identity. A byte change anywhere — primary
- *  re-point (raw pointer or effective canonical), login added/removed/disabled,
- *  sealed credential rotation, legacy key-mirror change, or API key rotation — means
- *  the world the repair started in is gone and success must be withheld. */
+/** Exact per-platform credential identity for a native connection. */
+export interface NativeSyncLoginFacts {
+    connectionId: string
+    platform: string
+    enabled: boolean
+    credentialType: string
+    generation: string
+    bundleIdentity: string
+}
+
+/** Exact per-account Stremio credential identity; any byte change withholds success. */
 export interface StremioCredentialFacts {
     /** Raw primary connection pointer; null when unset. */
     primaryConnectionId: string | null
@@ -76,35 +85,47 @@ export interface StremioCredentialFacts {
     canonicalEnabled: boolean
     /** Legacy account-level Stremio key mirror (sealed value identity). */
     accountAuthKey: string
-    /** API key VALUE identity — a rotation during the await must not claim success
-     *  for the account as it was when the repair started. */
-    apiKey: string
     /** Every stored native Stremio login, in stored order. */
     logins: StremioSyncLoginFacts[]
 }
 
-/** The split-brain preconditions that made the warning render: the account exists
- *  and holds a client-side Stremio credential. Re-checked after the await with the
- *  full fingerprint. */
+/** Preconditions that made the warning render: account, API key, uploadable credential. */
 export interface StremioSyncRepairAccountState {
     exists: boolean
-    /** null = no client-side Stremio credential at all (warning no longer applies). */
+    apiKey: string
+    /** null = no client-side Stremio credential at all. */
     stremio: StremioCredentialFacts | null
+    native?: NativeSyncLoginFacts[]
+    /** Platforms this client can upload (Stremio, Nuvio, Hydra outbound, ...). */
+    heldPlatforms?: string[]
 }
 
 export interface StremioSyncRepairDeps {
     accountId: string
     getSession: () => StremioSyncRepairSession
     getAccountState: (accountId: string) => StremioSyncRepairAccountState
-    /** The existing credential upload (activity-server syncCredentialsToServer). */
+    /** The existing Stremio credential upload (activity-server syncCredentialsToServer). */
     syncCredentials: () => Promise<number>
+    /** Re-registers every native credential held for the account. */
+    syncNativeCredentials?: (accountId: string) => Promise<void>
     /** The authoritative learned server set: string[] | null (null = never learned). */
     getServerCredentialedAccounts: () => string[] | null
+    /** Per-platform server summary; absent on older servers. */
+    getServerCredentialedPlatforms?: () => Record<string, string[]> | null
+}
+
+function nativeFacts(state: StremioSyncRepairAccountState): NativeSyncLoginFacts[] {
+    return state.native || []
+}
+
+function heldPlatformsOf(state: StremioSyncRepairAccountState): string[] {
+    return state.heldPlatforms || []
 }
 
 function accountFactsHold(state: StremioSyncRepairAccountState): boolean {
     // An empty apiKey means the split-brain precondition (API key active) is gone.
-    return state.exists && state.stremio !== null && state.stremio.apiKey !== ''
+    return state.exists && state.apiKey !== ''
+        && (state.stremio !== null || nativeFacts(state).length > 0)
 }
 
 function sessionFactsHold(start: StremioSyncRepairSession, end: StremioSyncRepairSession): boolean {
@@ -122,15 +143,23 @@ function stremioFingerprint(facts: StremioCredentialFacts): string {
         facts.primaryConnectionId,
         facts.canonicalConnectionId,
         facts.accountAuthKey,
-        facts.apiKey,
         facts.logins.map(l => [l.connectionId, l.enabled, l.authKey, l.userId]),
+    ])
+}
+
+function accountFingerprint(state: StremioSyncRepairAccountState): string {
+    return JSON.stringify([
+        state.apiKey,
+        state.stremio ? stremioFingerprint(state.stremio) : null,
+        nativeFacts(state).map(l => [l.connectionId, l.platform, l.enabled, l.credentialType, l.generation, l.bundleIdentity]),
+        [...heldPlatformsOf(state)].sort(),
     ])
 }
 
 export async function attemptStremioSyncRepair(deps: StremioSyncRepairDeps): Promise<StremioSyncRepairResult> {
     // Pre-flight guards, all synchronous before any await: an unauthenticated,
     // vault-locked, or disabled-canonical client must not even start the upload (a
-    // disabled canonical upload would tell the server to DROP the credential row —
+    // disabled canonical upload would tell the server to DROP the credential row -
     // the opposite of repair).
     const startSession = deps.getSession()
     if (!startSession.isAuthenticated) return { status: 'failed', reason: 'signed-out' }
@@ -139,14 +168,17 @@ export async function attemptStremioSyncRepair(deps: StremioSyncRepairDeps): Pro
     }
     const startAccount = deps.getAccountState(deps.accountId)
     if (!accountFactsHold(startAccount)) return { status: 'failed', reason: 'precondition' }
-    if (!startAccount.stremio!.canonicalEnabled) return { status: 'failed', reason: 'disabled' }
-    const startFingerprint = stremioFingerprint(startAccount.stremio!)
+    if (startAccount.stremio && !startAccount.stremio.canonicalEnabled) return { status: 'failed', reason: 'disabled' }
+    const startFingerprint = accountFingerprint(startAccount)
 
     try {
-        await deps.syncCredentials()
+        if (startAccount.stremio) await deps.syncCredentials()
+        if (nativeFacts(startAccount).length > 0 && deps.syncNativeCredentials) {
+            await deps.syncNativeCredentials(deps.accountId)
+        }
     } catch {
-        // The upload core swallows transport failures as 0; if it ever throws instead,
-        // fall through — the authoritative readback below decides, never the throw.
+        // The uploads swallow transport failures; the authoritative readback below
+        // decides, never the throw.
     }
 
     // Post-await ownership re-check: everything the repair asserted about must still
@@ -155,12 +187,24 @@ export async function attemptStremioSyncRepair(deps: StremioSyncRepairDeps): Pro
     if (!sessionFactsHold(startSession, endSession)) return { status: 'failed', reason: 'context-switched' }
     const endAccount = deps.getAccountState(deps.accountId)
     if (!accountFactsHold(endAccount)) return { status: 'failed', reason: 'context-switched' }
-    if (!endAccount.stremio!.canonicalEnabled) return { status: 'failed', reason: 'disabled' }
-    if (stremioFingerprint(endAccount.stremio!) !== startFingerprint) {
+    if (endAccount.stremio && !endAccount.stremio.canonicalEnabled) return { status: 'failed', reason: 'disabled' }
+    if (accountFingerprint(endAccount) !== startFingerprint) {
         return { status: 'failed', reason: 'context-switched' }
     }
 
     const learned = deps.getServerCredentialedAccounts()
-    if (learned !== null && learned.includes(deps.accountId)) return { status: 'repaired' }
+    const serverPlatforms = deps.getServerCredentialedPlatforms?.() ?? null
+    const hasSummary = !!serverPlatforms && typeof serverPlatforms === 'object'
+    // Every held platform must be confirmed, so a mixed account missing one row
+    // fails instead of toasting success while its banner stays stuck.
+    const held = heldPlatformsOf(endAccount)
+    const confirmed = held.length > 0 && held.every(platform => {
+        if (hasSummary) {
+            return serverHasPlatformCredential(deps.accountId, platform, learned, endAccount.stremio !== null, serverPlatforms)
+        }
+        if (learned === null) return false
+        return platform === 'stremio' && learned.includes(deps.accountId)
+    })
+    if (confirmed) return { status: 'repaired' }
     return { status: 'failed', reason: 'not-confirmed' }
 }

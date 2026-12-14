@@ -4,6 +4,16 @@ import type { Connection } from '@/types/connection'
 // healed re-registration is byte-compatible with what the sign-in flow stores.
 export function connectionCredentialBundle(connection: Connection): Record<string, unknown> | null {
     const credentials = connection.credentials
+    if (connection.connectionType === 'hydra-outbound' && connection.platform !== 'jellyfin') {
+        if (!credentials?.apiKey || !connection.driverConfig?.baseUrl) return null
+        return {
+            authValue: credentials.apiKey,
+            baseUrl: connection.driverConfig.baseUrl,
+            authType: connection.driverConfig.authType,
+            authHeader: connection.driverConfig.authHeader,
+            enabled: connection.enabled !== false,
+        }
+    }
     if (!credentials?.accessToken) return null
     if (connection.platform === 'nuvio') {
         return {

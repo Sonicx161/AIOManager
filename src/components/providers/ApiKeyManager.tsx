@@ -11,6 +11,7 @@ import { getAccountEmail, getStremioAuthKey } from '@/store/accountStore'
 import { useSyncStore } from '@/store/syncStore'
 import { useUIStore } from '@/store/uiStore'
 import { isSplitBrainAccount } from '@/lib/canonical-visibility'
+import { clientCredentialPlatforms } from '@/lib/account-credential-state'
 import { generateAccountApiKey, regenerateAccountApiKey } from '@/lib/account-api-key'
 import { maskEmailLevel, maskNameLevel } from '@/lib/utils'
 
@@ -25,13 +26,14 @@ export const ApiKeyManager = memo(function ApiKeyManager({ account }: ApiKeyMana
     const [confirmRegenerate, setConfirmRegenerate] = useState(false)
     const apiKey = account.apiKey
     const serverStremioCredentialedAccounts = useSyncStore(s => s.serverStremioCredentialedAccounts)
-    const isSplitBrain = isSplitBrainAccount(account, !!getStremioAuthKey(account), serverStremioCredentialedAccounts)
+    const serverCredentialedPlatforms = useSyncStore(s => s.serverCredentialedPlatforms)
+    const isSplitBrain = isSplitBrainAccount(account, !!getStremioAuthKey(account), serverStremioCredentialedAccounts, serverCredentialedPlatforms, clientCredentialPlatforms(account))
     const isPrivacyMode = useUIStore(s => s.isPrivacyModeEnabled)
     const privacyLevelNames = useUIStore(s => s.privacyLevelNames)
 
     useEffect(() => {
         if (isSplitBrain) {
-            console.warn(`[ApiKeyManager] Account ${account.id} is split-brain: API key active but no server-side Stremio credential — external Hydra writes only reach the server store until an AIOManager client syncs.`)
+            console.warn(`[ApiKeyManager] Account ${account.id} is split-brain: API key active but the server is missing a saved platform credential. External Hydra writes only reach the server store until an AIOManager client syncs.`)
         }
     }, [isSplitBrain, account.id])
 

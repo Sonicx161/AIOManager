@@ -66,12 +66,20 @@ export function isSplitBrainAccount(
     account: { id: string; apiKey?: string },
     hasClientStremioKey: boolean,
     serverStremioCredentials: string[] | null,
-    serverPlatforms?: ServerCredentialedPlatforms
+    serverPlatforms?: ServerCredentialedPlatforms,
+    clientPlatforms?: string[]
 ): boolean {
-    if (!hasClientStremioKey || !account.apiKey) return false
+    if (!account.apiKey) return false
+    const hasSummary = !!serverPlatforms && typeof serverPlatforms === 'object'
+    // Without a per-platform summary the legacy Stremio answer stands, so an
+    // older server never turns every Nuvio connection into a warning.
+    if (!hasSummary && !hasClientStremioKey) return false
+    const client = new Set(hasSummary ? clientPlatforms || [] : [])
+    if (hasClientStremioKey) client.add('stremio')
+    if (client.size === 0) return false
     // Same predicate as serverHasPlatformCredential so the two can never disagree.
-    return !serverCredentialedPlatformsFor(account.id, serverStremioCredentials, hasClientStremioKey, serverPlatforms)
-        .includes('stremio')
+    const server = new Set(serverCredentialedPlatformsFor(account.id, serverStremioCredentials, hasClientStremioKey, serverPlatforms))
+    return [...client].some(platform => !server.has(platform))
 }
 
 export function canonicalMembershipChanged<T extends { id: string }>(
