@@ -30,13 +30,17 @@ export function authErrorFromPayload(errorVal: unknown): StremioAuthError | null
 
 /** True for a revoked/expired Stremio session, whatever layer surfaced it. */
 export function isStremioAuthError(error: unknown): boolean {
-    // AIOManager's own proxy/session auth is not a Stremio login, even at HTTP 401.
+    // AIOManager's own proxy/session auth, and a reverse-proxy/WAF block in front of
+    // /api/stremio-proxy, are not a Stremio login, even at HTTP 401/403.
     if ((error as { isProxyAuthError?: boolean })?.isProxyAuthError === true) return false
+    if ((error as { isProxyBlockedError?: boolean })?.isProxyBlockedError === true) return false
     if (error instanceof StremioAuthError) return true
     if (!(error instanceof Error)) return false
     const marked = error as Error & { stremioAuth?: boolean; isAuthError?: boolean; status?: number; code?: unknown }
     if (marked.stremioAuth || marked.isAuthError) return true
-    if (marked.status === 401 || marked.status === 403) return true
+    // HTTP 403 from the proxy path is a WAF/reverse-proxy block, never a Stremio
+    // auth error: a dead Stremio session is HTTP 200 { error: { code: 1 } }.
+    if (marked.status === 401) return true
     return isAuthErrorCode(marked.code)
 }
 

@@ -351,6 +351,7 @@ export const isProxyAuthError = (error: unknown) =>
 
 export const isAuthError = (error: unknown) => {
       if (isProxyAuthError(error)) return false
+      if ((error as { isProxyBlockedError?: boolean })?.isProxyBlockedError === true) return false
       const message = error instanceof Error ? error.message : String((error as Record<string, unknown>)?.message || '')
       const lowerMsg = message.toLowerCase()
       return (

@@ -27,10 +27,11 @@ async function getProxyAuthHeaders(): Promise<Record<string, string>> {
 const API_BASE = 'https://api.strem.io'
 
 // Stremio returns HTTP 200 with `{ error: { code: 1 } }` for a dead session, so key on
-// that code (plus legacy 401/403) instead of string-matching messages.
+// that code (plus legacy 401) instead of string-matching messages.
 export function rethrowStremioError(error: unknown): never {
-  // A proxy/session rejection is not a Stremio login: keep it (and its tag) intact.
+  // A proxy/session rejection or a proxy/WAF block is not a Stremio login: keep it intact.
   if ((error as { isProxyAuthError?: boolean })?.isProxyAuthError === true) throw error
+  if ((error as { isProxyBlockedError?: boolean })?.isProxyBlockedError === true) throw error
   if (isStremioAuthError(error)) throw new Error('Invalid or expired auth key')
   if (error instanceof Error && error.message.includes('Failed to fetch')) {
     throw new Error('Network error - check your internet connection or CORS configuration')
@@ -74,17 +75,33 @@ async function serverPost(path: string, body: Record<string, unknown>, headers?:
   })
   const text = await res.text()
   let data: Record<string, unknown>
-  try { data = JSON.parse(text) } catch { data = {} }
+  let isJson = false
+  try { data = JSON.parse(text); isJson = true } catch { data = {} }
   if (!res.ok) {
     const errorVal = data?.error
-    const message = (typeof errorVal === 'string' ? errorVal : (errorVal as Record<string, unknown>)?.message as string) || `Server error: ${res.status}`
-    const error = new Error(message) as Error & { status?: number; isProxyAuthError?: boolean }
+    let message = (typeof errorVal === 'string' ? errorVal : (errorVal as Record<string, unknown>)?.message as string) || `Server error: ${res.status}`
+    const error = new Error(message) as Error & { status?: number; isProxyAuthError?: boolean; isProxyBlockedError?: boolean }
     error.status = res.status
     // AIOManager's own proxy/session auth answered (requireProxyAuth), not Stremio:
     // only the server's explicit code tags it, never a bare 401 that a legacy
     // Stremio error could also produce.
     if (data?.code === 'AIOM_PROXY_AUTH') {
       error.isProxyAuthError = true
+    } else if (res.status === 403) {
+      // /api/stremio-proxy never uses 403 for Stremio auth (dead sessions are HTTP 200 code 1).
+      error.isProxyBlockedError = true
+      error.isProxyAuthError = true
+      if (!isJson || !data?.error) {
+        message = 'Request blocked by your reverse proxy or WAF (HTTP 403). Check proxy/WAF rules for /api/stremio-proxy (such as JSON argument or body limits) and try again.'
+        error.message = message
+      }
+      // A JSON string error (e.g. the proxy's own "Method Not Allowed") keeps its
+      // real message instead of being rewritten as a Stremio login expiry.
+    } else if (res.status === 401 && !isJson) {
+      // A non-JSON 401 is an edge/proxy sign-in wall (Authelia, Cloudflare Access)
+      // intercepting the proxy path, not Stremio rejecting the auth key.
+      error.isProxyAuthError = true
+      error.message = 'Request blocked by proxy authentication (HTTP 401). Refresh your proxy sign-in and try again.'
     }
     throw error
   }
