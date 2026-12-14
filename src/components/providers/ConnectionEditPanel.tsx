@@ -237,7 +237,7 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
                     ...(verified.userId ? { userId: verified.userId } : {}),
                 },
                 status: 'active',
-            })
+            }, undefined, { authKeyPlaintext: response.authKey })
             toast({ title: 'Stremio session refreshed' })
             setPassword('')
             await useConnectionStore.getState().syncConnections(accountId)
@@ -282,7 +282,7 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
                     ...(verified.userId ? { userId: verified.userId } : {}),
                 },
                 status: 'active',
-            })
+            }, undefined, { authKeyPlaintext: trimmed })
             toast({ title: 'Auth key updated' })
             setNewAuthKey('')
             await useConnectionStore.getState().syncConnections(accountId)
@@ -307,7 +307,7 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
                     ...(verified.userId ? { userId: verified.userId } : {}),
                 },
                 status: 'active',
-            })
+            }, undefined, { authKeyPlaintext: authKey })
             toast({ title: 'Stremio session refreshed' })
             await useConnectionStore.getState().syncConnections(accountId)
         } catch (err) {
@@ -330,7 +330,7 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
                     ...(verified.userId ? { userId: verified.userId } : {}),
                 },
                 status: 'active',
-            })
+            }, undefined, { authKeyPlaintext: authKey })
             toast({ title: 'Stremio session refreshed' })
             await useConnectionStore.getState().syncConnections(accountId)
         } catch (err) {

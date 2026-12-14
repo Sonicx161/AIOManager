@@ -31,6 +31,16 @@ export function mergeConnections(
                 ...inc,
                 credentials,
             } as Connection
+            if (mode === 'merge' && existing && keepsFresherStremioLogin(existing, inc)) {
+                // A stale cloud copy must never undo a newer re-authentication made here:
+                // the fresher local session stays, along with its status and timestamp.
+                record.credentials = { ...credentials, authKey: existing.credentials.authKey }
+                record.credentialsUpdatedAt = existing.credentialsUpdatedAt
+                record.status = existing.status
+                record.lastSync = existing.lastSync
+                record.lastError = undefined
+                record.lastErrorAt = undefined
+            }
             return inc.platform === 'jellyfin' ? finalizeMediaRecord(record, credentials, existing) : record
         })
     if (mode === 'merge') {
@@ -59,6 +69,22 @@ function replacesMergedLogin(mergedSamePlatform: Connection[] | undefined, local
     const localKey = mergeLoginKey(local)
     if (!localKey) return true
     return mergedSamePlatform.some(c => mergeLoginKey(c) === localKey)
+}
+
+// Credential rotation time, not lastSync, decides which Stremio login is fresher:
+// a device that re-authenticated later wins even if this device synced more recently.
+function keepsFresherStremioLogin(existing: Connection, incoming: Partial<Connection>): boolean {
+    if (existing.platform !== 'stremio' || existing.connectionType !== 'native') return false
+    const localKey = existing.credentials?.authKey
+    const incomingKey = incoming.credentials?.authKey
+    if (!localKey || !incomingKey || localKey === incomingKey) return false
+    const localAt = existing.credentialsUpdatedAt
+    const incomingAt = incoming.credentialsUpdatedAt
+    if ((incomingAt ?? 0) > (localAt ?? 0)) return false
+    if ((localAt ?? 0) > (incomingAt ?? 0)) return true
+    // Legacy records (no rotation time) keep the old active/expired and lastSync rule.
+    return (existing.status === 'active' && incoming.status === 'expired')
+        || (incoming.lastSync ?? 0) < (existing.lastSync ?? 0)
 }
 
 function mergeLoginKey(c: Pick<Connection, 'platform' | 'credentials'>): string | null {

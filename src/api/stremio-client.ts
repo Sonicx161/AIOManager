@@ -28,7 +28,9 @@ const API_BASE = 'https://api.strem.io'
 
 // Stremio returns HTTP 200 with `{ error: { code: 1 } }` for a dead session, so key on
 // that code (plus legacy 401/403) instead of string-matching messages.
-function rethrowStremioError(error: unknown): never {
+export function rethrowStremioError(error: unknown): never {
+  // A proxy/session rejection is not a Stremio login: keep it (and its tag) intact.
+  if ((error as { isProxyAuthError?: boolean })?.isProxyAuthError === true) throw error
   if (isStremioAuthError(error)) throw new Error('Invalid or expired auth key')
   if (error instanceof Error && error.message.includes('Failed to fetch')) {
     throw new Error('Network error - check your internet connection or CORS configuration')
@@ -76,8 +78,14 @@ async function serverPost(path: string, body: Record<string, unknown>, headers?:
   if (!res.ok) {
     const errorVal = data?.error
     const message = (typeof errorVal === 'string' ? errorVal : (errorVal as Record<string, unknown>)?.message as string) || `Server error: ${res.status}`
-    const error = new Error(message) as Error & { status?: number }
+    const error = new Error(message) as Error & { status?: number; isProxyAuthError?: boolean }
     error.status = res.status
+    // AIOManager's own proxy/session auth answered (requireProxyAuth), not Stremio:
+    // only the server's explicit code tags it, never a bare 401 that a legacy
+    // Stremio error could also produce.
+    if (data?.code === 'AIOM_PROXY_AUTH') {
+      error.isProxyAuthError = true
+    }
     throw error
   }
   const authError = authErrorFromPayload(data?.error)

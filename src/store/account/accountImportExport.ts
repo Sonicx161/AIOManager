@@ -303,6 +303,7 @@ async function exportConnectionForBackup(c: Connection, includeCredentialsValue:
         driverConfig: c.driverConfig,
         displayName: c.displayName,
         mediaServer: c.mediaServer,
+        credentialsUpdatedAt: c.credentialsUpdatedAt,
         ...(forSync && c.platform === 'jellyfin' && c.watchDateCorrections !== undefined ? { watchDateCorrections: c.watchDateCorrections } : {}),
         // Incarnation token (R2-06): rides the backup and the cloud envelope so a
         // removal on the importing device can claim this incarnation's server rows.

@@ -34,6 +34,8 @@ export interface Connection {
     credentials: Record<string, string>
     profileMapping?: Record<string, number>
     lastSync: number
+    /** When this connection's login credentials were last rotated (epoch ms), so a sync merge can prefer the fresher key. */
+    credentialsUpdatedAt?: number
     lastKnownAddonCount: number
     capabilities: string[]
     consecutiveFailures: number

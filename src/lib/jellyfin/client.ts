@@ -796,6 +796,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 maxItems: options?.maxItems ?? PLAYED_ALL_MAX_ITEMS,
                 sorted: true,
                 stopOnTotal: false,
+                allowSparseTotal: options?.allowSparseTotal,
                 onProgress: options?.onProgress,
                 prefetchedPages,
                 pageRetries: options?.pageRetries,
@@ -901,6 +902,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 maxItems: options?.maxItems ?? FAVORITES_ALL_MAX_ITEMS,
                 sorted: false,
                 stopOnTotal: false,
+                allowSparseTotal: options?.allowSparseTotal,
                 params: {
                     IncludeItemTypes: 'Movie,Episode',
                     Recursive: 'true',
@@ -953,6 +955,8 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             params: Record<string, string>
             sorted: boolean
             stopOnTotal: boolean
+            /** Facade opt-in: a covered raw range may prove completeness despite a filtered shelf. */
+            allowSparseTotal?: boolean
             onProgress?: (snapshot: JellyfinItemResult) => void | Promise<void>
             capturePages?: Map<string, unknown>
             prefetchedPages?: Map<string, unknown>
@@ -1191,16 +1195,22 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         }
         const contradicted =
             stoppedByCap || stoppedByPageBound || truncatedByCap || sawRepeatedPage || sawInteriorEmptyPage || sawDuplicates || totalMoved || limitIgnored
+        // A KNOWN facade may report the raw TotalRecordCount while its Items shelf is filtered.
+        // Only an explicit opt-in accepts that; native Jellyfin stays strictly fail-closed.
+        const coveredRawSpace = total === null || rawStart >= total
+        const sparseButCovered = spec.allowSparseTotal === true && !spec.stopOnTotal && exhaustedNaturally && coveredRawSpace
+            && (total === null || items.length <= total)
+            && !stoppedByCap && !stoppedByPageBound && !truncatedByCap
+            && !sawRepeatedPage && !sawDuplicates && !totalMoved && !limitIgnored
         const reached = spec.stopOnTotal
             ? total !== null ? items.length === total : exhaustedNaturally
             : exhaustedNaturally && (total === null || items.length === total)
         const limited = stoppedByCap && !stoppedByPageBound && !truncatedByCap && !sawRepeatedPage && !sawInteriorEmptyPage && !sawDuplicates && !totalMoved && !limitIgnored && (total === null || total > items.length)
-        const paginationComplete = !spec.stopOnTotal && exhaustedNaturally && !stoppedByCap && !stoppedByPageBound
-            && !truncatedByCap && !sawRepeatedPage && !totalMoved && !limitIgnored
+        const paginationComplete = sparseButCovered
         return {
             items,
             total,
-            complete: !contradicted && reached,
+            complete: sparseButCovered || (!contradicted && reached),
             limit: spec.maxItems,
             ...(limited ? { limited: true as const } : {}),
             ...(paginationComplete ? { paginationComplete: true as const } : {}),
@@ -1231,6 +1241,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         let stoppedByCap = false
         let stoppedByPageBound = false
         let exhaustedNaturally = false
+        let observedMaxPage = 0
         for (;;) {
             if (items.length >= maxItems) {
                 stoppedByCap = true
@@ -1270,6 +1281,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 limitIgnored = true
                 page = page.slice(0, pageSize)
             }
+            observedMaxPage = Math.max(observedMaxPage, page.length)
             cursor += page.length
             const before = items.length
             for (const entry of page) {
@@ -1283,6 +1295,14 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 else truncatedByCap = true
             }
             if (page.length === 0) {
+                // An empty window inside the claimed raw space may be a filtered facade
+                // window: the requested window was covered, so continue while the total says more.
+                // Advance by the largest window this server actually served: a clamped server
+                // (25 rows for a 50-row request) must not have the next raw rows skipped.
+                if (total !== null && cursor < total) {
+                    cursor = Math.min(total, cursor + (observedMaxPage > 0 ? observedMaxPage : pageSize))
+                    continue
+                }
                 exhaustedNaturally = true
                 break
             }
@@ -1291,14 +1311,21 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 break
             }
             if (page.length < pageSize) {
+                // A short window is not exhaustion while the total claims more raw entries.
+                // The cursor follows what the server returned, so a clamped page is neither skipped nor re-read.
+                if (total !== null && cursor < total) continue
                 exhaustedNaturally = true
                 break
             }
         }
         const contradicted =
             stoppedByCap || stoppedByPageBound || truncatedByCap || sawRepeatedPage || sawDuplicates || totalMoved || limitIgnored
+        // Same opt-in facade rule as readItemPages: a covered raw range with a filtered
+        // shelf is complete only when the read explicitly allows a sparse total.
         const reached = exhaustedNaturally && (total === null || items.length === total)
-        return { items, total, complete: !contradicted && reached, limit: maxItems }
+        const sparseReached = options?.allowSparseTotal === true && exhaustedNaturally
+            && (total === null || (items.length <= total && cursor >= total))
+        return { items, total, complete: !contradicted && (reached || sparseReached), limit: maxItems }
     }
 
     async function readWatchItem(accessToken: string, userId: string, itemId: string, signal?: AbortSignal): Promise<JellyfinItem> {

@@ -213,6 +213,32 @@ const upsertAuthKeyHash = async (accountId: string, decryptedAuthKey: string) =>
     authKeyHashSet.add(hash)
 }
 
+// A rotated Stremio key invalidates the old cache entry and registers the new one,
+// so duplicate guards and token lookups see the live login instead of the stale session.
+export const invalidateAuthKeyCache = (encryptedAuthKey?: string) => {
+      if (encryptedAuthKey) authKeyCache.delete(encryptedAuthKey)
+}
+
+export const rememberAuthKey = async (accountId: string, encryptedAuthKey: string, plaintext?: string, options?: { registerCanonicalHash?: boolean }) => {
+      if (!encryptedAuthKey) return
+      let value = plaintext
+      if (!value) {
+            const encryptionKey = useAuthStore.getState().encryptionKey
+            if (!encryptionKey) return
+            try { value = await decrypt(encryptedAuthKey, encryptionKey) } catch { return }
+      }
+      authKeyCache.set(encryptedAuthKey, value)
+      // Only the canonical login owns the account's registered hash; a secondary
+      // login still caches its plaintext but must never overwrite it.
+      if (options?.registerCanonicalHash !== false) await upsertAuthKeyHash(accountId, value)
+}
+
+/** Registered canonical key hashes, exposed so tests can prove secondary rotations leave them intact. */
+export const registeredAuthKeyHashes = () => ({
+      byAccount: new Map(authKeyHashByAccount),
+      hashes: new Set(authKeyHashSet),
+})
+
 const removeAuthKeyHash = (accountId: string) => {
     const prev = authKeyHashByAccount.get(accountId)
     if (prev !== undefined) {
@@ -318,7 +344,13 @@ export const getEncryptionKey = () => {
       return key
 }
 
+// AIOManager's own proxy/session auth (requireProxyAuth) is not a provider login:
+// an expired sync session must never be reported as the user's Stremio/Nuvio key.
+export const isProxyAuthError = (error: unknown) =>
+      (error as { isProxyAuthError?: boolean })?.isProxyAuthError === true
+
 export const isAuthError = (error: unknown) => {
+      if (isProxyAuthError(error)) return false
       const message = error instanceof Error ? error.message : String((error as Record<string, unknown>)?.message || '')
       const lowerMsg = message.toLowerCase()
       return (

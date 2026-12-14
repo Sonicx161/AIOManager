@@ -101,6 +101,8 @@ export function migrationErrorMessage(error: unknown, fallback: string): string 
     const tokenStatus = /^Token fetch failed \((\d{3})\)$/.exec(error.message)
     if (tokenStatus) return `The server could not retrieve the connection sign-in (HTTP ${tokenStatus[1]}). Check the server and preview again.`
     if (error.message === 'Connection changed' || error.message === 'Connection disabled') return 'A connection changed or was disabled. Check the selected connections, then preview again.'
+    // The diagnostic names the incomplete library and its read note; keep it verbatim.
+    if (error.message.startsWith('History is incomplete.')) return error.message
     if (KNOWN_MESSAGES.includes(error.message)) return error.message
     if (error instanceof GlobalMatchFailure) return error.message
     if (error.message.startsWith(REPEATED_MATCH_PREFIX) || error.message.startsWith(ACCESS_REFUSED_PREFIX)) return error.message

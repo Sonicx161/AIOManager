@@ -177,6 +177,9 @@ export async function createJellyfinWatchSource(connection: Connection, open: (v
     // as on beta. Listing walks (played, resume, favorites) page at 500 rows and
     // stay single-digit requests at migration scale, so they keep their beta path.
     const useFacadeBudget = binding.details.product === 'aiostreams' || binding.details.product === 'aiometadata'
+    // Known facades filter their Items shelf below the raw TotalRecordCount, so only
+    // they may accept a covered raw range as complete. Native Jellyfin stays fail-closed.
+    const pagedReadOptions = useFacadeBudget ? { allowSparseTotal: true } : undefined
     const facadeBudget = useFacadeBudget ? createWatchStateRequestGate() : null
     const sourceBinding: JellyfinBinding = facadeBudget === null ? binding : {
         ...binding,
@@ -190,13 +193,13 @@ export async function createJellyfinWatchSource(connection: Connection, open: (v
             await reverifyJellyfinScope(binding, readSignal)
             readSignal.throwIfAborted()
             progress?.('Reading the watched history…')
-            const played = await binding.client.readAllPlayed(binding.secret.accessToken, binding.secret.userId, undefined, readSignal)
+            const played = await binding.client.readAllPlayed(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
             readSignal.throwIfAborted()
             progress?.('Reading the resume points…')
-            const resume = await binding.client.readAllResume(binding.secret.accessToken, binding.secret.userId, undefined, readSignal)
+            const resume = await binding.client.readAllResume(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
             readSignal.throwIfAborted()
             progress?.('Reading favorites and ratings…')
-            const favorites = await binding.client.readAllFavorites(binding.secret.accessToken, binding.secret.userId, undefined, readSignal)
+            const favorites = await binding.client.readAllFavorites(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
             readSignal.throwIfAborted()
             const byId = new Map<string, JellyfinItem>()
             for (const item of played.items) if (isWatchableLeaf(item)) byId.set(item.Id, item)

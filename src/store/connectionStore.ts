@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { useAccountStore, persistAccounts, acquireSyncMutex } from './accountStore'
+import { useAccountStore, persistAccounts, acquireSyncMutex, invalidateAuthKeyCache, rememberAuthKey } from './accountStore'
 import { getConnectionStates } from '@/api/connection'
 import type { Connection, ConnectionStatus } from '@/types/connection'
 import { isAddonConnection } from '@/types/connection'
@@ -9,7 +9,7 @@ import { applyConnectionPictureState } from '@/lib/connection-pictures/sync-merg
 import { toast } from '@/hooks/use-toast'
 import { triggerSync } from '@/lib/sync-trigger'
 import { canApplyMediaReadFailure, type MediaReadSession } from '@/lib/jellyfin/connection-health'
-import { stremioAuthKeyMirrorAfterRemoval, stremioConnectionsOf } from '@/lib/connection-identity'
+import { resolvePrimaryStremio, stremioAuthKeyMirrorAfterRemoval, stremioConnectionsOf } from '@/lib/connection-identity'
 import { acknowledgeConnectionRestores, addConnectionRemovals, PERMANENT_CONNECTION_REMOVAL } from '@/lib/connection-removals'
 import { noteStremioCanonicalRepoint, noteStremioLoginsRemoved } from '@/lib/stremio-repoint'
 import { legacyConnectionGeneration } from '@/lib/connection-generation'
@@ -60,7 +60,7 @@ interface ConnectionStore {
 
     addConnection: (accountId: string, connection: Omit<Connection, 'id' | 'lastSync' | 'lastKnownAddonCount' | 'consecutiveFailures'>, options?: { assertCurrent?: () => void }) => Promise<void>
     removeConnection: (accountId: string, connectionId: string, options?: ConnectionRemovalOptions) => Promise<void>
-    updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession) => Promise<void>
+    updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession, options?: { authKeyPlaintext?: string }) => Promise<void>
     toggleConnection: (accountId: string, connectionId: string) => Promise<void>
     syncConnections: (accountId: string) => Promise<void>
     refreshConnectionStates: (accountId: string) => Promise<void>
@@ -566,7 +566,15 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
         if (conn) triggerSync()
     },
 
-    updateConnection: async (accountId, connectionId, updates, mediaReadSession) => {
+    updateConnection: async (accountId, connectionId, updates, mediaReadSession, options) => {
+        const before = useAccountStore.getState().accounts.find(a => a.id === accountId)
+        const beforeConnection = before?.connections?.find(c => c.id === connectionId)
+        const previousAuthKey = beforeConnection?.platform === 'stremio' ? beforeConnection.credentials?.authKey : undefined
+        const nextAuthKey = updates.credentials?.authKey
+        const rotatedAuthKey = !!previousAuthKey && !!nextAuthKey && previousAuthKey !== nextAuthKey
+        const canonical = rotatedAuthKey && before
+            ? resolvePrimaryStremio(before.connections, before.primaryConnectionId)?.id === connectionId
+            : false
         let matched = false
         await updateAccount(accountId, account => ({
             ...account,
@@ -574,11 +582,37 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
                 if (c.id !== connectionId) return c
                 if (mediaReadSession && !canApplyMediaReadFailure(c, mediaReadSession)) return c
                 matched = true
-                return { ...c, ...updates }
+                return {
+                    ...c,
+                    ...updates,
+                    ...(rotatedAuthKey ? { credentialsUpdatedAt: Date.now() } : {}),
+                    ...(rotatedAuthKey && !updates.lastSync ? { lastSync: Date.now() } : {}),
+                }
             }),
+            // A re-authenticated canonical login is the account session: keep the legacy
+            // mirror when one exists and clear an expired account status.
+            ...(canonical ? {
+                ...(account.authKey ? { authKey: nextAuthKey } : {}),
+                ...(account.status === 'expired' ? { status: 'active' as const } : {}),
+            } : {}),
         }))
         if (!matched && (updates.mediaServer || updates.credentials?.jellyfin)) {
             throw new Error('This media connection no longer exists. Add a new connection instead.')
+        }
+        if (matched && rotatedAuthKey) {
+            invalidateAuthKeyCache(previousAuthKey)
+            if (before?.authKey && before.authKey !== previousAuthKey) invalidateAuthKeyCache(before.authKey)
+            await rememberAuthKey(accountId, nextAuthKey, options?.authKeyPlaintext, { registerCanonicalHash: canonical })
+            set(state => {
+                const states = state.connectionStates[accountId]
+                if (!states?.[connectionId]) return state
+                const next = { ...states }
+                delete next[connectionId]
+                return { connectionStates: { ...state.connectionStates, [accountId]: next } }
+            })
+            // Postgres server_credentials must follow the rotated key immediately;
+            // otherwise server-side reads keep using the dead session.
+            import('@/lib/activity-server').then(m => m.syncCredentialsToServer()).catch(() => {})
         }
         if (matched && touchesEnvelope(updates)) triggerSync()
     },

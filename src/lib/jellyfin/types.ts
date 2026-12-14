@@ -150,6 +150,8 @@ export interface JellyfinItemResult {
 export interface JellyfinPagedReadOptions {
     maxItems?: number
     pageSize?: number
+    /** Facade opt-in: a covered raw range may prove completeness despite a filtered shelf. Native Jellyfin must leave this unset. */
+    allowSparseTotal?: boolean
     /** Windows kept in flight during a walk (results still process in window order); default 1. */
     windowConcurrency?: number
     /** Retries per page for transient failures (timeout, network, server); default 0. */

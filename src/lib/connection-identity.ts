@@ -123,9 +123,10 @@ export function scopeStremioKeyRotation(
 ): Connection[] {
     const primary = resolvePrimaryStremio(connections, primaryConnectionId)
     if (!primary) return connections || []
+    const rotatedAt = Date.now()
     return (connections || []).map(c =>
         c.id === primary.id
-            ? { ...c, credentials: { ...c.credentials, authKey: encryptedAuthKey } }
+            ? { ...c, credentials: { ...c.credentials, authKey: encryptedAuthKey }, credentialsUpdatedAt: rotatedAt }
             : c
     )
 }

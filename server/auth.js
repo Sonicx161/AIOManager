@@ -160,7 +160,7 @@ export async function requireProxyAuth(request, reply) {
     if (!syncUser || !syncPassword) {
         trace('auth', 'proxyAuth.reject', { reason: 'missing-credentials' })
         reply.status(401)
-        return { error: 'Authentication required' }
+        return { error: 'Authentication required', code: 'AIOM_PROXY_AUTH' }
     }
     const cached = getCachedAuth(passwordCacheKey(syncUser))
     if (cached && timingSafeEqual(cached, hashAuthPassword(syncPassword))) {
@@ -172,7 +172,7 @@ export async function requireProxyAuth(request, reply) {
         if (!row) {
             trace('auth', 'proxyAuth.reject', { user: syncUser, reason: 'unknown-user' })
             reply.status(401)
-            return { error: 'Unauthorized' }
+            return { error: 'Unauthorized', code: 'AIOM_PROXY_AUTH' }
         }
         const verified = await verifySyncPassword(syncPassword, row.password)
         let authorized = verified === true
@@ -187,7 +187,7 @@ export async function requireProxyAuth(request, reply) {
         if (!authorized) {
             trace('auth', 'proxyAuth.reject', { user: syncUser, reason: 'password-mismatch' })
             reply.status(401)
-            return { error: 'Unauthorized' }
+            return { error: 'Unauthorized', code: 'AIOM_PROXY_AUTH' }
         }
         setCachedAuth(passwordCacheKey(syncUser), syncPassword, upgradedHash || row.password)
         trace('auth', 'proxyAuth.accept', { user: syncUser, source: verified === null ? 'legacy' : 'password' })

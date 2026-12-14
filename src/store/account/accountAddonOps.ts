@@ -35,6 +35,7 @@ import {
     setAccountLoading,
     clearAccountLoading,
     hasPlatformConnection,
+    refreshAuthKeyFromStoredPassword,
 } from '../accountStore'
 import type { AccountStore, ReplaceTransportUrlResult } from '../accountStore'
 import type { Account, AccountProfile } from '@/types/account'
@@ -316,13 +317,26 @@ export async function pushToConnections(accountId: string, options: { addons?: A
     }
 }
 
-function backgroundSync(accountId: string, account: Account, updatedAddons: AddonDescriptor[], options?: { allowCollectionShrink?: boolean }, trigger = 'unknown') {
+export interface BackgroundSyncResult {
+    /** Primary Stremio login that still rejects its session after one stored-password refresh. */
+    primaryAuthFailure?: unknown
+}
+
+async function backgroundSync(
+    accountId: string,
+    account: Account,
+    updatedAddons: AddonDescriptor[],
+    options?: { allowCollectionShrink?: boolean },
+    trigger = 'unknown',
+    behavior: { deferPrimaryAuthError?: boolean } = {},
+): Promise<BackgroundSyncResult> {
+    const result: BackgroundSyncResult = {}
     if (getServerAddonReview(accountId)) {
         triggerSync()
-        return
+        return result
     }
     if (!hasPlatformConnection(account)) {
-        return
+        return result
     }
     const promises: Promise<void>[] = []
 
@@ -336,9 +350,36 @@ function backgroundSync(accountId: string, account: Account, updatedAddons: Addo
                 // Fan out to every enabled Stremio login (canonical first); each login
                 // writes with its own sealed key so secondaries never ride the
                 // canonical session.
+                const owner = captureAddonOwner()
                 const { pushAddonsToStremioConnections } = await import('@/lib/account-compat')
-                const result = await pushAddonsToStremioConnections(account, updatedAddons, { allowCollectionShrink: options?.allowCollectionShrink, previousCollection: account.addons })
-                for (const failure of result.failed) {
+                const { pushStremioWithStoredPasswordRecovery } = await import('@/lib/stremio-push-recovery')
+                const push = (target: Account) => pushAddonsToStremioConnections(target, updatedAddons, {
+                    allowCollectionShrink: options?.allowCollectionShrink,
+                    previousCollection: target.addons,
+                })
+                let current = account
+                // The saved session may simply have rotated: one stored-password refresh,
+                // under the same vault/workspace owner, then exactly one retry.
+                const recovery = await pushStremioWithStoredPasswordRecovery({
+                    push: () => push(current),
+                    isAuthError,
+                    refresh: async () => {
+                        let refreshed: Awaited<ReturnType<typeof refreshAuthKeyFromStoredPassword>> = null
+                        try {
+                            refreshed = await refreshAuthKeyFromStoredPassword(current, getEncryptionKey())
+                        } catch { refreshed = null }
+                        if (!refreshed || !owner()) return false
+                        const store = await getStore()
+                        const accounts = store.getState().accounts.map(acc => acc.id === accountId ? refreshed!.account : acc)
+                        store.setState({ accounts })
+                        persistAccounts(accounts)
+                        current = refreshed.account
+                        return true
+                    },
+                })
+                if (recovery.primaryAuthFailure) result.primaryAuthFailure = recovery.primaryAuthFailure
+                for (const failure of recovery.pushed.failed) {
+                    if (failure.isPrimary && isAuthError(failure.error) && behavior.deferPrimaryAuthError) continue
                     if (isAuthError(failure.error)) {
                         toast({
                             title: 'Session expired',
@@ -365,12 +406,15 @@ function backgroundSync(accountId: string, account: Account, updatedAddons: Addo
         promises.push(pushToConnections(accountId, { addons: updatedAddons, allowCollectionShrink: options?.allowCollectionShrink }).catch(err => { console.error('Failed to push to connections:', err) }))
     }
 
-    Promise.all(promises).finally(() => {
+    try {
+        await Promise.all(promises)
+    } finally {
         triggerSync()
         getStore().then(store => {
             store.getState().syncAutopilotRules(accountId)
         }).catch(() => { })
-    })
+    }
+    return result
 }
 
 function updateActiveProfile(account: Account, updatedAddons: AddonDescriptor[]): Account {
@@ -432,7 +476,7 @@ export async function installAddonToAccount(accountId: string, addonUrl: string,
         persistAccounts(accounts)
 
         // An install is a plain user push: the hub row lands on every destination (rule 1).
-        backgroundSync(accountId, account, finalAddons)
+        backgroundSync(accountId, updatedAccount, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
         await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
@@ -532,7 +576,7 @@ export async function installAddonsToAccount(accountId: string, addonUrls: strin
         persistAccounts(accounts)
 
         // A batch install is a plain user push of the new hub rows (rule 1).
-        backgroundSync(accountId, account, finalAddons)
+        backgroundSync(accountId, updatedAccount, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
         await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
@@ -592,7 +636,7 @@ export async function removeAddonFromAccount(accountId: string, transportUrl: st
         persistAccounts(accounts)
         queueAddonActionDeletes(accountId, addonDeleteAcks(updatedAccount.deletedAddons, [transportUrl]), captureSyncOwnership())
 
-        backgroundSync(accountId, account, updatedAddons, { allowCollectionShrink: true }, 'remove')
+        backgroundSync(accountId, updatedAccount, updatedAddons, { allowCollectionShrink: true }, 'remove')
 
         const removedAddonName = removedAddon?.metadata?.customName || removedAddon?.manifest.name || 'Unknown Addon'
         const removedAddonLogo = removedAddon?.metadata?.customLogo || removedAddon?.manifest.logo
@@ -670,7 +714,7 @@ export async function removeAddonByIndexFromAccount(accountId: string, index: nu
             action: 'removed'
         })
 
-        backgroundSync(accountId, account, updatedAddons, { allowCollectionShrink: true }, 'remove-index')
+        backgroundSync(accountId, updatedAccount, updatedAddons, { allowCollectionShrink: true }, 'remove-index')
         return 'removed'
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to remove addon'
@@ -750,7 +794,7 @@ export async function reorderAddons(accountId: string, newOrder: AddonDescriptor
 
         // A collection import is a plain user push of its rows (rule 1); the tombstones
         // above already guard the removals it replaced.
-        backgroundSync(accountId, account, finalOrder, { allowCollectionShrink: true }, 'reorder')
+        backgroundSync(accountId, updatedAccount, finalOrder, { allowCollectionShrink: true }, 'reorder')
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to reorder addons'
         store.setState({ error: message })
@@ -787,7 +831,7 @@ export async function bulkDeleteAddons(accountId: string, keptAddons: AddonDescr
             if (import.meta.env.DEV) console.warn('[BulkDelete] Failover chain cleanup failed:', e)
         }
 
-        backgroundSync(accountId, account, timestamped, { allowCollectionShrink: true }, 'bulk-delete')
+        backgroundSync(accountId, updatedAccount, timestamped, { allowCollectionShrink: true }, 'bulk-delete')
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to delete addons'
         store.setState({ error: message })
@@ -816,7 +860,7 @@ export async function toggleAddonProtection(accountId: string, transportUrl: str
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, updatedAccount, updatedAddons)
     } catch (e) {
         store.setState({ accounts: prevAccounts })
         persistAccounts(prevAccounts)
@@ -849,7 +893,7 @@ export async function toggleAddonEnabled(accountId: string, transportUrl: string
         persistAccounts(store.getState().accounts)
 
         if (!silent) {
-            backgroundSync(accountId, account, updatedAddons)
+            backgroundSync(accountId, updatedAccount, updatedAddons)
         }
 
         if (!isAutopilot) {
@@ -885,7 +929,7 @@ export async function bulkToggleAddonEnabled(accountId: string, addonUrls: strin
         store.setState({ accounts })
         persistAccounts(accounts)
 
-        backgroundSync(accountId, account, updatedAddons, { allowCollectionShrink: !isEnabled }, 'toggle-bulk')
+        backgroundSync(accountId, updatedAccount, updatedAddons, { allowCollectionShrink: !isEnabled }, 'toggle-bulk')
 
         addonUrls.forEach(url => {
             autopilotManager.handleManualToggle(accountId, url)
@@ -908,6 +952,12 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
     }, 30000)
 
     const releaseMutex = await acquireSyncMutex(accountId)
+    let mutexReleased = false
+    const releaseMutexOnce = () => {
+        if (mutexReleased) return
+        mutexReleased = true
+        releaseMutex()
+    }
     try {
         const account = getAccountById(store.getState().accounts, accountId)
         if (!account) throw new Error('Account not found')
@@ -946,7 +996,15 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
         store.setState({ accounts })
         persistAccounts(accounts)
 
-        backgroundSync(accountId, account, updatedAddons)
+        // Never toast success while the canonical Stremio push is still rejected:
+        // an unrecovered primary auth failure surfaces as this operation's error.
+        // The mutex is released first so a slow upstream push cannot block other
+        // account operations; this call still awaits its outcome before returning.
+        releaseMutexOnce()
+        const pushed = await backgroundSync(accountId, updatedAccount, updatedAddons, undefined, 'reinstall', { deferPrimaryAuthError: true })
+        if (pushed.primaryAuthFailure) {
+            throw new Error('Session expired. Re-authenticate this Stremio connection, then reinstall the addon again.')
+        }
 
         const { useAddonStore } = await import('@/store/addonStore')
         await useAddonStore.getState().syncAccountState(accountId, updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
@@ -994,7 +1052,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
         store.setState({ error: message })
         throw error
     } finally {
-        releaseMutex()
+        releaseMutexOnce()
         clearTimeout(timeoutId)
         clearAccountLoading(accountId)
     }

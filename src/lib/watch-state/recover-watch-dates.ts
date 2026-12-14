@@ -84,6 +84,13 @@ function evidence({ source, target, playedAt }: DateRecoveryCandidate): string {
     return JSON.stringify([source.id, source.fingerprint, source.playedAt, target.fingerprint, target.identities, target.playedAt, playedAt])
 }
 
+function incompleteHistoryError(incomplete: ReadonlyArray<{ label: string; notes: string[] }>): Error {
+    const detail = incomplete
+        .map(snapshot => `${snapshot.label}: ${snapshot.notes[0] || 'the library read could not be verified as complete.'}`)
+        .join(' ')
+    return new Error(`History is incomplete. ${detail} Try again after the library finishes loading.`)
+}
+
 export async function previewWatchDates({ accountId, connectionId, source, signal }: RecoveryInput): Promise<WatchDatePreview> {
     const report = 'report' in source ? readDateReport(source.report) : undefined
     const session = recoverySession({ accountId, connectionId }, 'report' in source ? undefined : { ...source })
@@ -91,7 +98,9 @@ export async function previewWatchDates({ accountId, connectionId, source, signa
     async function review(request: AbortSignal) {
         const original = report ?? await session.read(session.origin!, request)
         const destination = await session.read(session.destination, request)
-        if (!original.complete || !destination.complete) throw new Error('History is incomplete. Try again after both libraries finish loading.')
+        if (!original.complete || !destination.complete) {
+            throw incompleteHistoryError([original, destination].filter(snapshot => !snapshot.complete))
+        }
         const candidates = new Map<string, DateRecoveryCandidate>()
         for (const match of planDateRecovery(original, destination)) {
             const saved = existing.get(match.target.id)
