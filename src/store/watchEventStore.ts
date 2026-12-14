@@ -1215,13 +1215,9 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         if (!serverEvents || serverEvents.length === 0) return
         const state = get()
         const now = Date.now()
-        const eventsById = new Map(state.events.map(e => [e.id, e]))
-        const localDayKeys = new Set<string>()
-        for (const e of state.events) {
-            if (e.marked) continue
-            const ek = getEpisodeIdentity(e.itemId, e.video_id, e.season, e.episode, e.type)
-            localDayKeys.add(`${eventScopeKey(e)}:${ek}:${getLocalDayKey(e.event_ts)}`)
-        }
+        let eventsById: Map<string, WatchEvent> | undefined
+        const indexEvents = () => eventsById ??= new Map(state.events.map(e => [e.id, e]))
+        let localDayKeys: Set<string> | undefined
         const newEvents: WatchEvent[] = []
         let changed = false
 
@@ -1261,7 +1257,19 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
             if (isEventTombstoned(event, state.deletedEventKeys)) continue
 
-            const existingEvent = eventsById.get(se.id)
+            let existingEvent: WatchEvent | undefined
+            if (serverEvents.length === 1) {
+                // Single row: scan back so duplicate ids resolve to the last stored event,
+                // exactly like the in-order Map, without indexing the whole history.
+                for (let i = state.events.length - 1; i >= 0; i--) {
+                    if (state.events[i].id === se.id) {
+                        existingEvent = state.events[i]
+                        break
+                    }
+                }
+            } else {
+                existingEvent = indexEvents().get(se.id)
+            }
             if (existingEvent) {
                 const mergedEvent = mergeBackfillEvent(existingEvent, { ...existingEvent, ...event })
                 if (!isPlausibleWatchMs(mergedEvent.event_ts)) {
@@ -1280,7 +1288,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                     !sameEventTs(existingEvent.event_ts, mergedEvent.event_ts) ||
                     existingEvent.overall_time_watched !== mergedEvent.overall_time_watched
                 ) {
-                    eventsById.set(se.id, mergedEvent)
+                    indexEvents().set(se.id, mergedEvent)
                     changed = true
                 }
                 continue
@@ -1288,17 +1296,25 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
             const ek = getEpisodeIdentity(se.itemId, video_id, event.season, event.episode, event.type)
             const dayKey = `${watchContextKey(accountId, sourceConnectionId)}:${ek}:${getLocalDayKey(event_ts)}`
+            if (!localDayKeys) {
+                localDayKeys = new Set<string>()
+                for (const e of state.events) {
+                    if (e.marked) continue
+                    const localEk = getEpisodeIdentity(e.itemId, e.video_id, e.season, e.episode, e.type)
+                    localDayKeys.add(`${eventScopeKey(e)}:${localEk}:${getLocalDayKey(e.event_ts)}`)
+                }
+            }
             if (localDayKeys.has(dayKey)) continue
 
             newEvents.push(event)
-            eventsById.set(se.id, event)
+            indexEvents().set(se.id, event)
             if (!event.marked) localDayKeys.add(dayKey)
             changed = true
         }
 
         if (newEvents.length === 0 && !changed) return
 
-        const sorted = Array.from(eventsById.values()).sort((a, b) => b.event_ts - a.event_ts)
+        const sorted = Array.from(indexEvents().values()).sort((a, b) => b.event_ts - a.event_ts)
         const alive = filterTombstonedEvents(sorted, get().deletedEventKeys)
         const { kept: capped, rollups } = capWatchEventsWithRollups(alive, state.rollups)
         const newSnapshot = { ...state.snapshot }
@@ -1307,11 +1323,12 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (!Number.isFinite(e.event_ts)) continue
             const ctx = eventScopeKey(e)
             let acc = snapshotAcc.get(ctx)
+            const existing = (acc ?? newSnapshot[ctx])?.[e.itemId]
+            if (existing && (e.event_ts < existing.mtime || (existing.mtime === e.event_ts && existing.video_id === (e.video_id || e.itemId)))) continue
             if (!acc) {
                 acc = { ...(newSnapshot[ctx] || {}) }
                 snapshotAcc.set(ctx, acc)
             }
-            const existing = acc[e.itemId]
             if (existing && e.event_ts >= existing.mtime && existing.video_id === (e.video_id || e.itemId)) {
                 // Same episode: the local marks and times stay; server rows carry neither.
                 acc[e.itemId] = { ...existing, mtime: e.event_ts }
