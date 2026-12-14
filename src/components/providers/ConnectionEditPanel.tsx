@@ -237,7 +237,7 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
                     ...(verified.userId ? { userId: verified.userId } : {}),
                 },
                 status: 'active',
-            }, undefined, { authKeyPlaintext: response.authKey })
+            }, undefined, { authKeyPlaintext: response.authKey, passwordPlaintext: password })
             toast({ title: 'Stremio session refreshed' })
             setPassword('')
             await useConnectionStore.getState().syncConnections(accountId)

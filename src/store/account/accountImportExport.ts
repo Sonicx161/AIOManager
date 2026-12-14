@@ -42,7 +42,7 @@ import {
     clearAllAccountLoading,
 } from '../accountStore'
 import type { AccountStore } from '../accountStore'
-import { captureSyncOwnership } from '../sync-store-helpers'
+import { captureSyncOwnership, syncRuntime } from '../sync-store-helpers'
 import { restoreKnownManifests } from '@/lib/manifest-placeholder'
 import { reuseUnchanged } from '@/lib/reuse-unchanged'
 
@@ -984,6 +984,9 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         const reconciledAccounts: Account[] = []
         const processedLocalIds = new Set<string>()
         const incomingIds = new Set(normalizedAccounts.map(a => a.id))
+        // A sync pull that keeps this device's fresher Stremio login must publish it
+        // back instead of waiting for the next scheduled push.
+        let stremioCredentialPreserved = false
 
         for (const ra of normalizedAccounts) {
             if (accountList === 'sync' && Object.hasOwn(membership.deletedAccounts, ra.id)) continue
@@ -1150,8 +1153,39 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                         const incomingConnectionIds = new Set((ra.connections || []).map(c => c?.id).filter(Boolean) as string[])
                         const restoredIds = restoredConnectionIds(incomingConnectionIds, !!ra.rawKey, [matchedAccount.id, ra.id])
                         const removalState = importConnectionRemovalState(accountList, matchedAccount, ra, restoredIds)
-                        const mergedConnections = mergeConnections(matchedAccount.connections, ra.connections, mode, removalState) ?? matchedAccount.connections
+                        const mergedConnections = mergeConnections(matchedAccount.connections, ra.connections, mode, removalState, {
+                            // Every sync pull keeps a fresher local login; only an explicit
+                            // backup restore is allowed to overwrite it with the backup's.
+                            preserveFresherCredentials: accountList !== 'restore',
+                        }) ?? matchedAccount.connections
                         const primaryConnectionId = resolvePrimaryConnectionId(mergedConnections, ra.primaryConnectionId ?? matchedAccount.primaryConnectionId)
+                        // resolveMergedAccountSecrets prefers the incoming flat key, but the
+                        // surviving canonical connection may have kept this device's fresher
+                        // re-auth. The account mirror must follow that surviving login, never
+                        // the stale cloud key the pull arrived with.
+                        const mergedStremioCanonical = resolvePrimaryStremio(mergedConnections, primaryConnectionId)
+                        const localCanonicalMatch = mergedStremioCanonical
+                            ? matchedAccount.connections?.find(c => c.id === mergedStremioCanonical.id)
+                            : undefined
+                        const incomingCanonicalMatch = mergedStremioCanonical
+                            ? (ra.connections as Connection[] | undefined)?.find(c => c.id === mergedStremioCanonical.id)
+                            : undefined
+                        const preservedFresherStremio = accountList !== 'restore'
+                            && !!mergedStremioCanonical?.credentials?.authKey
+                            && mergedStremioCanonical.credentials.authKey === localCanonicalMatch?.credentials?.authKey
+                            && (localCanonicalMatch?.credentialsUpdatedAt ?? 0) > (incomingCanonicalMatch?.credentialsUpdatedAt ?? 0)
+                        const preservedStremioAuthKey = preservedFresherStremio
+                            ? (matchedAccount.authKey ? mergedStremioCanonical?.credentials?.authKey : '')
+                            : undefined
+                        const preservedAnyStremio = accountList === 'sync' && (mergedConnections || []).some(c => {
+                            if (c.platform !== 'stremio' || (c.connectionType != null && c.connectionType !== 'native')) return false
+                            const localConn = matchedAccount.connections?.find(x => x.id === c.id)
+                            const incConn = (ra.connections as Connection[] | undefined)?.find(x => x.id === c.id)
+                            return !!c.credentials?.authKey
+                                && c.credentials.authKey === localConn?.credentials?.authKey
+                                && (localConn?.credentialsUpdatedAt ?? 0) > (incConn?.credentialsUpdatedAt ?? 0)
+                        })
+                        if (preservedFresherStremio && accountList === 'sync' || preservedAnyStremio) stremioCredentialPreserved = true
                         // A Stremio login dropped by a marker must not live on through
                         // the legacy flat key: reconcile account.authKey exactly the way
                         // an explicit removal does (clear when none survive, re-point at
@@ -1170,7 +1204,7 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                             ? stremioAuthKeyAfterMarkerRemovals({
                                 connections: mergedConnections,
                                 primaryConnectionId,
-                                previousAuthKey: mergedAuthKeyValue,
+                                previousAuthKey: preservedStremioAuthKey ?? mergedAuthKeyValue,
                                 removedConnectionIds: markerRemovedStremioIds,
                             })
                             : undefined
@@ -1178,7 +1212,9 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                             connections: reuseUnchanged(matchedAccount.connections, await settleImportedConnectionGenerations(matchedAccount.id, mergedConnections, incomingConnectionIds, accountList)),
                             primaryConnectionId,
                             ...removalState,
-                            ...(authKeyAfterMarkerRemovals !== undefined ? { authKey: authKeyAfterMarkerRemovals } : {}),
+                            ...(authKeyAfterMarkerRemovals !== undefined
+                                ? { authKey: authKeyAfterMarkerRemovals }
+                                : preservedStremioAuthKey !== undefined ? { authKey: preservedStremioAuthKey } : {}),
                         }
                     })()),
                     lastSync: ra.lastSync || new Date(),
@@ -1282,6 +1318,12 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         await persistAccountMembership(finalAccounts, membership, own)
         const accountsPrev = store.getState().accounts
         store.setState({ accounts: reuseUnchanged(accountsPrev, finalAccounts), ...membership, hydrated: true })
+        if (stremioCredentialPreserved) {
+            // The kept re-auth is now the live state: publish it right away instead of
+            // letting the stale cloud copy win until the next scheduled push.
+            syncRuntime.followUpPushRequested = true
+            import('@/lib/activity-server').then(m => m.syncCredentialsToServer()).catch(() => {})
+        }
         if (accountList !== 'sync') {
             const finalIds = new Set(finalAccounts.map(a => a.id))
             await liftImportedAccountTombstones([...normalizedAccounts, ...reconciledAccounts].map(a => a.id).filter(id => finalIds.has(id)))

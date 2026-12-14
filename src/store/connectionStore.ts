@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { useAccountStore, persistAccounts, acquireSyncMutex, invalidateAuthKeyCache, rememberAuthKey } from './accountStore'
+import { useAccountStore, persistAccounts, acquireSyncMutex, invalidateAuthKeyCache, rememberAuthKey, getEncryptionKey } from './accountStore'
+import { encrypt } from '@/lib/crypto'
 import { getConnectionStates } from '@/api/connection'
 import type { Connection, ConnectionStatus } from '@/types/connection'
 import { isAddonConnection } from '@/types/connection'
@@ -60,7 +61,7 @@ interface ConnectionStore {
 
     addConnection: (accountId: string, connection: Omit<Connection, 'id' | 'lastSync' | 'lastKnownAddonCount' | 'consecutiveFailures'>, options?: { assertCurrent?: () => void }) => Promise<void>
     removeConnection: (accountId: string, connectionId: string, options?: ConnectionRemovalOptions) => Promise<void>
-    updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession, options?: { authKeyPlaintext?: string }) => Promise<void>
+    updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession, options?: { authKeyPlaintext?: string; passwordPlaintext?: string }) => Promise<void>
     toggleConnection: (accountId: string, connectionId: string) => Promise<void>
     syncConnections: (accountId: string) => Promise<void>
     refreshConnectionStates: (accountId: string) => Promise<void>
@@ -567,41 +568,77 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     },
 
     updateConnection: async (accountId, connectionId, updates, mediaReadSession, options) => {
-        const before = useAccountStore.getState().accounts.find(a => a.id === accountId)
-        const beforeConnection = before?.connections?.find(c => c.id === connectionId)
-        const previousAuthKey = beforeConnection?.platform === 'stremio' ? beforeConnection.credentials?.authKey : undefined
         const nextAuthKey = updates.credentials?.authKey
-        const rotatedAuthKey = !!previousAuthKey && !!nextAuthKey && previousAuthKey !== nextAuthKey
-        const canonical = rotatedAuthKey && before
-            ? resolvePrimaryStremio(before.connections, before.primaryConnectionId)?.id === connectionId
-            : false
+        // Only refresh an existing stored password; re-check vault identity after encrypt.
+        let storedPassword: string | undefined
+        if (options?.passwordPlaintext) {
+            const hasStoredPassword = Boolean(useAccountStore.getState().accounts.find(a => a.id === accountId)?.password)
+            if (hasStoredPassword) {
+                const encryptionKey = getEncryptionKey()
+                storedPassword = await encrypt(options.passwordPlaintext, encryptionKey)
+                if (getEncryptionKey() !== encryptionKey) {
+                    throw new Error('Your vault changed while saving. Unlock it and try again.')
+                }
+            }
+        }
         let matched = false
-        await updateAccount(accountId, account => ({
-            ...account,
-            connections: (account.connections || []).map(c => {
+        let rotatedAuthKey = false
+        let legacySyntheticRotation = false
+        let canonical = false
+        let previousAuthKey: string | undefined
+        let previousAccountAuthKey: string | undefined
+        await updateAccount(accountId, account => {
+            const liveBefore = account.connections?.find(c => c.id === connectionId)
+            const liveLegacy = !liveBefore && connectionId === `${accountId}:stremio`
+            const livePrevKey = liveBefore?.platform === 'stremio'
+                ? liveBefore.credentials?.authKey
+                : liveLegacy ? account.authKey : undefined
+            const liveRotated = liveBefore?.platform === 'stremio' && !!nextAuthKey && livePrevKey !== nextAuthKey
+            const liveLegacyRotated = liveLegacy && !!nextAuthKey && nextAuthKey !== account.authKey
+            const liveCanonical = liveRotated
+                && resolvePrimaryStremio(account.connections, account.primaryConnectionId)?.id === connectionId
+            let rowMatched = false
+            const nextConnections = (account.connections || []).map(c => {
                 if (c.id !== connectionId) return c
                 if (mediaReadSession && !canApplyMediaReadFailure(c, mediaReadSession)) return c
-                matched = true
+                rowMatched = true
                 return {
                     ...c,
                     ...updates,
-                    ...(rotatedAuthKey ? { credentialsUpdatedAt: Date.now() } : {}),
-                    ...(rotatedAuthKey && !updates.lastSync ? { lastSync: Date.now() } : {}),
+                    ...(liveRotated ? { credentialsUpdatedAt: Date.now() } : {}),
+                    ...(liveRotated && !updates.lastSync ? { lastSync: Date.now() } : {}),
                 }
-            }),
-            // A re-authenticated canonical login is the account session: keep the legacy
-            // mirror when one exists and clear an expired account status.
-            ...(canonical ? {
-                ...(account.authKey ? { authKey: nextAuthKey } : {}),
-                ...(account.status === 'expired' ? { status: 'active' as const } : {}),
-            } : {}),
-        }))
+            })
+            matched = rowMatched
+            rotatedAuthKey = rowMatched && liveRotated
+            legacySyntheticRotation = !rowMatched && liveLegacyRotated
+            canonical = rowMatched && liveCanonical
+            previousAuthKey = livePrevKey
+            previousAccountAuthKey = account.authKey
+            const applyPassword = Boolean(storedPassword && account.password && (rotatedAuthKey || legacySyntheticRotation))
+            return {
+                ...account,
+                ...(applyPassword ? { password: storedPassword } : {}),
+                ...(legacySyntheticRotation && nextAuthKey ? { authKey: nextAuthKey, status: 'active' as const } : {}),
+                connections: nextConnections,
+                ...(canonical ? {
+                    ...(account.authKey ? { authKey: nextAuthKey } : {}),
+                    ...(account.status === 'expired' ? { status: 'active' as const } : {}),
+                } : {}),
+            }
+        })
         if (!matched && (updates.mediaServer || updates.credentials?.jellyfin)) {
             throw new Error('This media connection no longer exists. Add a new connection instead.')
         }
-        if (matched && rotatedAuthKey) {
+        if (legacySyntheticRotation && nextAuthKey) {
             invalidateAuthKeyCache(previousAuthKey)
-            if (before?.authKey && before.authKey !== previousAuthKey) invalidateAuthKeyCache(before.authKey)
+            await rememberAuthKey(accountId, nextAuthKey, options?.authKeyPlaintext, { registerCanonicalHash: true })
+            import('@/lib/activity-server').then(m => m.syncCredentialsToServer()).catch(() => {})
+            triggerSync()
+        }
+        if (matched && rotatedAuthKey && nextAuthKey) {
+            invalidateAuthKeyCache(previousAuthKey)
+            if (previousAccountAuthKey && previousAccountAuthKey !== previousAuthKey) invalidateAuthKeyCache(previousAccountAuthKey)
             await rememberAuthKey(accountId, nextAuthKey, options?.authKeyPlaintext, { registerCanonicalHash: canonical })
             set(state => {
                 const states = state.connectionStates[accountId]
@@ -610,8 +647,6 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
                 delete next[connectionId]
                 return { connectionStates: { ...state.connectionStates, [accountId]: next } }
             })
-            // Postgres server_credentials must follow the rotated key immediately;
-            // otherwise server-side reads keep using the dead session.
             import('@/lib/activity-server').then(m => m.syncCredentialsToServer()).catch(() => {})
         }
         if (matched && touchesEnvelope(updates)) triggerSync()

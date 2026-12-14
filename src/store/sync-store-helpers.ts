@@ -38,6 +38,9 @@ export const syncRuntime = {
     // Workspace+markedAt of the pending-push marker this boot already retried (one attempt per marker).
     pendingPushMarkerAttemptKey: null as string | null,
     lastSyncedAccountCount: null as number | null,
+    // An account import kept a fresher local credential over the pulled cloud copy;
+    // the pull loop schedules the follow-up push after the import returns.
+    followUpPushRequested: false,
     onlineHandler: null as (() => void) | null,
     syncBC: null as BroadcastChannel | null,
 }

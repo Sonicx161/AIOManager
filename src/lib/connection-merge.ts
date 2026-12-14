@@ -8,13 +8,24 @@ import { isRemovedConnection, type PartialConnectionRemovalState } from './conne
 // credentials must be preserved. Backup imports carry credentials, which take precedence.
 // Media connections are the exception: they keep one browser-only sealed value under
 // `jellyfin`, already validated/rewrapped by importJellyfinCredentials before this merge.
+export interface MergeConnectionOptions {
+    /**
+     * Keep a fresher local Stremio login on every sync pull (merge or mirror).
+     * Only an explicit backup restore opts out, because it deliberately replaces
+     * the local state with the backup's.
+     */
+    preserveFresherCredentials?: boolean
+}
+
 export function mergeConnections(
     local: Connection[] | undefined,
     incoming: Partial<Connection>[] | undefined,
     mode: 'merge' | 'mirror',
     removals?: PartialConnectionRemovalState,
+    options?: MergeConnectionOptions,
 ): Connection[] | undefined {
     if (!incoming) return local
+    const preserveFresher = options?.preserveFresherCredentials ?? mode === 'merge'
     const keptLocal = (local || []).filter(c => !isRemovedConnection(c.id, removals))
     const localById = new Map(keptLocal.map(c => [c.id, c]))
     const merged: Connection[] = incoming
@@ -31,7 +42,7 @@ export function mergeConnections(
                 ...inc,
                 credentials,
             } as Connection
-            if (mode === 'merge' && existing && keepsFresherStremioLogin(existing, inc)) {
+            if (preserveFresher && existing && keepsFresherStremioLogin(existing, inc)) {
                 // A stale cloud copy must never undo a newer re-authentication made here:
                 // the fresher local session stays, along with its status and timestamp.
                 record.credentials = { ...credentials, authKey: existing.credentials.authKey }
@@ -74,14 +85,18 @@ function replacesMergedLogin(mergedSamePlatform: Connection[] | undefined, local
 // Credential rotation time, not lastSync, decides which Stremio login is fresher:
 // a device that re-authenticated later wins even if this device synced more recently.
 function keepsFresherStremioLogin(existing: Connection, incoming: Partial<Connection>): boolean {
-    if (existing.platform !== 'stremio' || existing.connectionType !== 'native') return false
+    if (existing.platform !== 'stremio') return false
+    // A missing type is the legacy native login, exactly as in connection-identity.
+    if (existing.connectionType != null && existing.connectionType !== 'native') return false
     const localKey = existing.credentials?.authKey
     const incomingKey = incoming.credentials?.authKey
-    if (!localKey || !incomingKey || localKey === incomingKey) return false
+    if (!localKey) return false
     const localAt = existing.credentialsUpdatedAt
     const incomingAt = incoming.credentialsUpdatedAt
     if ((incomingAt ?? 0) > (localAt ?? 0)) return false
+    // A stale cloud record (including an empty/cleared key) must never outrank a stamped local login.
     if ((localAt ?? 0) > (incomingAt ?? 0)) return true
+    if (!incomingKey || localKey === incomingKey) return false
     // Legacy records (no rotation time) keep the old active/expired and lastSync rule.
     return (existing.status === 'active' && incoming.status === 'expired')
         || (incoming.lastSync ?? 0) < (existing.lastSync ?? 0)

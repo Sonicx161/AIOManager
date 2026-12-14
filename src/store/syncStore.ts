@@ -1128,8 +1128,15 @@ export const useSyncStore = create<SyncState>()(
                         if (!Array.isArray(remoteAccounts)) throw new Error('Cloud accounts must be an array')
                         const mirror = shouldMirrorAccountPull({ isRemoteNewer, hasRemoteData: remoteAccounts.length > 0, postConflict: postConflictPull })
                         decision = mirror ? 'Adopt Remote (preserve unsynced accounts; apply explicit deletions)' : 'Merge (preserve unsaved changes; apply explicit deletions)'
+                        syncRuntime.followUpPushRequested = false
                         await useAccountStore.getState().importAccounts(syncData, true, mirror ? 'mirror' : 'merge', preUnlockEncryptionKey, ownership, 'sync')
                         ownership.assert()
+                        if (syncRuntime.followUpPushRequested) {
+                            // The import kept this device's fresher Stremio re-auth over the
+                            // stale cloud copy; push it back now instead of waiting.
+                            syncRuntime.followUpPushRequested = false
+                            requestFollowUpPush()
+                        }
                         syncRuntime.lastSyncedAccountCount = remoteAccounts.length
                         blobAccountIds = remoteAccounts.map(a => a.id as string)
                         set({ lastSyncedAccountIds: blobAccountIds, lastSyncedAccountIdsEtag: responseEtag ?? null })
