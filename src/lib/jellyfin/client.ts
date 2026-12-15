@@ -1206,7 +1206,10 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             ? total !== null ? items.length === total : exhaustedNaturally
             : exhaustedNaturally && (total === null || items.length === total)
         const limited = stoppedByCap && !stoppedByPageBound && !truncatedByCap && !sawRepeatedPage && !sawInteriorEmptyPage && !sawDuplicates && !totalMoved && !limitIgnored && (total === null || total > items.length)
+        // Natural pagination end without truncation; `complete` still requires exact total or allowSparseTotal.
         const paginationComplete = sparseButCovered
+            || (!spec.stopOnTotal && exhaustedNaturally && !stoppedByCap && !stoppedByPageBound
+                && !truncatedByCap && !sawRepeatedPage && !totalMoved && !limitIgnored)
         return {
             items,
             total,

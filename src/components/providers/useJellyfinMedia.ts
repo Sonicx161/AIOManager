@@ -442,10 +442,11 @@ function headSortRejected(played: Pick<LibraryReads, 'played'>['played'] | undef
  * played list per request, so it walks 500-row windows, 2 in flight. Other facades keep the
  * 250-row sequential walk until their cap is verified.
  */
-function archiveWalkOptions(job: { connection: Connection }): { pageSize?: number; windowConcurrency: number } {
+function archiveWalkOptions(job: { connection: Connection }): { pageSize?: number; windowConcurrency: number; allowSparseTotal?: boolean } {
     const product = job.connection.mediaServer?.product
     if (product === 'jellyfin') return { pageSize: 1000, windowConcurrency: 3 }
-    if (product === 'aiometadata') return { pageSize: 500, windowConcurrency: 2 }
+    // AIOMetadata reports raw TotalRecordCount over a filtered shelf; other products stay fail-closed.
+    if (product === 'aiometadata') return { pageSize: 500, windowConcurrency: 2, allowSparseTotal: true }
     return { windowConcurrency: 1 }
 }
 
