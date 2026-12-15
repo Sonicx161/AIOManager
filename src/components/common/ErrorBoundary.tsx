@@ -2,8 +2,7 @@ import { Component, ErrorInfo, ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { AlertTriangle, RefreshCw, Home, LifeBuoy } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
-import { copyTextToClipboard } from '@/components/ui/copy-button'
-import { buildSupportCopyText } from '@/lib/support-info-gather'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import pkg from '../../../package.json'
 
 interface Props {
@@ -39,13 +38,24 @@ export class ErrorBoundary extends Component<Props, State> {
                 const componentNames = typeof errorInfo?.componentStack === 'string'
                     ? [...new Set([...errorInfo.componentStack.matchAll(/\bat\s+([A-Za-z][A-Za-z0-9_$]*)/g)].map(m => m[1]))]
                     : []
-                const text = await buildSupportCopyText({
-                    errorName: error?.name || 'Error',
-                    message: error?.message || null,
-                    stack: error?.stack || null,
-                    components: componentNames,
-                    route: window.location.pathname,
-                })
+                let text: string
+                try {
+                    const { buildSupportCopyText } = await import('@/lib/support-info-gather')
+                    text = await buildSupportCopyText({
+                        errorName: error?.name || 'Error',
+                        message: error?.message || null,
+                        stack: error?.stack || null,
+                        components: componentNames,
+                        route: window.location.pathname,
+                    })
+                } catch {
+                    text = [
+                        `${error?.name || 'Error'}: ${error?.message || 'Unknown error'}`,
+                        `Route: ${window.location.pathname}`,
+                        componentNames.length ? `Components: ${componentNames.join(', ')}` : null,
+                        error?.stack || null,
+                    ].filter(Boolean).join('\n')
+                }
                 const ok = await copyTextToClipboard(text)
                 if (ok) {
                     toast({ title: 'Support info copied', description: 'One redacted summary is on your clipboard. Check before sharing.' })

@@ -1,8 +1,10 @@
 import * as React from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
 import { Copy, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '@/components/ui/tooltip'
+import { copyToClipboard, copyTextToClipboard } from '@/lib/clipboard'
+
+export { copyTextToClipboard }
 
 interface CopyButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   value: string
@@ -10,35 +12,6 @@ interface CopyButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
   iconSize?: number
   variant?: 'ghost' | 'outline' | 'inline' | 'subtle'
 }
-
-// navigator.clipboard is absent or rejects on insecure contexts (http LAN), so fall back to a hidden textarea.
-const copyToClipboard = async (value: string): Promise<boolean> => {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value)
-      return true
-    }
-  } catch {
-    // fall through to the legacy path
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = value
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.top = '0'
-  textarea.style.left = '-9999px'
-  document.body.appendChild(textarea)
-  textarea.select()
-  let ok = false
-  try {
-    ok = document.execCommand('copy')
-  } catch {
-    ok = false
-  }
-  document.body.removeChild(textarea)
-  return ok
-}
-export { copyToClipboard as copyTextToClipboard }
 
 const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
   ({ value, onCopied, iconSize = 14, variant = 'ghost', className, children, onClick, ...props }, ref) => {
@@ -85,30 +58,10 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
           onClick={handleCopy}
           aria-label={ariaLabel}
         >
-          <AnimatePresence mode="wait" initial={false}>
-            {copied ? (
-              <motion.span
-                key="check"
-                initial={{ scale: 0, rotate: -90 }}
-                animate={{ scale: 1, rotate: 0 }}
-                exit={{ scale: 0, rotate: 90 }}
-                transition={{ type: 'spring', stiffness: 500, damping: 25 }}
-                className="text-success"
-              >
-                <Check size={iconSize} />
-              </motion.span>
-            ) : (
-              <motion.span
-                key="copy"
-                initial={{ scale: 0, rotate: 90 }}
-                animate={{ scale: 1, rotate: 0 }}
-                exit={{ scale: 0, rotate: -90 }}
-                transition={{ type: 'spring', stiffness: 500, damping: 25 }}
-              >
-                <Copy size={iconSize} />
-              </motion.span>
-            )}
-          </AnimatePresence>
+          <span className="aio-copy-icon" data-copied={copied} aria-hidden="true">
+            <span className="aio-copy-copy"><Copy size={iconSize} /></span>
+            <span className="aio-copy-check text-success"><Check size={iconSize} /></span>
+          </span>
           {children}
         </button>
       </Tooltip>

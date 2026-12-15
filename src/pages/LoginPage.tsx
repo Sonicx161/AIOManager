@@ -12,25 +12,14 @@ import { toast } from '@/hooks/use-toast'
 import { useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
-import { lazyChunk } from '@/lib/lazy-chunk'
+import { guardedImport, lazyChunk } from '@/lib/lazy-chunk'
 import { useAuthStore } from '@/store/authStore'
-import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { clearLocalAuthSecrets, restoreLocalAuthSecrets } from '@/lib/crypto'
 import { apiGet } from '@/lib/http-client'
 import { endSessionAuthKey } from '@/lib/session-sync-token'
 import { CREDENTIALS_INCORRECT, firstMissingSignInField, signInErrorMessage, type SignInField } from '@/lib/login-errors'
-import {
-    deactivateDeviceAuth,
-    enrollRememberedDevice,
-    requestSessionAuthKey,
-    getRememberedGateInfo,
-    unlockWithDevice,
-    type RememberedGateInfo,
-} from '@/lib/device-session'
+import type { RememberedGateInfo } from '@/lib/device-session'
 
-import { CopyButton } from '@/components/ui/copy-button'
-import { useConfetti } from '@/components/ui/confetti'
 import { BorderBeam } from '@/components/ui/border-beam'
 import { TypingText } from '@/components/ui/typing-text'
 import { useDocumentTitle } from '@/hooks/use-document-title'
@@ -41,6 +30,23 @@ interface LoginPageProps {
 }
 
 const DashboardEntry = lazyChunk(() => import('@/components/common/DashboardEntry').then(m => ({ default: m.DashboardEntry })))
+const ConfirmationDialog = lazyChunk(() => import('@/components/ui/confirmation-dialog').then(m => ({ default: m.ConfirmationDialog })))
+const RegisterSuccessDialog = lazyChunk(() => import('@/components/login/RegisterSuccessDialog').then(m => ({ default: m.RegisterSuccessDialog })))
+const loadDeviceSessionGuarded = guardedImport(() => import('@/lib/device-session'))
+let deviceSessionPromise: Promise<typeof import('@/lib/device-session')> | null = null
+const loadDeviceSession = () => {
+    if (!deviceSessionPromise) {
+        deviceSessionPromise = loadDeviceSessionGuarded().catch((err) => {
+            deviceSessionPromise = null
+            throw err
+        })
+    }
+    return deviceSessionPromise
+}
+const deactivateLoadedDeviceAuth = async () => {
+    if (!deviceSessionPromise) return
+    try { (await deviceSessionPromise).deactivateDeviceAuth() } catch { /* not loaded */ }
+}
 
 // A failed login can restore its prior workspace while retaining the same generation.
 const isSupersededAuthFailure = (e: unknown, attempt: number, latest: number, ownership?: SyncOwnership) =>
@@ -56,7 +62,6 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     const { isLocked, unlock } = useAuthStore()
     const { logoUrl } = useTheme()
 
-    const confetti = useConfetti()
     const [searchParams] = useSearchParams()
     const navigate = useNavigate()
 
@@ -68,6 +73,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     const [customHtml, setCustomHtml] = useState<string | null>(null)
     const [isUnlocking, setIsUnlocking] = useState(false)
     const [showSwitchConfirm, setShowSwitchConfirm] = useState(false)
+    const [switchConfirmMounted, setSwitchConfirmMounted] = useState(false)
     const [showRegSuccess, setShowRegSuccess] = useState(false)
     const [registeredId, setRegisteredId] = useState('')
     const [hasCopied, setHasCopied] = useState(false)
@@ -130,7 +136,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
 
     useEffect(() => {
         let cancelled = false
-        getRememberedGateInfo().then(info => {
+        loadDeviceSession().then(m => m.getRememberedGateInfo()).then(info => {
             if (!cancelled) setGateInfo(info)
         }).catch(() => {
             if (!cancelled) setGateInfo(null)
@@ -144,6 +150,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
         setIsUnlocking(false)
         setDeviceBusy(true)
         try {
+            const { unlockWithDevice } = await loadDeviceSession()
             const result = await unlockWithDevice()
             if (attempt !== authAttemptSeq.current) return
             if (result.ok) {
@@ -179,12 +186,14 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
 
         setIsRegistering(true)
         setRegError(null)
+        setHasCopied(false)
+        void RegisterSuccessDialog.preload()
         try {
             await register(regPass)
             const newId = useSyncStore.getState().auth.id
             setRegisteredId(newId)
             setShowRegSuccess(true)
-            confetti.fire({ particleCount: 80, spread: 70, origin: { x: 0.5, y: 0.4 } })
+            void import('@/components/ui/confetti').then(({ fireConfetti }) => fireConfetti({ particleCount: 80, spread: 70, origin: { x: 0.5, y: 0.4 } })).catch(() => {})
         } catch (e) {
             const msg = e instanceof Error ? e.message : 'Registration failed. Please try again.'
             if (msg.includes('Registrations are closed')) {
@@ -199,11 +208,12 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
 
     const maybeRememberDevice = () => {
         if (!remember) {
-            void requestSessionAuthKey()
+            void loadDeviceSession().then(({ requestSessionAuthKey }) => requestSessionAuthKey()).catch(() => {})
             return
         }
         void (async () => {
             try {
+                const { enrollRememberedDevice, getRememberedGateInfo } = await loadDeviceSession()
                 const enrolled = await enrollRememberedDevice()
                 if (!enrolled) {
                     toast({ title: "Remembered sign-in unavailable", description: "This server does not support remembering this device yet. You are signed in as usual." })
@@ -223,9 +233,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             return
         }
 
-        // Explicit password auth outranks the remembered layer: a stale device session
-        // must never rewrite or gate these requests.
-        deactivateDeviceAuth()
+        // Explicit password auth outranks the remembered layer: await deactivation first.
+        await deactivateLoadedDeviceAuth()
         endSessionAuthKey()
         const attempt = ++authAttemptSeq.current
         let ownership = captureSyncOwnership()
@@ -286,9 +295,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             return
         }
 
-        // Explicit password auth outranks the remembered layer: a stale device session
-        // must never rewrite or gate these requests.
-        deactivateDeviceAuth()
+        // Explicit password auth outranks the remembered layer: await deactivation first.
+        await deactivateLoadedDeviceAuth()
         endSessionAuthKey()
         const attempt = ++authAttemptSeq.current
         let ownership = captureSyncOwnership()
@@ -482,7 +490,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                 </div>
                             </CardContent>
                             <CardFooter>
-                                <Button className="w-full gap-2" size="xl" onClick={handleRegister} disabled={isRegistering || (regPass.length > 0 && regPass.length < 8) || !passwordsMatch}>
+                                <Button className="w-full gap-2" size="xl" onClick={handleRegister} disabled={isRegistering || showRegSuccess || (regPass.length > 0 && regPass.length < 8) || !passwordsMatch}>
                                     {isRegistering ? (
                                         <RefreshCw className="h-4 w-4 animate-spin" />
                                     ) : (
@@ -705,7 +713,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                     <Button
                                         variant="link"
                                         className="text-xs text-foreground/80"
-                                        onClick={() => setShowSwitchConfirm(true)}
+                                        onClick={() => { ConfirmationDialog.preload(); setSwitchConfirmMounted(true); setShowSwitchConfirm(true) }}
                                     >
                                         Switch account
                                     </Button>
@@ -719,81 +727,35 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                     <p className="mt-4 text-center text-sm text-muted-foreground">Registrations are closed on this instance.</p>
                 )}
 
-                <ConfirmationDialog
-                    open={showSwitchConfirm}
-                    onOpenChange={setShowSwitchConfirm}
-                    title="Switch account?"
-                    description="Clear the local session and switch accounts?"
-                    confirmText="Switch"
-                    cancelText="Cancel"
-                    isDestructive={true}
-                    onConfirm={async () => {
-                        await logout()
-                        window.location.reload()
-                    }}
-                />
+                {switchConfirmMounted && (
+                    <Suspense fallback={null}>
+                        <ConfirmationDialog
+                            open={showSwitchConfirm}
+                            onOpenChange={setShowSwitchConfirm}
+                            title="Switch account?"
+                            description="Clear the local session and switch accounts?"
+                            confirmText="Switch"
+                            cancelText="Cancel"
+                            isDestructive={true}
+                            onConfirm={async () => {
+                                await logout()
+                                window.location.reload()
+                            }}
+                        />
+                    </Suspense>
+                )}
 
-                <Dialog open={showRegSuccess} onOpenChange={(open) => { if (!open && !hasCopied) return; setShowRegSuccess(open) }}>
-                    <DialogContent className="sm:max-w-md" hideClose>
-                        <DialogHeader>
-                            <div className="flex justify-center mb-4">
-                                <div className="h-12 w-12 rounded-full bg-success/10 flex items-center justify-center">
-                                    <Rocket className="h-6 w-6 text-success" />
-                                </div>
-                            </div>
-                            <DialogTitle className="text-center">Account created</DialogTitle>
-                            <DialogDescription className="text-center pt-2">
-                                Save this UUID. It is the only way to sign in again.
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        <div className="space-y-4 py-4">
-                            <div className="space-y-2">
-                                <Label className="text-xs font-medium text-muted-foreground uppercase">Account UUID</Label>
-                                <div className="relative group">
-                                    <div data-theme-part="field" className="p-4 bg-success/10 rounded-lg border border-success/20 flex items-center justify-between gap-3 group-hover:border-success/40 transition-colors">
-                                        <code
-                                            className="text-sm font-mono font-bold break-all text-success"
-                                            onCopy={() => setHasCopied(true)}
-                                        >
-                                            {registeredId}
-                                        </code>
-                                        <CopyButton
-                                            value={registeredId}
-                                            className="shrink-0 h-10 w-10"
-                                            iconSize={16}
-                                            onCopied={() => setHasCopied(true)}
-                                        />
-                                    </div>
-                                </div>
-                                {!hasCopied && (
-                                    <p className="text-xs text-muted-foreground">Copy your UUID above before continuing. Select it and press Ctrl+C if the button does not work.</p>
-                                )}
-                            </div>
-
-                            <div data-theme-tone="status" data-theme-part="panel" className="bg-warning/10 border border-warning/20 rounded-lg p-3 space-y-2">
-                                <div className="flex items-center gap-2 text-warning font-semibold text-xs uppercase">
-                                    <ShieldAlert className="h-4 w-4" />
-                                    No password reset
-                                </div>
-                                <p className="text-xs text-muted-foreground leading-relaxed">
-                                    AIOManager does not store your password. If you lose this UUID or password, the encrypted data cannot be recovered.
-                                </p>
-                            </div>
-                        </div>
-
-                        <DialogFooter className="sm:justify-center flex-col gap-2">
-                            <Button
-                                className="w-full font-semibold"
-                                size="xl"
-                                onClick={() => navigate('/')}
-                                disabled={!hasCopied}
-                            >
-                                Enter dashboard
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
+                {showRegSuccess && (
+                    <Suspense fallback={null}>
+                        <RegisterSuccessDialog
+                            registeredId={registeredId}
+                            hasCopied={hasCopied}
+                            onCopied={() => setHasCopied(true)}
+                            onEnter={() => navigate('/')}
+                            onClose={() => setShowRegSuccess(false)}
+                        />
+                    </Suspense>
+                )}
 
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
                     <Suspense fallback={null}>
