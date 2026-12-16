@@ -11,7 +11,7 @@ import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
 import { buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
-import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbFindPayload } from '@/api/metadata/adapters/tmdb'
+import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta } from '@/api/metadata/adapters/tmdb'
 import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
 import { addToWatchlist, removeFromWatchlist, getWatchlist, getWatchlistTargets } from '@/lib/watchlist'
 import { getPmdbRating } from '@/api/metadata/adapters/pmdb'
@@ -97,9 +97,7 @@ async function getPmdbRatingFromImdb(
         }
 
         if (!tmdbId) {
-            const data = await proxyFetch<TmdbFindPayload>(
-                `find/${encodeURIComponent(imdbId)}?external_source=imdb_id`,
-            )
+            const data = await findTmdbByImdb(imdbId)
             tmdbId = pickTmdbIdFromFind(data, isTv)?.tmdbId ?? null
         }
 
@@ -1372,9 +1370,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
                     return enrichFromTmdb(rowTmdbId, mediaType)
                 })().catch(() => { })
-                : proxyFetch<TmdbFindPayload>(
-                    `find/${encodeURIComponent(renderItem.itemId)}?external_source=imdb_id`
-                ).then(data => {
+                : findTmdbByImdb(renderItem.itemId).then(data => {
                     if (!data || !active) return
                     const picked = pickTmdbIdFromFind(data, preferTv)
                     if (!picked) return

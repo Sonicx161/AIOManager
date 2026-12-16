@@ -5,6 +5,9 @@ export const SCHEMA_VERSION = 1
 
 const DB_NAME = 'aiomanager-tmdb-cache'
 const STORE_NAME = 'details'
+const DB_VERSION = 2
+// Eviction metadata is read through this index, so stored payloads stay unloaded.
+const META_INDEX = 'meta'
 
 interface TmdbIdbRecord {
     key: string
@@ -14,6 +17,8 @@ interface TmdbIdbRecord {
     lastUsed: number
     schemaVersion: number
 }
+
+type TmdbIdbMeta = Pick<TmdbIdbRecord, 'key' | 'expires' | 'insertedAt' | 'schemaVersion'>
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
@@ -26,13 +31,20 @@ function openDb(): Promise<IDBDatabase | null> {
     dbPromise = new Promise<IDBDatabase | null>(resolve => {
         if (typeof indexedDB === 'undefined') { resolve(null); return }
         try {
-            const request = indexedDB.open(DB_NAME, 1)
+            let blocked = false
+            const request = indexedDB.open(DB_NAME, DB_VERSION)
             request.onupgradeneeded = () => {
                 const db = request.result
-                if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'key' })
+                const store = db.objectStoreNames.contains(STORE_NAME)
+                    ? request.transaction!.objectStore(STORE_NAME)
+                    : db.createObjectStore(STORE_NAME, { keyPath: 'key' })
+                if (!store.indexNames.contains(META_INDEX)) {
+                    store.createIndex(META_INDEX, ['schemaVersion', 'expires', 'insertedAt'])
+                }
             }
             request.onsuccess = () => {
                 const db = request.result
+                if (blocked) { db.close(); return }
                 db.onclose = () => invalidateDb()
                 db.onversionchange = () => {
                     try { db.close() } catch { /* already closing */ }
@@ -41,7 +53,7 @@ function openDb(): Promise<IDBDatabase | null> {
                 resolve(db)
             }
             request.onerror = () => { invalidateDb(); resolve(null) }
-            request.onblocked = () => { invalidateDb(); resolve(null) }
+            request.onblocked = () => { blocked = true; invalidateDb(); resolve(null) }
         } catch {
             invalidateDb()
             resolve(null)
@@ -65,6 +77,27 @@ function txAsPromise(tx: IDBTransaction): Promise<void> {
     })
 }
 
+async function readMeta(store: IDBObjectStore): Promise<TmdbIdbMeta[]> {
+    const entries = await new Promise<TmdbIdbMeta[]>((resolve, reject) => {
+        const collected: TmdbIdbMeta[] = []
+        const request = store.index(META_INDEX).openKeyCursor()
+        request.onsuccess = () => {
+            const cursor = request.result
+            if (!cursor) { resolve(collected); return }
+            const [schemaVersion, expires, insertedAt] = cursor.key as [number, number, number]
+            collected.push({ key: String(cursor.primaryKey), schemaVersion, expires, insertedAt })
+            cursor.continue()
+        }
+        request.onerror = () => reject(request.error ?? new Error('IDB cursor failed'))
+    })
+    // Records missing an indexed field are invisible to the index; treat them as stale.
+    const seen = new Set(entries.map(entry => entry.key))
+    for (const key of await requestAsPromise(store.getAllKeys())) {
+        if (!seen.has(String(key))) entries.push({ key: String(key), expires: 0, insertedAt: 0, schemaVersion: -1 })
+    }
+    return entries
+}
+
 // Reads stay pure readonly: no touch, no delete; eviction happens on write.
 export async function getTmdbIdb<T>(key: string): Promise<T | null> {
     try {
@@ -86,30 +119,26 @@ export async function putTmdbIdb(key: string, value: unknown): Promise<void> {
     try {
         const db = await openDb()
         if (!db) return
-        // Phase 1 (readonly): snapshot keys/expiry so no readwrite tx spans an await.
-        const records = await requestAsPromise(
-            db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll() as IDBRequest<TmdbIdbRecord[]>,
-        )
-        const now = Date.now()
-        const stale = records.filter(record => record.expires <= now || record.schemaVersion !== SCHEMA_VERSION)
-        const live = records.filter(record => record.expires > now && record.schemaVersion === SCHEMA_VERSION)
-        const isNew = !live.some(record => record.key === key)
-        let projected = live.length + (isNew ? 1 : 0)
-        const evict = new Set(stale.map(record => record.key))
-        const oldestFirst = [...live].sort((a, b) => (a.insertedAt ?? a.lastUsed ?? 0) - (b.insertedAt ?? b.lastUsed ?? 0))
-        for (const record of oldestFirst) {
-            if (projected <= TMDB_IDB_MAX_ENTRIES) break
-            if (record.key === key) continue
-            evict.add(record.key)
-            projected--
-        }
-        // Phase 2 (readwrite): issue every write synchronously, then await completion only.
+        // Serialize eviction and insertion across tabs to enforce the cap.
         const tx = db.transaction(STORE_NAME, 'readwrite')
         const store = tx.objectStore(STORE_NAME)
-        for (const evictKey of evict) store.delete(evictKey)
+        const entries = await readMeta(store)
+        const now = Date.now()
+        // A synchronous clone error must leave the old entries intact.
         store.put({
             key, value, expires: now + TMDB_IDB_TTL_MS, insertedAt: now, lastUsed: now, schemaVersion: SCHEMA_VERSION,
         } satisfies TmdbIdbRecord)
+        const live: TmdbIdbMeta[] = []
+        for (const entry of entries) {
+            if (entry.key === key) continue
+            if (entry.expires <= now || entry.schemaVersion !== SCHEMA_VERSION) store.delete(entry.key)
+            else live.push(entry)
+        }
+        if (live.length >= TMDB_IDB_MAX_ENTRIES) {
+            live.sort((a, b) => a.insertedAt - b.insertedAt || indexedDB.cmp(a.key, b.key))
+            const excess = live.length + 1 - TMDB_IDB_MAX_ENTRIES
+            for (let i = 0; i < excess; i++) store.delete(live[i].key)
+        }
         await txAsPromise(tx)
     } catch {
         invalidateDb()

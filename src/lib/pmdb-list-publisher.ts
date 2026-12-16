@@ -1,5 +1,5 @@
 import { getSyncAuthHeaders, invalidateSyncAuthCache } from '@/lib/sync-auth'
-import { proxyFetch, pickTmdbIdFromFind, type TmdbFindPayload } from '@/api/metadata/adapters/tmdb'
+import { findTmdbByImdb, pickTmdbIdFromFind } from '@/api/metadata/adapters/tmdb'
 import { loadImdbTmdbCache, saveImdbTmdbCache } from '@/lib/utils'
 
 export { invalidateSyncAuthCache as _invalidateAuthCache }
@@ -261,9 +261,7 @@ async function removeListItem(listId: string, itemId: string): Promise<boolean> 
 }
 
 async function resolveImdbToTmdb(imdbId: string, type: string): Promise<number | null> {
-    const data = await proxyFetch<TmdbFindPayload>(
-        `find/${encodeURIComponent(imdbId)}?external_source=imdb_id`
-    )
+    const data = await findTmdbByImdb(imdbId)
     return pickTmdbIdFromFind(data, type !== 'movie')?.tmdbId ?? null
 }
 

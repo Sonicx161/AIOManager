@@ -89,13 +89,14 @@ export const TMDB_IMAGE_BASE = TMDB_IMAGE_BASE_URL
 
 export const TMDB_CACHE_TTL_MS = 12 * 60 * 1000
 export const TMDB_SEASON_CACHE_TTL_MS = 10 * 60 * 1000
+const TMDB_FIND_NEGATIVE_TTL_MS = 60 * 1000
 
 export class TmdbLruCache<T> {
     private readonly entries = new Map<string, { value: T; expires: number }>()
     private readonly max: number
-    private readonly ttlMs: number
+    private readonly ttlMs: number | ((value: T) => number)
     private readonly now: () => number
-    constructor(max: number, ttlMs: number, now: () => number = Date.now) {
+    constructor(max: number, ttlMs: number | ((value: T) => number), now: () => number = () => Date.now()) {
         this.max = max
         this.ttlMs = ttlMs
         this.now = now
@@ -111,7 +112,8 @@ export class TmdbLruCache<T> {
     }
     set(key: string, value: T): void {
         this.entries.delete(key)
-        this.entries.set(key, { value, expires: this.now() + this.ttlMs })
+        const ttl = typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value)
+        this.entries.set(key, { value, expires: this.now() + ttl })
         while (this.entries.size > this.max) {
             const oldest = this.entries.keys().next().value
             if (oldest === undefined) break
@@ -416,6 +418,11 @@ const tmdbSeasonsListCache = new TmdbLruCache<SeasonInfo[]>(100, TMDB_SEASON_CAC
 const tmdbEpisodeDetailCache = new TmdbLruCache<EpisodeDetail | null>(100, TMDB_SEASON_CACHE_TTL_MS)
 const tmdbPeopleCache = new TmdbLruCache<{ id: number; name: string; profilePath: string | null } | null>(80, TMDB_CACHE_TTL_MS)
 const tmdbImdbIdCache = new TmdbLruCache<string | null>(80, TMDB_CACHE_TTL_MS)
+// Keep partial results out of the full details cache.
+const tmdbHeroBackdropCache = new TmdbLruCache<string | null>(150, TMDB_CACHE_TTL_MS)
+const tmdbFindCache = new TmdbLruCache<TmdbFindPayload | null>(2000, find =>
+    pickTmdbIdFromFind(find) ? TMDB_CACHE_TTL_MS : TMDB_FIND_NEGATIVE_TTL_MS,
+)
 
 /** Clears every in-memory TMDB cache (call on auth/key change or logout). The IDB layer holds only public metadata and is cleared explicitly on logout. */
 export function clearTmdbCaches(): void {
@@ -428,6 +435,8 @@ export function clearTmdbCaches(): void {
     tmdbEpisodeDetailCache.clear()
     tmdbPeopleCache.clear()
     tmdbImdbIdCache.clear()
+    tmdbHeroBackdropCache.clear()
+    tmdbFindCache.clear()
     tmdbInflight.clear()
 }
 
@@ -544,25 +553,29 @@ function mapListItemToCanonical(item: TmdbListItem, mediaType: TmdbMediaType): C
     return canonical
 }
 
-const tmdbIdCache = new Map<string, { tmdbId: number; mediaType: TmdbMediaType } | null>()
-const tmdbNegativeExpiry = new Map<string, number>()
-const TMDB_ID_CACHE_MAX = 2000
-const NEGATIVE_TTL_MS = 10 * 60 * 1000
-
-function rememberNegativeTmdbId(key: string) {
-    tmdbIdCache.set(key, null)
-    tmdbNegativeExpiry.set(key, Date.now() + NEGATIVE_TTL_MS)
+// Keep only the first candidates used for type selection and parent artwork.
+function compactFind(find: TmdbFindPayload | null): TmdbFindPayload | null {
+    if (!find) return null
+    const movie = find.movie_results?.[0]
+    const tv = find.tv_results?.[0]
+    const episode = find.tv_episode_results?.[0]
+    const season = find.tv_season_results?.[0]
+    if (![find.movie_results, find.tv_results, find.tv_episode_results, find.tv_season_results].some(Array.isArray)) return null
+    const result: TmdbFindPayload = {}
+    if (movie) result.movie_results = [{ id: movie.id, backdrop_path: movie.backdrop_path }]
+    if (tv) result.tv_results = [{ id: tv.id, backdrop_path: tv.backdrop_path }]
+    if (episode) result.tv_episode_results = [{ id: episode.id, show_id: episode.show_id }]
+    if (season) result.tv_season_results = [{ id: season.id, show_id: season.show_id }]
+    return result
 }
 
-function lookupCachedTmdbId(key: string): { tmdbId: number; mediaType: TmdbMediaType } | null | undefined {
-    if (!tmdbIdCache.has(key)) return undefined
-    const cached = tmdbIdCache.get(key)
-    if (cached) return cached
-    const expiresAt = tmdbNegativeExpiry.get(key)
-    if (expiresAt !== undefined && Date.now() < expiresAt) return null
-    tmdbIdCache.delete(key)
-    tmdbNegativeExpiry.delete(key)
-    return undefined
+export async function findTmdbByImdb(imdbId: string, signal?: AbortSignal): Promise<TmdbFindPayload | null> {
+    if (!imdbId || signal?.aborted) return null
+    const key = tmdbCacheKey('find', imdbId)
+    return withAbortSentinel(cachedTmdbCall(tmdbFindCache, key, async sharedSignal => {
+        const path = `find/${encodeURIComponent(imdbId)}?external_source=imdb_id`
+        return compactFind(await proxyFetch<TmdbFindPayload>(path, sharedSignal))
+    }, value => value !== null, signal), () => null)
 }
 
 async function resolveTmdbIdFromCanonical(
@@ -573,33 +586,11 @@ async function resolveTmdbIdFromCanonical(
         const mediaType: TmdbMediaType = typeHint === 'series' || typeHint === 'anime' ? 'tv' : 'movie'
         return { tmdbId: id.tmdb, mediaType }
     }
-    if (id.imdb) {
-        const cacheKey = `${id.imdb}:${typeHint ?? ''}`
-        const cached = lookupCachedTmdbId(cacheKey)
-        if (cached !== undefined) return cached
-        if (tmdbIdCache.size >= TMDB_ID_CACHE_MAX) {
-            const oldest = tmdbIdCache.keys().next().value
-            if (oldest) {
-                tmdbIdCache.delete(oldest)
-                tmdbNegativeExpiry.delete(oldest)
-            }
-        }
-        // Null data is a transport failure (network error, 5xx, 429, bad JSON), not a
-        // confirmed negative find — return uncached so the next call retries.
-        const find = await proxyFetch<TmdbFindPayload>(
-            `find/${encodeURIComponent(id.imdb)}?external_source=imdb_id`
-        )
-        if (!find) return null
-        const picked = pickTmdbIdFromFind(find, typeHint === 'series' || typeHint === 'anime')
-        if (!picked) {
-            rememberNegativeTmdbId(cacheKey)
-            return null
-        }
-        const result = { tmdbId: picked.tmdbId, mediaType: picked.mediaType }
-        tmdbIdCache.set(cacheKey, result)
-        return result
-    }
-    return null
+    if (!id.imdb) return null
+    const find = await findTmdbByImdb(id.imdb)
+    if (!find) return null
+    const picked = pickTmdbIdFromFind(find, typeHint === 'series' || typeHint === 'anime')
+    return picked ? { tmdbId: picked.tmdbId, mediaType: picked.mediaType } : null
 }
 
 async function* iterPaged(
@@ -1014,6 +1005,47 @@ export async function fetchTmdbDetailsAsMeta(
         signal,
         { persistToIdb: true },
     ), () => ({ meta: {}, imdbId: null, trailerYouTubeId: null }))
+}
+
+async function fetchTmdbHeroBackdrop(
+    tmdbId: number,
+    mediaType: TmdbMediaType,
+    signal?: AbortSignal
+): Promise<string | undefined> {
+    const key = tmdbCacheKey('hero-backdrop', mediaType, tmdbId)
+    const value = await withAbortSentinel(cachedTmdbCall(tmdbHeroBackdropCache, key, async sharedSignal => {
+        const metaKey = tmdbCacheKey('meta', mediaType, tmdbId)
+        const generation = tmdbCacheGen
+        const pending = tmdbInflight.get(metaKey) as Promise<TmdbDetailsAsMetaResult> | undefined
+        const warm = tmdbMetaCache.get(metaKey) ?? await (pending ?? getTmdbIdb<TmdbDetailsAsMetaResult>(metaKey))
+        if (generation !== tmdbCacheGen) return null
+        if (warm?.meta?.background) return warm.meta.background
+        if (warm?.meta?.name || warm?.meta?.poster) return null
+        const data = await proxyFetch<{ backdrop_path?: string | null }>(`${mediaType}/${tmdbId}`, sharedSignal)
+        return tmdbBackdropUrl(data?.backdrop_path) ?? null
+    }, url => !!url, signal), () => null)
+    return value ?? undefined
+}
+
+export async function resolveHeroBackdrop(
+    itemId: string | undefined,
+    type: string | undefined,
+    signal?: AbortSignal
+): Promise<string | undefined> {
+    if (!itemId || signal?.aborted) return undefined
+    const tmdbMatch = itemId.match(/^tmdb:(\d+)$/i)
+    if (tmdbMatch) {
+        const mediaType = type === 'series' || type === 'anime' ? 'tv' : 'movie'
+        return fetchTmdbHeroBackdrop(Number(tmdbMatch[1]), mediaType, signal)
+    }
+    if (!itemId.startsWith('tt')) return undefined
+    const find = await findTmdbByImdb(itemId, signal)
+    if (!find || signal?.aborted) return undefined
+    const picked = pickTmdbIdFromFind(find, type !== 'movie')
+    if (!picked) return undefined
+    // Episode and season matches need the parent show's artwork.
+    const hit = picked.via === 'movie' ? find.movie_results?.[0] : picked.via === 'tv' ? find.tv_results?.[0] : undefined
+    return tmdbBackdropUrl(hit?.backdrop_path) ?? fetchTmdbHeroBackdrop(picked.tmdbId, picked.mediaType, signal)
 }
 
 async function loadTmdbDetailsAsMeta(

@@ -168,15 +168,22 @@ export const ActivityItemCard = memo(({
         })
     }
     useEffect(() => () => { intentRef.current?.cancel() }, [])
-    const intentEnter = () => intentRef.current?.enter()
+    // Touch also emits pointerenter, even when the gesture becomes a scroll.
+    const intentEnter = (e: React.PointerEvent<HTMLElement>) => {
+        if (e.pointerType === 'mouse') intentRef.current?.enter()
+        else intentRef.current?.leave()
+    }
     const intentLeave = () => intentRef.current?.leave()
-    const intentTouch = () => intentRef.current?.touch()
+    const intentFocus = (e: React.FocusEvent<HTMLElement>) => {
+        if (e.currentTarget.matches(':focus-visible')) intentRef.current?.enter()
+    }
 
     const handleClick = () => {
         if ((isBulkMode || isSelected) && !readOnly) {
             onToggleSelect?.(item.id)
             return
         }
+        intentRef.current?.touch()
         if (onOpenDetail) {
             onOpenDetail(item)
         } else {
@@ -199,9 +206,8 @@ export const ActivityItemCard = memo(({
                 onClick={handleClick}
                 onPointerEnter={intentEnter}
                 onPointerLeave={intentLeave}
-                onFocus={intentEnter}
+                onFocus={intentFocus}
                 onBlur={intentLeave}
-                onTouchStart={intentTouch}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick() } }}
             >
 
@@ -374,9 +380,8 @@ export const ActivityItemCard = memo(({
             onClick={handleClick}
             onPointerEnter={intentEnter}
             onPointerLeave={intentLeave}
-            onFocus={intentEnter}
+            onFocus={intentFocus}
             onBlur={intentLeave}
-            onTouchStart={intentTouch}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick() } }}
         >
 

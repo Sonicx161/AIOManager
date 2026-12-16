@@ -31,7 +31,7 @@ import {
 } from '@/lib/recommendation-engine'
 import { buildCinemetaFatRails } from '@/lib/cinemeta-rails'
 import { useTmdbKeyStatus } from '@/hooks/useTmdbKeyStatus'
-import { tmdbAdapter, proxyFetch, fetchTmdbDetailsAsMeta, pickTmdbIdFromFind, type TmdbFindPayload } from '@/api/metadata/adapters/tmdb'
+import { tmdbAdapter, findTmdbByImdb, resolveHeroBackdrop, pickTmdbIdFromFind } from '@/api/metadata/adapters/tmdb'
 import { TMDB_AMBIENT_BLUR_SIZE, TMDB_HERO_BACKDROP_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 import { TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceTabs } from '@/components/ui/workspace-tabs'
@@ -78,39 +78,25 @@ interface ForYouHeroProps {
 }
 
 function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning }: ForYouHeroProps) {
-    const [fetchedBackdrop, setFetchedBackdrop] = useState<string | null>(null)
+    const itemId = item?.itemId
+    const type = item?.type
+    const backdrop = item?.backdrop
+    const [fetched, setFetched] = useState<{ itemId: string; type?: string; url: string } | null>(null)
     const [backdropFailed, setBackdropFailed] = useState(false)
 
     useEffect(() => {
         setBackdropFailed(false)
-        if (!item || item.backdrop) {
-            setFetchedBackdrop(null)
-            return
-        }
-        let active = true
-        const isImdb = item.itemId?.startsWith('tt')
-        const tmdbMatch = item.itemId?.match(/^tmdb:(\d+)$/i)
+        if (!itemId || backdrop) return
+        const controller = new AbortController()
+        resolveHeroBackdrop(itemId, type, controller.signal)
+            .then(url => {
+                if (!controller.signal.aborted && url) setFetched({ itemId, type, url })
+            })
+            .catch(() => {})
+        return () => controller.abort()
+    }, [itemId, type, backdrop])
 
-        if (tmdbMatch) {
-            const tmdbId = Number(tmdbMatch[1])
-            const mediaType = item.type === 'series' || item.type === 'anime' ? 'tv' : 'movie'
-            fetchTmdbDetailsAsMeta(tmdbId, mediaType).then(res => {
-                if (active && res.meta.background) setFetchedBackdrop(res.meta.background)
-            }).catch(() => {})
-        } else if (isImdb && item.itemId) {
-            proxyFetch<TmdbFindPayload>(`find/${encodeURIComponent(item.itemId)}?external_source=imdb_id`).then(find => {
-                const picked = pickTmdbIdFromFind(find, item.type !== 'movie')
-                if (picked) {
-                    fetchTmdbDetailsAsMeta(picked.tmdbId, picked.mediaType).then(res => {
-                        if (active && res.meta.background) setFetchedBackdrop(res.meta.background)
-                    }).catch(() => {})
-                }
-            }).catch(() => {})
-        }
-        return () => { active = false }
-    }, [item])
-
-    const activeBackdrop = item?.backdrop || fetchedBackdrop
+    const activeBackdrop = backdrop || (fetched && fetched.itemId === itemId && fetched.type === type ? fetched.url : undefined)
 
     return (
         <div className="relative w-full overflow-hidden rounded-3xl bg-black text-white shadow-2xl ring-1 ring-border/30" style={{ height: 'clamp(280px, 42vh, 420px)' }}>
@@ -426,7 +412,7 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                 const batch = needsResolve.slice(i, i + BATCH)
                 await Promise.all(batch.map(async (imdbId) => {
                     try {
-                        const find = await proxyFetch<TmdbFindPayload>(`find/${imdbId}?external_source=imdb_id`, ac.signal)
+                        const find = await findTmdbByImdb(imdbId, ac.signal)
                         const picked = pickTmdbIdFromFind(find, preferTvById.get(imdbId) ?? false)
                         if (picked) {
                             cache[imdbId] = `tmdb:${picked.tmdbId}`
