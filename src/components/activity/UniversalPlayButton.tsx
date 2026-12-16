@@ -12,7 +12,8 @@ import type { Account } from '@/types/account'
 import type { Connection } from '@/types/connection'
 import type { JellyfinRemoteDevice, JellyfinRemoteItemMatch } from '@/lib/jellyfin/types'
 import { openJellyfinSecret } from '@/lib/jellyfin/connection-data'
-import { createJellyfinClient } from '@/lib/jellyfin/client'
+import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
+import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
 import { effectivePlayType, looksLikeJellyfinItemId, parsePlayItemId, remoteDeviceIconKind, remoteItemType, sortRemoteDevices } from '@/lib/jellyfin/remote-play'
 import {
     collectPlayPlatforms,
@@ -124,12 +125,12 @@ async function loadDeviceEntry(connection: Connection, encryptionKey: CryptoKey,
     }
     // openJellyfinSecret verifies this user ID before any request leaves the client.
     const userId = connection.mediaServer?.userId
-    if (!userId) throw new Error('Missing media server user')
+    if (!userId) throw new PlayMenuError('sign-in')
     const key = `${connection.id}:${userId}`
     const pending = moduleDeviceInflight.get(key)
     if (pending && !force) return pending
     const generation = playCacheGeneration
-    const promise: Promise<DeviceCacheEntry> = openJellyfinSecret(connection, value => decrypt(value, encryptionKey)).then(async secret => {
+    const promise: Promise<DeviceCacheEntry> = openPlaySecret(connection, encryptionKey).then(async secret => {
         if (generation !== playCacheGeneration) throw new DOMException('Session changed', 'AbortError')
         const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId, timeoutMs: REMOTE_TIMEOUT_MS })
         const read = await client.readRemoteDevices(secret.accessToken, secret.userId)
@@ -149,6 +150,15 @@ async function loadDeviceEntry(connection: Connection, encryptionKey: CryptoKey,
     const settle = (): void => { if (moduleDeviceInflight.get(key) === promise) moduleDeviceInflight.delete(key) }
     void promise.then(settle, settle)
     return promise
+}
+
+async function openPlaySecret(connection: Connection, encryptionKey: CryptoKey) {
+    try {
+        return await openJellyfinSecret(connection, value => decrypt(value, encryptionKey))
+    } catch {
+        // Missing, corrupt or mismatched saved credentials all require a fresh sign-in.
+        throw new PlayMenuError('sign-in')
+    }
 }
 
 function loadResolvedItem(key: string, loader: () => Promise<JellyfinRemoteItemMatch | null>): Promise<JellyfinRemoteItemMatch | null> {
@@ -344,10 +354,10 @@ export function UniversalPlayButton({
         }
     }, [open])
 
-    const refreshDevices = useCallback(async (force = false) => {
+    const refreshDevices = useCallback(async (force = false, connectionId?: string) => {
         const generation = playCacheGeneration
         const encryptionKey = useAuthStore.getState().encryptionKey
-        const targets = platforms.jellyfin
+        const targets = connectionId === undefined ? platforms.jellyfin : platforms.jellyfin.filter(target => target.connection.id === connectionId)
         if (targets.length === 0) return
         for (const target of targets) refreshControllers.current.get(target.connection.id)?.abort()
         await Promise.all(targets.map(async ({ connection }) => {
@@ -371,30 +381,24 @@ export function UniversalPlayButton({
                     silent: previous[connection.id]?.silent ?? 0,
                 },
             }))
-            if (!encryptionKey) {
-                setDeviceState(previous => ({
-                    ...previous,
-                    [connection.id]: { status: 'error', devices: [], silent: 0, error: 'Unlock this workspace to use remote control' },
-                }))
-                return
-            }
             try {
+                if (!encryptionKey) throw new PlayMenuError('locked')
                 const entry = await loadDeviceEntry(connection, encryptionKey, force)
                 if (controller.signal.aborted || generation !== playCacheGeneration) return
                 setDeviceState(previous => ({
                     ...previous,
                     [connection.id]: { status: 'ready', devices: entry.devices, silent: entry.silent },
                 }))
-            } catch {
+            } catch (error) {
                 if (controller.signal.aborted || generation !== playCacheGeneration) return
                 dropDeviceEntries(connection.id)
                 setDeviceState(previous => ({
                     ...previous,
                     [connection.id]: {
                         status: 'error',
-                        devices: previous[connection.id]?.devices ?? [],
+                        devices: [],
                         silent: 0,
-                        error: 'Could not reach this media server',
+                        error: describePlayError(error, 'devices'),
                     },
                 }))
             } finally {
@@ -578,7 +582,7 @@ export function UniversalPlayButton({
                 if (nativeItemId(connection.id) !== null) continue
                 if (item.sourceConnectionId === connection.id && looksLikeJellyfinItemId(item.itemId)) continue
                 void (async () => {
-                    const secret = await openJellyfinSecret(connection, value => decrypt(value, encryptionKey))
+                    const secret = await openPlaySecret(connection, encryptionKey)
                     if (generation !== playCacheGeneration) return
                     const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId, timeoutMs: REMOTE_TIMEOUT_MS })
                     await resolveForConnection(connection, secret, client)
@@ -600,13 +604,13 @@ export function UniversalPlayButton({
         const generation = playCacheGeneration
         try {
             const encryptionKey = useAuthStore.getState().encryptionKey
-            if (!encryptionKey) throw new Error('Unlock this workspace to use remote control')
-            const secret = await openJellyfinSecret(connection, value => decrypt(value, encryptionKey))
+            if (!encryptionKey) throw new PlayMenuError('locked')
+            const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
             const target: JellyfinRemoteItemMatch | null = await resolveForConnection(connection, secret, client)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
-            if (target === null) throw new Error("This title isn't in your Jellyfin library")
+            if (target === null) throw new PlayMenuError('title-unavailable')
             await client.sendRemoteCommand(secret.accessToken, {
                 sessionId: device.sessionId,
                 itemId: target.itemId,
@@ -628,8 +632,8 @@ export function UniversalPlayButton({
             }, SENT_HOLD_MS)
         } catch (error) {
             if (!controller.signal.aborted && generation === playCacheGeneration) {
-                setRowError({ key, message: error instanceof Error && error.message ? error.message : 'Could not reach that device' })
-                void refreshDevices(true)
+                setRowError({ key, message: describePlayError(error, 'send') })
+                if (error instanceof JellyfinError && error.status === 404) void refreshDevices(true, connection.id)
             }
         } finally {
             if (sendControllers.current.get(key) === controller) sendControllers.current.delete(key)
@@ -654,19 +658,19 @@ export function UniversalPlayButton({
         const generation = playCacheGeneration
         try {
             const encryptionKey = useAuthStore.getState().encryptionKey
-            if (!encryptionKey) throw new Error('Unlock this workspace to use remote control')
-            const secret = await openJellyfinSecret(connection, value => decrypt(value, encryptionKey))
+            if (!encryptionKey) throw new PlayMenuError('locked')
+            const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
             const match = await resolveForConnection(connection, secret, client)
             const itemId: string | null = match?.itemId ?? null
             if (controller.signal.aborted || generation !== playCacheGeneration) return
-            if (itemId === null) throw new Error("This title isn't in your Jellyfin library")
+            if (itemId === null) throw new PlayMenuError('title-unavailable')
             openJellyfinWebDetail(secret.baseUrl, itemId)
             close()
         } catch (error) {
             if (controller.signal.aborted || generation !== playCacheGeneration) return
-            setRowError({ message: error instanceof Error && error.message ? error.message : 'Could not open Jellyfin Web' })
+            setRowError({ message: describePlayError(error, 'web') })
         } finally {
             if (webController.current === controller) webController.current = null
             if (sendGenRef.current === gen) {
@@ -1029,11 +1033,11 @@ export function UniversalPlayButton({
                     const label = accountServerLabel(view.target)
                     return (
                         <div key={`error:${view.target.connection.id}`} role="alert" className="mx-1.5 mb-1 flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                            <span className="min-w-0 flex-1 leading-snug"><strong>{label}:</strong> {view.state?.error ?? 'Could not reach this media server'}</span>
+                            <span className="min-w-0 flex-1 leading-snug"><strong>{label}:</strong> {view.state?.error ?? describePlayError(null, 'devices')}</span>
                             <button
                                 type="button"
                                 aria-label={`Retry ${label}`}
-                                onClick={() => void refreshDevices(true)}
+                                onClick={() => void refreshDevices(true, view.target.connection.id)}
                                 className="min-h-11 shrink-0 rounded-full px-3 font-bold hover:bg-destructive/10 sm:min-h-8"
                             >
                                 Retry
@@ -1061,7 +1065,7 @@ export function UniversalPlayButton({
                         >
                             <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/45" />
                             <span className="flex-1">
-                                {readyZeroViews.length === 1 ? '1 server offline' : `${readyZeroViews.length} servers offline`} · {showOfflineServers ? 'Hide' : 'Show'}
+                                {describeNoAvailablePlayersToggle(readyZeroViews.length)} · {showOfflineServers ? 'Hide' : 'Show'}
                             </span>
                             <ChevronDown className={cn('h-4 w-4 shrink-0 transition-transform', showOfflineServers && 'rotate-180')} />
                         </button>
@@ -1076,16 +1080,14 @@ export function UniversalPlayButton({
                                     <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/45" />
                                     <span className="min-w-0 flex-1">
                                         <span className="block truncate text-xs font-semibold text-foreground">{label}</span>
-                                        <span className="block truncate text-muted-foreground" style={META_TEXT}>
-                                            0 online · Open any Jellyfin app signed in as {accountName}
-                                            {offlineCount > 0 && ` · ${offlineCount} known device${offlineCount === 1 ? '' : 's'} offline`}
-                                            {silent > 0 && ` · ${silent} client${silent === 1 ? '' : 's'} did not report a name`}
+                                        <span className="block break-words text-xs leading-snug text-muted-foreground">
+                                            {describeNoAvailablePlayersDetail({ accountName, offlineCount, silent })}
                                         </span>
                                     </span>
                                     <button
                                         type="button"
                                         aria-label={`Refresh ${label}`}
-                                        onClick={() => void refreshDevices(true)}
+                                        onClick={() => void refreshDevices(true, view.target.connection.id)}
                                         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8 sm:w-8"
                                     >
                                         <RefreshCw className={cn('h-3.5 w-3.5', view.state?.status === 'loading' && 'animate-spin')} />

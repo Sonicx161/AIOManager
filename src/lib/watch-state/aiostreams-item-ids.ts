@@ -59,3 +59,12 @@ export function aiometadataSeriesItemId(identity: string): string | null {
     const parsed = parseWatchIdentity(identity)
     return parsed === null || parsed.type !== 'episode' ? null : packedItemId(parsed, 'series', AIOMETADATA_CODEC_VERSION)
 }
+
+/** Accept only the exact v1 series encoding, never a movie, episode or another provider's ID. */
+export function aiometadataSeriesImdbId(seriesId: string): string | null {
+    if (!/^[0-9a-f]{32}$/i.test(seriesId)) return null
+    const number = Number.parseInt(seriesId.slice(6, 18), 16)
+    if (!number) return null
+    const imdb = `tt${String(number).padStart(7, '0')}`
+    return aiometadataSeriesItemId(`episode:imdb:${imdb}`) === seriesId.toLowerCase() ? imdb : null
+}

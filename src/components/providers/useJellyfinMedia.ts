@@ -57,11 +57,12 @@ import {
 } from '@/lib/jellyfin/media-cache'
 import { captureMediaRead, retryOnceOnTransient, type JellyfinMediaReads, type MediaRead } from '@/lib/jellyfin/reads'
 import { applyArchiveRefresh, coalesceArchiveWalk, planArchiveRefresh, resetArchiveWalks } from '@/lib/jellyfin/media-delta'
-import { applyKnownParents, createParentSeriesLookup, resolveJellyfinSeries, SERIES_LOOKUPS_PER_PASS, type SeriesBatchReader } from '@/lib/jellyfin/metadata'
+import { applyAiometadataParents, applyKnownParents, createParentSeriesLookup, resolveJellyfinSeries, SERIES_LOOKUPS_PER_PASS, type SeriesBatchReader } from '@/lib/jellyfin/metadata'
+import { createAiometadataSeriesReader } from '@/lib/jellyfin/aiometadata-series'
 import { clearMediaEnrichment, mediaEnrichmentKey, pendingMediaEnrichment, subscribeMediaEnrichment, trackMediaEnrichment } from '@/lib/jellyfin/enrichment-pending'
 import { canApplyMediaReadFailure, jellyfinConnectionReadFailure } from '@/lib/jellyfin/connection-health'
 import { applyTargetedWatchPatch, createJellyfinLiveSocket, enrichTargetedWatchItems, isNativeJellyfinConnection, liveSocketIdentityKey, liveSocketUrl } from '@/lib/jellyfin/live-socket'
-import type { JellyfinItem, JellyfinItemResult, JellyfinSession, JellyfinPagedReadOptions } from '@/lib/jellyfin/types'
+import type { JellyfinItem, JellyfinItemResult, JellyfinNowPlayingItem, JellyfinSession, JellyfinPagedReadOptions } from '@/lib/jellyfin/types'
 import type { Connection } from '@/types/connection'
 import { supportsLiveSessions } from './connection-state'
 
@@ -159,6 +160,7 @@ const pendingHydrations = new Set<string>()
 const archiveReconcileAt = new Map<string, ArchiveRewalkState>()
 /** Parent-series answers (found and confirmed provider-less), keyed per connection/user. */
 const parentSeries = createParentSeriesLookup()
+const readAiometadataSeries = createAiometadataSeriesReader()
 /** Scopes where the server proved the Ids batch query unusable; per-item lookups resume there. */
 const seriesBatchUnsupported = new Set<string>()
 /** Last completed archive per exact job scope. Progressive refresh pages never
@@ -421,16 +423,6 @@ function archiveScopeKey(job: { queryKey: unknown[] }): string {
     return JSON.stringify([...job.queryKey, 'archive'])
 }
 
-function readCachedParentSeries(
-    job: { accountId: string; connection: Connection; workspaceId?: string },
-    userId: string,
-    readItem: (id: string, signal: AbortSignal) => Promise<JellyfinItem>,
-    seriesId: string,
-    signal: AbortSignal,
-): Promise<JellyfinItem> {
-    return parentSeries.read(parentSeriesKeys(job, userId)(seriesId), seriesId, readItem, signal)
-}
-
 /** Head-only consumers fall back to archive walks exactly when the server rejected DatePlayed sorting. */
 function headSortRejected(played: Pick<LibraryReads, 'played'>['played'] | undefined): boolean {
     return played?.status === 'success' && played.data.inProgress !== true && played.data.sortAccepted === false
@@ -445,40 +437,46 @@ function archiveWalkOptions(job: { connection: Connection }): { pageSize?: numbe
     return { windowConcurrency: 1 }
 }
 
-interface JellyfinSeriesResolution {
-    readItem: (id: string, signal: AbortSignal) => Promise<JellyfinItem>
-    batch?: SeriesBatchReader
+function trackSeriesEnrichment(job: MediaCacheJob, work: Promise<void>) {
+    // Paced AIOMetadata lookups can take minutes. Keep the count visible while optional details arrive.
+    if (job.connection.mediaServer?.product !== 'aiometadata') void trackMediaEnrichment(mediaEnrichmentKey(job), work)
 }
 
-/**
- * Parent-series reads for one job scope. Native Jellyfin batches the lookups
- * through the Ids query; facades keep one GET per series. Batch rows are
- * accepted only on an exact Id plus Type Series, and an id a batch omitted is
- * retried per-item instead of being negative-cached.
- */
 function seriesResolutionFor(
-    job: { accountId: string; connection: Connection; workspaceId?: string },
-    secret: { accessToken: string; userId: string },
+    job: MediaCacheJob,
+    secret: { accessToken: string; userId: string; baseUrl: string },
     client: ReturnType<typeof createJellyfinClient>,
-): JellyfinSeriesResolution {
+) {
     const keyOf = parentSeriesKeys(job, secret.userId)
     const prefix = parentSeriesKeyPrefix(job, secret.userId)
-    const readItem = (id: string, metadataSignal: AbortSignal) =>
-        readCachedParentSeries(job, secret.userId, childId => client.readItem(secret.accessToken, secret.userId, childId, metadataSignal), id, metadataSignal)
-    if (job.connection.mediaServer?.product !== 'jellyfin') return { readItem }
-    return {
-        readItem,
-        batch: {
-            read: (ids, batchSignal) => {
-                if (seriesBatchUnsupported.has(prefix)) return Promise.reject(new JellyfinError('unsupported', 'Ids query is not supported for this scope'))
-                return client.queryUserItems(secret.accessToken, secret.userId, { ids, includeItemTypes: 'Series' }, batchSignal)
-            },
-            learn: (item, canonical) => {
-                if (canonical) parentSeries.learn(keyOf(item.Id), item.Id, item.ProviderIds ?? {})
-                else parentSeries.learnAbsent(keyOf(item.Id))
-            },
-            onUnsupported: () => { seriesBatchUnsupported.add(prefix) },
+    const product = job.connection.mediaServer?.product
+    const scope = product === 'aiometadata' ? mediaScopeFor(job) : null
+    const origin = product === 'aiometadata' ? new URL(secret.baseUrl).origin : null
+    const load = (id: string, signal: AbortSignal) => {
+        const fetchParent = async () => {
+            if (scope && !cacheJobIsCurrent(job, scope)) throw new DOMException('Media scope changed', 'AbortError')
+            return client.readItem(secret.accessToken, secret.userId, id, signal)
+        }
+        return origin ? readAiometadataSeries(origin, signal, fetchParent) : fetchParent()
+    }
+    const readItem = (id: string, signal: AbortSignal) => parentSeries.read(keyOf(id), id, load, signal)
+    const batch: SeriesBatchReader | undefined = product === 'jellyfin' ? {
+        read: (ids, batchSignal) => {
+            if (seriesBatchUnsupported.has(prefix)) return Promise.reject(new JellyfinError('unsupported', 'Ids query is not supported for this scope'))
+            return client.queryUserItems(secret.accessToken, secret.userId, { ids, includeItemTypes: 'Series' }, batchSignal)
         },
+        learn: (item, canonical) => {
+            if (canonical) parentSeries.learn(keyOf(item.Id), item.Id, item.ProviderIds ?? {})
+            else parentSeries.learnAbsent(keyOf(item.Id))
+        },
+        onUnsupported: () => { seriesBatchUnsupported.add(prefix) },
+    } : undefined
+    return function resolve<T extends JellyfinItem | JellyfinNowPlayingItem>(
+        items: T[], signal: AbortSignal, previous: (JellyfinItem | JellyfinNowPlayingItem)[] = [], limit = SERIES_LOOKUPS_PER_PASS,
+    ) {
+        const initial = origin ? applyAiometadataParents(items, previous, id => parentSeries.peek(keyOf(id))) : items
+        const resolved = resolveJellyfinSeries(initial, readItem, signal, origin ? initial : previous, limit, id => parentSeries.has(keyOf(id)), batch)
+        return { initial, resolved }
     }
 }
 
@@ -859,10 +857,8 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                         let enriched = items
                         try {
                             // Resolve parent-series identity for newly played episodes before publishing or persisting.
-                            const { readItem, batch } = seriesResolutionFor(job, secret, client)
-                            const keyOf = parentSeriesKeys(job, secret.userId)
-                            enriched = await enrichTargetedWatchItems(items, rows =>
-                                resolveJellyfinSeries(rows, readItem, controller.signal, [], 32, id => parentSeries.has(keyOf(id)), batch))
+                            const resolveSeries = seriesResolutionFor(job, secret, client)
+                            enriched = await enrichTargetedWatchItems(items, rows => resolveSeries(rows, controller.signal, [], 32).resolved)
                         } catch {
                             // Metadata enrichment is optional; patch the raw rows.
                             enriched = items
@@ -936,8 +932,6 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             let resume: LibraryReads['resume'] = { status: 'waiting', message: MEDIA_READ_WAITING_MESSAGE }
             let played: LibraryReads['played'] = { status: 'waiting', message: MEDIA_READ_WAITING_MESSAGE }
             let observedHead: JellyfinItemResult | undefined
-            const { readItem: readParentItem, batch: seriesBatch } = seriesResolutionFor(job, secret, client)
-            const keyOf = parentSeriesKeys(job, secret.userId)
             // A second head page is worth prefetching only when something
             // already saw more than one page of history for this subject.
             const headSecondPageLikely = (): boolean => {
@@ -998,9 +992,8 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                 // A mutation marked during this read is newer and stays pending.
                 if (forcedFull !== undefined && forceFullHeadAt.get(headKey) === forcedFull) forceFullHeadAt.delete(headKey)
             }
-            const rawItems = libraryItems({ resume, played })
-            const previousItems = libraryItems(previous)
-            const resolveSeries = () => resolveJellyfinSeries(rawItems, readParentItem, signal, previousItems, SERIES_LOOKUPS_PER_PASS, id => parentSeries.has(keyOf(id)), seriesBatch)
+            const resolveSeries = seriesResolutionFor(job, secret, client)
+            const { initial: rawItems, resolved } = resolveSeries(libraryItems({ resume, played }), signal, libraryItems(previous))
             let offset = 0
             for (const read of [resume, played]) {
                 if (read.status !== 'success') continue
@@ -1011,10 +1004,7 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             const persisted = persistScope ? observedLibraryReads({ resume, played }) : null
             if (persistScope && persisted) persistHeadObservation(job, persistScope, persisted)
             const initial = { resume, played, readInitialArchive }
-            // The head is valid playback data on its own. Resolve parent-series
-            // provider IDs after publishing it so Activity can render immediately;
-            // the enrichment only changes canonical identity/poster fields.
-            trackMediaEnrichment(mediaEnrichmentKey(job), resolveSeries().then(items => {
+            trackSeriesEnrichment(job, resolved.then(items => {
                 if (signal.aborted || !persistScope || !cacheJobIsCurrent(job, persistScope)) return
                 if (items === rawItems) return
                 const latest = mediaQueries.getQueryData<LibraryReads>([...job.queryKey, 'library'])
@@ -1206,11 +1196,12 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             // prefix the walk just invalidated.
             forceFullHeadAt.set(headScopeKey(job), Date.now())
             if (read.status === 'success') {
-                // The paged archive is valid playback data before parent-series
-                // identity enrichment. Settle it immediately so Activity and
-                // Metrics do not wait behind up to 32 extra metadata requests.
-                // Enrichment updates the same query afterward and improves
-                // cross-platform identity without delaying the first render.
+                const resolveSeries = seriesResolutionFor(job, secret, client)
+                const { initial: archiveItems, resolved: enrichment } = resolveSeries(read.data.items, signal, [
+                    ...libraryItems(libraryNow),
+                    ...(priorArchive?.status === 'success' ? priorArchive.data.items : []),
+                ])
+                if (archiveItems !== read.data.items) read.data = { ...read.data, items: archiveItems }
                 setSettledArchive(archiveScopeKey(job), read)
                 const persistScope = mediaScopeFor(job)
                 const persistedArchive = persistScope ? observedArchiveRead(read) : undefined
@@ -1218,14 +1209,8 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
                     lastPersistedArchiveAt.set(scopeKey, persistedArchive.checkedAt)
                     void persistMediaSections(job, persistScope, { archive: persistedArchive })
                 }
-                const archiveItems = read.data.items
-                const { readItem: readParentItem, batch: seriesBatch } = seriesResolutionFor(job, secret, client)
-                const keyOf = parentSeriesKeys(job, secret.userId)
-                void trackMediaEnrichment(mediaEnrichmentKey(job), resolveJellyfinSeries(archiveItems, readParentItem, signal, [
-                    ...libraryItems(libraryNow),
-                    ...(priorArchive?.status === 'success' ? priorArchive.data.items : []),
-                ], SERIES_LOOKUPS_PER_PASS, id => parentSeries.has(keyOf(id)), seriesBatch).then(resolved => {
-                    if (signal.aborted || resolved === archiveItems) return
+                trackSeriesEnrichment(job, enrichment.then(resolved => {
+                    if (signal.aborted || resolved === archiveItems || (persistScope && !cacheJobIsCurrent(job, persistScope))) return
                     const latest = mediaQueries.getQueryData<JellyfinMediaReads['played']>(archiveKey)
                     if (latest?.status === 'success' && latest.data.inProgress === true) return
                     if (latest?.status === 'success' && latest.checkedAt !== read.checkedAt) return
@@ -1268,21 +1253,22 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             if (read.data.length === 0) return read
             const keyOf = parentSeriesKeys(job, secret.userId)
             const rawItems = read.data.flatMap(session => session.NowPlayingItem ? [session.NowPlayingItem] : [])
-            const { readItem: readParentItem, batch: seriesBatch } = seriesResolutionFor(job, secret, client)
+            const resolveSeries = seriesResolutionFor(job, secret, client)
             const sessionsKey = [...job.queryKey, 'sessions']
             // Live rows publish first with the parent identities already known;
             // the enrichment only refines identity and poster fields.
-            const knownItems = applyKnownParents(rawItems, parentSeries, keyOf)
-            if (knownItems !== rawItems) {
-                const byId = new Map(knownItems.map(item => [item.Id, item]))
-                read.data = read.data.map((session): JellyfinSession => ({ ...session, NowPlayingItem: byId.get(session.NowPlayingItem?.Id) || session.NowPlayingItem }))
-            }
             const priorSessions = mediaQueries.getQueryData<JellyfinMediaReads['sessions']>(sessionsKey)
             const priorItems = priorSessions?.status === 'success'
                 ? priorSessions.data.flatMap(session => session.NowPlayingItem ? [session.NowPlayingItem] : [])
                 : []
-            void resolveJellyfinSeries(rawItems, readParentItem, signal, priorItems, 8, undefined, seriesBatch).then(resolved => {
-                if (signal.aborted || resolved === rawItems) return
+            const { initial, resolved: enrichment } = resolveSeries(rawItems, signal, priorItems, 8)
+            const knownItems = applyKnownParents(initial, parentSeries, keyOf)
+            if (knownItems !== rawItems) {
+                const byId = new Map(knownItems.map(item => [item.Id, item]))
+                read.data = read.data.map((session): JellyfinSession => ({ ...session, NowPlayingItem: byId.get(session.NowPlayingItem?.Id) || session.NowPlayingItem }))
+            }
+            void enrichment.then(resolved => {
+                if (signal.aborted || resolved === initial) return
                 // A late enrichment never overwrites a newer poll.
                 const latest = mediaQueries.getQueryData<JellyfinMediaReads['sessions']>(sessionsKey)
                 if (latest?.status !== 'success' || latest.checkedAt !== read.checkedAt) return

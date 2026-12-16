@@ -1,5 +1,6 @@
 import { JellyfinError } from './client.ts'
 import type { JellyfinItem, JellyfinNowPlayingItem } from './types.ts'
+import { aiometadataSeriesImdbId } from '../watch-state/aiostreams-item-ids.ts'
 
 type MediaItem = JellyfinItem | JellyfinNowPlayingItem
 
@@ -178,6 +179,40 @@ export interface SeriesBatchReader {
     onUnsupported?(): void
 }
 
+/** Resolve local identities before the query publishes or persists its first result. */
+export function applyAiometadataParents<T extends MediaItem>(items: T[], previous: MediaItem[], cached?: (id: string) => Record<string, string> | undefined): T[] {
+    const parents = new Map<string, Record<string, string>>()
+    const merge = (id: string, ids?: Record<string, string>) => {
+        if (!ids || !jellyfinCanonicalId(ids)) return
+        const known = parents.get(id)
+        if (!known) {
+            parents.set(id, ids)
+            return
+        }
+        const imdb = jellyfinImdbId(ids)
+        if (imdb && jellyfinImdbId(known) && imdb !== jellyfinImdbId(known)) {
+            parents.set(id, ids)
+            return
+        }
+        const merged = { ...known }
+        for (const [key, value] of Object.entries(ids)) {
+            const existing = Object.keys(merged).find(k => k.toLowerCase() === key.toLowerCase())
+            if (value && (!existing || key.toLowerCase() !== 'imdb' || imdb)) merged[existing ?? key] = value
+        }
+        parents.set(id, merged)
+    }
+    const wanted = new Set(items.filter(hasSeriesId).map(item => item.SeriesId!))
+    for (const id of wanted) merge(id, cached?.(id))
+    for (const item of previous) if (item.SeriesId && wanted.has(item.SeriesId)) merge(item.SeriesId, item.SeriesProviderIds)
+    for (const item of items) if (hasSeriesId(item)) merge(item.SeriesId, item.SeriesProviderIds)
+    for (const id of wanted) {
+        if (jellyfinImdbId(parents.get(id))) continue
+        const imdb = aiometadataSeriesImdbId(id)
+        if (imdb) merge(id, { Imdb: imdb })
+    }
+    return applyResolvedParents(items, parents)
+}
+
 /** Resolve parent series in the same authenticated user scope; never use an episode's IMDb ID as its parent. */
 export async function resolveJellyfinSeries<T extends MediaItem>(
     items: T[],
@@ -255,6 +290,10 @@ export async function resolveJellyfinSeries<T extends MediaItem>(
         if (!outcomes.some(Boolean)) break
     }
     signal.throwIfAborted()
+    return applyResolvedParents(items, parents)
+}
+
+function applyResolvedParents<T extends MediaItem>(items: T[], parents: Map<string, Record<string, string>>): T[] {
     let changed = false
     const resolved = items.map(item => {
         if (item.Type === 'Episode' && item.SeriesId && parents.has(item.SeriesId)) {
