@@ -42,7 +42,7 @@ import type {
 import { liveObservationFresh } from './now-status.ts'
 import { buildRemoteCommandPath, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
 import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-lookup.ts'
-import { aiostreamsLeafItemId, aiostreamsSeriesItemId } from '../watch-state/aiostreams-item-ids.ts'
+import { aiometadataLeafItemId, aiometadataSeriesItemId, aiostreamsLeafItemId, aiostreamsSeriesItemId } from '../watch-state/aiostreams-item-ids.ts'
 
 export type * from './types.ts'
 
@@ -1489,12 +1489,34 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return live
     }
 
-    /** Every connected client session for this user, with the server's own reported capabilities. */
+    // Every connected session for this user. An unknown user never reads the
+    // unscoped /Sessions listing: without a user id there is no ownership to check.
     async function readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead> {
         // No ActiveWithinSeconds clamp: idle and paused clients must stay discoverable.
-        const res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        const trimmedUser = userId.trim()
+        if (trimmedUser === '') return { devices: [], silentClients: 0 }
+        // ControllableByUserId scopes to sessions this user may remote-control,
+        // including facade child profiles whose UserId differs from userId.
+        let scoped = true
+        let res: unknown
+        try {
+            res = await request({
+                label: 'Sessions',
+                path: `/Sessions?ControllableByUserId=${encodeURIComponent(trimmedUser)}`,
+                token: accessToken,
+                signal,
+            })
+        } catch (err) {
+            // Legacy or custom facades may not know the filter at all. Only those
+            // endpoint-level rejections fall back, once, to the unscoped listing.
+            const legacy = err instanceof JellyfinError
+                && (err.status === 400 || err.status === 404 || err.status === 405 || err.status === 501)
+            if (!legacy) throw err
+            scoped = false
+            res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        }
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
-        return parseRemoteDevices(res, userId, deviceId)
+        return parseRemoteDevices(res, trimmedUser, { ownDeviceId: deviceId, scoped })
     }
 
     /** Every episode page of one series, capped so a broken server cannot loop forever. */
@@ -1555,14 +1577,17 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return shown.length > 0 ? shown : episodes
     }
 
-    /** AIOStreams ids are deterministic and its /Items ignores AnyProviderIdEquals; read the packed id directly.
-     * On other products that read 404s and this returns null. */
-    async function resolveDeterministicAiostreams(
+    /** AIOStreams and AIOMetadata build deterministic packed ids, and their /Items can ignore
+     * AnyProviderIdEquals; read the packed id directly. Other products 404 and this returns null. */
+    async function resolveDeterministicPacked(
         accessToken: string,
         userId: string,
         item: JellyfinRemotePlayItem,
         signal: AbortSignal,
+        product: JellyfinProduct | undefined,
     ): Promise<JellyfinRemoteItemMatch | null> {
+        const leafId = product === 'aiometadata' ? aiometadataLeafItemId : aiostreamsLeafItemId
+        const seriesId = product === 'aiometadata' ? aiometadataSeriesItemId : aiostreamsSeriesItemId
         const bases: string[] = []
         if (item.imdbId && /^tt\d{5,}$/i.test(item.imdbId)) bases.push(`imdb:${item.imdbId.toLowerCase()}`)
         if (typeof item.tmdbId === 'number' && Number.isInteger(item.tmdbId) && item.tmdbId > 0) bases.push(`tmdb:${item.tmdbId}`)
@@ -1570,12 +1595,12 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         const wantSeries = item.type !== 'movie' && !wantEpisode
         for (const base of bases) {
             const id = wantSeries
-                ? aiostreamsSeriesItemId(`episode:${base}:1:1`)
+                ? seriesId(`episode:${base}:1:1`)
                 : wantEpisode
                     ? (typeof item.season === 'number' && typeof item.episode === 'number'
-                        ? aiostreamsLeafItemId(`episode:${base}:${item.season}:${item.episode}`)
+                        ? leafId(`episode:${base}:${item.season}:${item.episode}`)
                         : null)
-                    : aiostreamsLeafItemId(`movie:${base}`)
+                    : leafId(`movie:${base}`)
             if (id === null) continue
             let found: JellyfinItem
             try {
@@ -1633,8 +1658,8 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 }
             }
         }
-        if (product !== undefined && product !== 'aiostreams' && product !== 'compatible') return null
-        return resolveDeterministicAiostreams(accessToken, userId, item, runSignal)
+        if (product !== undefined && product !== 'aiostreams' && product !== 'compatible' && product !== 'aiometadata') return null
+        return resolveDeterministicPacked(accessToken, userId, item, runSignal, product)
     }
 
     /** One user-initiated remote-control POST: PlayNow or a Viewing navigation. */

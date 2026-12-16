@@ -42,21 +42,72 @@ export function usableClientName(value: unknown): string | undefined {
 
 const OWN_CLIENT = 'aiomanager'
 
+// The only two textual shapes a Jellyfin GUID takes: 32 hex characters or the
+// standard 8-4-4-4-12 dashed form. Anything else is an arbitrary id.
+const GUID_32_HEX = /^[0-9a-f]{32}$/i
+const GUID_DASHED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// GUIDs compare equal ignoring dashes and case; arbitrary ids compare as
+// trimmed text, so their case and separators are never erased.
+export function normalizeGuid(value: string): string {
+    const trimmed = value.trim()
+    if (!GUID_32_HEX.test(trimmed) && !GUID_DASHED.test(trimmed)) return trimmed
+    return trimmed.replace(/-/g, '').toLowerCase()
+}
+
+export interface RemoteDeviceParseOptions {
+    /** This client's own device id; its session is never offered back to it. */
+    ownDeviceId?: string
+    now?: number
+    /** True when /Sessions was filtered by ControllableByUserId. */
+    scoped?: boolean
+}
+
+// Ownership gate: scoped listings may include controllable facade child
+// profiles, but an unscoped listing must match the user exactly.
+function ownsSession(row: Record<string, unknown>, userId: string, scoped: boolean): boolean {
+    const targetUser = userId.trim()
+    if (targetUser === '') return false
+    const rowUser = nonEmptyString(row.UserId)
+    const sameUser = rowUser !== undefined && normalizeGuid(rowUser) === normalizeGuid(targetUser)
+    if (sameUser) return true
+    return scoped && row.SupportsRemoteControl === true
+}
+
+/** Our own session: never a cast target, and never counted as a silent client. */
+function isOwnSession(row: Record<string, unknown>, ownDeviceId?: string): boolean {
+    const client = usableClientName(row.Client)
+    if (client !== undefined && client.toLowerCase() === OWN_CLIENT) return true
+    const rowDeviceId = nonEmptyString(row.DeviceId)
+    return ownDeviceId !== undefined && rowDeviceId !== undefined
+        && normalizeGuid(rowDeviceId) === normalizeGuid(ownDeviceId)
+}
+
 /** Describe one /Sessions row for the requested user; unaddressable rows are dropped. */
-export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceId?: string, now = Date.now()): JellyfinRemoteDevice | null {
+export function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDeviceParseOptions = {}): JellyfinRemoteDevice | null {
     if (!isRecord(row)) return null
+    const scoped = options.scoped !== false
+    const now = options.now ?? Date.now()
+    const ownDeviceId = options.ownDeviceId
     const sessionId = nonEmptyString(row.Id)
     if (sessionId === undefined) return null
+    if (!ownsSession(row, userId, scoped)) return null
+    const targetUser = userId.trim()
     const rowUser = nonEmptyString(row.UserId)
-    if (rowUser !== undefined && userId !== '' && rowUser !== userId) return null
-    const client = usableClientName(row.Client)
-    if (client === undefined) return null
+    const supportsRemoteControl = row.SupportsRemoteControl === true
+    const deviceNameRaw = nonEmptyString(row.DeviceName)
+    const usableDeviceName = usableClientName(deviceNameRaw)
+    let client = usableClientName(row.Client)
+    if (client === undefined) {
+        // AIOMetadata reports Client 'Unknown' until capabilities are posted.
+        if (!supportsRemoteControl) return null
+        client = usableDeviceName ?? 'Jellyfin Client'
+    }
     const deviceId = nonEmptyString(row.DeviceId)
     // Never offer this very client back to itself as a cast target.
     if (client.toLowerCase() === OWN_CLIENT) return null
-    if (ownDeviceId !== undefined && deviceId === ownDeviceId) return null
-    const deviceName = nonEmptyString(row.DeviceName) ?? client
-    const supportsRemoteControl = row.SupportsRemoteControl === true
+    if (ownDeviceId !== undefined && deviceId !== undefined && normalizeGuid(deviceId) === normalizeGuid(ownDeviceId)) return null
+    const deviceName = usableDeviceName ?? client
     const playableTypes = stringArray(row.PlayableMediaTypes)
     const commands = stringArray(row.SupportedCommands)
     const commandSet = new Set(commands.map(command => command.toLowerCase()))
@@ -89,7 +140,7 @@ export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceI
         deviceId,
         deviceName,
         client,
-        userId: rowUser ?? userId,
+        userId: rowUser ?? targetUser,
         supportsRemoteControl,
         canPlay,
         canOpen,
@@ -100,13 +151,18 @@ export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceI
 }
 
 /** Parse /Sessions into cast targets, dropping other users, unnamed clients and this client itself. */
-export function parseRemoteDevices(rows: unknown, userId: string, ownDeviceId?: string, now = Date.now()): JellyfinRemoteDeviceRead {
+export function parseRemoteDevices(rows: unknown, userId: string, options: RemoteDeviceParseOptions = {}): JellyfinRemoteDeviceRead {
     if (!Array.isArray(rows)) return { devices: [], silentClients: 0 }
+    const scoped = options.scoped !== false
     let silentClients = 0
     const bySession = new Map<string, JellyfinRemoteDevice>()
     for (const row of rows) {
         if (!isRecord(row)) continue
-        const device = remoteDeviceFromSession(row, userId, ownDeviceId, now)
+        // Ownership and own-session gates run before any counting: a row from
+        // another tenant (or our own session) is never reported as a silent client.
+        if (!ownsSession(row, userId, scoped)) continue
+        if (isOwnSession(row, options.ownDeviceId)) continue
+        const device = remoteDeviceFromSession(row, userId, options)
         if (device === null) {
             if (nonEmptyString(row.Id) !== undefined && usableClientName(row.Client) === undefined) silentClients++
             continue

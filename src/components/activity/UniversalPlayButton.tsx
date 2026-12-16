@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Check, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
+import { Check, ChevronDown, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
 import { cn, openStremioDetail } from '@/lib/utils'
 import { rgbCss, type ArtworkChrome } from '@/lib/artwork-color'
 import { useTheme } from '@/contexts/ThemeContext'
@@ -19,6 +19,7 @@ import {
     findRememberedDevice,
     isAppDeepLinkId,
     loadRememberedTarget,
+    nuvioDetailLink,
     openJellyfinWebDetail,
     openNuvioDetail,
     openStremioWebDetail,
@@ -123,7 +124,9 @@ export function UniversalPlayButton({
     const playableType = item.type === 'movie' || item.type === 'series' || item.type === 'episode' || item.type === 'anime'
     const stremioFriendly = item.type === 'movie' || item.type === 'series' || item.type === 'anime'
     const showStremio = (platforms.stremio || stremioFriendly) && appLinkable
-    const showNuvio = platforms.nuvio && appLinkable
+    const nuvioLink = nuvioDetailLink(item.type, item.itemId)
+    // No tile for a link Nuvio cannot resolve (unknown type or unusable id).
+    const showNuvio = platforms.nuvio && appLinkable && nuvioLink !== null
     // Facades serve a landing page at /web, not Jellyfin Web's detail router.
     const servesJellyfinWeb = (connection: Connection) => {
         const product = connection.mediaServer?.product
@@ -142,10 +145,14 @@ export function UniversalPlayButton({
     const [sent, setSent] = useState<{ key: string; label: string } | null>(null)
     const [rowError, setRowError] = useState<{ key?: string; message: string } | null>(null)
     const [panel, setPanel] = useState<PanelPosition | null>(null)
+    const [showOfflineServers, setShowOfflineServers] = useState(false)
 
     const rootRef = useRef<HTMLDivElement>(null)
     const panelRef = useRef<HTMLDivElement>(null)
     const pendingRef = useRef(false)
+    // Monotonic generation for the send lock: closing bumps it so a late
+    // finally from an aborted send cannot re-lock or unlock the next panel.
+    const sendGenRef = useRef(0)
     const refreshControllers = useRef<Map<string, AbortController>>(new Map())
     const sendControllers = useRef<Map<string, AbortController>>(new Map())
     const webController = useRef<AbortController | null>(null)
@@ -183,6 +190,10 @@ export function UniversalPlayButton({
     }, [])
 
     const close = useCallback(() => {
+        // A reopened panel must accept clicks immediately, not wait for the
+        // aborted send's finally: bump the generation and release the lock.
+        sendGenRef.current++
+        pendingRef.current = false
         cancelSentTimer()
         abortWork()
         setSent(null)
@@ -205,6 +216,8 @@ export function UniversalPlayButton({
 
     // A new title must never inherit the previous menu, command or feedback.
     useEffect(() => {
+        sendGenRef.current++
+        pendingRef.current = false
         cancelSentTimer()
         abortWork()
         setOpen(false)
@@ -213,6 +226,7 @@ export function UniversalPlayButton({
         setSent(null)
         setRowError(null)
         setDeviceState({})
+        setShowOfflineServers(false)
         deviceCache.current.clear()
     }, [item.itemId, cancelSentTimer, abortWork])
 
@@ -372,6 +386,7 @@ export function UniversalPlayButton({
         setRowError(null)
         // Never stick on "Open details" from a previous target.
         setMode('play')
+        setShowOfflineServers(false)
         setOpen(true)
     }
 
@@ -387,6 +402,14 @@ export function UniversalPlayButton({
 
     const connectionLabel = (connection: Connection) =>
         connection.mediaServer?.productName || connection.displayName || 'Jellyfin'
+
+    // Distinct "Account · Server" label so two AIOMetadata accounts never look alike.
+    const accountServerLabel = (target: { accountId: string; connection: Connection }) => {
+        const account = accounts.find(entry => entry.id === target.accountId)
+        const accountName = account?.name?.trim() || target.connection.mediaServer?.userName?.trim() || 'Me'
+        const serverName = connectionLabel(target.connection)
+        return accountName === serverName ? accountName : `${accountName} · ${serverName}`
+    }
 
     const effectiveType = effectivePlayType(item.type, item.episode)
 
@@ -413,6 +436,7 @@ export function UniversalPlayButton({
         // pending state only updates after a re-render; the ref blocks a second click in the same tick.
         if (pendingRef.current) return
         pendingRef.current = true
+        const gen = sendGenRef.current
         setRowError(null)
         setPending(key)
         const controller = new AbortController()
@@ -457,9 +481,12 @@ export function UniversalPlayButton({
                 void refreshDevices(true)
             }
         } finally {
-            pendingRef.current = false
-            sendControllers.current.delete(key)
-            if (!controller.signal.aborted) setPending(current => current === key ? null : current)
+            if (sendControllers.current.get(key) === controller) sendControllers.current.delete(key)
+            // A send from a closed panel must not unlock (or relock) the next one.
+            if (sendGenRef.current === gen) {
+                pendingRef.current = false
+                if (!controller.signal.aborted) setPending(current => current === key ? null : current)
+            }
         }
     }
 
@@ -467,6 +494,7 @@ export function UniversalPlayButton({
         const key = `web:${connection.id}`
         if (pendingRef.current) return
         pendingRef.current = true
+        const gen = sendGenRef.current
         setRowError(null)
         setPending(key)
         webController.current?.abort()
@@ -492,9 +520,11 @@ export function UniversalPlayButton({
             if (controller.signal.aborted) return
             setRowError({ message: error instanceof Error && error.message ? error.message : 'Could not open Jellyfin Web' })
         } finally {
-            pendingRef.current = false
             if (webController.current === controller) webController.current = null
-            if (!controller.signal.aborted) setPending(current => current === key ? null : current)
+            if (sendGenRef.current === gen) {
+                pendingRef.current = false
+                if (!controller.signal.aborted) setPending(current => current === key ? null : current)
+            }
         }
     }
 
@@ -522,6 +552,7 @@ export function UniversalPlayButton({
                 className={cn(pillBase, !artworkChrome && className)}
                 onClick={() => {
                     if (singleApp === 'nuvio') {
+                        if (nuvioLink === null) return
                         remember({ kind: 'nuvio' })
                         openNuvioDetail(item.type, item.itemId)
                     } else {
@@ -550,21 +581,33 @@ export function UniversalPlayButton({
 
     const anyLoading = Object.values(deviceState).some(entry => entry.status === 'loading')
 
-    const deviceRow = (connection: Connection, device: JellyfinRemoteDevice, lastUsed: boolean) => {
+    type PlayTarget = { accountId: string; connection: Connection }
+    type DevicePair = { target: PlayTarget; device: JellyfinRemoteDevice; lastUsed: boolean }
+
+    const deviceStatus = (device: JellyfinRemoteDevice): string =>
+        device.isPaused ? 'Paused' : device.isPlaying ? 'Playing now' : 'Online'
+
+    const deviceRow = ({ target, device, lastUsed }: DevicePair) => {
+        const connection = target.connection
         const key = `${connection.id}:${device.sessionId}`
         const able = mode === 'play' ? device.canPlay : device.canOpen
         const isSending = pending === key
         const isSent = sent?.key === key
         const error = rowError?.key === key ? rowError.message : null
         const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
+        const label = accountServerLabel(target)
+        const clientLine = device.client === device.deviceName
+            ? deviceStatus(device)
+            : `${device.client} · ${deviceStatus(device)}`
         return (
             <button
                 key={key}
                 type="button"
                 disabled={!able || pending !== null}
+                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}, ${clientLine}, via ${label}`}
                 onClick={() => void sendTo(connection, device)}
                 className={cn(
-                    'group flex w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors',
+                    'group flex min-h-11 w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors',
                     able ? 'hover:bg-muted' : 'cursor-default opacity-40',
                     isSent && 'bg-success/10',
                 )}
@@ -574,7 +617,7 @@ export function UniversalPlayButton({
                     <span
                         className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full"
                         style={{
-                            background: device.online ? 'hsl(var(--success))' : 'hsl(var(--muted-foreground) / 0.35)',
+                            background: device.online ? 'hsl(var(--success))' : 'hsl(var(--muted-foreground) / 0.45)',
                             boxShadow: '0 0 0 2px hsl(var(--popover))',
                         }}
                     />
@@ -586,9 +629,8 @@ export function UniversalPlayButton({
                             <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-semibold tracking-wide text-muted-foreground" style={FINE_PRINT}>Last used</span>
                         )}
                     </span>
-                    <span className="truncate text-muted-foreground" style={META_TEXT}>
-                        {device.client}{device.isPaused ? ' / Paused' : device.isPlaying ? ' / Playing now' : ''}
-                    </span>
+                    <span className="truncate text-muted-foreground" style={META_TEXT}>{clientLine}</span>
+                    <span className="mt-0.5 inline-flex max-w-full items-center truncate self-start rounded-full border border-border px-1.5 py-0.5 font-semibold text-muted-foreground" style={FINE_PRINT}>{label}</span>
                     {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
@@ -604,78 +646,88 @@ export function UniversalPlayButton({
         )
     }
 
-    const jellyfinSection = (target: { accountId: string; connection: Connection }) => {
+    const heroCard = ({ target, device, lastUsed }: DevicePair) => {
         const connection = target.connection
-        const state = deviceState[connection.id]
-        const rawDevices = state === undefined ? [] : state.devices
-        const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === connection.id ? remembered : undefined
-        const devices = sortRemoteDevices(rawDevices, rememberedHere)
-        const onlineCount = devices.filter(device => device.online).length
-        const rememberedDevice = rememberedHere === undefined ? null : findRememberedDevice(rememberedHere, rawDevices)
+        const key = `${connection.id}:${device.sessionId}`
+        const able = mode === 'play' ? device.canPlay : device.canOpen
+        const isSending = pending === key
+        const isSent = sent?.key === key
+        const error = rowError?.key === key ? rowError.message : null
+        const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
+        const label = accountServerLabel(target)
+        const status = deviceStatus(device)
+        const clientLine = device.client === device.deviceName ? status : `${device.client} · ${status}`
         return (
-            <section key={connection.id} className="mb-1">
-                <div className="flex items-center gap-2 px-2 pb-1 pt-2">
-                    <span className="font-bold uppercase text-muted-foreground" style={{ ...META_TEXT, letterSpacing: '0.14em' }}>Jellyfin Devices</span>
-                    <span className="truncate text-muted-foreground" style={META_TEXT}>{connectionLabel(connection)}</span>
-                    {state?.status === 'ready' && (
-                        <span className="ml-auto flex items-center gap-1 font-semibold text-success" style={FINE_PRINT}>
-                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                            {onlineCount} online
-                        </span>
-                    )}
-                </div>
-                {state === undefined || (state.status === 'loading' && devices.length === 0) ? (
-                    <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Looking for devices
-                    </div>
-                ) : state.status === 'error' ? (
-                    <div className="mx-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                        {state.error}
-                    </div>
-                ) : devices.length === 0 ? (
-                    <div className="mx-2 rounded-xl bg-muted px-3 py-3 text-xs leading-relaxed text-muted-foreground">
-                        Open any Jellyfin app signed in as this account to cast here
-                        {state.silent > 0 && <span className="block" style={META_TEXT}>{state.silent} client{state.silent === 1 ? '' : 's'} did not report a name</span>}
-                    </div>
-                ) : devices.map(device => deviceRow(connection, device, rememberedDevice?.sessionId === device.sessionId))}
-                {state !== undefined && state.status === 'ready' && devices.length === 0 && servesJellyfinWeb(connection) && (
-                    <button
-                        type="button"
-                        disabled={pending !== null}
-                        onClick={() => void openWeb(connection)}
-                        className="mx-2 mt-1 flex items-center gap-2 rounded-xl px-2 py-2 text-left text-xs font-semibold text-muted-foreground hover:bg-muted"
-                    >
-                        {pending === `web:${connection.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
-                        Open Jellyfin Web instead
-                    </button>
+            <button
+                key={`hero:${key}`}
+                type="button"
+                disabled={!able || pending !== null}
+                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}${lastUsed ? ', last used target' : ''}, ${clientLine}, via ${label}`}
+                onClick={() => void sendTo(connection, device)}
+                className={cn(
+                    'mx-1.5 mb-1 flex min-h-11 w-[calc(100%-12px)] items-center gap-3 rounded-2xl border border-border bg-card px-3 py-3 text-left text-card-foreground transition-colors',
+                    able ? 'hover:bg-muted' : 'cursor-default opacity-60',
+                    isSent && 'bg-success/10',
                 )}
-            </section>
+            >
+                <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground">
+                    <DeviceGlyph device={device} />
+                    {device.online && (
+                        <span
+                            className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success"
+                            style={{ boxShadow: '0 0 0 2px hsl(var(--popover))' }}
+                        />
+                    )}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                    {lastUsed && (
+                        <span className="self-start rounded-full bg-muted px-1.5 py-0.5 font-bold uppercase tracking-wide text-muted-foreground" style={FINE_PRINT}>Last used target</span>
+                    )}
+                    <span className="truncate text-[15px] font-extrabold leading-snug text-foreground">{device.deviceName}</span>
+                    <span className="truncate text-muted-foreground" style={META_TEXT}>{clientLine} · {label}</span>
+                    {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
+                    {!able && !error && <span className="mt-0.5 text-muted-foreground" style={META_TEXT}>{reason}</span>}
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                    {isSent
+                        ? <span className="rounded-full bg-success px-3 py-1.5 font-bold text-success-foreground" style={META_TEXT} aria-live="polite">{sent.label}</span>
+                        : isSending
+                            ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                            : able
+                                ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-primary px-3 py-1.5 font-bold text-primary-foreground" style={META_TEXT}>
+                                        <Play className="h-3 w-3 fill-current" />
+                                        {mode === 'open' ? 'Open details' : 'Play'}
+                                    </span>
+                                )
+                                : null}
+                </span>
+            </button>
         )
     }
 
-    const appRow = (options: { key: string; label: string; hint: string; badge: string; logo?: string; lastUsed?: boolean; onClick: () => void }) => (
+    const dockCell = (options: { key: string; label: string; badge: string; logo?: string; lastUsed?: boolean; ariaLabel: string; disabled?: boolean; onClick: () => void }) => (
         <button
             key={options.key}
             type="button"
+            disabled={options.disabled === true}
+            aria-label={options.ariaLabel}
             onClick={options.onClick}
-            className="flex w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors hover:bg-muted"
+            className="flex min-h-11 min-w-0 flex-col items-center gap-1.5 rounded-2xl border border-border bg-background px-1.5 py-2.5 text-center text-foreground transition-colors hover:bg-muted disabled:opacity-50"
         >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_rgba(0,0,0,0.10)]">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white ring-1 ring-black/10">
                 {options.logo
-                    ? <img src={options.logo} alt="" className="h-6 w-6 object-contain" />
+                    ? <img src={options.logo} alt="" className="h-7 w-7 object-contain" />
                     : <Globe className="h-4 w-4 text-neutral-800" />}
             </span>
-            <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-semibold text-foreground">{options.label}</span>
-                    {options.lastUsed && (
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-semibold tracking-wide text-muted-foreground" style={FINE_PRINT}>Last used</span>
-                    )}
+            <span className="max-w-full truncate text-[11px] font-bold leading-tight">{options.label}</span>
+            <span className="max-w-full truncate font-mono text-muted-foreground" style={FINE_PRINT}>{options.badge}</span>
+            {options.lastUsed && (
+                <span className="inline-flex items-center gap-1 font-semibold text-muted-foreground" style={FINE_PRINT}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                    Last used
                 </span>
-                <span className="block truncate text-muted-foreground" style={META_TEXT}>{options.hint}</span>
-            </span>
-            <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 font-mono text-muted-foreground" style={FINE_PRINT}>{options.badge}</span>
+            )}
         </button>
     )
 
@@ -691,6 +743,87 @@ export function UniversalPlayButton({
         setMode(next)
         requestAnimationFrame(() => panelRef.current?.querySelector<HTMLElement>(`[data-mode="${next}"]`)?.focus())
     }
+
+    // O3 across every server: one hero, compact extras, empty servers collapsed.
+    type ServerView = { target: PlayTarget; state: ConnectionDevices | undefined; devices: JellyfinRemoteDevice[]; onlineDevices: JellyfinRemoteDevice[] }
+    const serverViews: ServerView[] = platforms.jellyfin.map(target => {
+        const state = deviceState[target.connection.id]
+        // Only a fresh, successful read may offer devices: a stale list kept
+        // across an error must never stay online or clickable.
+        const ready = state?.status === 'ready'
+        const rawDevices = ready ? state.devices : []
+        const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === target.connection.id ? remembered : undefined
+        const devices = sortRemoteDevices(rawDevices, rememberedHere)
+        return { target, state, devices, onlineDevices: ready ? devices.filter(device => device.online) : [] }
+    })
+    const flatOnline: DevicePair[] = serverViews.flatMap(view => {
+        const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === view.target.connection.id ? remembered : undefined
+        const rememberedDevice = rememberedHere === undefined ? null : findRememberedDevice(rememberedHere, view.devices)
+        return view.onlineDevices.map(device => ({
+            target: view.target,
+            device,
+            lastUsed: rememberedDevice?.sessionId === device.sessionId,
+        }))
+    })
+    const heroScore = (pair: DevicePair): number =>
+        (pair.device.isPlaying ? 4 : 0) + (pair.device.canPlay ? 2 : 0) + (pair.device.canOpen ? 1 : 0)
+    const heroPair: DevicePair | null = flatOnline.find(pair => pair.lastUsed)
+        ?? [...flatOnline].sort((a, b) => heroScore(b) - heroScore(a))[0]
+        ?? null
+    const restPairs = heroPair === null
+        ? flatOnline
+        : flatOnline.filter(pair => !(pair.target.connection.id === heroPair.target.connection.id && pair.device.sessionId === heroPair.device.sessionId))
+    const readyZeroViews = serverViews.filter(view => view.state?.status === 'ready' && view.onlineDevices.length === 0)
+    const errorViews = serverViews.filter(view => view.state?.status === 'error')
+    const loadingViews = serverViews.filter(view => view.state === undefined || view.state.status === 'loading')
+    const jellyfinWebTargets = platforms.jellyfin.filter(({ connection }) => servesJellyfinWeb(connection))
+    const dockCells = [
+        ...(showStremio ? [dockCell({
+            key: 'stremio',
+            label: 'Stremio',
+            badge: 'stremio://',
+            logo: stremioLogo,
+            lastUsed: remembered?.kind === 'stremio',
+            ariaLabel: 'Open this title in the Stremio app',
+            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, item.itemId); close() },
+        })] : []),
+        ...(showStremio ? [dockCell({
+            key: 'stremio-web',
+            label: 'Stremio Web',
+            badge: 'web',
+            logo: stremioLogo,
+            lastUsed: remembered?.kind === 'stremio-web',
+            ariaLabel: 'Open this title in Stremio Web in the browser',
+            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, item.itemId); close() },
+        })] : []),
+        ...(showNuvio ? [dockCell({
+            key: 'nuvio',
+            label: 'Nuvio',
+            badge: 'nuvio://',
+            logo: nuvioLogo,
+            lastUsed: remembered?.kind === 'nuvio',
+            ariaLabel: 'Open this title in the Nuvio app on this device',
+            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, item.itemId); close() },
+        })] : []),
+        ...jellyfinWebTargets.map(target => dockCell({
+            key: `web:${target.connection.id}`,
+            label: 'Jellyfin Web',
+            badge: 'web',
+            logo: jellyfinLogo,
+            ariaLabel: `Open Jellyfin Web for ${accountServerLabel(target)}`,
+            disabled: pending !== null,
+            onClick: () => void openWeb(target.connection),
+        })),
+    ]
+    // Symmetric dock: 4 tiles sit 2x2 on phones and 4-across on desktop, so the
+    // fourth tile is never an orphan on a second row.
+    const dockColumns = dockCells.length >= 4
+        ? 'grid-cols-2 sm:grid-cols-4'
+        : dockCells.length === 3
+            ? 'grid-cols-3'
+            : dockCells.length === 2
+                ? 'grid-cols-2'
+                : 'grid-cols-1'
 
     const panelBody = (
         <>
@@ -737,45 +870,87 @@ export function UniversalPlayButton({
                         {rowError.message}
                     </div>
                 )}
-                {platforms.jellyfin.map(jellyfinSection)}
-                {(showStremio || showNuvio || showJellyfinWeb) && (
+                {platforms.jellyfin.length > 0 && heroPair !== null && heroCard(heroPair)}
+                {restPairs.length > 0 && (
+                    <>
+                        <div className="px-2 pb-1 pt-2 font-bold uppercase text-muted-foreground" style={{ ...META_TEXT, letterSpacing: '0.14em' }}>More Jellyfin Devices</div>
+                        {restPairs.map(deviceRow)}
+                    </>
+                )}
+                {errorViews.map(view => {
+                    const label = accountServerLabel(view.target)
+                    return (
+                        <div key={`error:${view.target.connection.id}`} role="alert" className="mx-1.5 mb-1 flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                            <span className="min-w-0 flex-1 leading-snug"><strong>{label}:</strong> {view.state?.error ?? 'Could not reach this media server'}</span>
+                            <button
+                                type="button"
+                                aria-label={`Retry ${label}`}
+                                onClick={() => void refreshDevices(true)}
+                                className="min-h-11 shrink-0 rounded-full px-3 font-bold hover:bg-destructive/10 sm:min-h-8"
+                            >
+                                Retry
+                            </button>
+                        </div>
+                    )
+                })}
+                {loadingViews.map(view => {
+                    const label = accountServerLabel(view.target)
+                    return (
+                        <div key={`loading:${view.target.connection.id}`} className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted-foreground">
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-warning" />
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                            <span className="truncate">Checking {label}</span>
+                        </div>
+                    )
+                })}
+                {readyZeroViews.length > 0 && (
+                    <>
+                        <button
+                            type="button"
+                            aria-expanded={showOfflineServers}
+                            onClick={() => setShowOfflineServers(value => !value)}
+                            className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted"
+                        >
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/45" />
+                            <span className="flex-1">
+                                {readyZeroViews.length === 1 ? '1 server offline' : `${readyZeroViews.length} servers offline`} · {showOfflineServers ? 'Hide' : 'Show'}
+                            </span>
+                            <ChevronDown className={cn('h-4 w-4 shrink-0 transition-transform', showOfflineServers && 'rotate-180')} />
+                        </button>
+                        {showOfflineServers && readyZeroViews.map(view => {
+                            const label = accountServerLabel(view.target)
+                            const account = accounts.find(entry => entry.id === view.target.accountId)
+                            const accountName = account?.name?.trim() || view.target.connection.mediaServer?.userName?.trim() || 'Me'
+                            const offlineCount = view.devices.filter(device => !device.online).length
+                            const silent = view.state?.silent ?? 0
+                            return (
+                                <div key={`offline:${view.target.connection.id}`} className="flex items-center gap-2 px-2.5 py-1.5">
+                                    <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/45" />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-xs font-semibold text-foreground">{label}</span>
+                                        <span className="block truncate text-muted-foreground" style={META_TEXT}>
+                                            0 online · Open any Jellyfin app signed in as {accountName}
+                                            {offlineCount > 0 && ` · ${offlineCount} known device${offlineCount === 1 ? '' : 's'} offline`}
+                                            {silent > 0 && ` · ${silent} client${silent === 1 ? '' : 's'} did not report a name`}
+                                        </span>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        aria-label={`Refresh ${label}`}
+                                        onClick={() => void refreshDevices(true)}
+                                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8 sm:w-8"
+                                    >
+                                        <RefreshCw className={cn('h-3.5 w-3.5', view.state?.status === 'loading' && 'animate-spin')} />
+                                    </button>
+                                </div>
+                            )
+                        })}
+                    </>
+                )}
+                {dockCells.length > 0 && (
                     <section className={cn('mt-1 pt-1', showAppsSection && platforms.jellyfin.length > 0 && 'border-t border-border')}>
                         <div className="px-2 pb-1 pt-2 font-bold uppercase text-muted-foreground" style={{ ...META_TEXT, letterSpacing: '0.14em' }}>Open in App</div>
-                        {showStremio && appRow({
-                            key: 'stremio',
-                            label: 'Stremio',
-                            hint: 'Opens this title in the Stremio app',
-                            badge: 'stremio://',
-                            logo: stremioLogo,
-                            lastUsed: remembered?.kind === 'stremio',
-                            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, item.itemId); close() },
-                        })}
-                        {showStremio && appRow({
-                            key: 'stremio-web',
-                            label: 'Stremio Web',
-                            hint: 'Opens in browser (web.stremio.com)',
-                            badge: 'web',
-                            logo: stremioLogo,
-                            lastUsed: remembered?.kind === 'stremio-web',
-                            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, item.itemId); close() },
-                        })}
-                        {showNuvio && appRow({
-                            key: 'nuvio',
-                            label: 'Nuvio',
-                            hint: 'Local app deep link, not remote casting',
-                            badge: 'nuvio://',
-                            logo: nuvioLogo,
-                            lastUsed: remembered?.kind === 'nuvio',
-                            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, item.itemId); close() },
-                        })}
-                        {showJellyfinWeb && platforms.jellyfin.filter(({ connection }) => servesJellyfinWeb(connection)).map(({ connection }) => appRow({
-                            key: `web:${connection.id}`,
-                            label: 'Jellyfin Web',
-                            hint: `Opens in the browser for ${connectionLabel(connection)}`,
-                            badge: 'web',
-                            logo: jellyfinLogo,
-                            onClick: () => void openWeb(connection),
-                        }))}
+                        <div className={cn('grid gap-2 px-1.5 pb-1', dockColumns)}>{dockCells}</div>
                     </section>
                 )}
             </div>

@@ -144,16 +144,44 @@ export function openStremioWebDetail(type: string, id: string): void {
     window.open(stremioWebLink(type, id), '_blank', 'noopener,noreferrer')
 }
 
-export function nuvioDetailLink(type: string, id: string): string {
-    const normalizedType = type === 'anime' || type === 'episode' ? 'series' : type
-    // Nuvio's AppUrlBridge takes the base show id; the season:episode suffix is not part of it.
-    const { showId } = splitEpisodeId(id)
-    return `nuvio://detail/${encodeURIComponent(normalizedType)}/${encodeURIComponent(showId)}`
+/** Nuvio only understands the two media types its bridge accepts; anything else has no link. */
+function nuvioType(type: string): 'movie' | 'series' | null {
+    const normalized = type.trim().toLowerCase()
+    if (normalized === 'movie') return 'movie'
+    if (normalized === 'series' || normalized === 'episode' || normalized === 'anime') return 'series'
+    return null
 }
 
-/** Local Nuvio app deep link. It never claims to control another device. */
+// Canonical Nuvio id: trimmed, `imdb:` prefix and episode suffix stripped,
+// then validated by the same rules as every other app link.
+function nuvioId(id: string): string | null {
+    let value = id.trim()
+    if (value === '') return null
+    if (/^imdb:/i.test(value)) {
+        // The whole remainder must be a full IMDb id with an optional season:episode suffix.
+        const imdb = /^imdb:(tt\d+)(?::\d+:\d+)?$/i.exec(value)
+        if (!imdb) return null
+        value = imdb[1]
+    }
+    const { showId } = splitEpisodeId(value)
+    return isAppDeepLinkId(showId) ? showId : null
+}
+
+// Nuvio's bridge parses nuvio://meta?type=&id=; type must be movie or series
+// (episodes open the show), and null means the link cannot be expressed.
+export function nuvioDetailLink(type: string, id: string): string | null {
+    const normalizedType = nuvioType(type)
+    if (normalizedType === null) return null
+    const normalizedId = nuvioId(id)
+    if (normalizedId === null) return null
+    return `nuvio://meta?type=${encodeURIComponent(normalizedType)}&id=${encodeURIComponent(normalizedId)}`
+}
+
+/** Local Nuvio app deep link. It never claims to control another device, and does nothing without a valid link. */
 export function openNuvioDetail(type: string, id: string): void {
-    window.location.href = nuvioDetailLink(type, id)
+    const link = nuvioDetailLink(type, id)
+    if (link === null) return
+    window.location.href = link
 }
 
 export function openJellyfinWebDetail(serverUrl: string, itemId: string): void {
