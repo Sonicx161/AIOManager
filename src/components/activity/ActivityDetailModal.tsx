@@ -829,6 +829,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     // The lightbox must not reopen on the next title or a reopened modal.
     useEffect(() => { setLightboxIndex(null); setLightboxZoom(false) }, [open, renderItem?.itemId])
 
+    const renderItemIdRef = useRef(renderItem?.itemId)
+    useEffect(() => {
+        renderItemIdRef.current = renderItem?.itemId
+        setWatchlistLoading(false)
+    }, [renderItem?.itemId])
+
     // Large-title bar: the bar overlays the hero transparently and only fades solid once the
     // hero's bottom edge passes under it. The hero title scrolls with the content and fades out
     // as it reaches the bar, then the bar's own title and thumbnail fade in (iOS-style handoff).
@@ -998,27 +1004,33 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
     const handleToggleWatchlistTarget = useCallback(async (target: string) => {
         if (!renderItem?.itemId || watchlistLoading) return
-        const itemId = renderItem.itemId
+        const targetItemId = renderItem.itemId
+        const itemId = targetItemId
         const itemType = renderItem.type === 'anime' ? 'series' : renderItem.type
         const itemName = renderItem.name
         const itemPoster = renderItem.poster
         const accountId = target === '' ? undefined : target
+        const snapshot = watchlistTargets
+        const wasPresent = snapshot.has(target)
+        // Optimistic flip at 0 ms; a failed write restores this exact snapshot below.
+        setWatchlistTargets(prev => { const s = new Set(prev); if (wasPresent) s.delete(target); else s.add(target); return s })
         setWatchlistLoading(true)
         try {
-            if (watchlistTargets.has(target)) {
+            if (wasPresent) {
                 await traceAsync('watchlist-remove', () => removeFromWatchlist(itemId, accountId))
-                setWatchlistTargets(prev => { const s = new Set(prev); s.delete(target); return s })
                 toast({ title: 'Removed from Watchlist' })
             } else {
                 await traceAsync('watchlist-add', () => addToWatchlist(itemId, itemType, itemName, itemPoster, accountId))
-                setWatchlistTargets(prev => new Set(prev).add(target))
                 const targetAccount = accounts.find(a => a.id === target)
                 toast({ title: 'Added to Watchlist', description: target === '' ? 'Available in your universal catalog' : `Added to ${maskedAccountLabel(targetAccount)} watchlist` })
             }
         } catch {
-            toast({ variant: 'destructive', title: 'Watchlist update failed' })
+            if (renderItemIdRef.current === targetItemId) {
+                setWatchlistTargets(snapshot)
+                toast({ variant: 'destructive', title: 'Watchlist update failed', description: 'Your watchlist was restored to its previous state.' })
+            }
         } finally {
-            setWatchlistLoading(false)
+            if (renderItemIdRef.current === targetItemId) setWatchlistLoading(false)
         }
     }, [renderItem?.itemId, renderItem?.type, renderItem?.name, renderItem?.poster, watchlistTargets, watchlistLoading, accounts, maskedAccountLabel])
 

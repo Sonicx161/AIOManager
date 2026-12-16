@@ -50,7 +50,17 @@ interface PersonView {
 }
 
 const HEART_FILL = 'hsl(348 77% 52%)'
-const LOOKUP_SETTLE_MS = 300
+const FAVORITE_CACHE_MS = 30_000
+const FAVORITE_CACHE_MAX = 100
+
+interface FavoriteCacheEntry { state: 'found' | 'absent'; favorite: boolean; itemId: string; readAt: number }
+
+// Module-scope 30s status cache: survives modal close/reopen, keyed by workspace+connection scope via the caller.
+const favoriteStatusCache = new Map<string, FavoriteCacheEntry>()
+
+export function clearJellyfinFavoriteCache(): void {
+    favoriteStatusCache.clear()
+}
 
 export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: JellyfinFavoriteControlProps) {
     const { isLight } = useTheme()
@@ -70,7 +80,6 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
     const searchRef = useRef<HTMLInputElement>(null)
     const dropdownRef = useRef<HTMLDivElement>(null)
     const lookupControllerRef = useRef<AbortController | null>(null)
-    const lookupTimerRef = useRef<number | null>(null)
     const lastLookupRef = useRef<string | null>(null)
     const opControllersRef = useRef<Map<string, AbortController>>(new Map())
     const mountedRef = useRef(false)
@@ -78,7 +87,6 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         mountedRef.current = true
         return () => {
             mountedRef.current = false
-            if (lookupTimerRef.current !== null) window.clearTimeout(lookupTimerRef.current)
             lookupControllerRef.current?.abort()
             // eslint-disable-next-line react-hooks/exhaustive-deps
             for (const controller of opControllersRef.current.values()) controller.abort()
@@ -169,6 +177,27 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         return targets
     }
 
+    const favoriteCacheKeyFor = (conn: Connection) => opGenerationFor(conn.id)
+
+    const readFavoriteCache = (conn: Connection): FavoriteCacheEntry | undefined => {
+        const cacheKey = favoriteCacheKeyFor(conn)
+        const entry = favoriteStatusCache.get(cacheKey)
+        if (!entry) return undefined
+        if (Date.now() - entry.readAt >= FAVORITE_CACHE_MS) { favoriteStatusCache.delete(cacheKey); return undefined }
+        return entry
+    }
+
+    const writeFavoriteCache = (conn: Connection, entry: Omit<FavoriteCacheEntry, 'readAt'>) => {
+        const cacheKey = favoriteCacheKeyFor(conn)
+        favoriteStatusCache.delete(cacheKey)
+        favoriteStatusCache.set(cacheKey, { ...entry, readAt: Date.now() })
+        while (favoriteStatusCache.size > FAVORITE_CACHE_MAX) {
+            const oldest = favoriteStatusCache.keys().next().value
+            if (oldest === undefined) break
+            favoriteStatusCache.delete(oldest)
+        }
+    }
+
     const runLookups = (targets: Connection[], signal: AbortSignal) => {
         const key = useAuthStore.getState().encryptionKey
         if (!key) {
@@ -178,9 +207,17 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         const openCipher = (value: string) => decrypt(value, key)
         for (const conn of targets) {
             const atGeneration = opGenerationFor(conn.id)
+            const cached = readFavoriteCache(conn)
+            if (cached) {
+                setPhase(conn.id, cached.state === 'found' ? { kind: 'idle', favorite: cached.favorite, itemId: cached.itemId } : { kind: 'absent' }, atGeneration)
+                continue
+            }
             readJellyfinFavorite(conn, openCipher, { canonicalIds, series }, signal, workspaceId)
                 .then(status => {
                     if (signal.aborted || opGenerationFor(conn.id) !== atGeneration) return
+                    writeFavoriteCache(conn, status.state === 'found'
+                        ? { state: 'found', favorite: status.favorite, itemId: status.itemId }
+                        : { state: 'absent', favorite: false, itemId: '' })
                     setPhase(conn.id, status.state === 'found'
                         ? { kind: 'idle', favorite: status.favorite, itemId: status.itemId }
                         : { kind: 'absent' }, atGeneration)
@@ -196,14 +233,12 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
     useEffect(() => {
         if (!open || connections.length === 0 || canonicalIds.length === 0) {
             lastLookupRef.current = null
-            if (lookupTimerRef.current !== null) window.clearTimeout(lookupTimerRef.current)
-            lookupTimerRef.current = null
             lookupControllerRef.current?.abort()
             lookupControllerRef.current = null
             setPhases({})
             return
         }
-        const signature = favoriteLookupSignature(connections, { canonicalIds, series }, [open ? '1' : '0', workspaceId])
+        const signature = favoriteLookupSignature(connections, { canonicalIds, series }, [workspaceId])
         const inFlight = lookupControllerRef.current !== null && !lookupControllerRef.current.signal.aborted
         if (lastLookupRef.current === signature && inFlight) return
         lastLookupRef.current = signature
@@ -211,11 +246,8 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         const controller = new AbortController()
         lookupControllerRef.current = controller
         setPhases(Object.fromEntries(connections.map(conn => [conn.id, { kind: 'loading' } as Phase])))
-        if (lookupTimerRef.current !== null) window.clearTimeout(lookupTimerRef.current)
-        lookupTimerRef.current = window.setTimeout(() => {
-            lookupTimerRef.current = null
-            if (!controller.signal.aborted) runLookups(connections, controller.signal)
-        }, LOOKUP_SETTLE_MS)
+        // No settle delay: fresh module-cache entries paint instantly, misses fetch now.
+        if (!controller.signal.aborted) runLookups(connections, controller.signal)
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, connections, canonicalIds, series, workspaceId])
 
@@ -256,6 +288,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         writeJellyfinFavorite(conn, value => decrypt(value, key), itemId, favorite, controller.signal, workspaceId)
             .then(() => {
                 if (controller.signal.aborted || opGenerationFor(conn.id) !== atGeneration) return
+                writeFavoriteCache(conn, { state: 'found', favorite, itemId })
                 setPhase(conn.id, { kind: 'idle', favorite, itemId }, atGeneration)
             })
             .catch(error => {

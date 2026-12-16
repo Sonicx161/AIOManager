@@ -506,7 +506,7 @@ export interface AccountStore {
       removeAddonByIndexFromAccount: (accountId: string, index: number, expectedTransportUrl?: string) => Promise<'removed' | 'already-gone'>
       reorderAddons: (accountId: string, newOrder: AddonDescriptor[], options?: { explicitInstallUrls?: string[] }) => Promise<void>
       bulkDeleteAddons: (accountId: string, keptAddons: AddonDescriptor[], removedUrls: string[]) => Promise<void>
-      exportAccounts: (includeCredentials: boolean) => Promise<string>
+      exportAccounts: (includeCredentials: boolean, sections?: Set<string>) => Promise<string>
       exportAccountsForSync: () => Promise<Record<string, unknown>>
       importAccounts: (json: string | Record<string, unknown>, isSilent?: boolean, mode?: 'merge' | 'mirror', localDecryptionKey?: CryptoKey | null, ownership?: SyncOwnership, accountList?: AccountListImport) => Promise<void>
       updateAccount: (
@@ -1186,9 +1186,9 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
             return reorderAddons(accountId, newOrder, options)
       },
 
-      exportAccounts: async (includeCredentials: boolean) => {
+      exportAccounts: async (includeCredentials: boolean, sections?: Set<string>) => {
             const { exportAccounts } = await import('./account/accountImportExport')
-            return exportAccounts(includeCredentials)
+            return exportAccounts(includeCredentials, sections)
       },
 
       exportAccountsForSync: async () => {

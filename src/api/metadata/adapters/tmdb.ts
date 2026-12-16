@@ -9,6 +9,7 @@ import type {
 } from '../types.ts'
 import type { CinemetaMeta } from '@/lib/activity-utils'
 import { TMDB_IMAGE_BASE_URL, tmdbBackdropUrl, tmdbCastPhotoUrl, tmdbEpisodeStillUrl, tmdbGalleryThumbUrl, tmdbImageUrl, tmdbPosterUrl } from '@/lib/tmdb-image'
+import { getTmdbIdb, putTmdbIdb } from '@/lib/tmdb-idb-cache'
 
 const TMDB_PROVIDER_ID = 'tmdb'
 
@@ -176,6 +177,7 @@ export async function cachedTmdbCall<T>(
     loader: (signal?: AbortSignal) => Promise<T>,
     isCacheable: (value: T) => boolean,
     signal?: AbortSignal,
+    opts?: { persistToIdb?: boolean },
 ): Promise<T> {
     await checkTmdbAuthUser()
     const hit = cache.get(key)
@@ -184,8 +186,19 @@ export async function cachedTmdbCall<T>(
     if (pending) return withCallerAbort(pending, signal)
     const gen = tmdbCacheGen
     const promise = (async (): Promise<T> => {
+        // Lazy IDB hydration on a memory miss: a prior session's public metadata avoids the network.
+        if (opts?.persistToIdb) {
+            const stored = await getTmdbIdb<T>(key)
+            if (stored !== null && stored !== undefined && isCacheable(stored)) {
+                if (gen === tmdbCacheGen) cache.set(key, stored)
+                return stored
+            }
+        }
         const value = await loader(undefined)
-        if (gen === tmdbCacheGen && isCacheable(value)) cache.set(key, value)
+        if (gen === tmdbCacheGen && isCacheable(value)) {
+            cache.set(key, value)
+            if (opts?.persistToIdb) void putTmdbIdb(key, value)
+        }
         return value
     })()
     tmdbInflight.set(key, promise)
@@ -404,7 +417,7 @@ const tmdbEpisodeDetailCache = new TmdbLruCache<EpisodeDetail | null>(100, TMDB_
 const tmdbPeopleCache = new TmdbLruCache<{ id: number; name: string; profilePath: string | null } | null>(80, TMDB_CACHE_TTL_MS)
 const tmdbImdbIdCache = new TmdbLruCache<string | null>(80, TMDB_CACHE_TTL_MS)
 
-/** Clears every in-memory TMDB cache (call on auth/key change or logout). */
+/** Clears every in-memory TMDB cache (call on auth/key change or logout). The IDB layer holds only public metadata and is cleared explicitly on logout. */
 export function clearTmdbCaches(): void {
     tmdbCacheGen++
     tmdbMetaCache.clear()
@@ -737,7 +750,7 @@ export async function fetchSeasonEpisodes(tmdbId: number, season: number, signal
     if (signal?.aborted) return []
     const key = tmdbCacheKey('season', tmdbId, season)
     return withAbortSentinel(
-        cachedTmdbCall(tmdbSeasonCache, key, sharedSignal => loadSeasonEpisodes(tmdbId, season, sharedSignal), value => value.length > 0, signal),
+        cachedTmdbCall(tmdbSeasonCache, key, sharedSignal => loadSeasonEpisodes(tmdbId, season, sharedSignal), value => value.length > 0, signal, { persistToIdb: true }),
         () => [],
     )
 }
@@ -999,6 +1012,7 @@ export async function fetchTmdbDetailsAsMeta(
         sharedSignal => loadTmdbDetailsAsMeta(tmdbId, mediaType, sharedSignal),
         value => value.meta?.name !== undefined || value.meta?.poster !== undefined || value.meta?.background !== undefined,
         signal,
+        { persistToIdb: true },
     ), () => ({ meta: {}, imdbId: null, trailerYouTubeId: null }))
 }
 

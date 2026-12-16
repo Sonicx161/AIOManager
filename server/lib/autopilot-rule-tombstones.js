@@ -12,7 +12,11 @@
 // A client that wants the rule back must create it with a NEW id; ids that were
 // never purged (including brand-new ids in the same batch) keep working.
 
+import { uniqueKeyChunks, valuesRows } from './sql-batch.js'
+
 const CHUNK = 500
+// Four bound values per tombstone: 200 rows stays under SQLite's 999-variable floor.
+const TOMBSTONE_BATCH = 200
 
 export const RULE_PURGED_ERROR = 'This Autopilot rule was deleted. Create a new rule instead.'
 
@@ -48,14 +52,17 @@ export async function recordRuleTombstones(conn, owner, entries, now = Date.now(
     if (!owner || typeof owner !== 'string') return 0
     const normalized = normalizeEntries(entries)
     let recorded = 0
-    for (const { id, accountId } of normalized) {
+    // One statement per unique-key chunk: Postgres rejects a multi-row upsert
+    // that touches the same (owner, rule) key twice.
+    for (const chunk of uniqueKeyChunks(normalized, TOMBSTONE_BATCH, (entry) => entry.id)) {
+        const values = valuesRows(chunk.map(({ id, accountId }) => [owner, id, accountId, now]))
         const result = await conn.run(
             `INSERT INTO autopilot_rule_tombstones (owner_sync_user, rule_id, account_id, deleted_at)
-             VALUES ($1, $2, $3, $4)
+             VALUES ${values.sql}
              ON CONFLICT (owner_sync_user, rule_id) DO UPDATE SET
                  account_id = COALESCE(EXCLUDED.account_id, autopilot_rule_tombstones.account_id),
                  deleted_at = EXCLUDED.deleted_at`,
-            [owner, id, accountId, now]
+            values.params
         )
         recorded += result?.changes || 0
     }

@@ -1,21 +1,24 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Activity, AlertTriangle, ArrowRight, Check } from "lucide-react"
 import { formatDistanceToNow } from "date-fns"
 import { Button } from "@/components/ui/button"
 import { AddonIcon } from "@/components/ui/addon-icon"
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog"
 import { FailoverEmptyState } from "@/components/common/PageEmptyStates"
-import { useHistoryStore } from "@/store/historyStore"
+import { useHistoryStore, type HistoryLog } from "@/store/historyStore"
 import { useFailoverStore } from "@/store/failoverStore"
 import { useAccountStore } from "@/store/accountStore"
 import { getPlatformEntry } from "@/lib/platform-registry"
 import { eventTimeText, missedNote, notificationText, readHistoryDetail, reasonSentence, type PlatformResult } from "@/lib/failover-history-detail"
 import { toast } from "@/hooks/use-toast"
 import type { AddonDescriptor } from "@/types/addon"
+import type { Connection } from "@/types/connection"
 import { identifyAddon } from "@/lib/addon-identifier"
 import { normalizeAddonUrl } from "@/lib/utils"
+import { usePageWindow } from "@/lib/use-page-window"
 
 export type FailoverAddon = AddonDescriptor & { manifestUrl?: string }
+export type FailoverLogEntry = { log: HistoryLog; repeats: number }
 
 const findAddon = (url: string, addons: FailoverAddon[]) => {
     const normUrl = normalizeAddonUrl(url).toLowerCase()
@@ -35,6 +38,36 @@ const addonDisplay = (url: string, addons: FailoverAddon[]) => {
     }
 }
 
+interface WindowedListProps {
+    count: number
+    estimateRowHeight: number
+    gap?: number
+    getKey?: (index: number) => string
+    renderRow: (index: number) => React.ReactNode
+}
+
+/** Row-windowed list: only the rows near the viewport are mounted. */
+export function WindowedList({ count, estimateRowHeight, gap = 12, getKey, renderRow }: WindowedListProps) {
+    const estimateSize = useCallback(() => estimateRowHeight, [estimateRowHeight])
+    const itemKey = useCallback((index: number) => (getKey ? getKey(index) : String(index)), [getKey])
+    const { listRef, virtualizer } = usePageWindow({ count, estimateSize, getItemKey: itemKey })
+    const scrollMargin = virtualizer.options.scrollMargin
+    return (
+        <div ref={listRef} style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((row) => (
+                <div
+                    key={row.key}
+                    data-index={row.index}
+                    ref={virtualizer.measureElement}
+                    style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${row.start - scrollMargin}px)`, paddingBottom: gap }}
+                >
+                    {renderRow(row.index)}
+                </div>
+            ))}
+        </div>
+    )
+}
+
 const PlatformResultItem = ({ result, label }: { result: PlatformResult; label: string }) => {
     const entry = getPlatformEntry(result.platform)
     return (
@@ -48,43 +81,12 @@ const PlatformResultItem = ({ result, label }: { result: PlatformResult; label: 
     )
 }
 
-export function FailoverHistory({ addons, accountId }: { addons: FailoverAddon[]; accountId: string }) {
-    const allLogs = useHistoryStore(s => s.logs)
-    const initialize = useHistoryStore(s => s.initialize)
-    const clearLogs = useHistoryStore(s => s.clearLogs)
-    const rulesCount = useFailoverStore(s => s.rules.filter(rule => rule.accountId === accountId).length)
-    const logs = useMemo(() => allLogs.filter(l => l.accountId === accountId), [allLogs, accountId])
-    const connections = useAccountStore(s => s.accounts.find(a => a.id === accountId)?.connections)
-
-    // Collapse consecutive same-type events from one primary: flapping would otherwise flood the log.
-    const groupedLogs = useMemo(() => {
-        const out: Array<{ log: (typeof allLogs)[number]; repeats: number }> = []
-        for (const log of logs) {
-            const prev = out[out.length - 1]
-            if (prev && prev.log.type === log.type && prev.log.primaryName === log.primaryName) {
-                prev.repeats++
-            } else {
-                out.push({ log, repeats: 1 })
-            }
-        }
-        return out
-    }, [logs])
-    const [showAllLogs, setShowAllLogs] = useState(false)
-    const visibleLogs = showAllLogs ? groupedLogs : groupedLogs.slice(0, 8)
-    const [showClearConfirm, setShowClearConfirm] = useState(false)
-    const [isClearing, setIsClearing] = useState(false)
-
-    const handleClearLogs = async () => {
-        setIsClearing(true)
-        try {
-            await clearLogs(accountId)
-            setShowClearConfirm(false)
-        } catch {
-            toast({ variant: 'destructive', title: 'Clear Failed', description: 'Could not clear history for this account.' })
-        } finally {
-            setIsClearing(false)
-        }
-    }
+export function FailoverHistoryRows({ items, addons, connections }: {
+    items: FailoverLogEntry[]
+    addons: FailoverAddon[]
+    connections?: Connection[]
+}) {
+    const getKey = useCallback((index: number) => items[index]?.log.id ?? String(index), [items])
 
     const platformLabel = (result: PlatformResult, all: PlatformResult[]) => {
         const name = getPlatformEntry(result.platform)?.name || result.platform
@@ -114,30 +116,13 @@ export function FailoverHistory({ addons, accountId }: { addons: FailoverAddon[]
         return url.replace(cleanUrl, name);
     }
 
-    useEffect(() => {
-        initialize()
-    }, [initialize, accountId])
-
-    if (logs.length === 0) {
-        return (
-            <FailoverEmptyState rulesCount={rulesCount} addonsCount={addons.length} />
-        )
-    }
-
     return (
-        <>
-        <div data-theme-part="panel" className="bg-card border border-border/40 rounded-2xl p-5 mb-6 shadow-sm">
-            <div className="flex items-center justify-between mb-5">
-                <div>
-                    <h3 className="text-lg font-bold">Event Log</h3>
-                    <p className="text-sm text-foreground/60">Recent autopilot and recovery actions.</p>
-                </div>
-                <Button size="sm" variant="outline" className="min-h-11 sm:min-h-0 shrink-0" onClick={() => setShowClearConfirm(true)} disabled={isClearing}>
-                    {isClearing ? 'Clearing...' : 'Clear history'}
-                </Button>
-            </div>
-            <div className="space-y-3">
-                {visibleLogs.map(({ log, repeats }) => {
+        <WindowedList
+            count={items.length}
+            estimateRowHeight={140}
+            getKey={getKey}
+            renderRow={(index) => {
+                    const { log, repeats } = items[index]
                     const logDate = log.timestamp ? new Date(log.timestamp) : null;
                     const isValidLogDate = logDate && !isNaN(logDate.getTime());
 
@@ -159,7 +144,7 @@ export function FailoverHistory({ addons, accountId }: { addons: FailoverAddon[]
                     const showPair = !!(fromUrl && toUrl && !sameAddon(fromUrl, toUrl))
 
                     return (
-                        <div key={log.id} data-theme-part="panel" className="flex items-start gap-3.5 rounded-2xl border border-border/40 bg-card/70 p-4">
+                        <div data-failover-log={log.id} data-theme-part="panel" className="flex items-start gap-3.5 rounded-2xl border border-border/40 bg-card/70 p-4">
                             {to ? (
                                 <AddonIcon name={to.name} logo={to.logo} className="h-10 w-10 rounded-lg bg-muted/40" />
                             ) : (
@@ -230,13 +215,77 @@ export function FailoverHistory({ addons, accountId }: { addons: FailoverAddon[]
                             </div>
                         </div>
                     )
-                })}
-                {groupedLogs.length > visibleLogs.length && (
-                    <Button size="sm" variant="outline" className="w-full" onClick={() => setShowAllLogs(s => !s)}>
-                        {showAllLogs ? 'Show recent events' : `Show ${groupedLogs.length - visibleLogs.length} older events`}
-                    </Button>
-                )}
+                }}
+            />
+    )
+}
+
+export function FailoverHistory({ addons, accountId }: { addons: FailoverAddon[]; accountId: string }) {
+    const allLogs = useHistoryStore(s => s.logs)
+    const initialize = useHistoryStore(s => s.initialize)
+    const clearLogs = useHistoryStore(s => s.clearLogs)
+    const rulesCount = useFailoverStore(s => s.rules.filter(rule => rule.accountId === accountId).length)
+    const logs = useMemo(() => allLogs.filter(l => l.accountId === accountId), [allLogs, accountId])
+    const connections = useAccountStore(s => s.accounts.find(a => a.id === accountId)?.connections)
+
+    // Collapse consecutive same-type events from one primary: flapping would otherwise flood the log.
+    const groupedLogs = useMemo(() => {
+        const out: FailoverLogEntry[] = []
+        for (const log of logs) {
+            const prev = out[out.length - 1]
+            if (prev && prev.log.type === log.type && prev.log.primaryName === log.primaryName) {
+                prev.repeats++
+            } else {
+                out.push({ log, repeats: 1 })
+            }
+        }
+        return out
+    }, [logs])
+    const [showAllLogs, setShowAllLogs] = useState(false)
+    const visibleLogs = useMemo(() => (showAllLogs ? groupedLogs : groupedLogs.slice(0, 8)), [showAllLogs, groupedLogs])
+    const [showClearConfirm, setShowClearConfirm] = useState(false)
+    const [isClearing, setIsClearing] = useState(false)
+
+    const handleClearLogs = async () => {
+        setIsClearing(true)
+        try {
+            await clearLogs(accountId)
+            setShowClearConfirm(false)
+        } catch {
+            toast({ variant: 'destructive', title: 'Clear Failed', description: 'Could not clear history for this account.' })
+        } finally {
+            setIsClearing(false)
+        }
+    }
+
+    useEffect(() => {
+        initialize()
+    }, [initialize, accountId])
+
+    if (logs.length === 0) {
+        return (
+            <FailoverEmptyState rulesCount={rulesCount} addonsCount={addons.length} />
+        )
+    }
+
+    return (
+        <>
+        <div data-theme-part="panel" className="bg-card border border-border/40 rounded-2xl p-5 mb-6 shadow-sm">
+            <div className="flex items-center justify-between mb-5">
+                <div>
+                    <h3 className="text-lg font-bold">Event Log</h3>
+                    <p className="text-sm text-foreground/60">Recent autopilot and recovery actions.</p>
+                </div>
+                <Button size="sm" variant="outline" className="min-h-11 sm:min-h-0 shrink-0" onClick={() => setShowClearConfirm(true)} disabled={isClearing}>
+                    {isClearing ? 'Clearing...' : 'Clear history'}
+                </Button>
             </div>
+            <FailoverHistoryRows items={visibleLogs} addons={addons} connections={connections} />
+            {groupedLogs.length > visibleLogs.length && (
+                <Button size="sm" variant="outline" className="mt-3 w-full" onClick={() => setShowAllLogs(s => !s)}>
+                    {showAllLogs ? 'Show recent events' : `Show ${groupedLogs.length - visibleLogs.length} older events`}
+                </Button>
+            )}
         </div>
         <ConfirmationDialog
             open={showClearConfirm}

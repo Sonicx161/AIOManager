@@ -54,6 +54,7 @@ import { workspaceKind } from './workspace/workspace-model'
 import { nuvioMembershipCacheKey } from './NuvioOverview'
 import { NuvioTierBadge, StremioSupportersBadge, type StremioMembershipState } from './ConnectionMembershipTab'
 import { connectionGroupNotice, groupConnections, type ConnectionGroupKey } from '@/lib/connection-grouping'
+import { mapConcurrent } from '@/lib/concurrency'
 
 const GROUP_DOT: Record<ConnectionGroupKey, string> = {
     connected: 'bg-success',
@@ -194,9 +195,9 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                 import('@/lib/drivers/factory'),
                 import('@/lib/nuvio-token-cache'),
             ])
-            for (const conn of nuvioConns) {
+            await mapConcurrent(nuvioConns, 4, async conn => {
                 if (cancelled) return
-                if (nuvioMemberFetchedConnections.current.has(conn.id)) continue
+                if (nuvioMemberFetchedConnections.current.has(conn.id)) return
                 // Grid membership shares the workspace's cached read (#32): inside the
                 // TTL a revisit paints the badge with 0 requests; a stale entry paints
                 // first and one background read revalidates it. Keyed per connection
@@ -207,7 +208,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     setNuvioMemberByConnection(prev => new Map(prev).set(conn.id, parseNuvioMemberAccess(cached.value)))
                     if (isDisplayCacheFresh(cached)) {
                         nuvioMemberFetchedConnections.current.add(conn.id)
-                        continue
+                        return
                     }
                 }
                 nuvioMemberFetchedConnections.current.add(conn.id)
@@ -230,7 +231,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                     nuvioMemberFetchedConnections.current.delete(conn.id)
                     trace('connections', 'nuvioMember.error', { connectionId: conn.id, error: err instanceof Error ? err.message : String(err) })
                 }
-            }
+            })
         })().catch(() => { })
         return () => { cancelled = true }
     }, [accountId, statusAccount, connections])

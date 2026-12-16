@@ -4,6 +4,7 @@ import { NoteMeta } from '@/store/notesStore'
 import { ZoomIn, ZoomOut, Maximize, Minimize, Settings2, Target, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SYNCED_SETTINGS_EVENT, type NotesGraphSettings } from '@/lib/synced-settings'
+import { createForceLayout, type LayoutEdge } from '@/lib/notes-graph-layout'
 
 interface NotesGraphProps {
     notes: NoteMeta[]
@@ -27,12 +28,56 @@ interface GraphLink {
     target: GraphNode
 }
 
+interface GraphPalette {
+    primary: string
+    foreground: string
+    info: string
+    muted: string
+    fgAlpha: string
+    linkFull: string
+    linkDim: string
+}
+
+interface SearchState {
+    query: string
+    nodes: GraphNode[]
+    links: GraphLink[]
+    isSearching: boolean
+    matchingIds: Set<string>
+}
+
+// Idle settle: stop the frame loop once the fastest node has stayed slow for a
+// short run of frames. Any interaction or data/theme change wakes it again.
+const SETTLE_SPEED_SQ = 0.0025
+const SETTLE_FRAMES = 12
+
 function getThemeColor(varName: string, fallback: string): string {
     if (typeof document === 'undefined') return fallback
     const val = getComputedStyle(document.documentElement).getPropertyValue(varName).trim()
     if (!val) return fallback
     if (val.startsWith('#') || val.startsWith('rgba') || val.startsWith('rgb')) return val
     return `hsl(${val})`
+}
+
+// Linked stroke colors are derived exactly like the old per-link expression,
+// but once per theme instead of once per link per frame.
+function withAlpha(base: string, alpha: number): string {
+    return base.replace('1)', `${alpha})`).replace('rgb(', 'rgba(')
+}
+
+function resolvePalette(): GraphPalette {
+    const muted = getThemeColor('--muted-foreground', '#a1a1aa')
+    const linkBase = getThemeColor('--muted-foreground', 'rgba(150, 150, 150, 1)')
+    const foreground = getThemeColor('--foreground', '#ffffff')
+    return {
+        primary: getThemeColor('--primary', '#6366f1'),
+        foreground,
+        info: getThemeColor('--info', '#8b5cf6'),
+        muted,
+        fgAlpha: foreground.startsWith('#') ? foreground + '33' : 'rgba(255,255,255,0.2)',
+        linkFull: withAlpha(linkBase, 1 * 0.4),
+        linkDim: withAlpha(linkBase, 0.15 * 0.4),
+    }
 }
 
 const TAG_COLORS = [
@@ -50,6 +95,10 @@ function getTagColor(tag: string | undefined): string {
     let hash = 0
     for (let i = 0; i < tag.length; i++) hash = tag.charCodeAt(i) + ((hash << 5) - hash)
     return TAG_COLORS[Math.abs(hash) % TAG_COLORS.length]
+}
+
+function canonicalLinkKey(a: string, b: string): string {
+    return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`
 }
 
 export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
@@ -93,6 +142,16 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
     const didMountSettingsRef = useRef(false)
     const applyingSyncedSettingsRef = useRef(false)
     const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+    // Frame-loop inputs live in refs so hover/search/pan only ask for a redraw
+    // instead of tearing down and restarting the simulation effect.
+    const wakeRef = useRef<((physics?: boolean) => void) | null>(null)
+    const paletteRef = useRef<GraphPalette | null>(null)
+    const searchCacheRef = useRef<SearchState | null>(null)
+    const hoveredNodeRef = useRef<string | null>(null)
+    const focusedNodeRef = useRef<string | null>(null)
+    const transformRef = useRef(transform)
+    const searchQueryRef = useRef(searchQuery)
 
     const queueSettingsSync = () => {
         if (settingsSyncTimerRef.current) clearTimeout(settingsSyncTimerRef.current)
@@ -155,9 +214,34 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
         return () => document.removeEventListener('fullscreenchange', handler)
     }, [])
 
-    const SPRING_K = 0.05
-    const DAMPING = 0.85
-    
+    // Theme palette: resolved once on mount and again only when the theme
+    // changes (class/style/data-theme on <html>), never per link or per frame.
+    useEffect(() => {
+        paletteRef.current = resolvePalette()
+        const refresh = () => {
+            paletteRef.current = resolvePalette()
+            wakeRef.current?.()
+        }
+        const observer = new MutationObserver(refresh)
+        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
+        return () => observer.disconnect()
+    }, [])
+
+    useEffect(() => {
+        transformRef.current = transform
+        wakeRef.current?.()
+    }, [transform])
+
+    useEffect(() => {
+        searchQueryRef.current = searchQuery
+        wakeRef.current?.()
+    }, [searchQuery])
+
+    useEffect(() => {
+        focusedNodeRef.current = focusedNodeId
+        wakeRef.current?.()
+    }, [focusedNodeId])
+
     const { nodes, links } = useMemo(() => {
         let nodeList: GraphNode[] = notes.map(n => ({
             id: n.id,
@@ -175,6 +259,7 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
         const titleMap = new Map(nodeList.map(n => [n.title.toLowerCase(), n]))
         const linkList: GraphLink[] = []
         const linkedNodeIds = new Set<string>()
+        const seenLinks = new Set<string>()
         
         notes.forEach(note => {
             const source = nodeMap.get(note.id)
@@ -182,7 +267,9 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
             note.wikilinks.forEach(title => {
                 const target = titleMap.get(title.toLowerCase())
                 if (target && target.id !== source.id) {
-                    if (!linkList.some(l => (l.source.id === source.id && l.target.id === target.id) || (l.source.id === target.id && l.target.id === source.id))) {
+                    const key = canonicalLinkKey(source.id, target.id)
+                    if (!seenLinks.has(key)) {
+                        seenLinks.add(key)
                         linkList.push({ source, target })
                         linkedNodeIds.add(source.id)
                         linkedNodeIds.add(target.id)
@@ -219,71 +306,65 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
         return { nodes: nodeList, links: linkList }
     }, [notes, showTags, showOrphans, nodeScale])
 
+    const edges = useMemo<LayoutEdge[]>(() => {
+        const indexById = new Map(nodes.map((n, i) => [n.id, i]))
+        const list: LayoutEdge[] = []
+        for (const link of links) {
+            const source = indexById.get(link.source.id)
+            const target = indexById.get(link.target.id)
+            if (source !== undefined && target !== undefined) list.push({ source, target })
+        }
+        return list
+    }, [nodes, links])
+
     useEffect(() => {
         const canvas = canvasRef.current; if (!canvas) return
-        let animationFrameId: number
-        
-        const draw = () => {
-            const ctx = canvas.getContext('2d'); if (!ctx) return
+        const ctx = canvas.getContext('2d'); if (!ctx) return
 
-            if (centerGravity > 0) {
-                nodes.forEach(n => {
-                    n.vx += -n.x * centerGravity
-                    n.vy += -n.y * centerGravity
-                    if (rotation !== 0) {
-                        const dist = Math.sqrt(n.x * n.x + n.y * n.y)
-                        if (dist > 0) {
-                            const force = rotation * 0.05
-                            n.vx += (-n.y / dist) * force
-                            n.vy += (n.x / dist) * force
-                        }
-                    }
-                })
-            }
-            for (let i = 0; i < nodes.length; i++) {
-                for (let j = i + 1; j < nodes.length; j++) {
-                    const n1 = nodes[i], n2 = nodes[j]
-                    const dx = n2.x - n1.x, dy = n2.y - n1.y
-                    const distSq = dx * dx + dy * dy
-                    if (distSq > 0) {
-                        const dist = Math.sqrt(distSq)
-                        const force = repelStrength / distSq
-                        const fx = (dx / dist) * force, fy = (dy / dist) * force
-                        n1.vx -= fx; n1.vy -= fy; n2.vx += fx; n2.vy += fy
-                    }
-                }
-            }
-            links.forEach(link => {
-                const dx = link.target.x - link.source.x, dy = link.target.y - link.source.y
-                const dist = Math.sqrt(dx * dx + dy * dy)
-                if (dist > 0) {
-                    const force = (dist - linkDistance) * SPRING_K
-                    const fx = (dx / dist) * force, fy = (dy / dist) * force
-                    link.source.vx += fx; link.source.vy += fy
-                    link.target.vx -= fx; link.target.vy -= fy
-                }
-            })
-            nodes.forEach(n => {
-                n.vx *= DAMPING; n.vy *= DAMPING
-                n.x += n.vx; n.y += n.vy
-            })
+        const layout = createForceLayout()
+        const tagColorCache = new Map<string, string>()
+        let animationFrameId = 0
+        let running = false
+        let settleFrames = 0
+        let drawOnly = false
 
+        const tagColor = (tag: string | undefined): string => {
+            if (!tag) return '#3b82f6'
+            let color = tagColorCache.get(tag)
+            if (!color) {
+                color = getTagColor(tag)
+                tagColorCache.set(tag, color)
+            }
+            return color
+        }
+
+        const paint = () => {
+            const palette = paletteRef.current ?? (paletteRef.current = resolvePalette())
+            const view = transformRef.current
             const width = canvas.width, height = canvas.height
             ctx.clearRect(0, 0, width, height)
             ctx.save()
-            ctx.translate(width / 2 + transform.x, height / 2 + transform.y)
-            ctx.scale(transform.scale, transform.scale)
-            
-            const searchLower = searchQuery.toLowerCase()
-            const isSearching = searchLower.length > 0
-            const matchingIds = new Set<string>()
-            if (isSearching) {
-                nodes.forEach(n => { if (n.title.toLowerCase().includes(searchLower)) matchingIds.add(n.id) })
-                links.forEach(l => {
-                    if (matchingIds.has(l.source.id)) matchingIds.add(l.target.id)
-                    if (matchingIds.has(l.target.id)) matchingIds.add(l.source.id)
-                })
+            ctx.translate(width / 2 + view.x, height / 2 + view.y)
+            ctx.scale(view.scale, view.scale)
+
+            const query = searchQueryRef.current
+            let search = searchCacheRef.current
+            if (!search || search.query !== query || search.nodes !== nodes || search.links !== links) {
+                const searchLower = query.toLowerCase()
+                const isSearching = searchLower.length > 0
+                const matchingIds = new Set<string>()
+                if (isSearching) {
+                    nodes.forEach(n => { if (n.title.toLowerCase().includes(searchLower)) matchingIds.add(n.id) })
+                    links.forEach(l => {
+                        if (matchingIds.has(l.source.id)) matchingIds.add(l.target.id)
+                        if (matchingIds.has(l.target.id)) matchingIds.add(l.source.id)
+                    })
+                }
+                search = { query, nodes, links, isSearching, matchingIds }
+                searchCacheRef.current = search
             }
+            const isSearching = search.isSearching
+            const matchingIds = search.matchingIds
 
             const getAlpha = (id1: string, id2?: string) => {
                 if (!isSearching) return 1
@@ -293,27 +374,25 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
             ctx.lineWidth = 1.5
             links.forEach(link => {
                 const alpha = getAlpha(link.source.id, link.target.id)
-                ctx.strokeStyle = getThemeColor('--muted-foreground', 'rgba(150, 150, 150, 1)').replace('1)', `${alpha * 0.4})`).replace('rgb(', 'rgba(')
+                ctx.strokeStyle = alpha === 1 ? palette.linkFull : palette.linkDim
                 ctx.beginPath(); ctx.moveTo(link.source.x, link.source.y); ctx.lineTo(link.target.x, link.target.y); ctx.stroke()
             })
-            
-            const showText = transform.scale > 0.6
-            const primaryColor = getThemeColor('--primary', '#6366f1')
-            const fgColor = getThemeColor('--foreground', '#ffffff')
-            const mutedFg = getThemeColor('--muted-foreground', '#a1a1aa')
-            const fgAlpha = fgColor.startsWith('#') ? fgColor + '33' : 'rgba(255,255,255,0.2)'
+
+            const showText = view.scale > 0.6
+            const hovered = hoveredNodeRef.current
+            const focused = focusedNodeRef.current
             nodes.forEach(n => {
-                const isHovered = hoveredNodeId === n.id
-                const isFocused = focusedNodeId === n.id
+                const isHovered = hovered === n.id
+                const isFocused = focused === n.id
                 const alpha = getAlpha(n.id)
                 ctx.beginPath(); ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2)
                 ctx.globalAlpha = alpha
-                ctx.fillStyle = (isHovered || isFocused) ? primaryColor : n.isTag ? getThemeColor('--info', '#8b5cf6') : getTagColor(n.primaryTag)
+                ctx.fillStyle = (isHovered || isFocused) ? palette.primary : n.isTag ? palette.info : tagColor(n.primaryTag)
                 ctx.fill()
-                ctx.strokeStyle = (isHovered || isFocused) ? fgColor : fgAlpha
+                ctx.strokeStyle = (isHovered || isFocused) ? palette.foreground : palette.fgAlpha
                 ctx.lineWidth = 1.5; ctx.stroke()
                 if (showText || isHovered || isFocused || (isSearching && alpha === 1)) {
-                    ctx.fillStyle = (isHovered || isFocused) ? fgColor : mutedFg
+                    ctx.fillStyle = (isHovered || isFocused) ? palette.foreground : palette.muted
                     ctx.font = `${(isHovered || isFocused) ? 'bold ' : ''}12px Inter, sans-serif`
                     ctx.textAlign = 'center'
                     ctx.fillText(n.title, n.x, n.y + n.radius + 14)
@@ -321,14 +400,47 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
                 ctx.globalAlpha = 1
             })
             ctx.restore()
-            animationFrameId = requestAnimationFrame(draw)
         }
-        draw()
-        return () => cancelAnimationFrame(animationFrameId)
-    }, [nodes, links, transform, hoveredNodeId, focusedNodeId, repelStrength, linkDistance, centerGravity, rotation, searchQuery])
+
+        const frame = () => {
+            animationFrameId = 0
+            if (drawOnly) {
+                drawOnly = false
+                paint()
+                running = false
+                return
+            }
+            const energy = layout.step(nodes, edges, { repelStrength, linkDistance, centerGravity, rotation })
+            settleFrames = energy < SETTLE_SPEED_SQ ? settleFrames + 1 : 0
+            paint()
+            if (settleFrames >= SETTLE_FRAMES) {
+                running = false
+                return
+            }
+            animationFrameId = requestAnimationFrame(frame)
+        }
+
+        const wake = (physics = true) => {
+            if (!running) {
+                running = true
+                drawOnly = !physics
+                animationFrameId = requestAnimationFrame(frame)
+            } else if (physics) {
+                settleFrames = 0
+            }
+        }
+
+        wakeRef.current = wake
+        wake()
+        return () => {
+            cancelAnimationFrame(animationFrameId)
+            running = false
+            if (wakeRef.current === wake) wakeRef.current = null
+        }
+    }, [nodes, edges, links, repelStrength, linkDistance, centerGravity, rotation])
 
     useEffect(() => {
-        const resize = () => { if (canvasRef.current && containerRef.current) { canvasRef.current.width = containerRef.current.clientWidth; canvasRef.current.height = containerRef.current.clientHeight } }
+        const resize = () => { if (canvasRef.current && containerRef.current) { canvasRef.current.width = containerRef.current.clientWidth; canvasRef.current.height = containerRef.current.clientHeight; wakeRef.current?.() } }
         window.addEventListener('resize', resize); resize()
         return () => window.removeEventListener('resize', resize)
     }, [])
@@ -348,12 +460,16 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
             const rect = canvas.getBoundingClientRect()
             const mX = (pos.clientX - rect.left - canvas.width / 2 - transform.x) / transform.scale
             const mY = (pos.clientY - rect.top - canvas.height / 2 - transform.y) / transform.scale
-            let hovered = null
+            let hovered: string | null = null
             for (let i = nodes.length - 1; i >= 0; i--) {
                 const n = nodes[i]; const dx = mX - n.x, dy = mY - n.y
                 if (dx * dx + dy * dy <= n.radius * n.radius + 25) { hovered = n.id; break }
             }
-            setHoveredNodeId(hovered)
+            if (hovered !== hoveredNodeRef.current) {
+                hoveredNodeRef.current = hovered
+                setHoveredNodeId(hovered)
+                wakeRef.current?.(false)
+            }
         }
     }
 

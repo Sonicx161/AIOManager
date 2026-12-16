@@ -91,7 +91,7 @@ type ImportPreview = {
 }
 
 type PendingImport = {
-    text: string
+    data: Record<string, unknown>
     preview: ImportPreview
 }
 
@@ -366,18 +366,6 @@ export function SettingsPage() {
         })
     }
 
-    const filterExportJson = (json: string, sections: Set<string>): string => {
-        const data = JSON.parse(json) as Record<string, unknown>
-        applySectionFilter(data, sections)
-        return JSON.stringify(data, null, 2)
-    }
-
-    const filterImportJson = (json: string, sections: Set<string>): string => {
-        const data = JSON.parse(json) as Record<string, unknown>
-        applySectionFilter(data, sections)
-        return JSON.stringify(data, null, 2)
-    }
-
     const resetFileInput = () => {
         if (fileInputRef.current) {
             fileInputRef.current.value = ''
@@ -478,10 +466,9 @@ export function SettingsPage() {
     const handleConfirmExport = async () => {
         setExporting(true)
         try {
-            const json = await exportAccounts(true)
-            const filtered = filterExportJson(json, exportSections)
+            const json = await exportAccounts(true, exportSections)
 
-            const blob = new Blob([filtered], { type: 'application/json' })
+            const blob = new Blob([json], { type: 'application/json' })
             const url = URL.createObjectURL(blob)
             const now = new Date()
             const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
@@ -525,7 +512,7 @@ export function SettingsPage() {
         }
 
         try {
-            let text = await file.text()
+            const text = await file.text()
             let data: Record<string, unknown>
             try {
                 data = JSON.parse(text) as Record<string, unknown>
@@ -546,7 +533,6 @@ export function SettingsPage() {
                         name: a.name,
                     }))
                 }
-                text = JSON.stringify(data)
                 if (skipped > 0) {
                     toast({ title: 'Syncio export detected', description: `Importing ${syncioAccounts.length} accounts, ${skipped} skipped (no auth key).` })
                 }
@@ -557,7 +543,7 @@ export function SettingsPage() {
                 toast({ variant: 'destructive', title: 'Import Blocked', description: preview.errors[0] })
                 return
             }
-            setPendingImport({ text, preview })
+            setPendingImport({ data, preview })
             setImportAccountMode('merge')
             setImportSections(new Set(['accounts', 'library', 'vault', 'failover', 'settings', 'notes']))
         } catch (error) {
@@ -573,7 +559,10 @@ export function SettingsPage() {
 
         setImporting(true)
         try {
-            const filtered = filterImportJson(pendingImport.text, importSections)
+            // Already parsed for the preview: filter a shallow copy (preview survives
+            // a cancel) and hand the object to the importer instead of re-parsing.
+            const filtered = { ...pendingImport.data }
+            applySectionFilter(filtered, importSections)
             await importAccounts(filtered, false, 'merge', undefined, undefined, importAccountMode)
             await initializeAddonStore()
             const accountCount = useAccountStore.getState().accounts.length

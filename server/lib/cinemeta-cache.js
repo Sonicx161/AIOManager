@@ -1,5 +1,6 @@
 import zlib from 'node:zlib'
 import { Worker } from 'node:worker_threads'
+import { chunkList, valuesRows } from './sql-batch.js'
 
 export const CINEMETA_HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000
 export const CINEMETA_MISS_TTL_MS = 24 * 60 * 60 * 1000
@@ -97,16 +98,18 @@ export const buildRows = (entries, stamp) => {
 
 // Runs inside a transaction on either connection: upserts the rows, then prunes oldest-first past maxRows.
 export const writeRowsInTx = async (t, rows, { rowEstimate, maxRows }) => {
-    for (let offset = 0; offset < rows.length; offset += 100) {
-        const chunk = rows.slice(offset, offset + 100)
-        const values = chunk.map((_, i) => `(${placeholders(i * 5 + 1, 5)})`).join(', ')
+    // One row per (imdb_id, media_type), last write winning as the old per-row
+    // upserts did: Postgres rejects a multi-row upsert that repeats a conflict key.
+    const unique = [...new Map(rows.map((row) => [`${row[0]}:${row[1]}`, row])).values()]
+    for (const chunk of chunkList(unique, 100)) {
+        const values = valuesRows(chunk)
         await t.run(
-            `INSERT INTO cinemeta_meta_cache (imdb_id, media_type, status, payload, fetched_at) VALUES ${values} ` +
+            `INSERT INTO cinemeta_meta_cache (imdb_id, media_type, status, payload, fetched_at) VALUES ${values.sql} ` +
             'ON CONFLICT (imdb_id, media_type) DO UPDATE SET status = excluded.status, payload = excluded.payload, fetched_at = excluded.fetched_at',
-            chunk.flat()
+            values.params
         )
     }
-    const estimate = (rowEstimate ?? 0) + rows.length
+    const estimate = (rowEstimate ?? 0) + unique.length
     if (rowEstimate !== null && estimate <= maxRows) return { total: estimate, pruned: 0 }
     const counted = await t.get('SELECT COUNT(*) AS n FROM cinemeta_meta_cache')
     let total = Number(counted?.n ?? 0)

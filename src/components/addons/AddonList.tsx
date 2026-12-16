@@ -1,5 +1,6 @@
 import { getHostnameIdentifier } from '@/lib/addon-identifier'
 import { triggerSync } from '@/lib/sync-trigger'
+import { usePageWindow } from '@/lib/use-page-window'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import { checkAddonUpdates } from '@/api/addons'
 import { HealthStatus } from '@/lib/addon-health'
@@ -74,6 +75,44 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 
+interface WindowedGridProps {
+  count: number
+  columns: number
+  estimateRowHeight: number
+  gap?: number
+  getKey?: (index: number) => string
+  keepIndex?: number
+  renderCell: (index: number) => React.ReactNode
+}
+
+/** Row-windowed grid: only the rows near the viewport are mounted. */
+export function WindowedGrid({ count, columns, estimateRowHeight, gap = 16, getKey, keepIndex, renderCell }: WindowedGridProps) {
+  const rowCount = Math.ceil(count / Math.max(1, columns))
+  const estimateSize = useCallback(() => estimateRowHeight, [estimateRowHeight])
+  const itemKey = useCallback((index: number) => (getKey ? getKey(index) : String(index)), [getKey])
+  const keepRow = keepIndex != null && keepIndex >= 0 ? Math.floor(keepIndex / Math.max(1, columns)) : -1
+  const { listRef, virtualizer } = usePageWindow({ count: rowCount, estimateSize, getItemKey: itemKey, keepIndex: keepRow })
+  const scrollMargin = virtualizer.options.scrollMargin
+  return (
+    <div ref={listRef} style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map((row) => (
+        <div
+          key={row.key}
+          data-index={row.index}
+          ref={virtualizer.measureElement}
+          style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${row.start - scrollMargin}px)`, paddingBottom: gap }}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap }}>
+            {Array.from({ length: Math.max(0, Math.min(columns, count - row.index * columns)) }, (_, column) => (
+              <div key={column} className="min-w-0">{renderCell(row.index * columns + column)}</div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 interface AddonListProps {
   accountId: string
 }
@@ -90,6 +129,10 @@ export function AddonList({ accountId }: AddonListProps) {
   const [isDesktopAddonListViewport, setIsDesktopAddonListViewport] = useState(() => {
     if (typeof window === 'undefined') return true
     return window.matchMedia('(min-width: 768px)').matches
+  })
+  const [isLargeAddonListViewport, setIsLargeAddonListViewport] = useState(() => {
+    if (typeof window === 'undefined') return true
+    return window.matchMedia('(min-width: 1024px)').matches
   })
   const effectiveAddonListView = addonListView === 'list' && isDesktopAddonListViewport ? 'list' : 'grid'
   const checkRules = useFailoverStore((state) => state.checkRules)
@@ -145,7 +188,6 @@ export function AddonList({ accountId }: AddonListProps) {
     return map
   }, [addons])
 
-  const [visibleCount, setVisibleCount] = useState(200)
   const [reorderDialogOpen, setReorderDialogOpen] = useState(false)
   const [installFromLibraryOpen, setInstallFromLibraryOpen] = useState(false)
 
@@ -398,6 +440,20 @@ export function AddonList({ accountId }: AddonListProps) {
     )
   }, [addons, debouncedSearchQuery, hideDisabled])
 
+  const addonColumns = effectiveAddonListView === 'list' ? 1 : isLargeAddonListViewport ? 3 : isDesktopAddonListViewport ? 2 : 1
+  // Duplicate manifest URLs are legal, so identity pairs the URL with its
+  // stable position: the same pair keys selection, focus and row measurement.
+  const addonIdentity = useCallback(
+    (addon: typeof filteredAddons[number]) => `${addon.transportUrl}::${addonIndexMap.get(addon) ?? 0}`,
+    [addonIndexMap],
+  )
+  const [focusedAddonKey, setFocusedAddonKey] = useState<string | null>(null)
+  const focusedAddonIndex = focusedAddonKey ? filteredAddons.findIndex((addon) => addonIdentity(addon) === focusedAddonKey) : -1
+  const addonRowKey = useCallback((index: number) => {
+    const first = filteredAddons[index * addonColumns]
+    return first ? `${addonIdentity(first)}::${addonColumns}` : `row-${index}`
+  }, [filteredAddons, addonColumns, addonIdentity])
+
   const selectAllAddons = useCallback(() => {
     const newSelected = new Set<string>()
     filteredAddons.forEach(addon => {
@@ -583,13 +639,21 @@ export function AddonList({ accountId }: AddonListProps) {
   useEffect(() => {
     if (typeof window === 'undefined') return
 
-    const mediaQuery = window.matchMedia('(min-width: 768px)')
-    const handleViewportChange = () => setIsDesktopAddonListViewport(mediaQuery.matches)
+    const desktopQuery = window.matchMedia('(min-width: 768px)')
+    const largeQuery = window.matchMedia('(min-width: 1024px)')
+    const handleViewportChange = () => {
+      setIsDesktopAddonListViewport(desktopQuery.matches)
+      setIsLargeAddonListViewport(largeQuery.matches)
+    }
 
     handleViewportChange()
-    mediaQuery.addEventListener('change', handleViewportChange)
+    desktopQuery.addEventListener('change', handleViewportChange)
+    largeQuery.addEventListener('change', handleViewportChange)
 
-    return () => mediaQuery.removeEventListener('change', handleViewportChange)
+    return () => {
+      desktopQuery.removeEventListener('change', handleViewportChange)
+      largeQuery.removeEventListener('change', handleViewportChange)
+    }
   }, [])
 
   if (!account) {
@@ -1002,8 +1066,27 @@ export function AddonList({ accountId }: AddonListProps) {
           ) : (
             <div data-theme-part="panel" className="rounded-2xl border border-border/40 bg-card/40 p-3 shadow-sm">
             <>
-            <StaggerContainer className={effectiveAddonListView === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'}>
-              {filteredAddons.slice(0, visibleCount).map((addon) => {
+            <StaggerContainer>
+              <div
+                onFocusCapture={(event) => {
+                  const el = (event.target as HTMLElement).closest('[data-addon-key]')
+                  if (el) setFocusedAddonKey(el.getAttribute('data-addon-key'))
+                }}
+                onBlurCapture={(event) => {
+                  const next = event.relatedTarget
+                  if (!(next instanceof Node) || !event.currentTarget.contains(next)) setFocusedAddonKey(null)
+                }}
+              >
+              <WindowedGrid
+                count={filteredAddons.length}
+                columns={addonColumns}
+                estimateRowHeight={effectiveAddonListView === 'list' ? 132 : 260}
+                gap={effectiveAddonListView === 'list' ? 8 : 16}
+                getKey={addonRowKey}
+                keepIndex={focusedAddonIndex}
+                renderCell={(cellIndex) => {
+                const addon = filteredAddons[cellIndex]
+                if (!addon) return null
                 const originalIndex = addonIndexMap.get(addon) ?? 0
                 const normUrl = addon.transportUrl.toLowerCase()
                 const linkedRule = linkedRuleMap.get(normUrl)
@@ -1013,7 +1096,8 @@ export function AddonList({ accountId }: AddonListProps) {
                   : null
                 const primaryRule = primaryRuleMap.get(normUrl)
                 return (
-                  <StaggerItem key={`${addon.transportUrl}-${originalIndex}`}>
+                  <div key={addonIdentity(addon)} data-addon-key={addonIdentity(addon)} className="h-full">
+                  <StaggerItem animate={cellIndex < addonColumns * 2}>
                     <AddonCard
                       index={originalIndex}
                       addon={addon}
@@ -1039,21 +1123,12 @@ export function AddonList({ accountId }: AddonListProps) {
                       compact={effectiveAddonListView === 'list'}
                     />
                   </StaggerItem>
+                  </div>
                 )
-              })}
-            </StaggerContainer>
-            {visibleCount < filteredAddons.length && (
-              <div className="flex justify-center pt-4">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setVisibleCount(prev => prev + 200)}
-                  className="gap-1.5 text-xs font-medium"
-                >
-                  Load More ({filteredAddons.length - visibleCount} remaining)
-                </Button>
+                }}
+              />
               </div>
-            )}
+            </StaggerContainer>
             </>
             </div>
           )}

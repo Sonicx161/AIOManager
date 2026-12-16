@@ -3,6 +3,7 @@ import localforage from 'localforage'
 import { triggerSync } from '@/lib/sync-trigger'
 import { encrypt, decrypt } from '@/lib/crypto'
 import { useAuthStore } from '@/store/authStore'
+import { mapConcurrent } from '@/lib/concurrency'
 import { captureSyncOwnership, syncRuntime, type SyncOwnership } from './sync-store-helpers'
 
 const OLD_STORAGE_KEY = 'aiom-notes'
@@ -637,20 +638,21 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     getAllNotesWithContent: async () => {
         await flushPendingPersist()
         const metas = get().notes
-        const results: Note[] = []
-        const unreadableIds: string[] = []
-        for (const meta of metas) {
+        // One IDB read plus one AES-GCM decrypt per uncached note, bounded in
+        // parallel. Results keep the index order; cache writes stay per note.
+        const entries = await mapConcurrent(metas, 8, async (meta): Promise<{ note: Note } | { unreadable: string }> => {
             const cached = cacheGet(meta.id)
             if (cached) {
-                results.push({ ...meta, content: cached.content })
-                continue
+                return { note: { ...meta, content: cached.content } }
             }
             const note = await readNoteFromStorage(meta.id)
-            if (note) {
-                results.push({ ...meta, content: note.content })
-            } else {
-                unreadableIds.push(meta.id)
-            }
+            return note ? { note: { ...meta, content: note.content } } : { unreadable: meta.id }
+        })
+        const results: Note[] = []
+        const unreadableIds: string[] = []
+        for (const entry of entries) {
+            if ('note' in entry) results.push(entry.note)
+            else unreadableIds.push(entry.unreadable)
         }
         // Fail closed: a full export replaces the whole cloud notes array, so an
         // unreadable note (missing record or undecryptable after a key change) must

@@ -404,8 +404,13 @@ async function buildExportData(
     forSync: boolean,
     onLockedAccount?: (account: { id: string; name: string }) => void,
     accounts?: Account[],
+    sections?: Set<string>,
 ): Promise<Record<string, unknown>> {
     const store = await getStore()
+    // No section set means "everything" (sync and existing callers). With a set,
+    // unselected slices are never fetched, decrypted, built or serialized.
+    const wants = (section: string) => !sections || sections.has(section)
+    const includeAccounts = wants('accounts')
     const manifestMap: Record<string, AddonDescriptor['manifest']> = {}
     const portableEntries: Record<string, Record<string, Record<string, string>>> = {}
 
@@ -423,7 +428,7 @@ async function buildExportData(
     }
 
     const lockedExportAccounts: Array<{ id: string; name: string }> = []
-    const exportedAccounts = await Promise.all(
+    const exportedAccounts = includeAccounts ? await Promise.all(
         (accounts ?? store.getState().accounts).map(async (acc) => {
             const secrets = includeCredentialsValue
                 ? await decryptExportedAccountSecrets(getStremioAuthKey(acc), acc.password, decrypt, getEncryptionKey())
@@ -468,9 +473,9 @@ async function buildExportData(
             hidePlatformLogos: acc.hidePlatformLogos,
             }
         })
-    )
+    ) : []
 
-    if (lockedExportAccounts.length > 0) {
+    if (includeAccounts && lockedExportAccounts.length > 0) {
         // Reuse the account-level needs-sign-in state the regular sync already
         // writes for a locked login (accountSync syncAccount catch: expired +
         // SAVED_LOGIN_LOCKED), so the card shows the existing re-enter copy.
@@ -484,14 +489,14 @@ async function buildExportData(
     }
 
     const apiKeys: Record<string, string> = {}
-    for (const acc of store.getState().accounts) {
-        if (includeCredentialsValue && acc.apiKey) apiKeys[acc.id] = acc.apiKey
+    if (includeAccounts) {
+        for (const acc of store.getState().accounts) {
+            if (includeCredentialsValue && acc.apiKey) apiKeys[acc.id] = acc.apiKey
+        }
     }
 
-    const addonStoreModule = await import('@/store/addonStore')
-    const { useAddonStore } = addonStoreModule
-
     if (forSync) {
+        const { useAddonStore } = await import('@/store/addonStore')
         return {
             version: '2.1.0',
             manifests: manifestMap,
@@ -505,62 +510,88 @@ async function buildExportData(
         }
     }
 
-    const { useVaultStore } = await import('@/store/vaultStore')
-    if (useVaultStore.getState().isLocked) {
-        const { useAuthStore } = await import('@/store/authStore')
-        if (useAuthStore.getState().encryptionKey) {
-            await useVaultStore.getState().initialize()
+    const useVaultStore = wants('vault') ? (await import('@/store/vaultStore')).useVaultStore : null
+    if (useVaultStore) {
+        if (useVaultStore.getState().isLocked) {
+            const { useAuthStore } = await import('@/store/authStore')
+            if (useAuthStore.getState().encryptionKey) {
+                await useVaultStore.getState().initialize()
+            }
         }
     }
 
-    const { useNotesStore } = await import('@/store/notesStore')
-    const allNotes = await useNotesStore.getState().getAllNotesWithContent()
-    const notesTrash = useNotesStore.getState().trash || []
+    const useAddonStore = wants('library') ? (await import('@/store/addonStore')).useAddonStore : null
+    const useNotesStore = wants('notes') ? (await import('@/store/notesStore')).useNotesStore : null
+    const allNotes = useNotesStore ? await useNotesStore.getState().getAllNotesWithContent() : []
+    const notesTrash = useNotesStore ? useNotesStore.getState().trash || [] : []
+    const useWatchEventStore = includeAccounts
+        ? (await import('@/store/watchEventStore')).useWatchEventStore
+        : null
 
     const data: Record<string, unknown> = {
         version: '2.1.0',
         exportedAt: new Date().toISOString(),
-        manifests: manifestMap,
-        accounts: exportedAccounts,
-        ...portableSidecarField(portableEntries),
-        deletedAccounts: store.getState().deletedAccounts,
-        restoredAccounts: store.getState().restoredAccounts,
-        apiKeys,
-        profiles: useProfileStore.getState().profiles.map((p) => ({
-            ...p,
-            createdAt: new Date(p.createdAt).toISOString(),
-            updatedAt: new Date(p.updatedAt).toISOString(),
-        })),
-        identity: {
-            name: (await import('@/store/syncStore')).useSyncStore.getState().auth.name,
-        },
-        addons: (() => {
-            const lib = useAddonStore.getState().exportLibrary()
-            return typeof lib === 'string' ? JSON.parse(lib) : lib
-        })(),
-        accountStates: useAddonStore.getState().accountStates,
-        failover: {
-            rules: (await import('@/store/failoverStore')).useFailoverStore.getState().rules,
-            webhook: (await import('@/store/failoverStore')).useFailoverStore.getState().webhook
-        },
-        settings: readSyncedSettings(),
-        changelog: store.getState().changelog.slice(0, 100),
-        vault: useVaultStore.getState().keys,
-        vaultTombstones: useVaultStore.getState().tombstones,
-        watchEvents: (await import('@/store/watchEventStore')).useWatchEventStore.getState().events,
-        watchSnapshot: (await import('@/store/watchEventStore')).useWatchEventStore.getState().snapshot,
-        deletedWatchEvents: (await import('@/store/watchEventStore')).useWatchEventStore.getState().deletedEventKeys,
-        notes: allNotes,
-        notesTrash,
-        customThemes: (() => { try { return JSON.parse(localStorage.getItem('aio-custom-themes') || '[]') } catch { return [] } })(),
+        ...(includeAccounts ? {
+            manifests: manifestMap,
+            accounts: exportedAccounts,
+            ...portableSidecarField(portableEntries),
+            deletedAccounts: store.getState().deletedAccounts,
+            restoredAccounts: store.getState().restoredAccounts,
+            apiKeys,
+        } : {}),
+        ...(wants('library') ? {
+            profiles: useProfileStore.getState().profiles.map((p) => ({
+                ...p,
+                createdAt: new Date(p.createdAt).toISOString(),
+                updatedAt: new Date(p.updatedAt).toISOString(),
+            })),
+        } : {}),
+        ...(wants('settings') ? {
+            identity: {
+                name: (await import('@/store/syncStore')).useSyncStore.getState().auth.name,
+            },
+        } : {}),
+        ...(wants('library') && useAddonStore ? {
+            addons: (() => {
+                const lib = useAddonStore.getState().exportLibrary()
+                return typeof lib === 'string' ? JSON.parse(lib) : lib
+            })(),
+            accountStates: useAddonStore.getState().accountStates,
+        } : {}),
+        ...(wants('failover') ? {
+            failover: {
+                rules: (await import('@/store/failoverStore')).useFailoverStore.getState().rules,
+                webhook: (await import('@/store/failoverStore')).useFailoverStore.getState().webhook
+            },
+        } : {}),
+        ...(wants('settings') ? {
+            settings: readSyncedSettings(),
+            changelog: store.getState().changelog.slice(0, 100),
+        } : {}),
+        ...(useVaultStore ? {
+            vault: useVaultStore.getState().keys,
+            vaultTombstones: useVaultStore.getState().tombstones,
+        } : {}),
+        ...(useWatchEventStore ? {
+            watchEvents: useWatchEventStore.getState().events,
+            watchSnapshot: useWatchEventStore.getState().snapshot,
+            deletedWatchEvents: useWatchEventStore.getState().deletedEventKeys,
+        } : {}),
+        ...(wants('notes') ? {
+            notes: allNotes,
+            notesTrash,
+        } : {}),
+        ...(wants('settings') ? {
+            customThemes: (() => { try { return JSON.parse(localStorage.getItem('aio-custom-themes') || '[]') } catch { return [] } })(),
+        } : {}),
     }
 
     return data
 }
 
-export async function exportAccounts(includeCredentialsValue: boolean) {
+export async function exportAccounts(includeCredentialsValue: boolean, sections?: Set<string>) {
     try {
-        const data = await buildExportData(includeCredentialsValue, false)
+        const data = await buildExportData(includeCredentialsValue, false, undefined, undefined, sections)
         return JSON.stringify(data, null, 2)
     } catch (error) {
         if (import.meta.env.DEV) console.error('Failed to export accounts:', error)

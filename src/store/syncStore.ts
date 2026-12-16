@@ -448,6 +448,19 @@ interface SyncState {
     reset: () => void
 }
 
+// Generation-guarded lazy cache clears: a fast re-login invalidates pending clears.
+let sessionCacheClearGen = 0
+function invalidatePendingSessionCacheClears(): void {
+    sessionCacheClearGen++
+}
+function clearSessionCachesOnLogout(): void {
+    const gen = ++sessionCacheClearGen
+    const stillCurrent = () => gen === sessionCacheClearGen
+    import('@/components/activity/UniversalPlayButton').then(({ clearPlayDeviceCache }) => { if (stillCurrent()) clearPlayDeviceCache() }).catch(() => {})
+    import('@/lib/tmdb-idb-cache').then(({ clearTmdbIdbCache }) => { if (stillCurrent()) clearTmdbIdbCache() }).catch(() => {})
+    import('@/components/activity/detail/JellyfinFavoriteControl').then(({ clearJellyfinFavoriteCache }) => { if (stillCurrent()) clearJellyfinFavoriteCache() }).catch(() => {})
+}
+
 export const useSyncStore = create<SyncState>()(
     persist(
         (set, get) => ({
@@ -567,6 +580,7 @@ export const useSyncStore = create<SyncState>()(
             },
 
             register: async (password: string, name: string = '') => {
+                invalidatePendingSessionCacheClears()
                 if (password.length < 8) {
                     throw new Error('Password must be at least 8 characters.')
                 }
@@ -687,6 +701,7 @@ export const useSyncStore = create<SyncState>()(
                 deviceUnlock?: { syncKey: CryptoKey },
                 context?: PullContext,
             ) {
+                invalidatePendingSessionCacheClears()
                 const recovery = context?.kind === 'recovery' ? context : undefined
                 if (recovery) recovery.ownership.assert()
                 else if (get().isSyncing && !bypassGuard) return
@@ -1725,6 +1740,7 @@ export const useSyncStore = create<SyncState>()(
                 if (syncRuntime.syncBC) { syncRuntime.syncBC.close(); syncRuntime.syncBC = null }
                 endSessionAuthKey()
                 clearSyncCredentialCaches()
+                clearSessionCachesOnLogout()
                 import('@/lib/device-session').then(({ deactivateDeviceAuth }) => deactivateDeviceAuth()).catch(() => {})
                 clearServerAddonReviews()
                 import('@/lib/canonical-base').then(({ clearCanonicalBases }) => clearCanonicalBases()).catch(() => {})
@@ -3124,6 +3140,7 @@ export const useSyncStore = create<SyncState>()(
 
             reset: () => {
                 resetAccountsHydration()
+                clearSessionCachesOnLogout()
                 clearVaultSyncRuntime()
                 syncRuntime.pullSeq++
                 syncRuntime.adoptedSeq = null

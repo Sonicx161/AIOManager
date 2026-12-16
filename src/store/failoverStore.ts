@@ -159,6 +159,10 @@ const _pendingRuleUpdates = new Set<string>()
 // Local edit counter per rule: a state pull never publishes over a rule edited after it started.
 const _ruleEditSeq = new Map<string, number>()
 const markRuleEdited = (ruleId: string) => _ruleEditSeq.set(ruleId, (_ruleEditSeq.get(ruleId) ?? 0) + 1)
+// Per-rule updateRule sequencing: rollback only reverts keys no newer call owns.
+const _updateRuleSeq = new Map<string, number>()
+const _updateRuleFieldSeq = new Map<string, Map<string, number>>()
+const _updateRuleCommitted = new Set<string>()
 // Session-scoped: one automatic restore per rule, with backoff, and a 429 stops all restores until the server's retry time.
 let _restoreSession = createRestoreSession()
 let _restoreRateLimitedUntil = 0
@@ -1504,21 +1508,59 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const generation = get().sessionGeneration
         const before = get().rules.find(r => r.id === ruleId)
         if (!before) return
-        // Server-first validation before this edit publishes anywhere (see addRule).
-        await syncRuleToServer({ ...before, ...updates }, { strict: true })
-        if (get().sessionGeneration !== generation) throw new Error('The session changed while saving this rule. Try again.')
+        const changedKeys = Object.keys(updates)
+        const seq = (_updateRuleSeq.get(ruleId) ?? 0) + 1
+        _updateRuleSeq.set(ruleId, seq)
+        const priorFieldSeq = _updateRuleFieldSeq.get(ruleId) ?? new Map<string, number>()
+        for (const key of changedKeys) priorFieldSeq.set(key, seq)
+        _updateRuleFieldSeq.set(ruleId, priorFieldSeq)
+        for (const committed of [..._updateRuleCommitted]) {
+            const committedSeq = Number(committed.slice(ruleId.length + 1))
+            if (committed.startsWith(`${ruleId}:`) && Number.isFinite(committedSeq) && committedSeq < seq - 1) {
+                _updateRuleCommitted.delete(committed)
+            }
+        }
+        const optimistic: FailoverRule = { ...before, ...updates }
         markRuleEdited(ruleId)
         _pendingRuleUpdates.add(ruleId)
         const timeoutId = setTimeout(() => _pendingRuleUpdates.delete(ruleId), 10000)
+        // Optimistic apply: the edit paints now; a server reject rolls back to this snapshot.
+        set({ rules: get().rules.map(r => r.id === ruleId ? optimistic : r) })
+        resetPollCadence()
+        let serverAccepted = false
         try {
+            await syncRuleToServer(optimistic, { strict: true })
+            if (get().sessionGeneration !== generation) throw new Error('The session changed while saving this rule. Try again.')
+            serverAccepted = true
+            _updateRuleCommitted.add(`${ruleId}:${seq}`)
             const rules = get().rules.map(r => r.id === ruleId ? { ...r, ...updates } : r)
-            set({ rules })
-            resetPollCadence()
             await localforage.setItem(STORAGE_KEY, rules)
             const rule = rules.find(r => r.id === ruleId)
             if (rule) {
                 await reconcileAccountAddonsWithActiveRule(rule)
             }
+        } catch (err) {
+            if (!serverAccepted && get().sessionGeneration === generation) {
+                const current = get().rules.find(r => r.id === ruleId)
+                if (current) {
+                    const fieldSeq = _updateRuleFieldSeq.get(ruleId)
+                    const isLatest = _updateRuleSeq.get(ruleId) === seq
+                    const reverted: FailoverRule = { ...current }
+                    const revertedRecord = reverted as unknown as Record<string, unknown>
+                    const beforeRecord = before as unknown as Record<string, unknown>
+                    const optimisticRecord = optimistic as unknown as Record<string, unknown>
+                    for (const key of changedKeys) {
+                        const owner = fieldSeq?.get(key)
+                        if (owner !== undefined && owner !== seq && _updateRuleCommitted.has(`${ruleId}:${owner}`)) continue
+                        if (!isLatest && owner !== seq && !Object.is(revertedRecord[key], optimisticRecord[key])) continue
+                        revertedRecord[key] = beforeRecord[key]
+                    }
+                    set({ rules: get().rules.map(r => r.id === ruleId ? reverted : r) })
+                    await localforage.setItem(STORAGE_KEY, get().rules).catch(() => {})
+                    toast({ title: 'Autopilot rule update failed', description: 'The change was reverted. Check your connection and try again.', variant: 'destructive' })
+                }
+            }
+            throw err
         } finally {
             clearTimeout(timeoutId)
             _pendingRuleUpdates.delete(ruleId)

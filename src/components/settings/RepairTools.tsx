@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Wrench, KeyRound, PlugZap, ClipboardCopy, Loader2, LifeBuoy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SquircleOverlay } from '@/components/ui/squircle-overlay'
 import { toast } from '@/hooks/use-toast'
 import { copyTextToClipboard } from '@/components/ui/copy-button'
 import { normalizeAddonUrl } from '@/lib/utils'
+import { mapConcurrent } from '@/lib/concurrency'
 import { redactCopyText } from '@/lib/redact-copy'
 import { boundCount, boundMajorMinor, boundVersion, classifySyncError, knownValue, ACCOUNT_STATUS_VALUES, CONNECTION_STATUS_VALUES, CONNECTION_PLATFORM_VALUES } from '@/lib/support-info'
 import { buildSupportCopyText, describeBrowser } from '@/lib/support-info-gather'
@@ -43,6 +44,7 @@ function ActionRow({
     busyLabel,
     disabled,
     onClick,
+    onCancel,
 }: {
     icon: React.ReactNode
     title: string
@@ -52,6 +54,7 @@ function ActionRow({
     busyLabel?: string
     disabled: boolean
     onClick: () => void
+    onCancel?: () => void
 }) {
     return (
         <div data-theme-part="panel" className="flex flex-col gap-3 rounded-2xl border border-border/35 bg-background/35 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -65,15 +68,22 @@ function ActionRow({
                     <p className="max-w-xl text-xs text-muted-foreground">{description}</p>
                 </div>
             </div>
-            <Button
-                variant="outline"
-                onClick={onClick}
-                disabled={disabled || busy}
-                className="h-9 shrink-0 gap-2 self-start text-xs tabular-nums sm:self-auto"
-            >
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                {busy ? (busyLabel || 'Working...') : cta}
-            </Button>
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+                {busy && onCancel ? (
+                    <Button variant="ghost" onClick={onCancel} className="h-9 shrink-0 text-xs">
+                        Cancel
+                    </Button>
+                ) : null}
+                <Button
+                    variant="outline"
+                    onClick={onClick}
+                    disabled={disabled || busy}
+                    className="h-9 shrink-0 gap-2 text-xs tabular-nums"
+                >
+                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    {busy ? (busyLabel || 'Working...') : cta}
+                </Button>
+            </div>
         </div>
     )
 }
@@ -85,25 +95,39 @@ export function RepairTools() {
 
     const [running, setRunning] = useState<ActionKey | null>(null)
     const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+    // Every run mints an id; cancelling or unmounting bumps it so queued
+    // accounts never start, while in-flight ones finish on their own.
+    const runIdRef = useRef(0)
+
+    useEffect(() => () => { runIdRef.current++ }, [])
+
+    const cancelRun = () => {
+        runIdRef.current++
+        setProgress(null)
+        setRunning(null)
+    }
 
     const expiredCount = accounts.filter(a => a.status === 'expired').length
     const connectionAccountCount = accounts.filter(a => a.connections?.some(c => c.enabled)).length
 
     const handleRepairAll = async () => {
         if (accounts.length === 0) return
+        const runId = ++runIdRef.current
         setRunning('repair')
         setProgress({ done: 0, total: accounts.length })
         let ok = 0
         let failed = 0
-        for (const account of accounts) {
+        await mapConcurrent(accounts, 5, async (account) => {
+            if (runIdRef.current !== runId) return
             try {
                 await repairAccount(account.id)
                 ok++
             } catch {
                 failed++
             }
-            setProgress(p => (p ? { ...p, done: p.done + 1 } : p))
-        }
+            setProgress(p => (p && runIdRef.current === runId ? { ...p, done: p.done + 1 } : p))
+        })
+        if (runIdRef.current !== runId) return
         setProgress(null)
         setRunning(null)
         toast({
@@ -119,12 +143,15 @@ export function RepairTools() {
             toast({ title: 'Nothing to re-authenticate', description: 'No accounts are currently expired.' })
             return
         }
+        const runId = ++runIdRef.current
         setRunning('reauth')
         setProgress({ done: 0, total: expired.length })
-        for (const account of expired) {
+        await mapConcurrent(expired, 5, async (account) => {
+            if (runIdRef.current !== runId) return
             try { await syncAccount(account.id) } catch {}
-            setProgress(p => (p ? { ...p, done: p.done + 1 } : p))
-        }
+            setProgress(p => (p && runIdRef.current === runId ? { ...p, done: p.done + 1 } : p))
+        })
+        if (runIdRef.current !== runId) return
         const after = useAccountStore.getState().accounts
         const recovered = expired.filter(e => after.find(a => a.id === e.id)?.status === 'active').length
         const remaining = expired.length - recovered
@@ -143,13 +170,16 @@ export function RepairTools() {
             toast({ title: 'No connections', description: 'No accounts have active native connections.' })
             return
         }
+        const runId = ++runIdRef.current
         setRunning('connections')
         setProgress({ done: 0, total: targets.length })
         const { refreshConnectionStates } = useConnectionStore.getState()
-        for (const account of targets) {
+        await mapConcurrent(targets, 5, async (account) => {
+            if (runIdRef.current !== runId) return
             try { await refreshConnectionStates(account.id) } catch {}
-            setProgress(p => (p ? { ...p, done: p.done + 1 } : p))
-        }
+            setProgress(p => (p && runIdRef.current === runId ? { ...p, done: p.done + 1 } : p))
+        })
+        if (runIdRef.current !== runId) return
         setProgress(null)
         setRunning(null)
         toast({ title: 'Connections Re-checked', description: `Refreshed status for ${targets.length} account${targets.length !== 1 ? 's' : ''}.` })
@@ -262,6 +292,7 @@ export function RepairTools() {
                     busyLabel={`Repairing${pct}`}
                     disabled={running !== null || accounts.length === 0}
                     onClick={handleRepairAll}
+                    onCancel={cancelRun}
                 />
                 <ActionRow
                     icon={<KeyRound className="h-4 w-4" />}
@@ -272,6 +303,7 @@ export function RepairTools() {
                     busyLabel={`Signing in${pct}`}
                     disabled={running !== null || accounts.length === 0}
                     onClick={handleReauth}
+                    onCancel={cancelRun}
                 />
                 <ActionRow
                     icon={<PlugZap className="h-4 w-4" />}
@@ -282,6 +314,7 @@ export function RepairTools() {
                     busyLabel={`Checking${pct}`}
                     disabled={running !== null || connectionAccountCount === 0}
                     onClick={handleRecheckConnections}
+                    onCancel={cancelRun}
                 />
                 <ActionRow
                     icon={<ClipboardCopy className="h-4 w-4" />}
