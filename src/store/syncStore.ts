@@ -67,6 +67,7 @@ import {
     deviceUnlockFromSession,
     resetAccountsHydration,
     isAccountsHydrationComplete,
+    subscribeAccountsHydration,
     LEGACY_SYNC_PASSWORD_KEY,
     syncRuntime,
     armSyncPushDebounce,
@@ -75,6 +76,7 @@ import {
     SYNC_DEBOUNCE_BASE_MS,
     SYNC_IDLE_SMALL_BODY_BYTES,
     resolveCloudIdentity,
+    scopedPersistedAvatar,
     captureSyncOwnership,
     type SyncOwnership,
 } from './sync-store-helpers'
@@ -91,8 +93,26 @@ import { accountNoteProjection, singleAccountNoteChange } from './sync-account-n
 import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY_CACHE_LIMIT, publishEditedPrimary, type AccountNoteEdit, type SavedPrimary } from './sync-primary-publish'
 import { readCommittedNote, readNoteNotice } from './sync-direct-note'
 import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
+import { createHydrationRunner } from './hydration-runner'
 
 let queuedAutoPush: { accountId: string; workspace: string } | null = null
+// Post-pull housekeeping waits for completed hydration (and hydrated accounts
+// for server cleanup) instead of the old fixed 1.5-4 s timers, then yields.
+const runWhenHydrated = createHydrationRunner({
+    isSyncReady: () => useSyncStore.getState().isInitialSyncCompleted,
+    isAccountsReady: () => isAccountsHydrationComplete(),
+    captureOwnership: () => captureSyncOwnership(),
+    sessionId: () => useSyncStore.getState().auth.id,
+    subscribeSync: (listener) => useSyncStore.subscribe(listener),
+    subscribeAccounts: (listener) => useAccountStore.subscribe(listener),
+    subscribeAccountsHydration: (listener) => subscribeAccountsHydration(listener),
+    schedule: (fn) => {
+        // Yield past the render that hydration just enabled: these are
+        // background follow-ups, never something the first screen waits on.
+        if (typeof requestIdleCallback === 'function') requestIdleCallback(() => fn(), { timeout: 1000 })
+        else setTimeout(fn, 0)
+    },
+})
 type WatchExport = ReturnType<ReturnType<typeof useWatchEventStore.getState>['export']>
 type FastRetainedPush = { startedAt: number; originalDeadline: number }
 type PullContext = { kind: 'notification' } | { kind: 'recovery'; ownership: SyncOwnership; priorWorkspace: string }
@@ -713,7 +733,7 @@ export const useSyncStore = create<SyncState>()(
                     // Runs only on a certified pull: a full apply passes the blob's account ids, and a
                     // trusted 304 passes the ids recorded with the unchanged ETag.
                     const scheduleAccountServerCleanup = (blobAccountIds: string[] | null) => {
-                        setTimeout(() => {
+                        runWhenHydrated(() => {
                             import('@/lib/account-server-cleanup').then(async m => {
                                 if (!ownership.current()) return
                                 const { auth } = get()
@@ -741,7 +761,7 @@ export const useSyncStore = create<SyncState>()(
                                     presentConnections: () => useAccountStore.getState().accounts.flatMap(a => (a.connections || []).map(c => `${a.id}:${c.id}`)),
                                 })
                             }).catch(() => {})
-                        }, 4000)
+                        }, { requireAccounts: true })
                     }
                     const storedEtag = get().lastSyncedCloudEtag
                     const sessionUnlocked = !!useAuthStore.getState().encryptionKey
@@ -787,11 +807,11 @@ export const useSyncStore = create<SyncState>()(
                     // Seed and backfill only after this pull certifies its session.
                     let pendingFollowUpPush = false
                     const fireFollowUpPush = () => {
-                        setTimeout(() => {
+                        runWhenHydrated(() => {
                             if (ownership.current() && get().auth.id === id && get().auth.isAuthenticated && get().isInitialSyncCompleted) {
                                 get().syncToRemote(true).catch(() => {})
                             }
-                        }, 1500)
+                        }, { key: `follow-up-push:${id}` })
                     }
                     const requestFollowUpPush = () => {
                         if (get().isInitialSyncCompleted) fireFollowUpPush()
@@ -840,20 +860,21 @@ export const useSyncStore = create<SyncState>()(
                         if (!useWatchEventStore.getState().initialized) {
                             await useWatchEventStore.getState().load()
                         }
-                        setTimeout(() => {
+                        runWhenHydrated(() => {
+                            if (!ownership.current() || get().auth.id !== id) return
                             import('@/lib/activity-server').then(m => {
                                 m.pushCredentialsToServer().catch(() => {})
                                 m.fetchAndMergeServerEvents().catch(() => {})
                             }).catch(() => {})
-                        }, 2000)
-                        setTimeout(() => {
+                        }, { key: `activity-server:${id}` })
+                        runWhenHydrated(() => {
                             import('@/store/account/accountCanonical')
                                 .then(({ reconcileInboundCanonical }) => {
                                     if (ownership.current()) return reconcileInboundCanonical(ownership)
                                 })
                                 .then(changed => { if (changed && ownership.current()) get().syncToRemote(true).catch(() => {}) })
                                 .catch(() => {})
-                        }, 2500)
+                        }, { key: `canonical-reconcile:${id}` })
                         get().addLogEntry({
                             type: 'pull',
                             status: 'success',
@@ -1541,7 +1562,8 @@ export const useSyncStore = create<SyncState>()(
                     // completion path above, only after every required slice has
                     // applied, so a partial restore can never read as "Data loaded.".
 
-                    setTimeout(() => {
+                    runWhenHydrated(() => {
+                        if (!ownership.current() || get().auth.id !== id) return
                         import('@/lib/activity-server').then(async m => {
                             try { await m.pushCredentialsToServer() } catch (e) {
                                 const msg = (e as Error).message
@@ -1558,19 +1580,19 @@ export const useSyncStore = create<SyncState>()(
                             get().addLogEntry({ type: 'push', status: 'error', message: `Activity server import failed: ${msg}`, isAuto: true })
                             console.warn('[Sync] Activity server import failed:', e)
                         })
-                    }, 2000)
+                    }, { key: `activity-server:${id}` })
 
                     // App-open: fold in any inbound canonical writes (AIOStreams) that landed
                     // while this client was away, then push if a Hub actually changed. Without
                     // a local change to trigger a push, this is what reflects inbound writes.
-                    setTimeout(() => {
+                    runWhenHydrated(() => {
                         import('@/store/account/accountCanonical')
                             .then(({ reconcileInboundCanonical }) => {
                                 if (ownership.current()) return reconcileInboundCanonical(ownership)
                             })
                             .then(changed => { if (changed && ownership.current()) get().syncToRemote(true) })
                             .catch(() => {})
-                    }, 2500)
+                    }, { key: `canonical-reconcile:${id}` })
 
                 } catch (e) {
                     // Superseded failures must not retry, roll back, or notify the replacement session.
@@ -2936,7 +2958,8 @@ export const useSyncStore = create<SyncState>()(
                 auth: {
                     id: state.auth.id,
                     name: state.auth.name,
-                    avatar: state.auth.avatar,
+                    // The avatar lives once in aio-identity-v1 (merged below);
+                    // persisting it here duplicated ~231 KB on every write.
                     isAuthenticated: state.auth.isAuthenticated,
                     password: '',
                 },
@@ -2956,13 +2979,24 @@ export const useSyncStore = create<SyncState>()(
                 serverStremioCredentialedAccounts: state.serverStremioCredentialedAccounts,
                 serverCredentialedPlatforms: state.serverCredentialedPlatforms,
             }),
-            merge: (persistedState, currentState) => ({
-                ...currentState,
-                ...(persistedState as Partial<SyncState>),
-                isSyncing: false,
-                isRefreshingFromCloud: false,
-                isInitialSyncCompleted: false,
-            }),
+            merge: (persistedState, currentState) => {
+                const persisted = persistedState as Partial<SyncState> | undefined
+                const persistedAuth = persisted?.auth
+                return {
+                    ...currentState,
+                    ...persisted,
+                    // Keep the identity-profile avatar when an older/newer
+                    // persisted payload omits it from auth.
+                    auth: {
+                        ...currentState.auth,
+                        ...(persistedAuth ?? {}),
+                        avatar: scopedPersistedAvatar(persistedAuth, readIdentityProfile(), currentState.auth.avatar),
+                    },
+                    isSyncing: false,
+                    isRefreshingFromCloud: false,
+                    isInitialSyncCompleted: false,
+                }
+            },
         }
     )
 )

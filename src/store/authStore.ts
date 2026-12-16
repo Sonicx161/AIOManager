@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import {
   deriveKeyAndHash,
   deriveVerifiedKey,
+  deriveSyncKeyRaw,
+  cachePreparedSyncKey,
   generateSalt,
   hashPassword,
   loadSalt,
@@ -131,19 +133,43 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       throw new Error('App is not initialized. Set up a master password or login via Cloud Sync.')
     }
 
+    // Overlap the sync-key derivation with the password check; nothing is
+    // cached or persisted until deriveVerifiedKey accepts the password.
+    const preparedSyncKey = (async () => {
+      try {
+        const { useSyncStore } = await import('@/store/syncStore')
+        const { auth, syncSaltB64 } = useSyncStore.getState()
+        if (!auth.id) return null
+        const keySalt = syncSaltB64 ? Uint8Array.from(atob(syncSaltB64), c => c.charCodeAt(0)) : undefined
+        const raw = await deriveSyncKeyRaw(String(password), keySalt)
+        return { accountId: auth.id, keySalt, raw }
+      } catch {
+        return null
+      }
+    })()
 
     const key = await deriveVerifiedKey(String(password), salt, storedHash)
 
     if (!key) {
+      // Discard the speculative derivation; never write for a rejected password.
+      void preparedSyncKey
       return false
     }
 
-    // The wire credential must exist before the reload-restorable vault key, or a reload in between adopts a stale device token.
-    try {
-      const { useSyncStore } = await import('@/store/syncStore')
-      const { auth, syncSaltB64 } = useSyncStore.getState()
-      await saveSessionCredentialForPassword(auth.id, String(password), syncSaltB64)
-    } catch {}
+    const prepared = await preparedSyncKey
+    if (prepared) {
+      await cachePreparedSyncKey(String(password), prepared.keySalt, prepared.raw)
+      try {
+        await saveSessionCredentialForPassword(prepared.accountId, String(password), undefined, prepared.raw)
+      } catch {}
+    } else {
+      // The wire credential must exist before the reload-restorable vault key, or a reload in between adopts a stale device token.
+      try {
+        const { useSyncStore } = await import('@/store/syncStore')
+        const { auth, syncSaltB64 } = useSyncStore.getState()
+        await saveSessionCredentialForPassword(auth.id, String(password), syncSaltB64)
+      } catch {}
+    }
 
     await saveSessionKey(key)
 

@@ -51,12 +51,15 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { OperationProgress } from '@/components/ui/operation-progress'
 import type { DetailItem } from '@/components/activity/ActivityDetailModal'
 import { lazyChunk } from '@/lib/lazy-chunk'
-import { ActivityHeatmap, ActivitySparkline, WatchFunnel, ContentDonut, FranchiseBars, VelocityChart, WeekComparison, ContributionGraph, SessionDepth, WeeklyRhythm, ComebackRate, DropOffPoint } from '@/components/metrics'
+import { ActivityHeatmap, ActivitySparkline, WatchFunnel, FranchiseBars, VelocityChart, WeekComparison, ContributionGraph, SessionDepth, WeeklyRhythm, ComebackRate, DropOffPoint } from '@/components/metrics'
 import { pressable, PRESSABLE_FOCUS } from '@/components/metrics/pressable'
 import { rankedProfileCount } from '@/components/metrics/profile-counts'
 import { useDropStaleDetailParam } from '@/hooks/useDropStaleDetailParam'
 
 const ActivityDetailModal = lazyChunk(() => import('@/components/activity/ActivityDetailModal').then(m => ({ default: m.ActivityDetailModal })))
+// The only Recharts consumer on this page: keep vendor-charts out of the
+// route wave until the Vault tab actually renders the donut.
+const ContentDonut = lazyChunk(() => import('@/components/metrics/ContentDonut').then(m => ({ default: m.ContentDonut })))
 
 const PERSONA_DESCRIPTIONS: Record<string, string> = {
     'The Completer': 'Finishes over 80% of what they start',
@@ -1007,7 +1010,9 @@ export function MetricsPage() {
                                 </CardTitle>
                             </CardHeader>
                             <CardContent>
-                                <ContentDonut typeCounts={stats.typeCounts} />
+                                <Suspense fallback={<div data-theme-part="skeleton" className="h-[180px] animate-pulse rounded-xl bg-muted/30" />}>
+                                    <ContentDonut typeCounts={stats.typeCounts} />
+                                </Suspense>
                             </CardContent>
                         </Card>
 

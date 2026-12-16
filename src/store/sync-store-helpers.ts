@@ -217,13 +217,41 @@ function claimSyncLock(): () => void {
 }
 
 let _accountsHydrated = false
+const accountsHydrationListeners = new Set<() => void>()
+const accountsHydrationResetHooks = new Set<() => void>()
+
+function notifyAccountsHydration() {
+    for (const listener of [...accountsHydrationListeners]) {
+        try { listener() } catch {}
+    }
+}
+
+// Completion is a plain module flag, so subscribers need an explicit signal:
+// zustand stores can flip their own state before this flag is marked.
+export function subscribeAccountsHydration(listener: () => void): () => void {
+    accountsHydrationListeners.add(listener)
+    return () => { accountsHydrationListeners.delete(listener) }
+}
+
+// One-shot account hydration lives in the App component; a reset (logout,
+// workspace wipe) must clear it or re-login without a reload reuses the old promise.
+export function onAccountsHydrationReset(hook: () => void): () => void {
+    accountsHydrationResetHooks.add(hook)
+    return () => { accountsHydrationResetHooks.delete(hook) }
+}
 
 export function markAccountsHydrated() {
+    if (_accountsHydrated) return
     _accountsHydrated = true
+    notifyAccountsHydration()
 }
 
 export function resetAccountsHydration() {
     _accountsHydrated = false
+    for (const hook of [...accountsHydrationResetHooks]) {
+        try { hook() } catch {}
+    }
+    notifyAccountsHydration()
 }
 
 export function isAccountsHydrationComplete() {
@@ -250,6 +278,18 @@ export function readIdentityProfile(): { id: string | null; name: string; avatar
 
 export function writeIdentityProfile(id: string, name: string, avatar: string | null): void {
     try { localStorage.setItem(IDENTITY_KEY, JSON.stringify({ id, name, avatar })) } catch {}
+}
+
+// The identity profile is browser-global; a persisted payload for another
+// account must not lend its avatar to the current one, even transiently.
+export function scopedPersistedAvatar(
+    persistedAuth: { id?: string; avatar?: string | null } | undefined,
+    identity: { id: string | null },
+    currentAvatar: string | null,
+): string | null {
+    if (!persistedAuth?.id) return currentAvatar
+    if (identity.id !== persistedAuth.id) return null
+    return persistedAuth.avatar ?? currentAvatar
 }
 
 // Upgrade-only identity resolution: a non-empty cloud value wins, otherwise the same-account

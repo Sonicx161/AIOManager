@@ -1,4 +1,4 @@
-import { StateStorage, createJSONStorage } from 'zustand/middleware'
+import { createJSONStorage, type StateStorage } from 'zustand/middleware'
 
 const safeLocalStorage: StateStorage = {
     getItem: (name: string): string | null => {
@@ -31,10 +31,15 @@ const safeLocalStorage: StateStorage = {
                     return null
                 }
                 if (parsed && parsed.state && parsed.state.auth && parsed.state.auth.isAuthenticated) {
-                    try {
-                        localStorage.setItem(`${name}:last-good`, value)
-                    } catch (e) {
-                        console.warn(`[SafeStorage] Failed to back up ${name}`, e)
+                    const backupKey = `${name}:last-good`
+                    // Rewriting the ~233 KB backup on every boot is pure churn:
+                    // only refresh it when the primary value actually differs.
+                    if (localStorage.getItem(backupKey) !== value) {
+                        try {
+                            localStorage.setItem(backupKey, value)
+                        } catch (e) {
+                            console.warn(`[SafeStorage] Failed to back up ${name}`, e)
+                        }
                     }
                 }
             }

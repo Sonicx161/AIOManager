@@ -428,6 +428,31 @@ html.theme-light {
   margin-bottom: 1.5rem;
 }
 
+@keyframes replay-arrow-a {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+@keyframes replay-arrow-b {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.replay-arrow-a {
+  animation: replay-arrow-a 1.5s linear infinite;
+}
+
+.replay-arrow-b {
+  animation: replay-arrow-b 1.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .replay-arrow-a,
+  .replay-arrow-b {
+    animation: none;
+  }
+}
+
 
 .custom-html-container * {
   max-width: 100%;

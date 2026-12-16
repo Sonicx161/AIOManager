@@ -27,7 +27,11 @@ export async function deriveSyncToken(password: string, salt?: string): Promise<
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-let pbkdf2Worker: Worker | null = null
+// Two workers (or one worker + the async main-thread WebCrypto path) so an
+// unlock's password check and sync-key derivation overlap instead of queueing.
+const PBKDF2_MAX_WORKERS = 2
+const pbkdf2Workers: (Worker | null)[] = []
+const pbkdf2WorkerLoad: number[] = []
 let pbkdf2WorkerFailed = false
 let pbkdf2RequestId = 0
 // A healthy worker is however slow the device is; the hard timeout only exists to
@@ -61,16 +65,35 @@ interface Pbkdf2WorkerResponse {
   error?: string
 }
 
-function getPbkdf2Worker(): Worker | null {
+function createPbkdf2Worker(): Worker | null {
   if (pbkdf2WorkerFailed) return null
-  if (pbkdf2Worker) return pbkdf2Worker
   try {
-    pbkdf2Worker = new Worker(new URL('../workers/pbkdf2-worker.ts', import.meta.url))
-    return pbkdf2Worker
+    return new Worker(new URL('../workers/pbkdf2-worker.ts', import.meta.url))
   } catch {
     pbkdf2WorkerFailed = true
     return null
   }
+}
+
+// At most one derivation per worker; the rest run on WebCrypto's async
+// threads, so two concurrent 600k derivations overlap instead of queueing.
+function acquirePbkdf2Worker(): { worker: Worker; slot: number } | null {
+  if (pbkdf2WorkerFailed) return null
+  for (let slot = 0; slot < PBKDF2_MAX_WORKERS; slot++) {
+    if ((pbkdf2WorkerLoad[slot] ?? 0) === 0 && pbkdf2Workers[slot]) {
+      pbkdf2WorkerLoad[slot] = 1
+      return { worker: pbkdf2Workers[slot]!, slot }
+    }
+  }
+  for (let slot = 0; slot < PBKDF2_MAX_WORKERS; slot++) {
+    if (pbkdf2Workers[slot]) continue
+    const worker = createPbkdf2Worker()
+    if (!worker) return null
+    pbkdf2Workers[slot] = worker
+    pbkdf2WorkerLoad[slot] = 1
+    return { worker, slot }
+  }
+  return null
 }
 
 async function derivePbkdf2OnMain(
@@ -102,10 +125,17 @@ function derivePbkdf2ViaWorker(
   iterations: number,
   length: number
 ): Promise<ArrayBuffer> {
-  const worker = getPbkdf2Worker()
-  if (!worker) {
-    trace('crypto', 'pbkdf2.path', { path: 'main', reason: 'no-worker' })
+  const acquired = acquirePbkdf2Worker()
+  if (!acquired) {
+    trace('crypto', 'pbkdf2.path', { path: 'main', reason: 'no-idle-worker' })
     return derivePbkdf2OnMain(password, salt, iterations, length)
+  }
+  const { worker, slot } = acquired
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    pbkdf2WorkerLoad[slot] = Math.max(0, (pbkdf2WorkerLoad[slot] ?? 1) - 1)
   }
   const id = ++pbkdf2RequestId
   const requestStart = Date.now()
@@ -119,6 +149,7 @@ function derivePbkdf2ViaWorker(
       if (!completed) {
         completed = true
         cleanup()
+        release()
         clearTimeout(timer)
         resolve(value)
       }
@@ -137,7 +168,9 @@ function derivePbkdf2ViaWorker(
       }
     }
     const onError = () => {
-      pbkdf2WorkerFailed = true
+      // A crashed worker is dead: evict it so acquirePbkdf2Worker never hands it out again.
+      worker.terminate()
+      if (pbkdf2Workers[slot] === worker) pbkdf2Workers[slot] = null
       trace('crypto', 'pbkdf2.path', { path: 'main', reason: 'worker-error' })
       doResolve(derivePbkdf2OnMain(password, salt, iterations, length))
     }
@@ -148,8 +181,8 @@ function derivePbkdf2ViaWorker(
     // The fallback only starts after the worker is terminated, so one request never
     // runs two derivations concurrently; on timeout the worker is presumed dead.
     const timer = setTimeout(() => {
-      pbkdf2WorkerFailed = true
       worker.terminate()
+      if (pbkdf2Workers[slot] === worker) pbkdf2Workers[slot] = null
       trace('crypto', 'pbkdf2.path', { path: 'main', reason: 'worker-timeout' })
       doResolve(derivePbkdf2OnMain(password, salt, iterations, length))
     }, pbkdf2WorkerTimeoutMs())
@@ -413,10 +446,27 @@ export async function deriveSyncEncryptionKey(password: string, salt?: Uint8Arra
   return key
 }
 
-export async function exportSyncKeyRaw(password: string, salt?: Uint8Array): Promise<Uint8Array> {
+export async function deriveSyncKeyRaw(password: string, salt?: Uint8Array): Promise<Uint8Array> {
   const effectiveSalt = salt ?? SYNC_KEY_SALT
   const bits = await runPbkdf2(String(password), effectiveSalt, PBKDF2_ITERATIONS, 256)
   return new Uint8Array(bits)
+}
+
+// Seeds the cache only once the password is verified, so a wrong password can
+// never poison the entry a later correct unlock would read.
+export async function cachePreparedSyncKey(password: string, salt: Uint8Array | undefined, raw: Uint8Array): Promise<void> {
+  const effectiveSalt = salt ?? SYNC_KEY_SALT
+  const key = await importSyncKey(raw)
+  cacheSyncKey(await syncKeyCacheKey(String(password), effectiveSalt), key)
+}
+
+export async function exportSyncKeyRaw(password: string, salt?: Uint8Array): Promise<Uint8Array> {
+  const effectiveSalt = salt ?? SYNC_KEY_SALT
+  const raw = await deriveSyncKeyRaw(String(password), effectiveSalt)
+  // Prime deriveSyncEncryptionKey: the first sync/decrypt after this call must
+  // be a cache hit, not a third 600k PBKDF2 derivation.
+  await cachePreparedSyncKey(String(password), effectiveSalt, raw)
+  return raw
 }
 
 export async function importSyncKey(raw: Uint8Array): Promise<CryptoKey> {

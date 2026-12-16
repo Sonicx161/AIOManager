@@ -1,7 +1,6 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useMemo, useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { preloadRouteChunk } from '@/routes'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
@@ -9,7 +8,6 @@ import { useSyncStore } from '@/store/syncStore'
 import { useFailoverStore, type FailoverRule } from '@/store/failoverStore'
 import { LogOut, Users, Package, Activity, BarChart3, Settings, HelpCircle, KeyRound, StickyNote, MoreHorizontal, X, Search, CloudOff, RefreshCw, Cloud, Zap, ZapOff, AlertTriangle, Check, Eye, EyeOff } from 'lucide-react'
 import { PriorityPillNav } from '@/components/ui/priority-nav'
-import { navDotMotion } from '@/components/layout/nav-dot-motion'
 import { useAccountStore, getAccountEmail } from '@/store/accountStore'
 import { useUIStore } from '@/store/uiStore'
 import { useAddonStore } from '@/store/addonStore'
@@ -55,8 +53,15 @@ const MORE_NAV = [
   { to: '/settings', icon: Settings, label: 'Settings', match: (p: string) => p === '/settings' },
 ]
 
-function NavDot({ crossfade }: { crossfade: boolean }) {
-  return <motion.div {...navDotMotion(crossfade, useReducedMotion() === true)} className="absolute top-1 w-1 h-1 rounded-full bg-primary" />
+function NavDot({ visible, crossfade }: { visible: boolean; crossfade: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className={`absolute top-1 w-1 h-1 rounded-full bg-primary transition-all duration-200 ease-out motion-reduce:transition-none ${
+        visible ? 'opacity-100 scale-100' : crossfade ? 'opacity-0 scale-100' : 'opacity-0 scale-0'
+      }`}
+    />
+  )
 }
 
 interface MobileMoreTriggerProps {
@@ -75,11 +80,7 @@ function MobileMoreTrigger({ moreOpen, setMoreOpen, isMoreActive }: MobileMoreTr
       className={`relative flex flex-col items-center justify-center pt-3 pb-1 px-1 w-full transition-colors ${isMoreActive || moreOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground'}`}
       aria-label="More options"
     >
-      <AnimatePresence>
-        {isMoreActive && !moreOpen && (
-          <NavDot crossfade={false} />
-        )}
-      </AnimatePresence>
+      <NavDot visible={isMoreActive && !moreOpen} crossfade={false} />
       <MoreHorizontal className="h-5 w-5 mb-0.5" />
       <span className="text-xs font-medium tracking-tight">More</span>
     </button>
@@ -132,11 +133,7 @@ export function MobileBottomNav() {
             onTouchStart={() => preloadRouteChunk(item.to)}
             className={`relative flex flex-col items-center justify-center pt-3 pb-1 px-1 w-full transition-colors ${isActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground'}`}
           >
-            <AnimatePresence custom={crossfade}>
-              {isActive && (
-                <NavDot crossfade={crossfade} />
-              )}
-            </AnimatePresence>
+            <NavDot visible={isActive} crossfade={crossfade} />
             <Icon className="h-5 w-5 mb-0.5" />
             <span className="text-xs font-medium tracking-tight">{item.label}</span>
           </Link>
@@ -145,68 +142,61 @@ export function MobileBottomNav() {
       <MobileMoreTrigger moreOpen={moreOpen} setMoreOpen={setMoreOpen} isMoreActive={isMoreActive} />
 
       {createPortal(
-        <AnimatePresence>
-          {moreOpen && (
-            <>
-              <motion.div
-                data-theme-part="dialog-overlay"
-                data-theme-overlay=""
-                className="fixed inset-0 z-40 bg-black/20 backdrop-blur-sm"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={() => setMoreOpen(false)}
-              />
-              <motion.div
-                data-theme-part="menu"
-                data-theme-overlay=""
-                className="fixed left-0 right-0 z-40 bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)]"
-                style={{ bottom: 'var(--aioman-tabbar-height, 80px)' }}
-                initial={{ y: 420 }}
-                animate={{ y: 0 }}
-                exit={{ y: 420 }}
-                transition={{ type: 'spring', stiffness: 400, damping: 35 }}
-              >
-                <div className="flex items-center justify-between px-5 pt-5 pb-3">
-                    <span className="text-xs font-medium uppercase text-foreground/60">More</span>
-                    <Button variant="ghost" onClick={() => setMoreOpen(false)} className="h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
-                        <X className="h-4 w-4" />
-                    </Button>
-                </div>
-                <div className="grid grid-cols-3 gap-3 px-4 pb-6">
-                    {MORE_NAV.map((item) => {
-                        const isActive = item.match(location.pathname)
-                        const Icon = item.icon
-                        return (
-                            <Link
-                                data-theme-part="nav-item"
-                                data-state={isActive ? 'active' : 'inactive'}
-                                aria-current={isActive ? 'page' : undefined}
-                                key={item.to}
-                                to={item.to}
-                                onClick={() => setMoreOpen(false)}
-                                onPointerEnter={() => preloadRouteChunk(item.to)}
-                                onFocus={() => preloadRouteChunk(item.to)}
-                                onTouchStart={() => preloadRouteChunk(item.to)}
-                                className={`flex flex-col items-center justify-center py-5 px-3 rounded-2xl transition-colors gap-2.5 ${isActive ? 'bg-primary/12 text-primary' : 'text-foreground/70 hover:bg-muted/50 hover:text-foreground'}`}
-                            >
-                                {item.to === '/replay' ? (
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="m11 19-9-7 9-7v14z" opacity="0.5" />
-                                        <path d="m22 19-9-7 9-7v14z" />
-                                    </svg>
-                                ) : (
-                                    Icon && <Icon className="h-6 w-6" />
-                                )}
-                                <span className="text-sm font-bold">{item.label}</span>
-                            </Link>
-                    )
-                  })}
-                </div>
-              </motion.div>
-            </>
-          )}
-        </AnimatePresence>,
+        <>
+          <div
+            data-theme-part="dialog-overlay"
+            data-theme-overlay=""
+            aria-hidden={!moreOpen}
+            className={`fixed inset-0 z-40 bg-black/20 backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${moreOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+            onClick={() => setMoreOpen(false)}
+          />
+          <nav
+            data-theme-part="menu"
+            data-theme-overlay=""
+            aria-label="Mobile navigation"
+            aria-hidden={!moreOpen}
+            inert={!moreOpen}
+            className={`fixed left-0 right-0 z-40 bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
+            style={{ bottom: 'var(--aioman-tabbar-height, 80px)' }}
+          >
+            <div className="flex items-center justify-between px-5 pt-5 pb-3">
+                <span className="text-xs font-medium uppercase text-foreground/60">More</span>
+                <Button variant="ghost" onClick={() => setMoreOpen(false)} className="h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
+                    <X className="h-4 w-4" />
+                </Button>
+            </div>
+            <div className="grid grid-cols-3 gap-3 px-4 pb-6">
+                {MORE_NAV.map((item) => {
+                    const isActive = item.match(location.pathname)
+                    const Icon = item.icon
+                    return (
+                        <Link
+                            data-theme-part="nav-item"
+                            data-state={isActive ? 'active' : 'inactive'}
+                            aria-current={isActive ? 'page' : undefined}
+                            key={item.to}
+                            to={item.to}
+                            onClick={() => setMoreOpen(false)}
+                            onPointerEnter={() => preloadRouteChunk(item.to)}
+                            onFocus={() => preloadRouteChunk(item.to)}
+                            onTouchStart={() => preloadRouteChunk(item.to)}
+                            className={`flex flex-col items-center justify-center py-5 px-3 rounded-2xl transition-colors gap-2.5 ${isActive ? 'bg-primary/12 text-primary' : 'text-foreground/70 hover:bg-muted/50 hover:text-foreground'}`}
+                        >
+                            {item.to === '/replay' ? (
+                                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="m11 19-9-7 9-7v14z" opacity="0.5" />
+                                    <path d="m22 19-9-7 9-7v14z" />
+                                </svg>
+                            ) : (
+                                Icon && <Icon className="h-6 w-6" />
+                            )}
+                            <span className="text-sm font-bold">{item.label}</span>
+                        </Link>
+                )
+              })}
+            </div>
+          </nav>
+        </>,
         document.body
       )}
     </div>
@@ -236,12 +226,12 @@ function NavIcon({ item, active, animated = true, className = 'h-[15px] w-[15px]
       )
     }
     return (
-      <motion.div initial="initial" animate="animate" className="flex items-center justify-center">
-        <motion.svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <motion.path d="m11 19-9-7 9-7v14z" variants={{ initial: { opacity: 0.4 }, animate: { opacity: [0.4, 1, 0.4], transition: { repeat: Infinity, duration: 1.5, ease: 'linear' } } }} />
-          <motion.path d="m22 19-9-7 9-7v14z" variants={{ initial: { opacity: 1 }, animate: { opacity: [1, 0.4, 1], transition: { repeat: Infinity, duration: 1.5, ease: 'linear' } } }} />
-        </motion.svg>
-      </motion.div>
+      <div className="flex items-center justify-center">
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path className="replay-arrow-a" d="m11 19-9-7 9-7v14z" />
+          <path className="replay-arrow-b" d="m22 19-9-7 9-7v14z" />
+        </svg>
+      </div>
     )
   }
   const Icon = item.icon

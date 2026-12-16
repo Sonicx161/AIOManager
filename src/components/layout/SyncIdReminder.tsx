@@ -3,7 +3,6 @@ import { Rocket } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { useSyncStore } from '@/store/syncStore'
-import { motion, AnimatePresence } from 'framer-motion'
 
 export function SyncIdReminder() {
     const auth = useSyncStore(s => s.auth)
@@ -22,14 +21,13 @@ export function SyncIdReminder() {
 
 
     return (
-        <AnimatePresence>
-            {show && (
-                <motion.div data-theme-part="panel"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="bg-primary/12 border-b border-primary/25 overflow-hidden relative"
-                >
+        <div
+            aria-hidden={!show}
+            inert={!show}
+            className={`grid transition-all duration-300 ease-out motion-reduce:transition-none ${show ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
+        >
+            <div className="overflow-hidden">
+                <div data-theme-part="panel" className="bg-primary/12 border-b border-primary/25 overflow-hidden relative">
                     <div className="max-w-[1800px] mx-auto w-full px-4 py-3 flex flex-col md:flex-row items-center justify-between gap-4">
                         <div className="flex items-center gap-3">
                             <div data-theme-part="badge" className="h-10 w-10 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
@@ -61,8 +59,8 @@ export function SyncIdReminder() {
                             </Button>
                         </div>
                     </div>
-                </motion.div>
-            )}
-        </AnimatePresence>
+                </div>
+            </div>
+        </div>
     )
 }

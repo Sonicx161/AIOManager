@@ -6,11 +6,14 @@ import { useUIStore } from '@/store/uiStore'
 import { useProfileStore } from '@/store/profileStore'
 import { useFailoverStore } from '@/store/failoverStore'
 import { useSyncStore, markAccountsHydrated } from '@/store/syncStore'
+import { onAccountsHydrationReset } from '@/store/sync-store-helpers'
+import { createAccountsHydration } from '@/lib/accounts-hydration'
+import { canWarmOnConnection } from '@/lib/preload-connection'
 import { useNotesStore } from '@/store/notesStore'
 import { preloadRouteChunk } from '@/routes'
 import { scheduleIdleRoutePreload, shouldSkipIdlePreload } from '@/lib/idle-route-preload'
 import { useNavigate, Routes, Route } from 'react-router-dom'
-import { useEffect, useRef, useState, Suspense } from 'react'
+import { useEffect, useRef, useState, useMemo, Suspense } from 'react'
 
 import { AppLoader, LoadingScreen } from '@/components/common/LoadingScreen'
 import { lazyChunk } from '@/lib/lazy-chunk'
@@ -34,6 +37,13 @@ const KronoriumShell = lazyChunk(() => import('@/components/app/KronoriumShell')
 // effect and the visibility gate so a refocus right after boot does not repeat the boot sync.
 let lastFullSyncAt = 0
 
+// Overlap the post-unlock chunks with password entry only on a fast link:
+// on a constrained one the parse competes with the KDF and delays unlock.
+function canWarmPostUnlockChunks(): boolean {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string; downlink?: number } }).connection
+  return canWarmOnConnection(connection, window.matchMedia?.('(pointer: fine)')?.matches ?? false)
+}
+
 function App() {
   const navigate = useNavigate()
   const [showShortcuts, setShowShortcuts] = useState(false)
@@ -48,9 +58,22 @@ function App() {
   const isLocked = useAuthStore((state) => state.isLocked)
   const encryptionKey = useAuthStore((state) => state.encryptionKey)
   const [baseReady, setBaseReady] = useState(false)
+  const [accountsHydrated, setAccountsHydrated] = useState(false)
   const [extraReady, setExtraReady] = useState(false)
   const [storageUnavailable, setStorageUnavailable] = useState(false)
   const [initError, setInitError] = useState<string | null>(null)
+
+  // Accounts are the one heavy post-login store the login gate does not need:
+  // hydrate on first engagement with the form (focus) or on unlock, never before.
+  const accountsHydration = useMemo(() => createAccountsHydration({
+    initialize: initializeAccounts,
+    isHydrated: () => useAccountStore.getState().hydrated,
+    onHydrated: () => {
+      markAccountsHydrated()
+      setAccountsHydrated(true)
+    },
+  }), [initializeAccounts])
+  const startAccountsHydration = accountsHydration.start
 
   const auth = useSyncStore(s => s.auth)
 
@@ -75,8 +98,7 @@ function App() {
 
       try {
         initializeUI()
-        const accountsReady = initializeAccounts()
-        await Promise.all([initializeAuth(), accountsReady])
+        await initializeAuth()
         // Download the matched route's chunk (or the login screen) in parallel
         // with the remaining store hydration instead of after it. Mirrors the
         // render guard below so nobody downloads a page they cannot see.
@@ -96,8 +118,12 @@ function App() {
           preloadRouteChunk(window.location.pathname)
           void AuthenticatedShell.preload()
         }
-        await accountsReady
-        markAccountsHydrated()
+        if (locked) {
+          // The login gate needs auth and UI only; account hydration starts
+          // on engagement (or unlock) and flips the session gate when it lands.
+        } else {
+          await startAccountsHydration()
+        }
 
         await storageProbe
         setBaseReady(true)
@@ -109,14 +135,43 @@ function App() {
     }
 
     init()
-  }, [initializeAccounts, initializeAddons, initializeAuth, initializeUI, initializeProfiles, initializeFailover, startFailoverAutomation, initializeNotes])
+  }, [initializeAccounts, initializeAddons, initializeAuth, initializeUI, initializeProfiles, initializeFailover, startFailoverAutomation, initializeNotes, startAccountsHydration])
+
+  // Kick the deferred account hydration on first engagement with the login
+  // gate, or as soon as the vault unlocks (device restore, submit).
+  useEffect(() => {
+    if (!baseReady) return
+    const start = () => {
+      void startAccountsHydration().catch((error) => {
+        const message = error instanceof Error ? error.message : 'Unknown initialization error'
+        if (import.meta.env.DEV) console.error('[Init] Account hydration failed:', error)
+        setInitError(message)
+      })
+    }
+    if (!isLocked) {
+      start()
+      return
+    }
+    window.addEventListener('focusin', start, { once: true })
+    return () => window.removeEventListener('focusin', start)
+  }, [baseReady, isLocked, startAccountsHydration])
 
   // Deferred half of the old init: starts right after the base gate flips,
   // in the background on the login screen and as a render gate for
   // authenticated sessions (identical wait to before for them).
   const extraStarted = useRef(false)
+  // Logout wipes the stores and resets the accounts-hydration flag, but this
+  // component's one-shot promise/state survive: clear them so re-login re-runs.
+  useEffect(() => onAccountsHydrationReset(() => {
+    accountsHydration.reset()
+    extraStarted.current = false
+    setAccountsHydrated(false)
+  }), [accountsHydration])
   useEffect(() => {
     if (!baseReady || extraStarted.current) return
+    // Wait for the account store (started on engagement with the login gate)
+    // so addons/profiles/notes/failover always hydrate against real accounts.
+    if (!accountsHydrated) return
     extraStarted.current = true
     const init = async () => {
       try {
@@ -159,14 +214,15 @@ function App() {
       }
     }
     init()
-  }, [baseReady, initializeAddons, initializeProfiles, initializeFailover, startFailoverAutomation, initializeNotes])
+  }, [baseReady, accountsHydrated, initializeAddons, initializeProfiles, initializeFailover, startFailoverAutomation, initializeNotes])
 
   // Authenticated is only true when the full store set is hydrated; the login
   // screen itself unlocks at baseReady so the vault unlock and sign-in flows
   // never wait on addon/profile/notes/failover reads.
-  const sessionReady = auth.isAuthenticated && !isLocked && !!encryptionKey
+  const hasSession = auth.isAuthenticated && !isLocked && !!encryptionKey
+  const sessionReady = hasSession && accountsHydrated
   const isInitialized = baseReady && extraReady
-  const renderReady = baseReady && (!sessionReady || extraReady)
+  const renderReady = baseReady && (!hasSession || (accountsHydrated && extraReady))
 
   // On the login screen the shell chunk would only be pulled after
   // authentication; idle-preload it (same gates as route preloading) once the
@@ -177,11 +233,14 @@ function App() {
     if (!renderReady || sessionReady) return
     if (shouldSkipIdlePreload((navigator as (Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }) | undefined)?.connection)) return
     let cancelled = false
+    const returning = auth.isAuthenticated
+    const warmEarly = returning && canWarmPostUnlockChunks()
     LoginPage.preload()
-      .then(() => new Promise<void>(resolve => setTimeout(resolve, 2500)))
+      .then(() => warmEarly ? undefined : new Promise<void>(resolve => setTimeout(resolve, 2500)))
       .then(() => {
         if (cancelled) return
         void AuthenticatedShell.preload()
+        if (warmEarly) preloadRouteChunk(window.location.pathname)
         // The auth-path prefetch chunks skipped their idle slot while the
         // login form was loading; fetch them here too.
         import('@/store/addon/addonDeployment').catch(() => {})
@@ -189,7 +248,19 @@ function App() {
       })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [renderReady, sessionReady])
+  }, [renderReady, sessionReady, auth.isAuthenticated])
+
+  // Focusing the login form is the strongest "about to unlock" signal: warm
+  // the shell and route while the user types instead of after the KDF.
+  useEffect(() => {
+    if (!renderReady || sessionReady || !auth.isAuthenticated || !canWarmPostUnlockChunks()) return
+    const warm = () => {
+      void AuthenticatedShell.preload()
+      preloadRouteChunk(window.location.pathname)
+    }
+    window.addEventListener('focusin', warm, { once: true })
+    return () => window.removeEventListener('focusin', warm)
+  }, [renderReady, sessionReady, auth.isAuthenticated])
 
   useEffect(() => {
     if (!renderReady || sessionReady) return
