@@ -42,6 +42,7 @@ import type {
 import { liveObservationFresh } from './now-status.ts'
 import { buildRemoteCommandPath, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
 import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-lookup.ts'
+import { aiostreamsLeafItemId, aiostreamsSeriesItemId } from '../watch-state/aiostreams-item-ids.ts'
 
 export type * from './types.ts'
 
@@ -1519,7 +1520,77 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             if (result.items.length === 0 || fresh === 0) break
             if (result.total !== null ? startIndex >= result.total : result.items.length < 200) break
         }
-        return episodes
+        if (episodes.some(episode => episode.Type === 'Episode')) return episodes
+        // Servers that ignore ParentId here still serve /Shows/{id}/Episodes (both facades do).
+        const shown: JellyfinItem[] = []
+        const shownSeen = new Set<string>()
+        let shownStart = 0
+        try {
+            for (let page = 0; page < 10; page++) {
+                const res = await request({
+                    label: 'Shows/{seriesId}/Episodes',
+                    path: `/Shows/${encodeURIComponent(seriesId)}/Episodes?StartIndex=${shownStart}&Limit=200`,
+                    token: accessToken,
+                    signal,
+                })
+                const rows = Array.isArray(res) ? res : isRecord(res) && Array.isArray(res.Items) ? res.Items : null
+                if (rows === null) break
+                const total = !Array.isArray(res) && isRecord(res) ? parseTotalRecordCount(res.TotalRecordCount) : null
+                let fresh = 0
+                for (const row of rows) {
+                    const episode = parseItem(row, 'Episode lookup')
+                    if (shownSeen.has(episode.Id)) continue
+                    shownSeen.add(episode.Id)
+                    shown.push(episode)
+                    fresh++
+                }
+                shownStart += rows.length
+                if (rows.length === 0 || fresh === 0) break
+                if (total !== null ? shownStart >= total : rows.length < 200) break
+            }
+        } catch (error) {
+            if (signal.aborted) throw error
+            return episodes
+        }
+        return shown.length > 0 ? shown : episodes
+    }
+
+    /** AIOStreams ids are deterministic and its /Items ignores AnyProviderIdEquals; read the packed id directly.
+     * On other products that read 404s and this returns null. */
+    async function resolveDeterministicAiostreams(
+        accessToken: string,
+        userId: string,
+        item: JellyfinRemotePlayItem,
+        signal: AbortSignal,
+    ): Promise<JellyfinRemoteItemMatch | null> {
+        const bases: string[] = []
+        if (item.imdbId && /^tt\d{5,}$/i.test(item.imdbId)) bases.push(`imdb:${item.imdbId.toLowerCase()}`)
+        if (typeof item.tmdbId === 'number' && Number.isInteger(item.tmdbId) && item.tmdbId > 0) bases.push(`tmdb:${item.tmdbId}`)
+        const wantEpisode = item.type === 'episode'
+        const wantSeries = item.type !== 'movie' && !wantEpisode
+        for (const base of bases) {
+            const id = wantSeries
+                ? aiostreamsSeriesItemId(`episode:${base}:1:1`)
+                : wantEpisode
+                    ? (typeof item.season === 'number' && typeof item.episode === 'number'
+                        ? aiostreamsLeafItemId(`episode:${base}:${item.season}:${item.episode}`)
+                        : null)
+                    : aiostreamsLeafItemId(`movie:${base}`)
+            if (id === null) continue
+            let found: JellyfinItem
+            try {
+                found = await readWatchItem(accessToken, userId, id, signal)
+            } catch (error) {
+                if (signal.aborted) throw error
+                continue
+            }
+            const expectedType = wantEpisode ? 'Episode' : wantSeries ? 'Series' : 'Movie'
+            if (found.Type !== expectedType) continue
+            if (wantEpisode && typeof item.season === 'number' && typeof item.episode === 'number'
+                && (found.ParentIndexNumber !== item.season || found.IndexNumber !== item.episode)) continue
+            return { itemId: found.Id, itemType: expectedType, itemName: found.Name }
+        }
+        return null
     }
 
     /** Resolve a library item from provider ids, or null when this server does not have it. */
@@ -1528,6 +1599,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         userId: string,
         item: JellyfinRemotePlayItem,
         signal?: AbortSignal,
+        product?: JellyfinProduct,
     ): Promise<JellyfinRemoteItemMatch | null> {
         const providerValues = remoteProviderValues(item)
         if (providerValues.length === 0) return null
@@ -1535,31 +1607,34 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         const lookup = createProviderIdLookup({ queryUserItemsPage }, { accessToken, userId })
         const wantEpisode = item.type === 'episode'
         const kind = item.type === 'movie' ? 'Movie' : 'Series'
-        let candidates: JellyfinItem[]
+        let candidates: JellyfinItem[] | null = null
         try {
             // Paged provider lookup with its filter-ignored guard, never a lone 25-row page.
             candidates = (await lookup.find(kind, providerValues, runSignal)) ?? []
         } catch (error) {
-            if (error instanceof ProviderFilterIgnoredError) return null
-            throw error
+            if (!(error instanceof ProviderFilterIgnoredError)) throw error
         }
-        const match = pickProviderMatch(candidates, wantEpisode ? { ...item, type: 'series' } : item)
-        if (!wantEpisode) {
-            return match === null ? null : { itemId: match.Id, itemType: match.Type ?? kind, itemName: match.Name }
+        if (candidates !== null) {
+            const match = pickProviderMatch(candidates, wantEpisode ? { ...item, type: 'series' } : item)
+            if (!wantEpisode) {
+                if (match !== null) return { itemId: match.Id, itemType: match.Type ?? kind, itemName: match.Name }
+            } else {
+                if (match !== null) {
+                    const episode = pickEpisodeMatch(await readSeriesEpisodes(accessToken, userId, match.Id, runSignal), item)
+                    if (episode !== null) return { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
+                }
+                try {
+                    // Some servers put the provider ids on the episode rows themselves.
+                    const loose = (await lookup.find('Episode', providerValues, runSignal)) ?? []
+                    const episode = pickEpisodeMatch(loose, item)
+                    if (episode !== null) return { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
+                } catch (error) {
+                    if (!(error instanceof ProviderFilterIgnoredError)) throw error
+                }
+            }
         }
-        if (match !== null) {
-            const episode = pickEpisodeMatch(await readSeriesEpisodes(accessToken, userId, match.Id, runSignal), item)
-            if (episode !== null) return { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
-        }
-        try {
-            // Some servers put the provider ids on the episode rows themselves.
-            const loose = (await lookup.find('Episode', providerValues, runSignal)) ?? []
-            const episode = pickEpisodeMatch(loose, item)
-            return episode === null ? null : { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
-        } catch (error) {
-            if (error instanceof ProviderFilterIgnoredError) return null
-            throw error
-        }
+        if (product !== undefined && product !== 'aiostreams' && product !== 'compatible') return null
+        return resolveDeterministicAiostreams(accessToken, userId, item, runSignal)
     }
 
     /** One user-initiated remote-control POST: PlayNow or a Viewing navigation. */

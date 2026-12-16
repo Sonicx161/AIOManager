@@ -4,12 +4,13 @@
 import type { Account } from '../types/account.ts'
 import type { Connection } from '../types/connection.ts'
 import type { JellyfinRemoteDevice } from './jellyfin/types.ts'
-import { jellyfinWebDetailUrl, looksLikeJellyfinItemId } from './jellyfin/remote-play.ts'
+import { jellyfinWebDetailUrl, looksLikeJellyfinItemId, parsePlayItemId } from './jellyfin/remote-play.ts'
 import { supportsLiveSessions } from '../components/providers/connection-state.ts'
 
 export type RememberedPlayTarget =
     | { kind: 'jellyfin'; connectionId: string; deviceId?: string; deviceName: string; client: string; mode: 'play' | 'open' }
     | { kind: 'stremio' }
+    | { kind: 'stremio-web' }
     | { kind: 'nuvio' }
 
 export const REMEMBERED_PLAY_TARGET_KEY = 'aiomanager.playTarget.v1'
@@ -42,7 +43,7 @@ export function parseRememberedTarget(raw: string | null | undefined): Remembere
         return null
     }
     if (!isRecord(value)) return null
-    if (value.kind === 'stremio' || value.kind === 'nuvio') return { kind: value.kind }
+    if (value.kind === 'stremio' || value.kind === 'stremio-web' || value.kind === 'nuvio') return { kind: value.kind }
     if (value.kind !== 'jellyfin') return null
     if (typeof value.connectionId !== 'string' || value.connectionId === '') return null
     if (typeof value.deviceName !== 'string' || value.deviceName === '') return null
@@ -109,9 +110,45 @@ export function findRememberedDevice(
     return byId ?? devices.find(device => device.deviceName === target.deviceName && device.client === target.client) ?? null
 }
 
+/** Base show id and full episode id for `tt10986410:3:1` / `tmdb:1234:1:2` style ids. */
+export function splitEpisodeId(id: string): { showId: string; episodeId?: string } {
+    const parsed = parsePlayItemId(id)
+    if (parsed.season === undefined || parsed.episode === undefined) return { showId: id }
+    const segments = id.split(':')
+    return { showId: segments.slice(0, -2).join(':'), episodeId: id }
+}
+
+function stremioType(type: string): string {
+    return type === 'anime' || type === 'episode' ? 'series' : type
+}
+
+/** Stremio app deep link; episodes carry showId/videoId so the app opens the episode. */
+export function stremioAppLink(type: string, id: string): string {
+    const { showId, episodeId } = splitEpisodeId(id)
+    const normalizedType = stremioType(type)
+    return episodeId === undefined
+        ? `stremio:///detail/${normalizedType}/${showId}`
+        : `stremio:///detail/${normalizedType}/${showId}/${episodeId}`
+}
+
+/** Stremio Web detail URL, opened in a browser tab when no app handler exists. */
+export function stremioWebLink(type: string, id: string): string {
+    const { showId, episodeId } = splitEpisodeId(id)
+    const normalizedType = stremioType(type)
+    return episodeId === undefined
+        ? `https://web.stremio.com/#/detail/${normalizedType}/${showId}`
+        : `https://web.stremio.com/#/detail/${normalizedType}/${showId}/${episodeId}`
+}
+
+export function openStremioWebDetail(type: string, id: string): void {
+    window.open(stremioWebLink(type, id), '_blank', 'noopener,noreferrer')
+}
+
 export function nuvioDetailLink(type: string, id: string): string {
-    const normalizedType = type === 'anime' ? 'series' : type
-    return `nuvio://detail/${encodeURIComponent(normalizedType)}/${encodeURIComponent(id)}`
+    const normalizedType = type === 'anime' || type === 'episode' ? 'series' : type
+    // Nuvio's AppUrlBridge takes the base show id; the season:episode suffix is not part of it.
+    const { showId } = splitEpisodeId(id)
+    return `nuvio://detail/${encodeURIComponent(normalizedType)}/${encodeURIComponent(showId)}`
 }
 
 /** Local Nuvio app deep link. It never claims to control another device. */
@@ -140,10 +177,9 @@ export function collectPlayPlatforms(accounts: readonly Account[]): PlayPlatform
             if (!connection.enabled) continue
             if (connection.platform === 'jellyfin') {
                 if (seen.has(connection.id)) continue
-                // Facades (AIOMetadata) have no live sessions and must never be polled.
+                // Every product serves live sessions now; a failed /Sessions poll
+                // degrades to an inline error, never a hidden device list.
                 if (!supportsLiveSessions(connection)) continue
-                const product = connection.mediaServer?.product
-                if (product !== undefined && product !== 'jellyfin' && product !== 'compatible') continue
                 seen.add(connection.id)
                 jellyfin.push({ accountId: account.id, connection })
             } else if (connection.platform === 'stremio') {

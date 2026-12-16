@@ -21,6 +21,7 @@ import {
     loadRememberedTarget,
     openJellyfinWebDetail,
     openNuvioDetail,
+    openStremioWebDetail,
     saveRememberedTarget,
     singleAppPlatform,
     subscribeRememberedTarget,
@@ -123,7 +124,13 @@ export function UniversalPlayButton({
     const stremioFriendly = item.type === 'movie' || item.type === 'series' || item.type === 'anime'
     const showStremio = (platforms.stremio || stremioFriendly) && appLinkable
     const showNuvio = platforms.nuvio && appLinkable
-    const showJellyfinWeb = platforms.jellyfin.length > 0
+    // Facades serve a landing page at /web, not Jellyfin Web's detail router.
+    const servesJellyfinWeb = (connection: Connection) => {
+        const product = connection.mediaServer?.product
+        return product === 'jellyfin' || product === 'compatible'
+    }
+    const showJellyfinWeb = platforms.jellyfin.some(({ connection }) => servesJellyfinWeb(connection))
+    const showAppsSection = showStremio || showNuvio || showJellyfinWeb
     // A picker with nothing in it is a dead end: require a real target and a playable type.
     const visible = playableType && (showStremio || showNuvio || platforms.jellyfin.length > 0)
 
@@ -423,7 +430,7 @@ export function UniversalPlayButton({
             } else if (item.sourceConnectionId === connection.id && looksLikeJellyfinItemId(item.itemId)) {
                 target = { itemId: item.itemId, itemType: remoteItemType(effectiveType), itemName: item.name }
             } else {
-                target = await client.resolveItemIdByProvider(secret.accessToken, secret.userId, providerItem(), controller.signal)
+                target = await client.resolveItemIdByProvider(secret.accessToken, secret.userId, providerItem(), controller.signal, connection.mediaServer?.product)
             }
             if (target === null) throw new Error("This title isn't in your Jellyfin library")
             await client.sendRemoteCommand(secret.accessToken, {
@@ -474,7 +481,7 @@ export function UniversalPlayButton({
             let itemId: string | null = nativeItemId(connection.id)
             if (itemId === null && item.sourceConnectionId === connection.id && looksLikeJellyfinItemId(item.itemId)) itemId = item.itemId
             if (itemId === null) {
-                const match = await client.resolveItemIdByProvider(secret.accessToken, secret.userId, providerItem(), controller.signal)
+                const match = await client.resolveItemIdByProvider(secret.accessToken, secret.userId, providerItem(), controller.signal, connection.mediaServer?.product)
                 itemId = match?.itemId ?? null
             }
             if (controller.signal.aborted) return
@@ -580,7 +587,7 @@ export function UniversalPlayButton({
                         )}
                     </span>
                     <span className="truncate text-muted-foreground" style={META_TEXT}>
-                        {device.client}{device.isPlaying ? ' / Playing now' : ''}
+                        {device.client}{device.isPaused ? ' / Paused' : device.isPlaying ? ' / Playing now' : ''}
                     </span>
                     {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
                 </span>
@@ -632,7 +639,7 @@ export function UniversalPlayButton({
                         {state.silent > 0 && <span className="block" style={META_TEXT}>{state.silent} client{state.silent === 1 ? '' : 's'} did not report a name</span>}
                     </div>
                 ) : devices.map(device => deviceRow(connection, device, rememberedDevice?.sessionId === device.sessionId))}
-                {state !== undefined && state.status === 'ready' && devices.length === 0 && (
+                {state !== undefined && state.status === 'ready' && devices.length === 0 && servesJellyfinWeb(connection) && (
                     <button
                         type="button"
                         disabled={pending !== null}
@@ -654,10 +661,10 @@ export function UniversalPlayButton({
             onClick={options.onClick}
             className="flex w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors hover:bg-muted"
         >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_rgba(0,0,0,0.10)]">
                 {options.logo
                     ? <img src={options.logo} alt="" className="h-6 w-6 object-contain" />
-                    : <Globe className="h-4 w-4 text-foreground" />}
+                    : <Globe className="h-4 w-4 text-neutral-800" />}
             </span>
             <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
@@ -731,35 +738,46 @@ export function UniversalPlayButton({
                     </div>
                 )}
                 {platforms.jellyfin.map(jellyfinSection)}
-                <section className="mt-1 border-t border-border pt-1">
-                    <div className="px-2 pb-1 pt-2 font-bold uppercase text-muted-foreground" style={{ ...META_TEXT, letterSpacing: '0.14em' }}>Open in App</div>
-                    {showStremio && appRow({
-                        key: 'stremio',
-                        label: 'Stremio',
-                        hint: 'Opens this title in the Stremio app',
-                        badge: 'stremio://',
-                        logo: stremioLogo,
-                        lastUsed: remembered?.kind === 'stremio',
-                        onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, item.itemId); close() },
-                    })}
-                    {showNuvio && appRow({
-                        key: 'nuvio',
-                        label: 'Nuvio',
-                        hint: 'Local app deep link, not remote casting',
-                        badge: 'nuvio://',
-                        logo: nuvioLogo,
-                        lastUsed: remembered?.kind === 'nuvio',
-                        onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, item.itemId); close() },
-                    })}
-                    {showJellyfinWeb && platforms.jellyfin.map(({ connection }) => appRow({
-                        key: `web:${connection.id}`,
-                        label: 'Jellyfin Web',
-                        hint: `Opens in the browser for ${connectionLabel(connection)}`,
-                        badge: 'web',
-                        logo: jellyfinLogo,
-                        onClick: () => void openWeb(connection),
-                    }))}
-                </section>
+                {(showStremio || showNuvio || showJellyfinWeb) && (
+                    <section className={cn('mt-1 pt-1', showAppsSection && platforms.jellyfin.length > 0 && 'border-t border-border')}>
+                        <div className="px-2 pb-1 pt-2 font-bold uppercase text-muted-foreground" style={{ ...META_TEXT, letterSpacing: '0.14em' }}>Open in App</div>
+                        {showStremio && appRow({
+                            key: 'stremio',
+                            label: 'Stremio',
+                            hint: 'Opens this title in the Stremio app',
+                            badge: 'stremio://',
+                            logo: stremioLogo,
+                            lastUsed: remembered?.kind === 'stremio',
+                            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, item.itemId); close() },
+                        })}
+                        {showStremio && appRow({
+                            key: 'stremio-web',
+                            label: 'Stremio Web',
+                            hint: 'Opens in browser (web.stremio.com)',
+                            badge: 'web',
+                            logo: stremioLogo,
+                            lastUsed: remembered?.kind === 'stremio-web',
+                            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, item.itemId); close() },
+                        })}
+                        {showNuvio && appRow({
+                            key: 'nuvio',
+                            label: 'Nuvio',
+                            hint: 'Local app deep link, not remote casting',
+                            badge: 'nuvio://',
+                            logo: nuvioLogo,
+                            lastUsed: remembered?.kind === 'nuvio',
+                            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, item.itemId); close() },
+                        })}
+                        {showJellyfinWeb && platforms.jellyfin.filter(({ connection }) => servesJellyfinWeb(connection)).map(({ connection }) => appRow({
+                            key: `web:${connection.id}`,
+                            label: 'Jellyfin Web',
+                            hint: `Opens in the browser for ${connectionLabel(connection)}`,
+                            badge: 'web',
+                            logo: jellyfinLogo,
+                            onClick: () => void openWeb(connection),
+                        }))}
+                    </section>
+                )}
             </div>
             <div className="border-t border-border px-3 py-2 leading-relaxed text-muted-foreground" style={FINE_PRINT}>
                 Remote control uses your signed-in Jellyfin session. App links open on this device.

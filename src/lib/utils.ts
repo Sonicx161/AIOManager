@@ -10,6 +10,7 @@ import { mergeDestinationsPolicy } from './addon-destinations.ts'
 import { trace } from './trace.ts'
 import { isPlaceholderManifest } from './manifest-placeholder.ts'
 import { claimInstanceRemotes } from './addon-instance-identity.ts'
+import { stremioAppLink, stremioWebLink } from './play-targets.ts'
 
 const NON_ALPHANUMERIC_REGEX = /[^a-z0-9]/g
 const CANONICAL_URL_CACHE = new Map<string, string>()
@@ -130,36 +131,46 @@ export function getStremioLink(url: string): string {
   return url.replace(/^https?:\/\//, 'stremio://')
 }
 
+let stremioFallbackTimer: ReturnType<typeof setTimeout> | null = null
+
 /**
  * Robustly opens a Stremio detail page.
  * Tries deep link first, then falls back to web.stremio.com for a better web/mobile experience.
  */
 export function openStremioDetail(type: string, id: string) {
-  const normalizedType = type === 'anime' ? 'series' : type
-  const deepLink = `stremio:///detail/${normalizedType}/${id}`
-  const webLink = `https://web.stremio.com/#/detail/${normalizedType}/${id}`
+  const deepLink = stremioAppLink(type, id)
+  const webLink = stremioWebLink(type, id)
 
   const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+  let leftPage = false
 
-  if (isMobile) {
-    window.location.href = deepLink
-    return
+  const onBlur = () => { leftPage = true }
+  const onVisibility = () => {
+    if (document.visibilityState !== 'hidden') return
+    leftPage = true
+    if (stremioFallbackTimer !== null) {
+      clearTimeout(stremioFallbackTimer)
+      stremioFallbackTimer = null
+    }
+    window.removeEventListener('blur', onBlur)
+    document.removeEventListener('visibilitychange', onVisibility)
   }
-
-  const start = Date.now()
-  let blurred = false
-
-  const onBlur = () => { blurred = true }
   window.addEventListener('blur', onBlur)
+  document.addEventListener('visibilitychange', onVisibility)
 
   window.location.href = deepLink
 
-  setTimeout(() => {
+  if (stremioFallbackTimer !== null) clearTimeout(stremioFallbackTimer)
+  stremioFallbackTimer = setTimeout(() => {
+    stremioFallbackTimer = null
     window.removeEventListener('blur', onBlur)
-    if (!blurred && (Date.now() - start < 1000)) {
-      window.open(webLink, '_blank', 'noopener,noreferrer')
-    }
-  }, 500)
+    document.removeEventListener('visibilitychange', onVisibility)
+    if (leftPage) return
+    // No app claimed the link (mobile Safari reports an invalid address): fall
+    // back in place on mobile, where a delayed window.open would be blocked.
+    if (isMobile) window.location.href = webLink
+    else window.open(webLink, '_blank', 'noopener,noreferrer')
+  }, isMobile ? 1200 : 500)
 }
 
 export function getAddonConfigureUrl(installUrl: string): string {

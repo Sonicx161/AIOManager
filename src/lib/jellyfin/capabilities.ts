@@ -2,9 +2,8 @@ import type { JellyfinProduct } from './types.ts'
 
 // Per-product capability rows for the connection panel's "What this server
 // supports" note. Row wording follows the approved mockup; the per-product
-// limits come from the facade sources checked on 2026-11-10 (AIOMetadata has
-// no real multi-device sessions and both facades keep collection edits in
-// their own configuration). Keep this one table small and typed so product
+// limits come from the facade sources (AIOMetadata now serves live sessions
+// and remote control; collection edits stay in each facade's own config). Keep this table small,
 // changes stay one-line edits.
 //
 // An unidentified product ('compatible') makes no feature claims at all: the
@@ -63,11 +62,11 @@ export const JELLYFIN_CAPABILITIES: Record<JellyfinProduct, JellyfinProductCapab
         ],
     },
     aiometadata: {
-        summary: "History, favorites and playlists work; other devices and collection edits don't.",
+        summary: 'Everything works except editing collections.',
         rows: [
             ...BASE_ROWS.slice(0, 5),
-            limited('See other devices playing now', 'Only shows playback started here'),
-            limited('Control a playing device from a Jellyfin app', 'Not available on this server'),
+            worksWithNote('See other devices playing now', 'Needs a recent AIOMetadata version; older servers may not show other devices.'),
+            worksWithNote('Control a playing device from a Jellyfin app', 'Needs a recent AIOMetadata version; older servers may not support it.'),
             limited('Create and edit collections', 'View only; edits happen in the AIOMetadata configuration'),
         ],
     },

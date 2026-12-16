@@ -1,9 +1,8 @@
 import type { Connection, ConnectionStatus } from '../../types/connection.ts'
 
-/** AIOMetadata exposes no live sessions, and its /Sessions poll never passes CORS. */
-export function supportsLiveSessions(connection: Pick<Connection, 'mediaServer'>): boolean {
-    const server = connection.mediaServer
-    return server?.product !== 'aiometadata' && server?.productName?.toLowerCase() !== 'aiometadata'
+/** Every product serves CORS GET /Sessions; a failed poll is captured as a failed read by callers. */
+export function supportsLiveSessions(_connection: Pick<Connection, 'mediaServer'>): boolean {
+    return true
 }
 
 export function countActiveConnections(

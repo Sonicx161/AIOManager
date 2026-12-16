@@ -241,6 +241,8 @@ export interface JellyfinRemoteDevice {
     /** The session accepts a page/detail navigation command. */
     canOpen: boolean
     isPlaying: boolean
+    /** True only while a playing session reports PlayState.IsPaused. */
+    isPaused?: boolean
     /** Recent activity reported by the server; false when the session looks stale. */
     online: boolean
 }
@@ -330,7 +332,7 @@ export interface JellyfinClient {
     /** Every connected client session for this user, with remote-control capabilities. */
     readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead>
     /** Resolve a library item from provider ids (and episode indexes), or null when absent. */
-    resolveItemIdByProvider(accessToken: string, userId: string, item: JellyfinRemotePlayItem, signal?: AbortSignal): Promise<JellyfinRemoteItemMatch | null>
+    resolveItemIdByProvider(accessToken: string, userId: string, item: JellyfinRemotePlayItem, signal?: AbortSignal, product?: JellyfinProduct): Promise<JellyfinRemoteItemMatch | null>
     /** Send a user-initiated PlayNow or Viewing command to one explicit session. */
     sendRemoteCommand(accessToken: string, command: JellyfinRemoteCommand, signal?: AbortSignal): Promise<void>
 }

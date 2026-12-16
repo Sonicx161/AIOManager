@@ -1258,7 +1258,12 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             signal.throwIfAborted()
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
             const read = await captureMediaRead(() => client.readSessions(secret.accessToken, secret.userId, signal), signal, { baseUrl: secret.baseUrl })
-            if (read.status !== 'success') return read
+            // Older facades without /Sessions fail here: count it toward the idle
+            // backoff so the poll slows instead of repeating at full cadence.
+            if (read.status !== 'success') {
+                sessionsIdleStreak.set(job.connection.id, (sessionsIdleStreak.get(job.connection.id) ?? 0) + 1)
+                return read
+            }
             sessionsIdleStreak.set(job.connection.id, read.data.length > 0 ? 0 : (sessionsIdleStreak.get(job.connection.id) ?? 0) + 1)
             if (read.data.length === 0) return read
             const keyOf = parentSeriesKeys(job, secret.userId)

@@ -59,11 +59,19 @@ export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceI
     const supportsRemoteControl = row.SupportsRemoteControl === true
     const playableTypes = stringArray(row.PlayableMediaTypes)
     const commands = stringArray(row.SupportedCommands)
+    const commandSet = new Set(commands.map(command => command.toLowerCase()))
+    const canVideo = playableTypes.some(type => type.toLowerCase() === 'video')
+    // Facades default SupportedCommands to [] for registered devices (AIOMetadata
+    // dto, AIOStreams withRemote), so an empty list with Video playable still plays.
     const canPlay = supportsRemoteControl && (
-        commands.includes('Play')
-        || (row.SupportsMediaControl === true && playableTypes.includes('Video'))
+        commandSet.has('play')
+        || (row.SupportsMediaControl === true && canVideo)
+        || (canVideo && commands.length === 0)
     )
-    const canOpen = supportsRemoteControl && commands.includes('DisplayContent')
+    const canOpen = supportsRemoteControl && (
+        commandSet.has('displaycontent')
+        || (commands.length === 0 && (row.SupportsMediaControl === true || canVideo))
+    )
     const nowPlaying = isRecord(row.NowPlayingItem) ? row.NowPlayingItem : null
     const isPlaying = nowPlaying !== null && nonEmptyString(nowPlaying.Id) !== undefined
     const lastPlayback = parseSessionTime(row.LastPlaybackCheckIn)
@@ -72,8 +80,10 @@ export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceI
     const lastSeenMs = validTimes.length > 0
         ? Math.max(...validTimes)
         : (Number.isNaN(lastPlayback) || Number.isNaN(lastActivity) ? Number.NaN : undefined)
-    // Ignore .NET zero-date check-ins so idle live clients stay online when LastActivityDate is fresh.
-    const online = liveObservationFresh(now, lastSeenMs, false, now)
+    // Paused sessions stay online on the poll itself; .NET zero-date check-ins
+    // parse to undefined above, so idle live clients use LastActivityDate.
+    const isPaused = isRecord(row.PlayState) && row.PlayState.IsPaused === true
+    const online = liveObservationFresh(now, lastSeenMs, isPaused, now)
     return {
         sessionId,
         deviceId,
@@ -84,6 +94,7 @@ export function remoteDeviceFromSession(row: unknown, userId: string, ownDeviceI
         canPlay,
         canOpen,
         isPlaying,
+        isPaused: isPlaying && isPaused,
         online,
     }
 }
@@ -140,7 +151,7 @@ export type RemoteDeviceIconKind = 'tv' | 'phone' | 'desktop' | 'browser'
 /** Coarse device class from the client and device names reported by Jellyfin. */
 export function remoteDeviceIconKind(device: Pick<JellyfinRemoteDevice, 'client' | 'deviceName'>): RemoteDeviceIconKind {
     const text = `${device.client} ${device.deviceName}`.toLowerCase()
-    if (/(tv|television|roku|fire ?tv|apple ?tv|android ?tv|shield|bravia|webos|tizen|playstation|xbox|console)/.test(text)) return 'tv'
+    if (/(tv|television|roku|fire ?tv|apple ?tv|android ?tv|shield|bravia|webos|tizen|playstation|xbox|console|\bodin\b)/.test(text)) return 'tv'
     if (/(iphone|ipad|ipod|android|phone|mobile|findroid|swiftfin)/.test(text)) return 'phone'
     if (/(mac|windows|linux|desktop|laptop|pc|kodi|vlc|infuse|mpv|chromecast)/.test(text)) return 'desktop'
     return 'browser'
