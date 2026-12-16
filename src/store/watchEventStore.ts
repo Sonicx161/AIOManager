@@ -17,6 +17,7 @@ import { createBackfillProcessed } from './backfill-processed.ts'
 import { getActiveWorkspaceId, getWorkspacePersistence, workspaceDbName } from '@/lib/workspace-persistence'
 import { createWatchEventStorage, LEGACY_WATCH_STORAGE_KEY, type WatchStorageState } from '@/lib/watch-event-storage'
 import { writeWorkspaceEntriesAtomic } from '@/lib/workspace-idb'
+import { bumpWatchRevision } from '@/lib/watch-state-revision'
 
 /** Own-bit results per item; pending lists items whose bit is unknown only because the episode list was not cached. */
 export type OwnEpisodeBits = Map<string, boolean> & { pending?: ReadonlySet<string> }
@@ -1530,3 +1531,15 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
         persistWatchEvents()
     },
 }))
+
+// Subscribe instead of wrapping set so setState from other modules is covered too:
+// no write that changes a synced watch reference can bypass the revision.
+const watchInputKeys = ['events', 'snapshot', 'snapshotOwners', 'deletedEventKeys', 'rollups'] as const
+useWatchEventStore.subscribe((state, previous) => {
+    for (const key of watchInputKeys) {
+        if (state[key] !== previous[key]) {
+            bumpWatchRevision()
+            return
+        }
+    }
+})

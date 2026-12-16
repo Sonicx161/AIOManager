@@ -197,6 +197,46 @@ export function payloadBytesIfOver(text: string, limit: number): number | null {
     return bytes > limit ? bytes : null
 }
 
+// Digest and character length of the canonical watch JSON a confirmed split-watch
+// push proved, stamped with its watch revision and identity context.
+export interface ConfirmedWatchDigest {
+    watchRevision: number
+    remoteDeleted: Record<string, number> | null
+    scope: string
+    salt: string
+    credentialProof: string
+    revision: string
+    digest: string
+    watchJsonLength: number
+}
+
+export interface WatchDigestInputs {
+    watchRevision: number
+    remoteDeleted: Record<string, number> | null
+    scope: string
+    salt: string
+    credentialProof: string | null
+    revision: string | null
+    force: boolean
+    conflict: boolean
+    watchInputsMatch: boolean
+    nearSizeLimit: boolean
+}
+
+// Fail-closed: reuse only when every input that shaped the confirmed digest is
+// unchanged; force, conflict, size-limit and any mismatch fall back to full work.
+export function canReuseWatchDigest(cached: ConfirmedWatchDigest | null, current: WatchDigestInputs): boolean {
+    if (!cached || current.force || current.conflict || current.nearSizeLimit) return false
+    if (!current.credentialProof || !current.watchInputsMatch) return false
+    if (!Number.isSafeInteger(cached.watchJsonLength) || cached.watchJsonLength <= 0) return false
+    return cached.watchRevision === current.watchRevision
+        && cached.remoteDeleted === current.remoteDeleted
+        && cached.scope === current.scope
+        && cached.salt === current.salt
+        && cached.credentialProof === current.credentialProof
+        && cached.revision === current.revision
+}
+
 let _syncLock: Promise<void> | null = null
 
 export async function acquireSyncLock(): Promise<() => void> {

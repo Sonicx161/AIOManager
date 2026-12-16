@@ -57,6 +57,7 @@ import {
     computeHash,
     serializeStateForPush,
     normalizeStateForSkipHash,
+    canReuseWatchDigest,
     acquireSyncLock,
     tryAcquireSyncLock,
     readIdentityProfile,
@@ -96,6 +97,7 @@ import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY
 import { readCommittedNote, readNoteNotice } from './sync-direct-note'
 import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
 import { createHydrationRunner } from './hydration-runner'
+import { getWatchRevision } from '@/lib/watch-state-revision'
 
 let queuedAutoPush: { accountId: string; workspace: string } | null = null
 // Post-pull housekeeping waits for completed hydration (and hydrated accounts
@@ -142,6 +144,11 @@ let syncWatchStore: typeof useWatchEventStore | undefined
 
 async function loadSyncWatchStore() {
     const { useWatchEventStore } = await import('@/store/watchEventStore')
+    if (!syncWatchStore) {
+        useWatchEventStore.subscribe((state, previous) => {
+            if (!state.initialized && state.events !== previous.events) clearWatchSyncRuntime()
+        })
+    }
     syncWatchStore = useWatchEventStore
     return useWatchEventStore
 }
@@ -282,6 +289,10 @@ let retainedWatch: {
     remoteDeleted: typeof syncRuntime.lastPulledDeletedWatchEvents
     primaryBytes: number
     watchBytes: number
+    // Keep lengths for the size guard and trace without retaining the serialized string.
+    watchRevision: number
+    watchJsonLength: number
+    watchJsonBytes: number
 } | null = null
 
 type WatchDeltaEntry = { base: string; target: string; blob: string }
@@ -337,14 +348,21 @@ function sameWatchInputs(left: WatchExport, right: WatchExport): boolean {
         && left.deletedEvents === right.deletedEvents && left.rollups === right.rollups
 }
 
-function clearVaultSyncRuntime() {
-    queuedAutoPush = null
+let watchResetGeneration = 0
+
+function clearWatchSyncRuntime() {
+    watchResetGeneration++
     retainedWatch = null
     watchDeltaChain = null
-    credentialProofNonce = null
     savedPrimary = null
     certifiedWatchReply = null
     certifiedNoteBase = null
+}
+
+function clearVaultSyncRuntime() {
+    clearWatchSyncRuntime()
+    queuedAutoPush = null
+    credentialProofNonce = null
     syncRuntime.lastPulledVaultTombstones = null
     syncRuntime.vaultImportAccount = null
     syncRuntime.vaultImportWorkspace = null
@@ -1476,6 +1494,8 @@ export const useSyncStore = create<SyncState>()(
                             ? secondary.watchEventRollups as import('@/lib/watch-event-rollups').EventRollups
                             : undefined
                         useWatchEventStore.getState().initialize(mergedEvents as unknown as import('@/types/activity').WatchEvent[], mergedSnapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, mergedDeleted, remoteRollups)
+                        // A pull rewrites the watch inputs: any confirmed digest is stale.
+                        retainedWatch = null
                     }
 
                     fence()
@@ -2087,6 +2107,8 @@ export const useSyncStore = create<SyncState>()(
                     const identityAvatarFallback = identityFallback.id === auth.id ? identityFallback.avatar : null
 
                     const watchExport = useWatchEventStore.getState().export()
+                    const watchRevision = getWatchRevision()
+                    const resetGeneration = watchResetGeneration
                     const remoteDeleted = syncRuntime.lastPulledDeletedWatchEvents
                     const rawAvatarValue = auth.avatar ?? identityAvatarFallback ?? syncRuntime.lastPulledCloudAvatar ?? null
                     // Hard ceiling: an oversized avatar data URI must not ride (or block) the push.
@@ -2140,17 +2162,41 @@ export const useSyncStore = create<SyncState>()(
                     const watchDeltaMod = splitSalt ? await import('@/lib/watch-sync-delta') : null
                     const splitInput = splitSalt && watchDeltaMod ? (() => {
                         const { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents, ...primary } = state
-                        return { primary, watch: { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }, watchJson: watchDeltaMod.canonicalWatchJson({ watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents }) }
+                        return { primary, watch: { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents } }
                     })() : null
                     const { full: serializedPrimary, skipInput } = serializeStateForPush(splitInput?.primary ?? state)
+                    const limit = 100 * 1024 * 1024
+                    const scope = JSON.stringify([apiPath, auth.id, ownership.workspace])
+                    const credentialProof = splitSalt && (auth.password || sessionCred)
+                        ? currentCredentialProof()
+                        : null
+                    const previousWatch = retainedWatch
+                    // Build canonical watch JSON at most once, and only when the confirmed
+                    // digest cannot be reused: a hit skips both serialization and its hash.
+                    let watchJsonNow: string | null = null
+                    const watchJsonOf = () => watchJsonNow ??= watchDeltaMod!.canonicalWatchJson(splitInput!.watch)
+                    const reuseWatchDigest = !!splitInput && canReuseWatchDigest(previousWatch, {
+                        watchRevision,
+                        remoteDeleted,
+                        scope,
+                        salt: splitSalt ?? '',
+                        credentialProof,
+                        revision: get().lastSyncedCloudEtag,
+                        force: forcePush || forceFull || !!resolving,
+                        conflict: get().pendingConflictAccountId === auth.id,
+                        watchInputsMatch: !!previousWatch && sameWatchInputs(previousWatch.watch, watchExport),
+                        nearSizeLimit: !!previousWatch && (serializedPrimary.length + previousWatch.watchJsonLength) * 3 > limit,
+                    })
+                    const watchChars = reuseWatchDigest ? previousWatch!.watchJsonLength : splitInput ? watchJsonOf().length : 0
+                    let watchBytesNow = reuseWatchDigest ? previousWatch!.watchJsonBytes : undefined
+                    const watchByteLength = () => watchBytesNow ??= new TextEncoder().encode(watchJsonOf()).length
                     // Joining two JSON objects with a comma drops one interior brace byte.
                     const logicalByteLength = () => {
                         const encoder = new TextEncoder()
                         const primaryBytes = encoder.encode(serializedPrimary).length
-                        return splitInput ? primaryBytes + encoder.encode(splitInput.watchJson).length - 1 : primaryBytes
+                        return splitInput ? primaryBytes + watchByteLength() - 1 : primaryBytes
                     }
-                    const limit = 100 * 1024 * 1024
-                    const maxPayloadBytes = (serializedPrimary.length + (splitInput?.watchJson.length ?? 0)) * 3
+                    const maxPayloadBytes = (serializedPrimary.length + watchChars) * 3
                     const payloadBytes = maxPayloadBytes > limit ? logicalByteLength() : 0
                     if (payloadBytes > limit) {
                         const mb = (payloadBytes / 1024 / 1024).toFixed(1)
@@ -2161,7 +2207,7 @@ export const useSyncStore = create<SyncState>()(
                     forceCanonicalRepublish = consumeForceFlag()
                     // Skip hash over the normalized state: volatile observation stamps
                     // (accountStates lastSync, rule lastCheck) must not defeat it.
-                    const watchDigest = splitInput ? await computeHash(splitInput.watchJson) : null
+                    const watchDigest = splitInput ? (reuseWatchDigest ? previousWatch!.digest : await computeHash(watchJsonOf())) : null
                     const stateHash = await computeHash(watchDigest ? `split-watch-v1:${watchDigest}:${skipInput}` : skipInput)
                     ownership.assert()
                     if (!forceCanonicalRepublish && !forceFull && get().pendingConflictAccountId !== auth.id && syncRuntime.lastPushedHash !== null && stateHash === syncRuntime.lastPushedHash) {
@@ -2296,15 +2342,11 @@ export const useSyncStore = create<SyncState>()(
                         if (!key) throw new Error('Remembered session lost its sync key. Sign in again.')
                         return { data: await encryptSyncPayloadWithKey(payload, key), compressed }
                     }
-                    const scope = JSON.stringify([apiPath, auth.id, ownership.workspace])
-                    const credentialProof = splitSalt && (auth.password || sessionCred)
-                        ? currentCredentialProof()
-                        : null
                     let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } | { watchDelta: WatchDeltaEntry } } | null = null
                     let sectionedFull: { hashes: Record<SectionName, string>; skipHashes: Record<SectionName, string>; sections: Record<SectionName, { ct: string; hash: string; compressed?: boolean }>; seeding: boolean } | null = null
                     let encrypted: { data: string; compressed: boolean }
                     if (splitInput && watchDigest) {
-                        const previous = retainedWatch
+                        const previous = previousWatch
                         const baseUsable = !forcePush && !!credentialProof && !!previous
                             && previous.credentialProof === credentialProof
                             && previous.scope === scope && previous.salt === splitSalt
@@ -2320,18 +2362,23 @@ export const useSyncStore = create<SyncState>()(
                                 const patch = watchDeltaMod?.encodeWatchDelta(previous.canonicalWatch, splitInput.watch) ?? null
                                 if (patch) {
                                     const deltaJson = JSON.stringify({ ...patch, base: previous.digest, target: watchDigest })
-                                    if (deltaJson.length <= WATCH_DELTA_CLIENT_MAX_BYTES && deltaJson.length * 4 < splitInput.watchJson.length) {
+                                    if (deltaJson.length <= WATCH_DELTA_CLIENT_MAX_BYTES && deltaJson.length * 4 < watchJsonOf().length) {
                                         const sealedDelta = await seal(deltaJson)
                                         splitWatch = { digest: watchDigest, body: { watchDelta: { base: previous.digest, target: watchDigest, blob: sealedDelta.data } } }
                                     }
                                 }
                             }
-                            if (!splitWatch) splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(splitInput.watchJson)).data } }
+                            if (!splitWatch) splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(watchJsonOf())).data } }
                         }
                     } else if (sectionedEnabled) {
                         const plaintexts = sectionPlaintextsNow ?? sectionPlaintexts(state)
-                        const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
-                        const skipHashes = sectionSkipHashesNow ?? Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))) as Record<SectionName, string>
+                        // The skip plaintexts were already built above whenever this
+                        // branch runs; only a path that skipped them re-serializes.
+                        let skipHashes = sectionSkipHashesNow
+                        if (!skipHashes) {
+                            const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
+                            skipHashes = Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))) as Record<SectionName, string>
+                        }
                         const cachedSections = syncRuntime.lastSyncedSectionCiphertexts
                         const toSeal = SECTION_NAMES.filter(name => skipHashes[name] !== syncRuntime.lastSyncedSectionSkipHashes?.[name]
                             || !cachedSections?.[name])
@@ -2462,6 +2509,7 @@ export const useSyncStore = create<SyncState>()(
                         if (res.status === 401) {
                             const profile = readIdentityProfile()
                             set({ auth: { id: '', password: '', name: profile.name, avatar: profile.avatar, isAuthenticated: false }, isSyncing: false, isInitialSyncCompleted: false, needsReauth: false })
+                            clearVaultSyncRuntime()
                             clearSyncCredentialCaches()
                             setActiveWorkspace(ANON_WORKSPACE_ID)
                             const expiredOwnership = captureSyncOwnership()
@@ -2537,7 +2585,7 @@ export const useSyncStore = create<SyncState>()(
                         // Fall back to a full watch snapshot for THIS push only: a
                         // full blob resets the server chain, so deltas stay enabled
                         // for subsequent edits (a chain-full rejection is benign).
-                        splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(splitInput.watchJson)).data } }
+                        splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(watchJsonOf())).data } }
                         pushBody = await buildPushBody(useCanonicalV2, revision)
                         resData = await sendPush(pushBody)
                         if (!resData) return false
@@ -2601,7 +2649,8 @@ export const useSyncStore = create<SyncState>()(
                     })
                     if (typeof resData.contentHash === 'string') {
                         set({ lastSyncedCloudEtag: resData.contentHash })
-                        if (splitWatch && splitInput && splitSalt && credentialProof && resData.skipped !== true) {
+                        // A response sent before Clear Activity must not restore the old watch data.
+                        if (resetGeneration === watchResetGeneration && splitWatch && splitInput && splitSalt && credentialProof && resData.skipped !== true) {
                             const sentWatchBytes = 'watchBlob' in splitWatch.body ? splitWatch.body.watchBlob.length
                                 : 'watchDelta' in splitWatch.body ? splitWatch.body.watchDelta.blob.length : 0
                             retainedWatch = {
@@ -2609,16 +2658,20 @@ export const useSyncStore = create<SyncState>()(
                                 credentialProof, watch: watchExport, canonicalWatch: splitInput.watch, remoteDeleted,
                                 primaryBytes: pushBody.length - sentWatchBytes,
                                 watchBytes: sentWatchBytes || retainedWatch?.watchBytes || 0,
+                                watchRevision, watchJsonLength: watchChars, watchJsonBytes: watchByteLength(),
                             }
                             if ('watchDelta' in splitWatch.body) {
                                 watchDeltaChain = { count: (watchDeltaChain?.count ?? 0) + 1, target: splitWatch.digest }
                             } else if ('watchBlob' in splitWatch.body) {
                                 watchDeltaChain = null
                             }
-                        } else if (splitWatch && splitInput && retainedWatch && resData.skipped === true) {
+                        } else if (resetGeneration === watchResetGeneration && splitWatch && splitInput && retainedWatch && resData.skipped === true) {
                             // The logical state was already stored: the chain head already
                             // equals this target, so do not count a delta that never landed.
-                            retainedWatch = { ...retainedWatch, digest: splitWatch.digest, watch: watchExport, canonicalWatch: splitInput.watch }
+                            retainedWatch = {
+                                ...retainedWatch, digest: splitWatch.digest, watch: watchExport, canonicalWatch: splitInput.watch,
+                                remoteDeleted, watchRevision, watchJsonLength: watchChars, watchJsonBytes: watchByteLength(),
+                            }
                         }
                     }
                     adoptPushResponseCredentials(forceCanonicalRepublish, resData.serverStremioCredentialedAccounts, resData.serverCredentialedPlatforms)
@@ -3040,6 +3093,8 @@ export const useSyncStore = create<SyncState>()(
                             ? secondary.watchEventRollups as import('@/lib/watch-event-rollups').EventRollups
                             : undefined
                         useWatchEventStore.getState().initialize(mergedEvents as unknown as import('@/types/activity').WatchEvent[], mergedSnapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, mergedDeleted, remoteRollups)
+                        // A mirror rewrites the watch inputs: any confirmed digest is stale.
+                        retainedWatch = null
                     }
                     fence()
                     if (Array.isArray(data.customThemes) && data.customThemes.length > 0) {
