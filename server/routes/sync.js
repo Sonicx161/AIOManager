@@ -29,6 +29,14 @@ import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
 import { appendWatchDelta, normalizeWatchDelta, storedWatchBaseDigest, storedWatchDeltaChain } from '../lib/watch-delta-chain.js'
 import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
+import { parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
+import { createSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
+
+// Ciphertext-hash-keyed plaintext cache: unchanged hubs skip decrypt+parse on re-push.
+const sealedCache = createSealedPlaintextCache({ decrypt, fallbackKeys: FALLBACK_KEYS })
+const cachedDecryptSealed = sealedCache.cachedDecryptSealed
+const peekCachedSealed = sealedCache.peekCachedSealed
+const evictSealedCacheForUser = sealedCache.evictSealedCacheForUser
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
 // Like the canonical store: claim blank-owner legacy rows, never overwrite a row held by
@@ -143,14 +151,9 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies, log =
         const changed = []
         for (const [accountId, owner, plaintext] of chunk) {
             const encrypted = current.get(accountId)
-            let storedPlaintext = null
-            if (encrypted) {
-                try { storedPlaintext = decrypt(encrypted, FALLBACK_KEYS) } catch {}
-            }
-            let storedPolicy = null
-            if (storedPlaintext) {
-                try { storedPolicy = JSON.parse(storedPlaintext) } catch {}
-            }
+            const cached = encrypted ? cachedDecryptSealed(encrypted, syncUser) : null
+            const storedPlaintext = cached?.plaintext ?? null
+            const storedPolicy = cached?.parsed && typeof cached.parsed === 'object' && !Array.isArray(cached.parsed) ? cached.parsed : null
             const merged = JSON.stringify(mergeDestinationPolicy(storedPolicy, JSON.parse(plaintext)))
             // No-change writes would bump updated_at (and the cycle cache) forever.
             if (storedPlaintext !== null && merged === storedPlaintext) continue
@@ -360,9 +363,9 @@ async function skipPathCanonicalReceipts(tx, id, canonicalAddons, log) {
             // a byte check would reject that hub on every skip forever while the
             // skip path keeps being chosen. The stored row itself is never rewritten.
             try {
-                const plaintext = decrypt(encrypted, FALLBACK_KEYS)
-                verified = jsonStructurallyEqual(JSON.parse(plaintext), addons)
-                if (verified) versions[accountId] = crypto.createHash('sha256').update(plaintext).digest('hex')
+                const cached = cachedDecryptSealed(encrypted, id)
+                verified = !!cached && cached.parsed !== null && jsonStructurallyEqual(cached.parsed, addons)
+                if (verified) versions[accountId] = cached.plaintextHash
             } catch {}
         }
         if (verified) {
@@ -695,13 +698,33 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             return reply.code(400).send({ error: 'Reserved checkpoint field' })
         }
 
-        if (primaryOnly && (typeof data.data !== 'string' || !data.data || data.data.length > PRIMARY_DATA_LIMIT
+        const sectionPatchNames = data && typeof data === 'object' && Object.hasOwn(data, 'sectionPatches')
+            ? validateSectionPatches(data.sectionPatches) : null
+        if (Object.hasOwn(data, 'sectionPatches') && !sectionPatchNames) {
+            return reply.code(400).send({ error: 'Invalid section patches' })
+        }
+        if (primaryOnly && sectionPatchNames) {
+            const patchAllowed = ['sectionPatches', 'sectionHashes', 'syncSalt', 'baseContentHash', 'noteNotice', 'checkpointDependencies']
+            if (typeof data.syncSalt !== 'string' || !data.syncSalt
+                || typeof data.baseContentHash !== 'string' || !REVISION_HASH.test(data.baseContentHash)
+                || (data.noteNotice !== undefined && (typeof data.noteNotice !== 'string' || !data.noteNotice || data.noteNotice.length > NOTE_NOTICE_LIMIT))
+                || (data.checkpointDependencies !== undefined && (typeof data.checkpointDependencies !== 'string' || !REVISION_HASH.test(data.checkpointDependencies)))
+                || Object.hasOwn(data, 'data') || Object.hasOwn(data, 'compressed')
+                || Object.keys(data).some(key => !patchAllowed.includes(key))) {
+                return reply.code(400).send({ error: 'Invalid section patch checkpoint' })
+            }
+        } else if (primaryOnly && (typeof data.data !== 'string' || !data.data || data.data.length > PRIMARY_DATA_LIMIT
             || typeof data.compressed !== 'boolean' || typeof data.syncSalt !== 'string' || !data.syncSalt
             || typeof data.baseContentHash !== 'string' || !REVISION_HASH.test(data.baseContentHash)
             || typeof data.checkpointDependencies !== 'string' || !REVISION_HASH.test(data.checkpointDependencies)
             || (data.noteNotice !== undefined && (typeof data.noteNotice !== 'string' || !data.noteNotice || data.noteNotice.length > NOTE_NOTICE_LIMIT))
             || Object.keys(data).some(key => !['data', 'compressed', 'syncSalt', 'baseContentHash', 'checkpointDependencies', 'noteNotice'].includes(key)))) {
             return reply.code(400).send({ error: 'Invalid primary checkpoint' })
+        }
+        if (sectionPatchNames && !primaryOnly && (typeof data.data === 'string' || typeof data.syncSalt !== 'string' || !data.syncSalt
+            || (data.noteNotice !== undefined && (typeof data.noteNotice !== 'string' || !data.noteNotice || data.noteNotice.length > NOTE_NOTICE_LIMIT))
+            || (data.checkpointDependencies !== undefined && (typeof data.checkpointDependencies !== 'string' || !REVISION_HASH.test(data.checkpointDependencies))))) {
+            return reply.code(400).send({ error: 'Invalid section patch push' })
         }
         let canonicalReview = null
         if (!primaryOnly && Object.hasOwn(data, 'canonicalReview') && data.canonicalReview != null) {
@@ -913,6 +936,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         delete storedData.retainWatchBlob
         delete storedData.watchDelta
         delete storedData.canonicalBaseVersions
+        delete storedData.sectionPatches
+        delete storedData.sectionHashes
         const storedStr = JSON.stringify(storedData)
         let writtenLength = storedStr.length
 
@@ -927,6 +952,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             const apiKeys = data.apiKeys
             const pushedAccounts = Array.isArray(data.accounts) ? data.accounts : null
             let lockedApiKeys
+            let sectionPatchReceipt = null
             if (row && deviceSameAccount && row.password == null) {
                 reply.status(401);
                 return { error: 'Unauthorized: Password mismatch' }
@@ -987,6 +1013,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 const hasRevisionBase = clientBase !== null && row.content_hash != null
                 const revisionConflict = hasRevisionBase && clientBase !== row.content_hash
                 const clockConflict = clientSyncedAt > 0 && serverUpdated > 0 && clientSyncedAt < serverUpdated - 5000
+                if (sectionPatchNames && clientBase !== row.content_hash) {
+                    reply.code(409)
+                    return { error: 'Sync conflict', conflict: true, code: 'section-conflict', contentHash: row.content_hash ?? null }
+                }
                 if (((primaryOnly || retainingWatch) && clientBase !== row.content_hash) ||
                     (!force && (hasRevisionBase ? revisionConflict : clockConflict))) {
                     const detail = hasRevisionBase
@@ -996,6 +1026,36 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'conflict', keysChanged, timing: Date.now() - postStart })
                     // A rejected snapshot cannot replace the winner's key registry.
                     return { success: true, conflict: true, syncedAt: currentSyncedAt, contentHash: row.content_hash ?? null, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
+                }
+
+                if (primaryOnly && sectionPatchNames) {
+                    if (data.checkpointDependencies !== undefined) {
+                        const dependencies = await checkpointDependencies(tx, id)
+                        if (dependencies.version !== data.checkpointDependencies) {
+                            reply.code(409)
+                            return { error: 'Workspace dependencies changed' }
+                        }
+                    }
+                    const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
+                    let previous
+                    try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
+                    const envelope = previous && previous.isEncrypted === true && previous.syncSalt === data.syncSalt
+                        ? parseSectionedEnvelope(previous.data) : null
+                    if (!envelope) {
+                        reply.code(409)
+                        return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                    }
+                    const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
+                    const changed = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
+                    const sealed = encrypt(changed, PRIMARY_KEY)
+                    await archiveCurrentKV(tx, id, id)
+                    await tx.run(
+                        'UPDATE kv_store SET value = $1, updated_at = $2, content_hash = $3, content_hint = NULL WHERE key = $4',
+                        [sealed, Date.now(), contentHash, id],
+                    )
+                    await watchSections?.prune(tx, id)
+                    writtenLength = changed.length
+                    return { success: true, syncedAt: serverTime, contentHash, sectioned: true, sectionHashes: sectionHashesOf(spliced) }
                 }
 
                 if (primaryOnly) {
@@ -1067,7 +1127,21 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
 
                 let persisted = storedStr
-                if (retainingWatch) {
+                if (sectionPatchNames && !retainingWatch) {
+                    const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
+                    let previous = null
+                    try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
+                    const envelope = previous && previous.isEncrypted === true && previous.syncSalt === storedData.syncSalt
+                        ? parseSectionedEnvelope(previous.data) : null
+                    if (!envelope) {
+                        reply.code(409)
+                        return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                    }
+                    const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
+                    sectionPatchReceipt = sectionHashesOf(spliced)
+                    persisted = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
+                    writtenLength = persisted.length
+                } else if (retainingWatch) {
                     const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
                     let previous = null
                     try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
@@ -1303,17 +1377,33 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     )
                     for (const row of rows) storedCanonical.set(row.account_id, row)
                 }
+                let canonicalGateSkips = 0
                 for (const [accountId, addons] of canonicalWrites) {
                     const stored = JSON.stringify(addons)
                     const currentRow = storedCanonical.get(accountId)
                     const currentEncrypted = currentRow?.addon_list
+                    const baseVersion = canonicalBaseVersions?.get(accountId)
+                    const resolvingHub = canonicalReview?.accountId === accountId
+                    // Hash gate: a cached entry whose plaintext hash equals the incoming
+                    // hash is byte-identical, so decrypt+parse+structural compare skip.
+                    const peeked = currentEncrypted ? peekCachedSealed(currentEncrypted) : null
+                    if (peeked && !currentRow?.review_hold && !resolvingHub
+                        && peeked.plaintextHash === crypto.createHash('sha256').update(stored).digest('hex')) {
+                        canonicalGateSkips++
+                        canonicalReceipts[accountId] = 'unchanged'
+                        canonicalVersions[accountId] = peeked.plaintextHash
+                        continue
+                    }
                     let currentPlaintext = null
                     let currentParsed = null
-                    if (currentEncrypted) {
-                        try { currentPlaintext = decrypt(currentEncrypted, FALLBACK_KEYS) } catch {}
-                        if (currentPlaintext !== null) { try { currentParsed = JSON.parse(currentPlaintext) } catch {} }
+                    if (peeked) {
+                        currentPlaintext = peeked.plaintext
+                        currentParsed = peeked.parsed
+                    } else if (currentEncrypted) {
+                        const cached = cachedDecryptSealed(currentEncrypted, id)
+                        currentPlaintext = cached?.plaintext ?? null
+                        currentParsed = cached?.parsed ?? null
                     }
-                    const baseVersion = canonicalBaseVersions?.get(accountId)
                     // Missing revisions on an updated client mean this hub was never
                     // observed. An incomplete first fetch cannot authorize a replacement.
                     // Legacy clients omit the map entirely. Never replace unreadable data.
@@ -1366,6 +1456,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'not-matched' }, `Canonical write matched no row for ${maskContext(accountId)}; the hub changed ownership during this push.`)
                     }
                 }
+                if (canonicalGateSkips > 0) trace('syncRoute', 'canonical.hash_gate', { accountId: id, skipped: canonicalGateSkips })
             }
 
             if (canonicalReview) {
@@ -1400,6 +1491,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 ...(Object.keys(canonicalVersions).length > 0 ? { canonicalVersions } : {}),
                 ...(Object.keys(canonicalReasons).length > 0 ? { canonicalReasons } : {}),
                 ...(canonicalReviewResolved ? { canonicalReviewResolved } : {}),
+                ...(sectionPatchReceipt ? { sectioned: true, sectionHashes: sectionPatchReceipt } : {}),
             }
         })
         // The ordered legacy-row pre-lock removes the known lock-order inversion, but
@@ -1629,6 +1721,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         invalidateUserKeys(id)
         invalidateCanonicalForOwner(id)
         invalidateSyncResponseCache(id)
+        evictSealedCacheForUser(id)
         changes?.notify(id)
         // The cascade cleared any admin state and notices for the user; pick that up now.
         await refreshAccountAdminState().catch(() => {})

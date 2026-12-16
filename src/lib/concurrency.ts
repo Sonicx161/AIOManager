@@ -21,6 +21,15 @@ export interface Semaphore {
   run<T>(task: () => Promise<T>): Promise<T>
 }
 
+/** Runs independent tasks concurrently but returns results in input order. */
+export async function allInOrder<T, R>(items: T[], worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  await Promise.all(items.map(async (item, index) => {
+    results[index] = await worker(item, index)
+  }))
+  return results
+}
+
 /**
  * Shared permit pool. Nested mapConcurrent pools (per account × per connection)
  * each look bounded on their own but multiply when they run together; one shared

@@ -13,6 +13,8 @@ import { cachedRead, adminRead } from './cached-read.js'
 import { listAudit } from './audit.js'
 import { platformKey, accountHandle } from '../utils/acct-handle.js'
 import { SESSION_DEVICE_PREFIX } from '../lib/session-key.js'
+import { kvHeadSource } from '../lib/kv-head.js'
+import { chunkList } from '../lib/sql-batch.js'
 
 const DAY = 24 * 60 * 60 * 1000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -228,17 +230,16 @@ function summarizeUser(id, parts, now) {
         restoreUntil: status === 'deleted' && adminState?.restore_until ? new Date(Number(adminState.restore_until)).toISOString() : null,
         connections,
         rules: { total: num(rules?.total), active: num(rules?.active) },
-        storageBytes: num(kv?.bytes) + num(hist?.bytes),
+        storageKey: id,
     }
 }
 
-// Aggregates only: ids, timestamps, sizes and counts. Size uses octet_length / pg_column_size,
-// which read the stored length, never the blob content.
+// Aggregates only: ids, timestamps and counts. Byte sizes are read later, only for
+// the rows a caller actually shows, because any size expression reads the blob.
 async function loadUsers(now = Date.now()) {
-    const size = db.type === 'postgres' ? 'pg_column_size(value)' : 'octet_length(value)'
     const rows = await adminRead(async (q) => ({
-        kv: await q.query(`SELECT key, updated_at, ${size} AS bytes FROM kv_store`, []),
-        hist: await q.query(`SELECT key, MIN(archived_at) AS first_at, SUM(${size}) AS bytes FROM kv_store_history GROUP BY key`, []),
+        kv: await q.query(`SELECT key, updated_at FROM ${kvHeadSource()}`, []),
+        hist: await q.query('SELECT key, MIN(archived_at) AS first_at FROM kv_store_history GROUP BY key', []),
         creds: await q.query('SELECT sync_user, credential_type, COUNT(*) AS n FROM server_credentials GROUP BY sync_user, credential_type', []),
         rules: await q.query('SELECT owner_sync_user, is_active, COUNT(*) AS n FROM autopilot_rules GROUP BY owner_sync_user, is_active', []),
         devices: await q.query('SELECT account_uuid, MAX(last_used_at) AS last_used, MIN(created_at) AS first_at FROM device_credentials WHERE revoked = 0 AND substr(device_id, 1, 8) <> $1 GROUP BY account_uuid', [SESSION_DEVICE_PREFIX]),
@@ -247,7 +248,7 @@ async function loadUsers(now = Date.now()) {
     }))
     const by = (list, key) => new Map(list.map((r) => [r[key], r]))
     const hist = new Map()
-    for (const r of rows.hist) hist.set(r.key, { first_at: r.first_at, bytes: r.bytes })
+    for (const r of rows.hist) hist.set(r.key, { first_at: r.first_at })
     const creds = new Map()
     for (const r of rows.creds) {
         const m = creds.get(r.sync_user) || counter()
@@ -271,6 +272,24 @@ async function loadUsers(now = Date.now()) {
     }
     users.sort((a, b) => (a.inactiveDays ?? 1e9) - (b.inactiveDays ?? 1e9) || a.handle.localeCompare(b.handle))
     return { users, computedAt: now }
+}
+
+// Byte sizes for the shown rows only: the PK/covering-index lookup bounds the blobs
+// read to those keys instead of every account's workspace and history values.
+async function loadStorageSizes(keys) {
+    const sizes = new Map()
+    if (!Array.isArray(keys) || keys.length === 0) return sizes
+    const size = db.type === 'postgres' ? 'pg_column_size(value)' : 'octet_length(value)'
+    for (const chunk of chunkList(keys, 200)) {
+        const inList = chunk.map((_, i) => `$${i + 1}`).join(', ')
+        const rows = await adminRead(async (q) => ({
+            kv: await q.query(`SELECT key, ${size} AS bytes FROM kv_store WHERE key IN (${inList})`, chunk),
+            hist: await q.query(`SELECT key, SUM(${size}) AS bytes FROM kv_store_history WHERE key IN (${inList}) GROUP BY key`, chunk),
+        }))
+        for (const row of rows.kv) sizes.set(row.key, num(row.bytes))
+        for (const row of rows.hist) sizes.set(row.key, (sizes.get(row.key) || 0) + num(row.bytes))
+    }
+    return sizes
 }
 
 export const BULK_DELETE_CAP = 25
@@ -558,7 +577,9 @@ export function createReads({ autopilotEngine = null, activityEngine = null, lim
         const start = cursor && /^\d+$/.test(String(cursor)) ? Number(cursor) : 0
         const size = Math.max(1, Math.min(100, Number(limit) || 50))
         // Internal epoch fields never leave the server; the display fields stay coarse.
-        const rows = matched.slice(start, start + size).map(({ firstSeenMs, lastSeenMs, ...row }) => row)
+        const page = matched.slice(start, start + size)
+        const sizes = await loadStorageSizes(page.map((u) => u.storageKey))
+        const rows = page.map(({ firstSeenMs, lastSeenMs, storageKey, ...row }) => ({ ...row, storageBytes: sizes.get(storageKey) || 0 }))
         return {
             rows,
             cursor: start + size < matched.length ? String(start + size) : null,
@@ -579,9 +600,11 @@ export function createReads({ autopilotEngine = null, activityEngine = null, lim
         const { users: all, computedAt } = await users()
         const user = all.find((u) => u.handle === handle)
         if (!user) return null
-        const { firstSeenMs: _firstSeenMs, lastSeenMs: _lastSeenMs, ...row } = user
+        const { firstSeenMs: _firstSeenMs, lastSeenMs: _lastSeenMs, storageKey, ...row } = user
+        const sizes = await loadStorageSizes([storageKey])
         return {
             ...row,
+            storageBytes: sizes.get(storageKey) || 0,
             repairs: repairCatalogForStatus(row.status),
             // Deleted accounts keep only the Restore action; the cut of the action set
             // mirrors what the mutation routes accept.

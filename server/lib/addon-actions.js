@@ -3,6 +3,7 @@ import db from '../db.js'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { withKeyedLock } from './stremio-write-lock.js'
+import { uniqueKeyChunks, valuesRows } from './sql-batch.js'
 
 // Byte-identical to the client tombstone key (src/lib/addon-tombstones.ts normUrl); applied
 // only to raw Hydra URLs. Keys the client already normalized are used verbatim: re-normalizing
@@ -74,47 +75,52 @@ export async function recordAddonActions(runner, { syncUser, accountId, entries,
         )
         for (const row of rows) existingTokens.set(row.url_key, row.delete_token == null ? null : String(row.delete_token))
     }
-    let written = 0
+    const installs = []
+    const deletes = []
     for (const entry of unique) {
-        if (entry.action === 'install') {
-            await runner.run(
-                db.type === 'postgres'
-                    ? `INSERT INTO account_addon_actions (sync_user, account_id, url_key, install_transport_url, last_install_at, install_seq)
-                       VALUES ($1, $2, $3, $4, $5, 1)
-                       ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
-                       SET install_transport_url = EXCLUDED.install_transport_url, last_install_at = EXCLUDED.last_install_at,
-                           install_seq = ${nextSeq()}`
-                    : `INSERT INTO account_addon_actions (sync_user, account_id, url_key, install_transport_url, last_install_at, install_seq)
-                       VALUES ($1, $2, $3, $4, $5, 1)
-                       ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
-                       SET install_transport_url = excluded.install_transport_url, last_install_at = excluded.last_install_at,
-                           install_seq = ${nextSeq()}`,
-                [syncUser, accountId, entry.key, encrypt(entry.url, atRestSecret()), at]
-            )
-            written++
-        } else if (keepsExistingToken(entry.token, existingTokens.get(entry.key))) {
-            continue
-        } else {
-            await runner.run(
-                db.type === 'postgres'
-                    ? `INSERT INTO account_addon_actions (sync_user, account_id, url_key, last_delete_at, delete_seq, delete_token)
-                       VALUES ($1, $2, $3, $4, 1, $5)
-                       ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
-                       SET last_delete_at = EXCLUDED.last_delete_at,
-                           delete_token = COALESCE(EXCLUDED.delete_token, account_addon_actions.delete_token),
-                           delete_seq = ${nextSeq()}`
-                    : `INSERT INTO account_addon_actions (sync_user, account_id, url_key, last_delete_at, delete_seq, delete_token)
-                       VALUES ($1, $2, $3, $4, 1, $5)
-                       ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
-                       SET last_delete_at = excluded.last_delete_at,
-                           delete_token = COALESCE(excluded.delete_token, account_addon_actions.delete_token),
-                           delete_seq = ${nextSeq()}`,
-                [syncUser, accountId, entry.key, at, entry.token]
-            )
-            written++
-        }
+        if (entry.action === 'install') installs.push(entry)
+        else if (!keepsExistingToken(entry.token, existingTokens.get(entry.key))) deletes.push(entry)
     }
-    return written
+    // One multi-row upsert per chunk instead of one round trip per entry. A chunk
+    // never repeats a conflict key, which Postgres refuses in a single statement.
+    const BATCH = 100
+    for (const chunk of uniqueKeyChunks(installs, BATCH, (entry) => entry.key)) {
+        const values = valuesRows(chunk.map((entry) => [syncUser, accountId, entry.key, encrypt(entry.url, atRestSecret()), at, 1]))
+        await runner.run(
+            db.type === 'postgres'
+                ? `INSERT INTO account_addon_actions (sync_user, account_id, url_key, install_transport_url, last_install_at, install_seq)
+                   VALUES ${values.sql}
+                   ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
+                   SET install_transport_url = EXCLUDED.install_transport_url, last_install_at = EXCLUDED.last_install_at,
+                       install_seq = ${nextSeq()}`
+                : `INSERT INTO account_addon_actions (sync_user, account_id, url_key, install_transport_url, last_install_at, install_seq)
+                   VALUES ${values.sql}
+                   ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
+                   SET install_transport_url = excluded.install_transport_url, last_install_at = excluded.last_install_at,
+                       install_seq = ${nextSeq()}`,
+            values.params
+        )
+    }
+    for (const chunk of uniqueKeyChunks(deletes, BATCH, (entry) => entry.key)) {
+        const values = valuesRows(chunk.map((entry) => [syncUser, accountId, entry.key, at, 1, entry.token]))
+        await runner.run(
+            db.type === 'postgres'
+                ? `INSERT INTO account_addon_actions (sync_user, account_id, url_key, last_delete_at, delete_seq, delete_token)
+                   VALUES ${values.sql}
+                   ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
+                   SET last_delete_at = EXCLUDED.last_delete_at,
+                       delete_token = COALESCE(EXCLUDED.delete_token, account_addon_actions.delete_token),
+                       delete_seq = ${nextSeq()}`
+                : `INSERT INTO account_addon_actions (sync_user, account_id, url_key, last_delete_at, delete_seq, delete_token)
+                   VALUES ${values.sql}
+                   ON CONFLICT (sync_user, account_id, url_key) DO UPDATE
+                   SET last_delete_at = excluded.last_delete_at,
+                       delete_token = COALESCE(excluded.delete_token, account_addon_actions.delete_token),
+                       delete_seq = ${nextSeq()}`,
+            values.params
+        )
+    }
+    return installs.length + deletes.length
 }
 
 const ACTION_COLUMNS = 'url_key, install_transport_url, last_install_at, last_delete_at, install_seq, delete_seq, delete_token'

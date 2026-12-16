@@ -67,6 +67,22 @@ export function connectionCacheCountForOwner(syncUser) {
     return n
 }
 
+// Bounded fan-out that keeps input order: each worker pulls the next index and
+// writes only its own result slot, so callers see the same array a serial loop built.
+async function mapLimit(items, limit, fn) {
+    const out = new Array(items.length)
+    let next = 0
+    const worker = async () => {
+        while (next < items.length) {
+            const index = next++
+            out[index] = await fn(items[index], index)
+        }
+    }
+    const workers = Math.min(Math.max(1, limit), items.length)
+    await Promise.all(Array.from({ length: workers }, worker))
+    return out
+}
+
 function getBackoffSkip(consecutiveFailures) {
     if (consecutiveFailures < BACKOFF_THRESHOLD) return 0
     const slotIndex = Math.min(
@@ -1230,27 +1246,27 @@ export function createReconciler(fastify) {
     // writing. A connection in backoff is skipped, never fought. Read errors surface as
     // skipped entries with no recordFailure — the audit observes, it does not punish.
     const auditConnections = async (accountId, connections, opts = {}) => {
-        const results = []
-        for (const connection of (connections || []).filter(c => c.enabled && c.platform !== 'realstream')) {
+        const targets = (connections || []).filter(c => c.enabled && c.platform !== 'realstream')
+        // Strictly read-only per connection, so a bounded fan-out only shortens the
+        // wait: each result keeps its slot and each failure stays its own entry.
+        const limit = Math.min(Math.max(1, Number(opts.concurrency) || 4), 8)
+        return mapLimit(targets, limit, async (connection) => {
             const connId = connection.id
             if (shouldSkip(accountId, connection)) {
-                results.push({ connectionId: connId, platform: connection.platform, skipped: 'backoff' })
-                continue
+                return { connectionId: connId, platform: connection.platform, skipped: 'backoff' }
             }
             try {
                 const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
                 if (!driver) {
-                    results.push({ connectionId: connId, platform: connection.platform, skipped: 'no-driver' })
-                    continue
+                    return { connectionId: connId, platform: connection.platform, skipped: 'no-driver' }
                 }
                 const addons = await readPlatformAddons(driver, connection, opts.platformRead)
-                results.push({ connectionId: connId, platform: connection.platform, addons: Array.isArray(addons) ? addons : [] })
+                return { connectionId: connId, platform: connection.platform, addons: Array.isArray(addons) ? addons : [] }
             } catch (err) {
                 trace('reconciler', 'audit-connection-error', { accountId, connectionId: connId, error: err?.message || String(err) })
-                results.push({ connectionId: connId, platform: connection.platform, skipped: 'read-error' })
+                return { connectionId: connId, platform: connection.platform, skipped: 'read-error' }
             }
-        }
-        return results
+        })
     }
 
     const ownedEntries = (owner, accountId) => [...(connectionState.get(stateKey(owner, accountId)) || [])]

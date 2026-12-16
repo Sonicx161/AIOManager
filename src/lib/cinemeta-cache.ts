@@ -183,7 +183,8 @@ const persistAbsent = (imdbId: string, mediaType: string) => {
 // CINEMETA_BATCH_SIZE ids, with a hard cap on concurrent POSTs, so a page can never
 // put an unbounded number of Cinemeta requests in flight at once.
 const CINEMETA_BATCH_SIZE = 100
-const CINEMETA_BATCH_INFLIGHT_MAX = 2
+// Matches the server Cinemeta per-owner cap of 4 concurrent batch POSTs.
+const CINEMETA_BATCH_INFLIGHT_MAX = 4
 const CINEMETA_BATCH_FLUSH_MS = 15
 const CINEMETA_DIRECT_BASE = 'https://cinemeta-live.strem.io'
 const CINEMETA_DIRECT_CONCURRENCY = 6

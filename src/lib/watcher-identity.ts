@@ -20,11 +20,19 @@ export interface WatcherItemIdentity {
 
 const seriesLike = (t?: string | null) => t === 'series' || t === 'anime' || t === 'episode'
 
+const normalizedTitleCache = new Map<string, string>()
+
 export function normalizeWatcherTitle(name: string | null | undefined): string {
-    return (name || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+    const key = name || ''
+    const cached = normalizedTitleCache.get(key)
+    if (cached !== undefined) return cached
+    const normalized = key.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+    if (normalizedTitleCache.size >= 8192) normalizedTitleCache.clear()
+    normalizedTitleCache.set(key, normalized)
+    return normalized
 }
 
-function ttIdOf(itemId: string | null | undefined): string | null {
+export function ttIdOf(itemId: string | null | undefined): string | null {
     if (!itemId) return null
     const match = /^(tt\d+)/i.exec(itemId)
     return match ? match[1].toLowerCase() : null

@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Poster, fetchTmdbArtworkByTitle } from '@/components/common/Poster'
 import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
-import { crossLinkWatcherIndex, watcherMatchesItem, type WatcherItemIdentity } from '@/lib/watcher-identity'
+import { buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
 import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbFindPayload } from '@/api/metadata/adapters/tmdb'
 import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
@@ -29,7 +29,6 @@ import { maskedDisplayName } from '@/components/common/AccountSwitcher'
 import { useWatchHistory, type HistoryEntry } from '@/hooks/useWatchHistory'
 import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { pickModalHistory, shouldDeriveModalHistory } from '@/lib/activity-detail-history'
-import { buildEpisodeWatcherIndex } from '@/lib/episode-watchers'
 import { Star, Clock, Calendar, Play, ExternalLink, ChevronDown, ChevronUp, Film, Clapperboard, ArrowLeft, ArrowRight, User, ChevronLeft, ChevronRight, Tv, Sparkles, Languages, Building2, Layers, Users } from 'lucide-react'
 import { RatingBadge, type ProviderRating } from '@/components/activity/detail/RatingBadge'
 import { fetchAdditionalRatings, mergeRatingsKeepExisting } from '@/lib/ratings'
@@ -44,7 +43,6 @@ import { CastSection } from '@/components/activity/detail/CastSection'
 import { SeasonBrowser } from '@/components/activity/detail/SeasonBrowser'
 import { EpisodeDetailPage } from '@/components/activity/detail/EpisodeDetailPage'
 import { heroCollapseState, type HeroCollapseGeometry } from '@/components/activity/detail/hero-collapse'
-import type { RailWatcher } from '@/components/ui/content-rail'
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -955,118 +953,21 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         }
     }, [open, currentEntry?.kind, detailContentKey, detailScrollEl, loading])
 
-    const otherWatchers = useMemo(() => {
-        if (!renderItem?.itemId) return []
-        const showIdentity: WatcherItemIdentity = { itemId: renderItem.itemId, name: renderItem.name, type: renderItem.type }
-        const seen = new Map<string, { id: string; name: string; emoji?: string; avatar?: string; lastWatched: Date }>()
-        for (const h of allWatchHistory) {
-            // Cross-source identity: the same show can be addressed by tt ids on one
-            // account and a platform-scoped id on another, so exact itemId equality
-            // undercounts watchers. watcherMatchesItem falls back to tt and title.
-            if (!watcherMatchesItem({ itemId: h.itemId, name: h.name, type: h.type }, showIdentity)) continue
-            if (h.accountId === renderItem?.accountId) continue
-            const acc = accounts.find(a => a.id === h.accountId)
-            if (!acc || acc.hideLastWatched) continue
-            const prev = seen.get(h.accountId)
-            if (!prev || h.timestamp > prev.lastWatched) {
-                seen.set(h.accountId, { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar, lastWatched: h.timestamp })
-            }
-        }
-        return [...seen.values()].sort((a, b) => b.lastWatched.getTime() - a.lastWatched.getTime())
-    }, [allWatchHistory, renderItem?.itemId, renderItem?.name, renderItem?.type, renderItem?.accountId, accounts])
-
-    const watchersByItemId = useMemo(() => {
-        const map = new Map<string, RailWatcher[]>()
-        const identityByKey = new Map<string, WatcherItemIdentity>()
-        for (const h of allWatchHistory) {
-            if (!h.itemId) continue
-            const acc = accounts.find(a => a.id === h.accountId)
-            if (!acc || acc.hideLastWatched) continue
-            const watcher: RailWatcher = { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar }
-            const list = map.get(h.itemId)
-            if (list) {
-                if (!list.some(w => w.id === watcher.id)) list.push(watcher)
-            } else {
-                map.set(h.itemId, [watcher])
-                identityByKey.set(h.itemId, { itemId: h.itemId, name: h.name, type: h.type })
-            }
-        }
-        // Same show, different source identities (tt vs platform-scoped ids): share watchers.
-        crossLinkWatcherIndex(map, identityByKey)
-        return map
-    }, [allWatchHistory, accounts])
-
-    // Actually-watched episodes for the rendered series, scoped to the same account/login so
-    // other logins' flags never bleed in. An episode only counts with positive completion
-    // evidence: a verified bitfield recovery (backfill), the per-episode confirmation flag
-    // stamped from the checksum-verified bitfield, or a measured completion of a known
-    // duration (>= 95%). A partial watch — even 20% of a known duration — is NOT a
-    // completion, and watch-time/aggregate counts never qualify (no duration, no count).
-    // Powers the season browser's watched markers — per-episode chronology stays
-    // deliberately unavailable for recovered episodes.
-    const seriesWatchedEpisodes = useMemo(() => {
-        const seriesLike = renderItem?.type === 'series' || renderItem?.type === 'anime' || renderItem?.type === 'episode'
-        if (!renderItem?.itemId || !seriesLike) return undefined
-        const wantedConnection = renderItem.sourceConnectionId ?? undefined
-        const episodes: Array<{ season: number; episode: number }> = []
-        for (const h of allWatchHistory) {
-            if (h.itemId !== renderItem.itemId) continue
-            if (h.season == null || h.episode == null) continue
-            if (!Number.isInteger(h.season) || !Number.isInteger(h.episode) || h.episode < 1) continue
-            if (renderItem.accountId && h.accountId !== renderItem.accountId) continue
-            if ((h.sourceConnectionId ?? undefined) !== wantedConnection) continue
-            const confirmed = h.backfill === true
-                || (h.flaggedWatched ?? 0) > 0
-                || (h.duration > 0 && h.progress >= 95)
-            if (!confirmed) continue
-            episodes.push({ season: h.season, episode: h.episode })
-        }
-        return episodes.length > 0 ? episodes : undefined
-    }, [allWatchHistory, renderItem?.itemId, renderItem?.type, renderItem?.accountId, renderItem?.sourceConnectionId])
-
-    // Who actually watched each episode of the rendered series, household-wide
-    // (every account, every connection, deduped per managed account). Uses the same
-    // evidence bar as seriesWatchedEpisodes above, but answers a different question:
-    // not "is it marked for this login" but "which people completed it". Built in one
-    // history pass plus per-episode ordering; rows use direct lookups and cap their DOM.
-    // Deleted/unowned accounts and hideLastWatched opt-outs never leak in, and names
-    // carry the privacy name level.
-    const seriesEpisodeWatchers = useMemo(() => {
-        const seriesLike = renderItem?.type === 'series' || renderItem?.type === 'anime' || renderItem?.type === 'episode'
-        if (!renderItem?.itemId || !seriesLike) return undefined
-        return buildEpisodeWatcherIndex({
-            itemId: renderItem.itemId,
-            history: allWatchHistory,
-            accounts,
-            privacyLevelNames: isPrivacyModeEnabled ? privacyLevelNames : 0,
-        })
-    }, [allWatchHistory, accounts, renderItem?.itemId, renderItem?.type, isPrivacyModeEnabled, privacyLevelNames])
+    const activityDetailIndex = useMemo(() => buildActivityDetailIndex({
+        history: allWatchHistory,
+        accounts,
+        item: renderItem,
+        accountEntryId: currentEntry?.kind === 'account' ? currentEntry.accountId : null,
+        privacyLevelNames: isPrivacyModeEnabled ? privacyLevelNames : 0,
+    }), [allWatchHistory, accounts, renderItem, currentEntry, isPrivacyModeEnabled, privacyLevelNames])
+    const { otherWatchers, watchersByItemId, seriesWatchedEpisodes, seriesEpisodeWatchers } = activityDetailIndex
 
     const savedEpisodeRanges = useMemo(
         () => renderItem?.importedSavedState ? formatSavedEpisodeRanges(renderItem.savedEpisodes) : [],
         [renderItem?.importedSavedState, renderItem?.savedEpisodes],
     )
 
-    const accountFilms = useMemo(() => {
-        if (currentEntry?.kind !== 'account') return null
-        const films = new Map<string, { id: string; title: string; poster?: string; type: string; lastWatched: Date }>()
-        for (const h of allWatchHistory) {
-            if (h.accountId !== currentEntry.accountId) continue
-            const type = h.type === 'episode' ? 'series' : (h.type || 'movie')
-            const existing = films.get(h.itemId)
-            if (!existing || h.timestamp > existing.lastWatched) {
-                films.set(h.itemId, { id: h.itemId, title: h.name || 'Unknown', poster: h.poster || undefined, type, lastWatched: h.timestamp })
-            }
-        }
-        const all = [...films.values()].sort((a, b) => b.lastWatched.getTime() - a.lastWatched.getTime())
-        return {
-            movies: all.filter(f => f.type === 'movie'),
-            series: all.filter(f => f.type === 'series'),
-            anime: all.filter(f => f.type === 'anime'),
-            all,
-            count: all.length,
-        }
-    }, [allWatchHistory, currentEntry])
+    const accountFilms = activityDetailIndex.accountFilms
 
     useEffect(() => {
         if (!open || !renderItem?.itemId) return

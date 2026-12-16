@@ -24,10 +24,10 @@ import { deleteAccountIds, mergeAccountMembership, type AccountMembership, type 
 import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { rememberKnownManifests, restoreKnownManifests } from '@/lib/manifest-placeholder'
+import { clearAccounts, loadAccounts, saveAccounts } from '@/lib/account-storage'
 
 import { create } from 'zustand'
 
-export const STORAGE_KEY = 'aioman:accounts'
 export const CHANGELOG_KEY = 'aioman:changelog'
 export const BACKUP_KEY = 'aioman:accounts:backup'
 export const ACCOUNT_MEMBERSHIP_KEY = 'aioman:account-membership'
@@ -66,6 +66,10 @@ export const protectAccountsForWrite = (accounts: Account[]): Account[] => {
     return changed ? out : accounts
 }
 
+// The chunked writer prepares one account at a time: unchanged accounts are
+// never re-protected, so a single note edit costs one account's manifest work.
+const protectAccountForWrite = (account: Account): Account => protectAccountsForWrite([account])[0]
+
 // Recheck ownership when the deferred write actually runs.
 export const persistAccounts = (accounts: Account[], options?: { current?: () => boolean; immediate?: boolean }) => {
     const workspace = getActiveWorkspaceId()
@@ -78,7 +82,7 @@ export const persistAccounts = (accounts: Account[], options?: { current?: () =>
         if (!current()) return
         accountPersist.queue = accountPersist.queue.then(async () => {
             if (!current()) return
-            await localforage.setItem(STORAGE_KEY, protectAccountsForWrite(accounts))
+            await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
         }).catch(e => { if (import.meta.env.DEV) console.error('[persistAccounts] Failed to save accounts:', e) })
     }
     if (options?.immediate) enqueue()
@@ -93,7 +97,7 @@ export async function persistAccountMembership(accounts: Account[], membership: 
         ownership.assert()
         await localforage.setItem(ACCOUNT_MEMBERSHIP_KEY, membership)
         ownership.assert()
-        await localforage.setItem(STORAGE_KEY, protectAccountsForWrite(accounts))
+        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
         ownership.assert()
     })
     accountPersist.queue = write.catch(() => {})
@@ -121,12 +125,12 @@ export async function applyVerifiedCloudAccountNote(args: {
             const account = getAccountById(accounts, id)
             if (!account || account.note !== before) return false
             const updated = accounts.map(row => row === account ? { ...row, note } : row)
-            const previousDisk = await localforage.getItem<Account[]>(STORAGE_KEY)
+            const previousDisk = await loadAccounts(localforage)
             ownership.assert()
             if (accounts !== useAccountStore.getState().accounts) return false
             if (previousDisk?.length) await localforage.setItem(BACKUP_KEY, previousDisk)
             ownership.assert()
-            await localforage.setItem(STORAGE_KEY, protectAccountsForWrite(updated))
+            await saveAccounts(localforage, updated, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
             ownership.assert()
             if (accounts !== useAccountStore.getState().accounts) return false
             useAccountStore.setState({ accounts: updated })
@@ -146,7 +150,10 @@ export const flushPendingAccountPersist = (): boolean => {
     clearTimeout(accountPersist.timer)
     accountPersist.timer = null
     const { accounts } = useAccountStore.getState()
-    localforage.setItem(STORAGE_KEY, protectAccountsForWrite(accounts)).catch((e) => { if (import.meta.env.DEV) console.error('[accountStore] unload persist failed:', e) })
+    // Same queue as every other write: a flush must never interleave with one.
+    accountPersist.queue = accountPersist.queue.then(async () => {
+        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+    }).catch((e) => { if (import.meta.env.DEV) console.error('[accountStore] unload persist failed:', e) })
     return true
 }
 
@@ -590,7 +597,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   // Independent localforage keys: one IDB round trip each, so
                   // read them concurrently instead of serially.
                   const [storedAccountsRead, storedChangelog, storedMembership] = await Promise.all([
-                        localforage.getItem<Account[]>(STORAGE_KEY),
+                        loadAccounts(localforage),
                         localforage.getItem<AddonChangelogEntry[]>(CHANGELOG_KEY),
                         localforage.getItem<AccountMembership>(ACCOUNT_MEMBERSHIP_KEY),
                   ])
@@ -605,7 +612,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                         if (backup && Array.isArray(backup) && backup.length > 0) {
                               if (import.meta.env.DEV) console.warn(`[AccountStore] Accounts missing on disk. Restoring ${backup.length} accounts from backup.`)
                               storedAccounts = backup.filter(a => !Object.hasOwn(membership.deletedAccounts, a.id))
-                              await localforage.setItem(STORAGE_KEY, storedAccounts)
+                              await saveAccounts(localforage, storedAccounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
                         }
                   }
 
@@ -1378,6 +1385,8 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
 
       clearError: () => set({ error: null }),
       reset: async () => {
+            // Drop any armed debounce so it cannot repopulate storage after the reset.
+            if (accountPersist.timer) { clearTimeout(accountPersist.timer); accountPersist.timer = null }
             set({
                   accounts: [],
                   deletedAccounts: {},
@@ -1388,7 +1397,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   hydrated: false,
             })
             resetAuthKeyHashes()
-            await localforage.removeItem(STORAGE_KEY)
+            await clearAccounts(localforage)
             // Keep deletion markers with the recovery backup; a full workspace wipe
             // clears both. Resetting memory must not revive removed backup rows.
             await localforage.removeItem(CHANGELOG_KEY)

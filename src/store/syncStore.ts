@@ -56,6 +56,7 @@ import { registerNotePublisher } from '@/lib/sync-trigger'
 import {
     computeHash,
     serializeStateForPush,
+    normalizeStateForSkipHash,
     acquireSyncLock,
     tryAcquireSyncLock,
     readIdentityProfile,
@@ -90,6 +91,7 @@ import { exportAvatarValue } from '@/lib/avatar-export'
 import type { useWatchEventStore } from '@/store/watchEventStore'
 import { createSyncChangeListener } from './sync-change-listener'
 import { accountNoteProjection, singleAccountNoteChange } from './sync-account-note'
+import { parseSectionedEnvelope, decryptSectionedEnvelope, sealSections, sectionPlaintexts, sha256Hex, changedSections, SECTION_NAMES, type SectionName } from '@/lib/sync-sections'
 import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY_CACHE_LIMIT, publishEditedPrimary, type AccountNoteEdit, type SavedPrimary } from './sync-primary-publish'
 import { readCommittedNote, readNoteNotice } from './sync-direct-note'
 import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
@@ -350,6 +352,10 @@ function clearVaultSyncRuntime() {
     syncRuntime.vaultCloudKnownEmpty = false
     syncRuntime.pendingVaultRetry = false
     syncRuntime.pendingRetry = false
+    syncRuntime.lastSyncedSectionHashes = null
+    syncRuntime.lastSyncedSectionSkipHashes = null
+    syncRuntime.lastSyncedSectionCiphertexts = null
+    syncRuntime.serverSupportsSectioned = false
 }
 
 // Suppress toasts during initial boot to prevent React "state update on unmounted component" warnings
@@ -944,15 +950,38 @@ export const useSyncStore = create<SyncState>()(
                             watchBlobWire = knownWatch.blob
                             retainedWatchOnWire = true
                         }
+                        let sectionedPayloadStr: string | null = null
+                        const sectionedEnvelope = raw.isEncrypted && typeof raw.data === 'string' ? parseSectionedEnvelope(raw.data) : null
+                        if (sectionedEnvelope) {
+                            const envelopeSaltB64 = typeof raw.syncSalt === 'string' ? raw.syncSalt : null
+                            if (envelopeSaltB64) remoteSyncSalt = Uint8Array.from(atob(envelopeSaltB64), c => c.charCodeAt(0))
+                            const { deriveSyncEncryptionKey, importSyncKey } = await import('@/lib/crypto')
+                            const sectionKey = deviceUnlock ? deviceUnlock.syncKey
+                                : sessionPullCred ? await importSyncKey(Uint8Array.from(atob(sessionPullCred.syncKey), c => c.charCodeAt(0)))
+                                : await deriveSyncEncryptionKey(password, remoteSyncSalt)
+                            const decoded = await decryptSectionedEnvelope(sectionedEnvelope, sectionKey, envelopeSaltB64 ?? get().syncSaltB64)
+                            ownership.assert()
+                            if (envelopeSaltB64 && envelopeSaltB64 !== get().syncSaltB64) set({ syncSaltB64: envelopeSaltB64 })
+                            const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(decoded.state))
+                            const skipHashes = Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const)))
+                            if (!ownership.current()) throw new Error('Sync ownership lost')
+                            sectionedPayloadStr = JSON.stringify(decoded.state)
+                            syncRuntime.lastSyncedSectionHashes = decoded.hashes
+                            syncRuntime.lastSyncedSectionSkipHashes = skipHashes as Record<string, string>
+                            syncRuntime.lastSyncedSectionCiphertexts = decoded.sections
+                            syncRuntime.serverSupportsSectioned = true
+                        }
                         if (raw.isEncrypted && raw.data) {
                             const { decryptSyncPayload } = await import('@/lib/crypto')
-                            let decryptedStr: string
+                            let decryptedStr = ''
                             if (raw.syncSalt && typeof raw.syncSalt === 'string') {
                                 remoteSyncSalt = Uint8Array.from(atob(raw.syncSalt), c => c.charCodeAt(0))
                                 if (!get().syncSaltB64) set({ syncSaltB64: raw.syncSalt })
                             }
                             try {
-                                if (deviceUnlock) {
+                                if (sectionedPayloadStr !== null) {
+                                    // Sectioned envelope already decoded above.
+                                } else if (deviceUnlock) {
                                     decryptedStr = await import('@/lib/crypto').then(m => m.decryptSyncPayloadWithKey(raw.data as string, deviceUnlock.syncKey))
                                 } else if (sessionPullCred) {
                                     decryptedStr = await import('@/lib/crypto').then(async (m) => {
@@ -971,8 +1000,16 @@ export const useSyncStore = create<SyncState>()(
                             }
 
                             let payloadStr: string
+                            if (sectionedPayloadStr !== null) {
+                                payloadStr = sectionedPayloadStr
+                            } else if (ownership.current()) {
+                                syncRuntime.lastSyncedSectionHashes = null
+                                syncRuntime.lastSyncedSectionSkipHashes = null
+                                syncRuntime.lastSyncedSectionCiphertexts = null
+                                syncRuntime.serverSupportsSectioned = false
+                            }
                             try {
-                                payloadStr = raw.compressed ? await decompressSyncPayload(decryptedStr) : decryptedStr
+                                payloadStr = sectionedPayloadStr ?? (raw.compressed ? await decompressSyncPayload(decryptedStr) : decryptedStr)
                             } catch (decompressErr) {
                                 if (import.meta.env.DEV) console.error('[Sync] Payload decompression failed — cloud copy is corrupt:', decompressErr)
                                 const err = new Error('Cloud data is corrupted (stored payload cannot be decompressed). Sign in on a device that still has your data loaded and sync from there to repair the cloud copy.')
@@ -1697,6 +1734,7 @@ export const useSyncStore = create<SyncState>()(
                     // Profile (name + avatar) survives sign-out on purpose: the login screen's
                     // Continue strip and avatar are driven from it, like every keep-me-signed-in app.
                     auth: { id: '', password: '', name: get().auth.name, avatar: get().auth.avatar, isAuthenticated: false },
+                    syncSaltB64: null,
                     lastSyncedAt: null,
                     lastSyncCheckedAt: null,
                     isSyncing: false,
@@ -2122,6 +2160,101 @@ export const useSyncStore = create<SyncState>()(
                         return true
                     }
 
+                    const sectionedEnabled = import.meta.env.VITE_HILLCLIMB_SECTIONED_SYNC !== '0'
+                    // Real plaintexts are sealed; skip-normalized hashes only gate change detection.
+                    let sectionPlaintextsNow: Record<SectionName, string> | null = null
+                    let sectionSkipHashesNow: Record<SectionName, string> | null = null
+                    let sectionChangedNow: SectionName[] = []
+                    const resolveSectionKey = async (): Promise<CryptoKey | null> => {
+                        const saltB64Now = get().syncSaltB64
+                        const saltBytes = saltB64Now ? Uint8Array.from(atob(saltB64Now), c => c.charCodeAt(0)) : undefined
+                        if (auth.password) {
+                            const { deriveSyncEncryptionKey } = await import('@/lib/crypto')
+                            return deriveSyncEncryptionKey(auth.password, saltBytes)
+                        }
+                        if (sessionCred) {
+                            const { importSyncKey } = await import('@/lib/crypto')
+                            return importSyncKey(Uint8Array.from(atob(sessionCred.syncKey), c => c.charCodeAt(0)))
+                        }
+                        return getActiveDeviceSyncKey()
+                    }
+                    if (sectionedEnabled && !splitInput) {
+                        sectionPlaintextsNow = sectionPlaintexts(state)
+                        const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
+                        const hashEntries = await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))
+                        sectionSkipHashesNow = Object.fromEntries(hashEntries) as Record<SectionName, string>
+                        sectionChangedNow = changedSections(sectionSkipHashesNow, syncRuntime.lastSyncedSectionSkipHashes)
+                    }
+                    const sectionPatchEligible = sectionedEnabled && !splitInput && !forcePush && !forceFull && !resolving
+                        && get().pendingConflictAccountId !== auth.id
+                        && syncRuntime.serverSupportsSectioned && !!syncRuntime.lastSyncedSectionHashes
+                        && !!syncRuntime.lastSyncedSectionCiphertexts && !!get().lastSyncedCloudEtag
+                        && sectionChangedNow.length >= 1 && sectionChangedNow.length <= 3
+                        && !sectionChangedNow.includes('accounts')
+                    if (sectionPatchEligible && sectionPlaintextsNow && sectionSkipHashesNow) {
+                        try {
+                            const sectionKey = await resolveSectionKey()
+                            if (sectionKey) {
+                                const patches = await sealSections(sectionPlaintextsNow, sectionKey, sectionChangedNow, get().syncSaltB64)
+                                const mergedForHashes = { ...syncRuntime.lastSyncedSectionCiphertexts, ...patches }
+                                const patchBody = JSON.stringify({
+                                    sectionPatches: patches,
+                                    sectionHashes: Object.fromEntries(SECTION_NAMES.map(name => [name, mergedForHashes[name]?.hash])),
+                                    syncSalt: get().syncSaltB64, baseContentHash: get().lastSyncedCloudEtag,
+                                })
+                                const patchToken = sessionCred?.token ?? await deriveSyncToken(auth.password)
+                                ownership.assert()
+                                const patchRes = await resilientFetch(`${apiPath}/sync/${encodeURIComponent(auth.id)}/checkpoint-primary`, {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', 'x-sync-password': patchToken },
+                                    body: patchBody,
+                                    timeout: syncUploadTimeoutMs(patchBody.length),
+                                    retries: 0,
+                                })
+                                if (patchRes.ok) {
+                                    const receipt = await patchRes.json().catch(() => null) as Record<string, unknown> | null
+                                    if (receipt?.success && typeof receipt.contentHash === 'string' && !receipt.conflict) {
+                                        const mergedCiphertexts = { ...syncRuntime.lastSyncedSectionCiphertexts }
+                                        for (const name of sectionChangedNow) {
+                                            const sealed = patches[name]
+                                            if (sealed) mergedCiphertexts[name] = sealed
+                                        }
+                                        if (!ownership.current()) return false
+                                        syncRuntime.lastSyncedSectionCiphertexts = mergedCiphertexts as typeof mergedCiphertexts
+                                        syncRuntime.lastSyncedSectionHashes = Object.fromEntries(SECTION_NAMES.map(name => [name, mergedCiphertexts[name]?.hash])) as Record<string, string>
+                                        syncRuntime.lastSyncedSectionSkipHashes = sectionSkipHashesNow
+                                        syncRuntime.lastPushedHash = stateHash
+                                        markSyncedSettingsPushed(sentSettingsValues)
+                                        if (syncRuntime.lastPulledNotes === notesBaseline && syncRuntime.lastPulledNotesTrash === notesTrashBaseline) {
+                                            syncRuntime.lastPulledNotes = notesToPush
+                                            syncRuntime.lastPulledNotesTrash = mergedNotesTrash
+                                        }
+                                        savedPrimary = null
+                                        if (retainedWatch && retainedWatch.revision === get().lastSyncedCloudEtag) {
+                                            retainedWatch = { ...retainedWatch, revision: receipt.contentHash as string }
+                                        }
+                                        set({
+                                            lastSyncedCloudEtag: receipt.contentHash as string,
+                                            lastSyncedAccountIdsEtag: receipt.contentHash as string,
+                                            lastSyncedAt: readServerSyncTimestamp(receipt.syncedAt as string) ?? get().lastSyncedAt,
+                                            lastAppliedAccountCount: accountCount, lastAppliedAddonCount: addonCount, lastSyncedNotesCount: notesToPush.length,
+                                        })
+                                        syncRuntime.pendingRetry = false
+                                        syncRuntime.pendingVaultRetry = false
+                                        noteConfirmedPush(getActiveWorkspaceId())
+                                        get().addLogEntry({ type: 'push', status: 'success', message: 'Sync successful', isAuto })
+                                        trace('sync', 'push.sectioned-patch', { accountId: auth.id, sections: sectionChangedNow.join(','), bytes: patchBody.length, timing: Date.now() - pushStart })
+                                        notifyBrowserTabs()
+                                        return true
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Fall through to the full push below.
+                        }
+                        if (!pushCurrent()) return false
+                    }
+
                     const syncedAt = new Date().toISOString()
                     const syncedAtJson = JSON.stringify(syncedAt)
                     const stampFullState = (json: string) => json === '{}'
@@ -2152,6 +2285,7 @@ export const useSyncStore = create<SyncState>()(
                         ? currentCredentialProof()
                         : null
                     let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } | { watchDelta: WatchDeltaEntry } } | null = null
+                    let sectionedFull: { hashes: Record<SectionName, string>; skipHashes: Record<SectionName, string>; sections: Record<SectionName, { ct: string; hash: string; compressed?: boolean }>; seeding: boolean } | null = null
                     let encrypted: { data: string; compressed: boolean }
                     if (splitInput && watchDigest) {
                         const previous = retainedWatch
@@ -2178,6 +2312,22 @@ export const useSyncStore = create<SyncState>()(
                             }
                             if (!splitWatch) splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(splitInput.watchJson)).data } }
                         }
+                    } else if (sectionedEnabled) {
+                        const plaintexts = sectionPlaintextsNow ?? sectionPlaintexts(state)
+                        const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
+                        const skipHashes = sectionSkipHashesNow ?? Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))) as Record<SectionName, string>
+                        const cachedSections = syncRuntime.lastSyncedSectionCiphertexts
+                        const toSeal = SECTION_NAMES.filter(name => skipHashes[name] !== syncRuntime.lastSyncedSectionSkipHashes?.[name]
+                            || !cachedSections?.[name])
+                        const sectionKey = await resolveSectionKey()
+                        if (!sectionKey) throw new Error('Remembered session lost its sync key. Sign in again.')
+                        ownership.assert()
+                        const sealedNow = await sealSections(plaintexts, sectionKey, toSeal, get().syncSaltB64)
+                        const sectionsOut = Object.fromEntries(SECTION_NAMES.map(name => [name,
+                            toSeal.includes(name) ? sealedNow[name] : cachedSections![name]])) as Record<SectionName, { ct: string; hash: string; compressed?: boolean }>
+                        const hashes = Object.fromEntries(SECTION_NAMES.map(name => [name, sectionsOut[name].hash])) as Record<SectionName, string>
+                        encrypted = { data: JSON.stringify({ v: 3, format: 'sectioned', sections: sectionsOut }), compressed: false }
+                        sectionedFull = { hashes, skipHashes, sections: sectionsOut, seeding: !syncRuntime.serverSupportsSectioned }
                     } else {
                         encrypted = await seal(stampFullState(serializedPrimary))
                     }
@@ -2216,6 +2366,23 @@ export const useSyncStore = create<SyncState>()(
                         map[a.id] = policy
                         return map
                     }, {})
+
+                    // Omit hubs whose addons still equal the server-confirmed base:
+                    // the server only writes submitted hubs, so omission preserves them.
+                    if (!resolving && !forceCanonicalRepublish && !forceFull) {
+                        for (const hubId of Object.keys(canonicalPayload)) {
+                            if (getServerAddonReview(hubId)) continue
+                            const baseEntry = getCanonicalBaseEntry(hubId)
+                            if (baseEntry?.hash && JSON.stringify(baseEntry.addons) === JSON.stringify(canonicalPayload[hubId])) {
+                                delete canonicalPayload[hubId]
+                                delete destinationPolicies[hubId]
+                                delete canonicalBaseVersions[hubId]
+                            }
+                        }
+                        for (let i = emptiedHubs.length - 1; i >= 0; i--) {
+                            if (!(emptiedHubs[i] in canonicalPayload) && getCanonicalBaseEntry(emptiedHubs[i])?.hash) emptiedHubs.splice(i, 1)
+                        }
+                    }
 
                     const syncToken = sessionCred?.token ?? await deriveSyncToken(auth.password)
                     ownership.assert()
@@ -2316,7 +2483,7 @@ export const useSyncStore = create<SyncState>()(
                     const revision = {
                         syncedAt: get().lastSyncedAt,
                         baseContentHash: get().lastSyncedCloudEtag ?? undefined,
-                        contentHint: (forceCanonicalRepublish || forceFull) ? undefined : stateHash,
+                        contentHint: (forceCanonicalRepublish || forceFull || sectionedFull?.seeding) ? undefined : stateHash,
                     }
                     const restoreOriginalPacing = (probe: FastRetainedPush) => {
                         if (!pushCurrent()) return
@@ -2494,6 +2661,12 @@ export const useSyncStore = create<SyncState>()(
                     if (rejectedHubs.length > 0) trace('sync', 'push.canonical-rejected', { accountId: auth.id, hubs: rejectedHubs.join(',') })
                     // A rejected canonical hub is not certified: keep the previous hash and
                     // force the next push past the skip gate so the canonical write retries.
+                    if (sectionedFull && ownership.current()) {
+                        syncRuntime.lastSyncedSectionHashes = sectionedFull.hashes
+                        syncRuntime.lastSyncedSectionSkipHashes = sectionedFull.skipHashes
+                        syncRuntime.lastSyncedSectionCiphertexts = sectionedFull.sections
+                        syncRuntime.serverSupportsSectioned = true
+                    }
                     syncRuntime.lastPushedHash = nextPushedHash(syncRuntime.lastPushedHash, stateHash, rejectedHubs)
                     if (rejectedHubs.length > 0) noteCanonicalRejected(rejectedHubs)
 
@@ -2502,7 +2675,7 @@ export const useSyncStore = create<SyncState>()(
                     if (primaryPublishEnabled) {
                         savedPrimary = null
                         if (publishSlices && publishAccounts === useAccountStore.getState().accounts
-                            && syncSaltB64 && !forcePush && !forceFull && !lockedAccounts.length && !rejectedHubs.length
+                            && syncSaltB64 && !forcePush && !forceFull && !sectionedFull && !lockedAccounts.length && !rejectedHubs.length
                             && serializedPrimary.length <= PRIMARY_CACHE_LIMIT
                             && isCheckpointRevision(resData.contentHash) && isCheckpointRevision(resData.checkpointDependencies)) {
                             const current = await capturePrimarySlices().catch(() => null)
@@ -2640,7 +2813,30 @@ export const useSyncStore = create<SyncState>()(
 
                     // Decode mirror blobs with the key that decrypted the inner payload.
                     let mirrorBlobKeys: import('@/lib/sync-blob-decode').SyncBlobKeys = {}
-                    if (raw.isEncrypted && raw.data) {
+                    let mirrorSectionedPayload: string | null = null
+                    const mirrorEnvelope = raw.isEncrypted && typeof raw.data === 'string' ? parseSectionedEnvelope(raw.data) : null
+                    if (mirrorEnvelope) {
+                        const { deriveSyncEncryptionKey, importSyncKey } = await import('@/lib/crypto')
+                        const sectionKey = auth.password ? await deriveSyncEncryptionKey(auth.password, remoteSyncSalt)
+                            : sessionCred ? await importSyncKey(Uint8Array.from(atob(sessionCred.syncKey), c => c.charCodeAt(0)))
+                            : await getActiveDeviceSyncKey()
+                        if (!sectionKey) throw new Error('Remembered session lost its sync key. Sign in again.')
+                        const decoded = await decryptSectionedEnvelope(mirrorEnvelope, sectionKey, typeof raw.syncSalt === 'string' ? raw.syncSalt : get().syncSaltB64)
+                        fence()
+                        const mirrorSkipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(decoded.state))
+                        const mirrorSkipHashes = Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(mirrorSkipPlaintexts[name])] as const)))
+                        fence()
+                        mirrorSectionedPayload = JSON.stringify(decoded.state)
+                        syncRuntime.lastSyncedSectionHashes = decoded.hashes
+                        syncRuntime.lastSyncedSectionSkipHashes = mirrorSkipHashes as Record<string, string>
+                        syncRuntime.lastSyncedSectionCiphertexts = decoded.sections
+                        syncRuntime.serverSupportsSectioned = true
+                        mirrorBlobKeys = auth.password ? { password: auth.password, salt: remoteSyncSalt }
+                            : sessionCred ? { sessionSyncKeyB64: sessionCred.syncKey } : { deviceSyncKey: sectionKey }
+                    }
+                    if (mirrorSectionedPayload !== null) {
+                        data = JSON.parse(mirrorSectionedPayload) as Record<string, unknown>
+                    } else if (raw.isEncrypted && raw.data) {
                         const { decryptSyncPayload: decryptPayload } = await import('@/lib/crypto')
                         let decryptedStr: string
                         let innerKey: import('@/lib/sync-blob-decode').SyncBlobKeys
@@ -2658,6 +2854,11 @@ export const useSyncStore = create<SyncState>()(
                             decryptedStr = await import('@/lib/crypto').then(m => m.decryptSyncPayloadWithKey(raw.data as string, deviceSyncKey))
                             innerKey = { deviceSyncKey }
                         }
+                        fence()
+                        syncRuntime.lastSyncedSectionHashes = null
+                        syncRuntime.lastSyncedSectionSkipHashes = null
+                        syncRuntime.lastSyncedSectionCiphertexts = null
+                        syncRuntime.serverSupportsSectioned = false
                         const payloadStr = raw.compressed ? await decompressSyncPayload(decryptedStr) : decryptedStr
                         fence()
                         data = JSON.parse(payloadStr) as Record<string, unknown>
@@ -2931,6 +3132,7 @@ export const useSyncStore = create<SyncState>()(
                 setActiveWorkspace(ANON_WORKSPACE_ID)
                 set({
                     auth: { id: '', password: '', name: '', avatar: null, isAuthenticated: false },
+                    syncSaltB64: null,
                     serverUrl: '',
                     lastSyncedAt: null,
                     lastSyncCheckedAt: null,

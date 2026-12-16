@@ -403,17 +403,25 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
         const skippedIds = new Set<string>()
         ;(async () => {
             if (import.meta.env?.DEV) console.log('[GenreResolve] processing', needsGenres.length, 'items,', seen.size, 'tt items found')
-            for (let i = 0; i < needsGenres.length; i += BATCH) {
-                if (cancelled) return
-                const batch = needsGenres.slice(i, i + BATCH)
-                await Promise.all(batch.map(async id => {
-                    const { slim: meta, transient, skipped } = await fetchCinemetaSlimResult(id, typeByItemId.get(id))
-                    if (meta?.genres?.length) results.set(id, meta.genres)
-                    else if (skipped) skippedIds.add(id)
-                    else if (transient) transientIds.add(id)
-                    else failed.add(id)
-                }))
-            }
+            // Up to 4 genre slices crawl at once; the shared Cinemeta batch cap
+            // (4 concurrent POSTs) is the real upstream bound.
+            const slices: string[][] = []
+            for (let i = 0; i < needsGenres.length; i += BATCH) slices.push(needsGenres.slice(i, i + BATCH))
+            let nextSlice = 0
+            await Promise.all(Array.from({ length: Math.min(4, slices.length) }, async () => {
+                while (nextSlice < slices.length) {
+                    if (cancelled) return
+                    const batch = slices[nextSlice++]
+                    await Promise.all(batch.map(async id => {
+                        const { slim: meta, transient, skipped } = await fetchCinemetaSlimResult(id, typeByItemId.get(id))
+                        if (meta?.genres?.length) results.set(id, meta.genres)
+                        else if (skipped) skippedIds.add(id)
+                        else if (transient) transientIds.add(id)
+                        else failed.add(id)
+                    }))
+                }
+            }))
+            if (cancelled) return
             if (!cancelled) {
                 if (import.meta.env?.DEV) console.log('[GenreResolve] resolved', results.size, 'failed', failed.size, 'of', needsGenres.length)
                 const merged = new Map(genreMap)

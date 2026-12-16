@@ -5,10 +5,17 @@ import { checkAllAddonsHealth } from '@/lib/addon-health'
 import { getAddonVersionKey, normalizeAddonUrl } from '@/lib/utils'
 import {
   loadAccountAddonStates,
-  loadAddonLibrary,
+  loadAddonLibraryWithStatus,
+  clearAddonLibrary,
   saveAccountAddonStates,
   saveAddonLibrary,
+  cancelAddonLibrarySave,
+  hasPendingAddonLibrarySave,
+  scheduleAddonLibrarySave,
+  setAddonStorageScope,
+  setAddonLibraryCorruptRead,
 } from '@/lib/addon-storage'
+import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { normalizeTagName } from '@/lib/addon-validator'
 
 import { useAccountStore, type ReplaceTransportUrlResult } from '@/store/accountStore'
@@ -41,6 +48,9 @@ import { updateSavedAddonManifest } from './addon/addonManifest'
 import { mapConcurrent } from '@/lib/concurrency'
 
 export const _outboundSyncInProgress = new Set<string>()
+
+// Every addon-library write is fenced to the workspace it started in.
+setAddonStorageScope(getActiveWorkspaceId)
 
 // Linked copies that run their own URL (for example a person's own config). Keep in sync
 // leaves that URL and its manifest alone but still sends them the library's name, logo
@@ -135,18 +145,12 @@ const selfRepairBackoff = {
 }
 selfRepairBackoff._load()
 
-let _saveDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let _libraryOwnership: SyncOwnership | null = null
 
 export const _saveLibraryDebounced = (getState: () => AddonStore) => {
-  if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer)
-  _saveDebounceTimer = setTimeout(async () => {
-    try {
-      await saveAddonLibrary(getState().library)
-      _saveDebounceTimer = null
-    } catch (err) {
-      if (import.meta.env.DEV) console.error('[AddonStore] Debounced save failed:', err)
-    }
-  }, 500)
+  scheduleAddonLibrarySave(() => getState().library, {
+    fence: () => !_libraryOwnership || _libraryOwnership.current(),
+  })
 }
 
 export interface AddonStore {
@@ -330,22 +334,32 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
 
   initialize: async (ownership?: SyncOwnership) => {
     const own = ownership ?? captureSyncOwnership()
+    _libraryOwnership = own
     try {
-      const [library, accountStates, latestVersions] = await Promise.all([
-        loadAddonLibrary(),
+      const [{ library, corruptRead }, accountStates, latestVersions] = await Promise.all([
+        loadAddonLibraryWithStatus(),
         loadAccountAddonStates(),
         localforage.getItem<Record<string, string>>('aioman:latest-versions'),
       ])
 
       // Recheck ownership before publishing hydrated state.
       own.assert()
+      if (corruptRead) {
+        // The chunked library exists but could not be read and no legacy copy
+        // rescued it: publishing {} and saving would overwrite the real library.
+        setAddonLibraryCorruptRead(true)
+        console.error('[AddonStore] Addon library is corrupt; refusing to treat it as empty')
+        set({ accountStates, latestVersions: latestVersions || {}, error: 'Failed to load addon library' })
+        return
+      }
+      setAddonLibraryCorruptRead(false)
       set({
         library,
         accountStates,
         latestVersions: latestVersions || {},
       })
 
-      ;(async () => {
+      void (async () => {
         const broken = Object.values(library).filter(addon =>
           !addon.manifest ||
           (addon.manifest as unknown as Record<string, unknown>).error === true ||
@@ -1026,6 +1040,8 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
 
       if (!data || (typeof data === 'object' && Object.keys(data).length === 0)) {
         if (!merge) {
+          // An explicit import/reset resolves a corrupt read.
+          setAddonLibraryCorruptRead(false)
           set({ library: {} })
           await saveAddonLibrary({})
         }
@@ -1166,6 +1182,8 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
 
       // Fence hydration before publishing into shared state.
       own.assert()
+      // A successful sync/import resolves a corrupt read and may persist again.
+      setAddonLibraryCorruptRead(false)
       set({ library: currentLibrary })
 
       if (isImmediate) {
@@ -1306,6 +1324,11 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
   clearError: () => set({ error: null }),
 
   reset: async () => {
+    // A timer armed before the reset must never write the old library after it.
+    cancelAddonLibrarySave()
+    _libraryOwnership = null
+    // An explicit reset is allowed to replace a corrupt library.
+    setAddonLibraryCorruptRead(false)
     set({
       library: {},
       latestVersions: {},
@@ -1315,7 +1338,7 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
       loading: false,
     })
     await Promise.all([
-      localforage.removeItem('aioman:addon-library'),
+      clearAddonLibrary(),
       localforage.removeItem('aioman:account-addons'),
     ])
   },
@@ -1327,8 +1350,8 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
-    if (_saveDebounceTimer) {
-      clearTimeout(_saveDebounceTimer)
+    if (hasPendingAddonLibrarySave()) {
+      cancelAddonLibrarySave()
       const state = useAddonStore.getState()
       if (Object.keys(state.library).length > 0) {
         saveAddonLibrary(state.library).catch(() => {})

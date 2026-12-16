@@ -86,8 +86,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     const refreshRuleConnectionGeneration = async (conn, owner, id, connectionId, generation) => {
         if (!connectionId || !generation) return
         await ownerSaveDb(owner, conn).run(
-            'UPDATE autopilot_rules SET connection_generation = $1 WHERE id = $2 AND owner_sync_user = $3 AND connection_id = $4',
-            [generation, id, owner, connectionId]
+            `UPDATE autopilot_rules SET connection_generation = $1, updated_at = ${nextRuleVersion('$2')} WHERE id = $3 AND owner_sync_user = $4 AND connection_id = $5`,
+            [generation, Date.now(), id, owner, connectionId]
         )
     }
 
@@ -1559,6 +1559,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         // No extra query and activeRuleCount keeps its active-only meaning.
         const ruleCount = (versionRows || []).length
         const stateVersion = `${ruleCount}:${rulesUpdated}:${statsUpdated}:${memoryRevision}`
+        // Structural version excludes stats.updated_at (heartbeat churn): per-rule
+        // rules.updated_at + revision digest catches every real switch or edit.
+        const structuralDigest = createHash('sha256')
+        for (const v of [...(versionRows || [])].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+            structuralDigest.update(`${v.id}|${Number(v.rules_updated) || 0}|${getRuleRevision?.(v.id) || 0}\n`)
+        }
+        const structuralVersion = `s${ruleCount}:${rulesUpdated}:${memoryRevision}:${structuralDigest.digest('hex').slice(0, 16)}`
         // Global tripwire state only: when it tripped and why, no per-user data.
         const tripped = autopilotTripwire.status()
         const safeMode = tripped ? { since: tripped.since, reason: tripped.reason } : null
@@ -1570,6 +1577,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             lastCycleAgeMs: endedAt ? Math.max(0, Date.now() - endedAt) : null,
             watchdog: watchdog ? { trips: watchdog.trips, lastTripAt: watchdog.lastTripAt } : null,
             stateVersion,
+            structuralVersion,
             // Global worker flag from the same AUTOPILOT_WORKER parsing boot used; no per-user data.
             workerEnabled: autopilotWorkerEnabled(),
         }
@@ -1626,6 +1634,34 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         } finally {
             endRuleCacheRead?.(readToken)
         }
+    })
+
+    // Heartbeat-only delta for steady state: rule ids + last_check, zero decrypts of
+    // priority_chain/active_url/webhook/custom_checks (never selected here).
+    fastify.post('/api/autopilot/heartbeats', { bodyLimit: 1024 * 100, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+        const { accountIds } = request.body || {}
+        const authUser = await verifyAuth(request)
+        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        if (!Array.isArray(accountIds) || accountIds.length === 0) { return { heartbeats: {} } }
+        if (accountIds.length > MAX_BATCH_STATE_ACCOUNTS) { reply.status(400); return { error: `Too many account IDs (max ${MAX_BATCH_STATE_ACCOUNTS})` } }
+        const placeholders = accountIds.map((_, i) => `$${i + 2}`).join(',')
+        const rows = await db.query(
+            `SELECT r.id, r.account_id,
+                    COALESCE(s.last_check, r.last_check) AS last_check
+             FROM autopilot_rules r
+             LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
+             WHERE r.owner_sync_user = $1 AND r.account_id IN (${placeholders})`,
+            [authUser, ...accountIds]
+        )
+        const heartbeats = {}
+        for (const row of rows || []) {
+            if (!heartbeats[row.account_id]) heartbeats[row.account_id] = []
+            heartbeats[row.account_id].push({
+                id: row.id,
+                lastCheck: getRuleRuntimeState?.(row.id)?.lastCheck ?? row.last_check ?? null,
+            })
+        }
+        return { heartbeats }
     })
 
 }

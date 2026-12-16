@@ -139,6 +139,11 @@ let _lastStatePullAt = 0
 let _lastCompletePullAt = 0
 // Server-reported rule-state version from the last pulse (null until a server sends one).
 let _lastStateVersion: string | null = null
+// Structural version acked by a complete pull; heartbeat-only ticks never move it.
+let _lastStructuralVersion: string | null = null
+// Out-of-band credential/connection edits never move the structural version, so a
+// complete pull is forced at this cadence even when it stays unchanged.
+const STRUCTURAL_SELF_HEAL_MS = 15 * 60 * 1000
 // Discovery attempt key for an empty client (heartbeat or reported count). Only a
 // complete pull caches it, so a partial/no-account/failed discovery is retried.
 let _lastEmptyDiscoveryKey: string | null = null
@@ -187,6 +192,42 @@ const readSkipReason = (serverRule: Record<string, unknown>): AutopilotSkipReaso
     serverRule.skipReason === 'no_valid_chain' || serverRule.skipReason === 'no_credentials'
         ? serverRule.skipReason
         : null
+
+type AutopilotHeartbeat = { id: string; lastCheck?: string | number | null }
+
+const fetchAutopilotHeartbeats = async (
+    apiPath: string,
+    auth: { id: string; password: string },
+    accountIds: string[],
+): Promise<{ heartbeats: Record<string, AutopilotHeartbeat[]>; complete: boolean }> => {
+    const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
+    const syncToken = await getSyncPasswordHeader(auth)
+    const heartbeats: Record<string, AutopilotHeartbeat[]> = {}
+    let succeeded = 0
+    for (let offset = 0; offset < accountIds.length; offset += AUTOPILOT_STATE_BATCH_SIZE) {
+        const batch = accountIds.slice(offset, offset + AUTOPILOT_STATE_BATCH_SIZE)
+        const resp = await resilientFetch(`${apiPath}/autopilot/heartbeats`, {
+            method: 'POST',
+            retries: 1,
+            headers: {
+                'Content-Type': 'application/json',
+                'x-sync-password': syncToken,
+                'x-sync-user': auth.id,
+            },
+            body: JSON.stringify({ accountIds: batch }),
+        })
+        if (!resp.ok) continue
+        const data = (await resp.json()) as Record<string, unknown>
+        const batchHeartbeats = (data.heartbeats || {}) as Record<string, AutopilotHeartbeat[]>
+        for (const [accountId, rows] of Object.entries(batchHeartbeats)) {
+            heartbeats[accountId] = rows
+        }
+        succeeded++
+    }
+    if (succeeded === 0 && accountIds.length > 0) throw new Error('All autopilot heartbeat batches failed')
+    const batches = Math.ceil(accountIds.length / AUTOPILOT_STATE_BATCH_SIZE)
+    return { heartbeats, complete: succeeded === batches }
+}
 
 const fetchAutopilotStates = async (
     apiPath: string,
@@ -1705,6 +1746,10 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             // older servers keep the heartbeat-based pull.
             const stateVersion = typeof data?.stateVersion === 'string' ? data.stateVersion : null
             const versionChanged = stateVersion !== null && stateVersion !== _lastStateVersion
+            const structuralVersion = typeof data?.structuralVersion === 'string' ? data.structuralVersion : null
+            const structuralKnown = structuralVersion !== null
+            const structuralChanged = structuralKnown && structuralVersion !== _lastStructuralVersion
+            const heartbeatOnly = structuralKnown && !structuralChanged && versionChanged && get().rules.length > 0
             const reportedRuleCount = readReportedCount(data?.ruleCount)
             const reportedActiveCount = readReportedCount(data?.activeRuleCount)
             const serverHasRules = reportedRuleCount !== null
@@ -1717,15 +1762,51 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 : `count:${reportedRuleCount ?? reportedActiveCount ?? 0}`
             const needsDiscovery = get().rules.length === 0 && serverHasRules && discoveryKey !== _lastEmptyDiscoveryKey
             const completeBefore = _lastCompletePullAt
-            const willPull = shouldPullAutopilotState({
-                ruleCount: reportedRuleCount,
-                activeRuleCount: reportedActiveCount,
-                localRuleCount: get().rules.length,
-                versionChanged,
-                heartbeatAdvanced,
-                pullDue: isStatePullDue(_lastStatePullAt, Date.now()),
-                hasStateVersion: stateVersion !== null,
-            }) || ((needsDiscovery || _lastPullIncomplete) && (serverHasRules || get().rules.length > 0))
+            const structuralSelfHealDue = (get().rules.length > 0 || serverHasRules)
+                && Date.now() - _lastCompletePullAt >= STRUCTURAL_SELF_HEAL_MS
+            // Structural-aware servers: structural changes (plus the periodic self-heal)
+            // earn a full pull; heartbeat-only ticks patch lastCheck below instead.
+            const willPull = structuralKnown
+                ? structuralChanged || structuralSelfHealDue || ((needsDiscovery || _lastPullIncomplete) && (serverHasRules || get().rules.length > 0))
+                : shouldPullAutopilotState({
+                    ruleCount: reportedRuleCount,
+                    activeRuleCount: reportedActiveCount,
+                    localRuleCount: get().rules.length,
+                    versionChanged,
+                    heartbeatAdvanced,
+                    pullDue: isStatePullDue(_lastStatePullAt, Date.now()),
+                    hasStateVersion: stateVersion !== null,
+                }) || ((needsDiscovery || _lastPullIncomplete) && (serverHasRules || get().rules.length > 0))
+            let heartbeatAck = false
+            if (heartbeatOnly && !willPull) {
+                try {
+                    const accountIds = [...new Set(get().rules.map(r => r.accountId))]
+                    const { heartbeats, complete } = await fetchAutopilotHeartbeats(apiPath, auth, accountIds)
+                    if (!pulseIsCurrent() || useAuthStore.getState().isLocked) return
+                    const lastCheckByRule = new Map<string, string | number>()
+                    for (const rows of Object.values(heartbeats)) {
+                        for (const row of rows || []) {
+                            if (typeof row?.id === 'string' && (typeof row.lastCheck === 'number' || typeof row.lastCheck === 'string')) {
+                                lastCheckByRule.set(row.id, row.lastCheck)
+                            }
+                        }
+                    }
+                    let patched = false
+                    const nextRules = get().rules.map(r => {
+                        const serverLastCheck = lastCheckByRule.get(r.id)
+                        if (serverLastCheck === undefined) return r
+                        const at = typeof serverLastCheck === 'number' ? serverLastCheck : Date.parse(serverLastCheck)
+                        if (!Number.isFinite(at) || at <= 0 || (r.lastCheck && r.lastCheck.getTime() >= at)) return r
+                        patched = true
+                        return { ...r, lastCheck: new Date(at) }
+                    })
+                    // Memory only: a heartbeat tick must not rewrite the persisted rule list.
+                    if (patched) set({ rules: nextRules })
+                    heartbeatAck = complete
+                } catch (e) {
+                    if (import.meta.env.DEV) console.warn('[Failover] heartbeat pull failed:', e)
+                }
+            }
             if (willPull) {
                 // A stale pulse (lock or newer pulse/session) must not start discovery or
                 // send more requests. pullServerState cannot add rules to an empty list;
@@ -1735,9 +1816,12 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 else await get().pullServerState()
             }
             if (needsDiscovery && _lastCompletePullAt !== completeBefore) _lastEmptyDiscoveryKey = discoveryKey
-            // Acknowledge a version only once a complete pull applied it, so a failed pull retries.
+            // Ack versions only once applied, so a failed pull retries next pulse.
+            const completePullApplied = willPull && _lastCompletePullAt !== completeBefore
             if (stateVersion !== null && pulseIsCurrent() && !useAuthStore.getState().isLocked
-                && (!willPull || _lastCompletePullAt !== completeBefore)) _lastStateVersion = stateVersion
+                && (heartbeatAck || completePullApplied || (!willPull && !heartbeatOnly))) _lastStateVersion = stateVersion
+            if (structuralVersion !== null && pulseIsCurrent() && !useAuthStore.getState().isLocked
+                && (!willPull || completePullApplied)) _lastStructuralVersion = structuralVersion
         } catch (e) {
             if (import.meta.env.DEV) console.warn('[Failover] pulse failed:', e)
         }
@@ -1750,6 +1834,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         _cadence.reset()
         _lastStatePullAt = 0
         _lastStateVersion = null
+        _lastStructuralVersion = null
         registerFocusPulse()
         state.pulse()
         set({ isMonitoring: true })
@@ -2321,6 +2406,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         _lastStatePullAt = 0
         _lastCompletePullAt = 0
         _lastStateVersion = null
+        _lastStructuralVersion = null
         _lastEmptyDiscoveryKey = null
         _lastPullIncomplete = false
         _lastFlagReadAt = 0

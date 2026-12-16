@@ -1,0 +1,176 @@
+// Single-pass index derivation for the activity detail modal: one pass over
+// precomputed identity keys and an accountsById map. Output matches the old scans.
+
+import { buildEpisodeWatcherIndex, type EpisodeWatcherIndex } from './episode-watchers.ts'
+import { crossLinkWatcherIndex, normalizeWatcherTitle, ttIdOf, type WatcherItemIdentity } from './watcher-identity.ts'
+
+export interface ActivityDetailHistoryRow {
+    itemId: string
+    name?: string | null
+    type?: string | null
+    accountId: string
+    timestamp: Date
+    season?: number
+    episode?: number
+    sourceConnectionId?: string | null
+    backfill?: boolean
+    flaggedWatched?: number
+    duration: number
+    progress: number
+    poster?: string | null
+}
+
+export interface ActivityDetailAccountLike {
+    id: string
+    name?: string
+    email?: string
+    emoji?: string
+    avatar?: string
+    hideLastWatched?: boolean
+}
+
+export interface ActivityDetailItemLike {
+    itemId?: string | null
+    name?: string | null
+    type?: string | null
+    accountId?: string | null
+    sourceConnectionId?: string | null
+}
+
+export interface ActivityDetailRailWatcher {
+    id: string
+    name: string
+    emoji?: string
+    avatar?: string
+}
+
+export interface ActivityDetailFilm {
+    id: string
+    title: string
+    poster?: string
+    type: string
+    lastWatched: Date
+}
+
+export interface ActivityDetailIndex {
+    otherWatchers: Array<ActivityDetailRailWatcher & { lastWatched: Date }>
+    watchersByItemId: Map<string, ActivityDetailRailWatcher[]>
+    seriesWatchedEpisodes: Array<{ season: number; episode: number }> | undefined
+    seriesEpisodeWatchers: EpisodeWatcherIndex | undefined
+    accountFilms: {
+        movies: ActivityDetailFilm[]
+        series: ActivityDetailFilm[]
+        anime: ActivityDetailFilm[]
+        all: ActivityDetailFilm[]
+        count: number
+    } | null
+}
+
+const seriesLikeType = (t?: string | null) => t === 'series' || t === 'anime' || t === 'episode'
+
+export function buildActivityDetailIndex(options: {
+    history: readonly ActivityDetailHistoryRow[]
+    accounts: readonly ActivityDetailAccountLike[]
+    item: ActivityDetailItemLike | null | undefined
+    accountEntryId?: string | null
+    privacyLevelNames?: number
+}): ActivityDetailIndex {
+    const { history, accounts, item, accountEntryId = null, privacyLevelNames = 0 } = options
+    const accountsById = new Map(accounts.map(a => [a.id, a]))
+
+    const targetItemId = item?.itemId || null
+    const targetAccountId = item?.accountId || null
+    const targetType = item?.type ?? null
+    const showTt = ttIdOf(targetItemId)
+    const showNorm = normalizeWatcherTitle(item?.name)
+    const showSeries = seriesLikeType(targetType)
+    const targetSeriesLike = seriesLikeType(targetType)
+    const wantedConnection = item?.sourceConnectionId ?? undefined
+
+    const otherSeen = new Map<string, ActivityDetailRailWatcher & { lastWatched: Date }>()
+    const watchersByItemId = new Map<string, ActivityDetailRailWatcher[]>()
+    const identityByKey = new Map<string, WatcherItemIdentity>()
+    const watchedEpisodes: Array<{ season: number; episode: number }> = []
+    const episodeRows: ActivityDetailHistoryRow[] = []
+    const films = new Map<string, ActivityDetailFilm>()
+
+    for (const h of history) {
+        if (h.itemId) {
+            const acc = accountsById.get(h.accountId)
+            if (acc && !acc.hideLastWatched) {
+                const watcher: ActivityDetailRailWatcher = { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar }
+                const list = watchersByItemId.get(h.itemId)
+                if (list) {
+                    if (!list.some(w => w.id === watcher.id)) list.push(watcher)
+                } else {
+                    watchersByItemId.set(h.itemId, [watcher])
+                    identityByKey.set(h.itemId, { itemId: h.itemId, name: h.name, type: h.type })
+                }
+            }
+        }
+
+        if (targetItemId) {
+            let matches = false
+            if (h.itemId === targetItemId) matches = true
+            else {
+                const ttH = ttIdOf(h.itemId)
+                if (ttH && showTt) matches = ttH === showTt
+                else if (seriesLikeType(h.type) === showSeries) {
+                    const nameH = normalizeWatcherTitle(h.name)
+                    matches = nameH.length > 0 && nameH === showNorm
+                }
+            }
+            if (matches && h.accountId !== targetAccountId) {
+                const acc = accountsById.get(h.accountId)
+                if (acc && !acc.hideLastWatched) {
+                    const prev = otherSeen.get(h.accountId)
+                    if (!prev || h.timestamp > prev.lastWatched) {
+                        otherSeen.set(h.accountId, { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar, lastWatched: h.timestamp })
+                    }
+                }
+            }
+
+            if (targetSeriesLike && h.itemId === targetItemId) {
+                episodeRows.push(h)
+                if (h.season != null && h.episode != null && Number.isInteger(h.season) && Number.isInteger(h.episode) && h.episode >= 1
+                    && (!targetAccountId || h.accountId === targetAccountId)
+                    && (h.sourceConnectionId ?? undefined) === wantedConnection) {
+                    const confirmed = h.backfill === true
+                        || (h.flaggedWatched ?? 0) > 0
+                        || (h.duration > 0 && h.progress >= 95)
+                    if (confirmed) watchedEpisodes.push({ season: h.season, episode: h.episode })
+                }
+            }
+        }
+
+        if (accountEntryId && h.accountId === accountEntryId) {
+            const type = h.type === 'episode' ? 'series' : (h.type || 'movie')
+            const existing = films.get(h.itemId)
+            if (!existing || h.timestamp > existing.lastWatched) {
+                films.set(h.itemId, { id: h.itemId, title: h.name || 'Unknown', poster: h.poster || undefined, type, lastWatched: h.timestamp })
+            }
+        }
+    }
+
+    crossLinkWatcherIndex(watchersByItemId, identityByKey)
+
+    const isSeriesTarget = !!targetItemId && targetSeriesLike
+    const allFilms = [...films.values()].sort((a, b) => b.lastWatched.getTime() - a.lastWatched.getTime())
+    return {
+        otherWatchers: [...otherSeen.values()].sort((a, b) => b.lastWatched.getTime() - a.lastWatched.getTime()),
+        watchersByItemId,
+        seriesWatchedEpisodes: isSeriesTarget && watchedEpisodes.length > 0 ? watchedEpisodes : undefined,
+        seriesEpisodeWatchers: isSeriesTarget
+            ? buildEpisodeWatcherIndex({ itemId: targetItemId, history: episodeRows, accounts, privacyLevelNames })
+            : undefined,
+        accountFilms: accountEntryId
+            ? {
+                movies: allFilms.filter(f => f.type === 'movie'),
+                series: allFilms.filter(f => f.type === 'series'),
+                anime: allFilms.filter(f => f.type === 'anime'),
+                all: allFilms,
+                count: allFilms.length,
+            }
+            : null,
+    }
+}

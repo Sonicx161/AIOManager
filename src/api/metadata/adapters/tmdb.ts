@@ -8,6 +8,7 @@ import type {
     ProviderCapability,
 } from '../types.ts'
 import type { CinemetaMeta } from '@/lib/activity-utils'
+import { TMDB_IMAGE_BASE_URL, tmdbBackdropUrl, tmdbCastPhotoUrl, tmdbEpisodeStillUrl, tmdbGalleryThumbUrl, tmdbImageUrl, tmdbPosterUrl } from '@/lib/tmdb-image'
 
 const TMDB_PROVIDER_ID = 'tmdb'
 
@@ -83,7 +84,115 @@ export async function* discoverByGenre(
     yield* iterPaged(basePath, mediaType, signal)
 }
 
-export const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p'
+export const TMDB_IMAGE_BASE = TMDB_IMAGE_BASE_URL
+
+export const TMDB_CACHE_TTL_MS = 12 * 60 * 1000
+export const TMDB_SEASON_CACHE_TTL_MS = 10 * 60 * 1000
+
+export class TmdbLruCache<T> {
+    private readonly entries = new Map<string, { value: T; expires: number }>()
+    private readonly max: number
+    private readonly ttlMs: number
+    private readonly now: () => number
+    constructor(max: number, ttlMs: number, now: () => number = Date.now) {
+        this.max = max
+        this.ttlMs = ttlMs
+        this.now = now
+    }
+    get size(): number { return this.entries.size }
+    get(key: string): T | undefined {
+        const hit = this.entries.get(key)
+        if (!hit) return undefined
+        if (hit.expires <= this.now()) { this.entries.delete(key); return undefined }
+        this.entries.delete(key)
+        this.entries.set(key, hit)
+        return hit.value
+    }
+    set(key: string, value: T): void {
+        this.entries.delete(key)
+        this.entries.set(key, { value, expires: this.now() + this.ttlMs })
+        while (this.entries.size > this.max) {
+            const oldest = this.entries.keys().next().value
+            if (oldest === undefined) break
+            this.entries.delete(oldest)
+        }
+    }
+    delete(key: string): boolean { return this.entries.delete(key) }
+    clear(): void { this.entries.clear() }
+}
+
+export function tmdbCacheKey(...parts: Array<string | number | null | undefined>): string {
+    return parts.map(part => (part === null || part === undefined ? '' : String(part))).join(':')
+}
+
+const tmdbInflight = new Map<string, Promise<unknown>>()
+let tmdbCacheGen = 0
+
+function tmdbAbortError(): DOMException {
+    return new DOMException('Aborted', 'AbortError')
+}
+
+function isTmdbAbortError(err: unknown): boolean {
+    return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
+}
+
+function withCallerAbort<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return shared
+    if (signal.aborted) return Promise.reject(tmdbAbortError())
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => reject(tmdbAbortError())
+        signal.addEventListener('abort', onAbort, { once: true })
+        void shared.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+            err => { signal.removeEventListener('abort', onAbort); reject(err) },
+        )
+    })
+}
+
+async function withAbortSentinel<T>(call: Promise<T>, sentinel: () => T): Promise<T> {
+    try {
+        return await call
+    } catch (err) {
+        if (isTmdbAbortError(err)) return sentinel()
+        throw err
+    }
+}
+
+async function checkTmdbAuthUser(): Promise<void> {
+    let authId: string | null | undefined
+    try {
+        const { useSyncStore } = await import('@/store/syncStore')
+        const auth = useSyncStore.getState().auth
+        authId = auth?.isAuthenticated ? (auth.id ?? null) : null
+    } catch {
+        authId = undefined
+    }
+    if (authId !== undefined) noteTmdbAuthId(authId)
+}
+
+export async function cachedTmdbCall<T>(
+    cache: TmdbLruCache<T>,
+    key: string,
+    loader: (signal?: AbortSignal) => Promise<T>,
+    isCacheable: (value: T) => boolean,
+    signal?: AbortSignal,
+): Promise<T> {
+    await checkTmdbAuthUser()
+    const hit = cache.get(key)
+    if (hit !== undefined) return withCallerAbort(Promise.resolve(hit), signal)
+    const pending = tmdbInflight.get(key) as Promise<T> | undefined
+    if (pending) return withCallerAbort(pending, signal)
+    const gen = tmdbCacheGen
+    const promise = (async (): Promise<T> => {
+        const value = await loader(undefined)
+        if (gen === tmdbCacheGen && isCacheable(value)) cache.set(key, value)
+        return value
+    })()
+    tmdbInflight.set(key, promise)
+    const settle = (): void => { if (tmdbInflight.get(key) === promise) tmdbInflight.delete(key) }
+    void promise.then(settle, settle)
+    return withCallerAbort(promise, signal)
+}
 
 interface TmdbGenre {
     id: number
@@ -206,11 +315,20 @@ export function pickTmdbIdFromFind(
     return null
 }
 
+let lastTmdbAuthId: string | null | undefined
+
+function noteTmdbAuthId(authId: string | null): void {
+    if (lastTmdbAuthId !== undefined && lastTmdbAuthId !== authId) clearTmdbCaches()
+    lastTmdbAuthId = authId
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
     try {
         const { useSyncStore } = await import('@/store/syncStore')
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         const auth = useSyncStore.getState().auth
+        const authId = auth?.isAuthenticated ? (auth.id ?? null) : null
+        noteTmdbAuthId(authId)
         if (!auth?.isAuthenticated) {
             if (import.meta.env?.DEV) console.warn('[TMDB] No auth session found')
             return {}
@@ -271,7 +389,53 @@ export async function proxyFetch<T>(path: string, signal?: AbortSignal): Promise
     }
 }
 
+export interface TmdbDetailsAsMetaResult {
+    meta: Partial<CinemetaMeta>
+    imdbId: string | null
+    trailerYouTubeId: string | null
+}
+
+const tmdbMetaCache = new TmdbLruCache<TmdbDetailsAsMetaResult>(150, TMDB_CACHE_TTL_MS)
+const tmdbCanonicalCache = new TmdbLruCache<Partial<CanonicalItem> | null>(150, TMDB_CACHE_TTL_MS)
+const tmdbSeasonCache = new TmdbLruCache<EpisodeInfo[]>(100, TMDB_SEASON_CACHE_TTL_MS)
+const tmdbAdapterEpisodesCache = new TmdbLruCache<Episode[]>(100, TMDB_SEASON_CACHE_TTL_MS)
+const tmdbSeasonsListCache = new TmdbLruCache<SeasonInfo[]>(100, TMDB_SEASON_CACHE_TTL_MS)
+const tmdbEpisodeDetailCache = new TmdbLruCache<EpisodeDetail | null>(100, TMDB_SEASON_CACHE_TTL_MS)
+const tmdbPeopleCache = new TmdbLruCache<{ id: number; name: string; profilePath: string | null } | null>(80, TMDB_CACHE_TTL_MS)
+const tmdbImdbIdCache = new TmdbLruCache<string | null>(80, TMDB_CACHE_TTL_MS)
+
+/** Clears every in-memory TMDB cache (call on auth/key change or logout). */
+export function clearTmdbCaches(): void {
+    tmdbCacheGen++
+    tmdbMetaCache.clear()
+    tmdbCanonicalCache.clear()
+    tmdbSeasonCache.clear()
+    tmdbAdapterEpisodesCache.clear()
+    tmdbSeasonsListCache.clear()
+    tmdbEpisodeDetailCache.clear()
+    tmdbPeopleCache.clear()
+    tmdbImdbIdCache.clear()
+    tmdbInflight.clear()
+}
+
+/** Warms the details LRU (and coalesces with an in-flight open) for hover/focus intent. */
+export async function prefetchTmdbDetails(tmdbId: number, mediaType: TmdbMediaType): Promise<void> {
+    try { await fetchTmdbDetailsAsMeta(tmdbId, mediaType) } catch { /* prefetch is best-effort */ }
+}
+
 export async function searchTmdbPerson(
+    name: string,
+    signal?: AbortSignal
+): Promise<{ id: number; name: string; profilePath: string | null } | null> {
+    if (signal?.aborted) return null
+    const key = tmdbCacheKey('person-search', name.trim().toLowerCase())
+    return withAbortSentinel(
+        cachedTmdbCall(tmdbPeopleCache, key, sharedSignal => loadSearchTmdbPerson(name, sharedSignal), value => value !== null, signal),
+        () => null,
+    )
+}
+
+async function loadSearchTmdbPerson(
     name: string,
     signal?: AbortSignal
 ): Promise<{ id: number; name: string; profilePath: string | null } | null> {
@@ -323,8 +487,8 @@ function mapDetailsToCanonical(data: TmdbDetailsPayload, mediaType: TmdbMediaTyp
     const partial: Partial<CanonicalItem> = {
         title: data.title || data.name,
         type: mediaType === 'tv' ? 'series' : 'movie',
-        poster: data.poster_path ? `${TMDB_IMAGE_BASE}/w500${data.poster_path}` : undefined,
-        backdrop: data.backdrop_path ? `${TMDB_IMAGE_BASE}/original${data.backdrop_path}` : undefined,
+        poster: tmdbPosterUrl(data.poster_path),
+        backdrop: tmdbBackdropUrl(data.backdrop_path),
         description: data.overview,
         genres,
         trailerYouTubeId: pickTrailerKey(data.videos),
@@ -356,7 +520,7 @@ function mapListItemToCanonical(item: TmdbListItem, mediaType: TmdbMediaType): C
         title: item.title || item.name || 'Unknown',
         type: isAnime ? 'anime' : (mediaType === 'tv' ? 'series' : 'movie'),
     }
-    if (item.poster_path) canonical.poster = `${TMDB_IMAGE_BASE}/w500${item.poster_path}`
+    if (item.poster_path) canonical.poster = tmdbPosterUrl(item.poster_path)
     const year = extractYear(releaseDate)
     if (year !== undefined) canonical.year = year
     if (typeof item.vote_average === 'number') canonical.voteAverage = item.vote_average
@@ -457,15 +621,19 @@ export const tmdbAdapter: CandidateSource & MetadataSource = {
     capabilities: TMDB_CAPABILITIES,
 
     async getDetails(id: CanonicalId, signal?: AbortSignal): Promise<Partial<CanonicalItem> | null> {
+        if (signal?.aborted) return null
         const resolved = await resolveTmdbIdFromCanonical(id)
         if (!resolved) return null
         const { tmdbId, mediaType } = resolved
-        const data = await proxyFetch<TmdbDetailsPayload>(
-            `${mediaType}/${tmdbId}?append_to_response=videos,credits`,
-            signal
-        )
-        if (!data) return null
-        return mapDetailsToCanonical(data, mediaType)
+        const key = tmdbCacheKey('details', mediaType, tmdbId)
+        return withAbortSentinel(cachedTmdbCall(tmdbCanonicalCache, key, async sharedSignal => {
+            const data = await proxyFetch<TmdbDetailsPayload>(
+                `${mediaType}/${tmdbId}?append_to_response=videos,credits`,
+                sharedSignal
+            )
+            if (!data) return null
+            return mapDetailsToCanonical(data, mediaType)
+        }, value => value !== null, signal), () => null)
     },
 
     async *getRecommendations(seed: CanonicalItem, signal?: AbortSignal): AsyncIterable<CanonicalItem> {
@@ -497,11 +665,14 @@ export const tmdbAdapter: CandidateSource & MetadataSource = {
     },
 
     async getEpisodes(id: CanonicalId, season: number, signal?: AbortSignal): Promise<Episode[]> {
+        if (signal?.aborted) return []
         const resolved = await resolveTmdbIdFromCanonical(id)
         if (!resolved || resolved.mediaType !== 'tv') return []
+        const key = tmdbCacheKey('adapter-season', resolved.tmdbId, season)
+        return withAbortSentinel(cachedTmdbCall(tmdbAdapterEpisodesCache, key, async sharedSignal => {
         const data = await proxyFetch<TmdbSeasonPayload>(
             `tv/${resolved.tmdbId}/season/${season}`,
-            signal
+            sharedSignal
         )
         if (!data || !Array.isArray(data.episodes)) return []
         return data.episodes.map(ep => {
@@ -513,9 +684,10 @@ export const tmdbAdapter: CandidateSource & MetadataSource = {
             if (typeof ep.name === 'string') episode.title = ep.name
             if (typeof ep.overview === 'string') episode.overview = ep.overview
             if (typeof ep.air_date === 'string') episode.airDate = ep.air_date
-            if (ep.still_path) episode.thumbnail = `${TMDB_IMAGE_BASE}/w500${ep.still_path}`
+            if (ep.still_path) episode.thumbnail = tmdbEpisodeStillUrl(ep.still_path)
             return episode
         })
+        }, value => value.length > 0, signal), () => [])
     },
 }
 
@@ -562,6 +734,15 @@ export interface EpisodeInfo {
 }
 
 export async function fetchSeasonEpisodes(tmdbId: number, season: number, signal?: AbortSignal): Promise<EpisodeInfo[]> {
+    if (signal?.aborted) return []
+    const key = tmdbCacheKey('season', tmdbId, season)
+    return withAbortSentinel(
+        cachedTmdbCall(tmdbSeasonCache, key, sharedSignal => loadSeasonEpisodes(tmdbId, season, sharedSignal), value => value.length > 0, signal),
+        () => [],
+    )
+}
+
+async function loadSeasonEpisodes(tmdbId: number, season: number, signal?: AbortSignal): Promise<EpisodeInfo[]> {
     const data = await proxyFetch<{ episodes?: Array<{ episode_number: number; name?: string; overview?: string; air_date?: string; runtime?: number; still_path?: string | null; vote_average?: number }> }>(
         `tv/${tmdbId}/season/${season}`,
         signal
@@ -575,7 +756,7 @@ export async function fetchSeasonEpisodes(tmdbId: number, season: number, signal
             overview: ep.overview,
             airDate: ep.air_date,
             runtime: typeof ep.runtime === 'number' ? ep.runtime : undefined,
-            still: ep.still_path ? `${TMDB_IMAGE_BASE}/w500${ep.still_path}` : undefined,
+            still: tmdbEpisodeStillUrl(ep.still_path),
             voteAverage: typeof ep.vote_average === 'number' ? ep.vote_average : undefined,
         }))
 }
@@ -618,6 +799,15 @@ export interface EpisodeDetail {
 }
 
 export async function fetchEpisodeDetail(tmdbId: number, season: number, episode: number, signal?: AbortSignal): Promise<EpisodeDetail | null> {
+    if (signal?.aborted) return null
+    const key = tmdbCacheKey('episode', tmdbId, season, episode)
+    return withAbortSentinel(
+        cachedTmdbCall(tmdbEpisodeDetailCache, key, sharedSignal => loadEpisodeDetail(tmdbId, season, episode, sharedSignal), value => value !== null, signal),
+        () => null,
+    )
+}
+
+async function loadEpisodeDetail(tmdbId: number, season: number, episode: number, signal?: AbortSignal): Promise<EpisodeDetail | null> {
     const data = await proxyFetch<{
         name?: string
         overview?: string
@@ -684,7 +874,7 @@ export async function fetchEpisodeDetail(tmdbId: number, season: number, episode
         overview: data.overview,
         airDate: data.air_date,
         runtime: typeof data.runtime === 'number' ? data.runtime : undefined,
-        still: data.still_path ? `${TMDB_IMAGE_BASE}/w500${data.still_path}` : undefined,
+        still: tmdbEpisodeStillUrl(data.still_path),
         voteAverage: typeof data.vote_average === 'number' ? data.vote_average : undefined,
         voteCount: typeof data.vote_count === 'number' ? data.vote_count : undefined,
         productionCode: data.production_code || undefined,
@@ -696,7 +886,7 @@ export async function fetchEpisodeDetail(tmdbId: number, season: number, episode
         images: (data.images?.stills || [])
             .filter(s => s.file_path)
             .map(s => ({
-                url: `${TMDB_IMAGE_BASE}/w500${s.file_path}`,
+                url: tmdbGalleryThumbUrl(s.file_path) ?? '',
                 aspectRatio: s.aspect_ratio,
             })),
         imdbId: data.external_ids?.imdb_id || undefined,
@@ -704,6 +894,15 @@ export async function fetchEpisodeDetail(tmdbId: number, season: number, episode
 }
 
 export async function fetchSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<SeasonInfo[]> {
+    if (signal?.aborted) return []
+    const key = tmdbCacheKey('seasons', tmdbId)
+    return withAbortSentinel(
+        cachedTmdbCall(tmdbSeasonsListCache, key, sharedSignal => loadSeasonsList(tmdbId, sharedSignal), value => value.length > 0, signal),
+        () => [],
+    )
+}
+
+async function loadSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<SeasonInfo[]> {
     const data = await proxyFetch<{ seasons?: Array<{ season_number: number; name?: string; episode_count?: number; air_date?: string; poster_path?: string | null; overview?: string }> }>(
         `tv/${tmdbId}`,
         signal
@@ -716,7 +915,7 @@ export async function fetchSeasonsList(tmdbId: number, signal?: AbortSignal): Pr
             name: s.name || (s.season_number === 0 ? 'Specials' : `Season ${s.season_number}`),
             episodeCount: s.episode_count || 0,
             airDate: s.air_date,
-            poster: s.poster_path ? `${TMDB_IMAGE_BASE}/w500${s.poster_path}` : undefined,
+            poster: tmdbImageUrl(s.poster_path, 'w342'),
             overview: s.overview,
         }))
         .sort((a, b) => b.seasonNumber - a.seasonNumber)
@@ -779,18 +978,35 @@ export async function fetchTmdbImdbId(
     mediaType: TmdbMediaType,
     signal?: AbortSignal
 ): Promise<string | null> {
-    const data = await proxyFetch<{ imdb_id?: string }>(
-        `${mediaType}/${tmdbId}/external_ids`,
-        signal
-    )
-    return data?.imdb_id ?? null
+    if (signal?.aborted) return null
+    const key = tmdbCacheKey('imdb', mediaType, tmdbId)
+    return withAbortSentinel(cachedTmdbCall(tmdbImdbIdCache, key, async sharedSignal => {
+        const data = await proxyFetch<{ imdb_id?: string }>(`${mediaType}/${tmdbId}/external_ids`, sharedSignal)
+        return data?.imdb_id ?? null
+    }, value => value !== null, signal), () => null)
 }
 
 export async function fetchTmdbDetailsAsMeta(
     tmdbId: number,
     mediaType: TmdbMediaType,
     signal?: AbortSignal
-): Promise<{ meta: Partial<CinemetaMeta>; imdbId: string | null; trailerYouTubeId: string | null }> {
+): Promise<TmdbDetailsAsMetaResult> {
+    if (signal?.aborted) return { meta: {}, imdbId: null, trailerYouTubeId: null }
+    const key = tmdbCacheKey('meta', mediaType, tmdbId)
+    return withAbortSentinel(cachedTmdbCall(
+        tmdbMetaCache,
+        key,
+        sharedSignal => loadTmdbDetailsAsMeta(tmdbId, mediaType, sharedSignal),
+        value => value.meta?.name !== undefined || value.meta?.poster !== undefined || value.meta?.background !== undefined,
+        signal,
+    ), () => ({ meta: {}, imdbId: null, trailerYouTubeId: null }))
+}
+
+async function loadTmdbDetailsAsMeta(
+    tmdbId: number,
+    mediaType: TmdbMediaType,
+    signal?: AbortSignal
+): Promise<TmdbDetailsAsMetaResult> {
     const appendParams = mediaType === 'movie'
         ? 'videos,credits,aggregate_credits,recommendations,reviews,release_dates,images,keywords,translations,similar,external_ids,watch/providers'
         : 'videos,credits,aggregate_credits,recommendations,reviews,content_ratings,images,keywords,translations,similar,external_ids,watch/providers'
@@ -844,7 +1060,7 @@ export async function fetchTmdbDetailsAsMeta(
     for (const c of rawCastSources) {
         if (!c || !c.name || !c.name.trim()) continue
         const key = c.name.trim().toLowerCase()
-        const photo = c.profile_path ? `${TMDB_IMAGE_BASE}/w500${c.profile_path}` : undefined
+        const photo = c.profile_path ? tmdbCastPhotoUrl(c.profile_path) : undefined
         const character = c.character || (Array.isArray(c.roles) && c.roles[0]?.character ? c.roles[0].character : undefined)
         const order = typeof c.order === 'number' ? c.order : 999
         if (!castMap.has(key)) {
@@ -869,12 +1085,12 @@ export async function fetchTmdbDetailsAsMeta(
                 const key = c.name.toLowerCase()
                 directorMap.set(key, {
                     name: c.name,
-                    photo: c.profile_path ? `${TMDB_IMAGE_BASE}/w500${c.profile_path}` : undefined,
+                    photo: c.profile_path ? tmdbCastPhotoUrl(c.profile_path) : undefined,
                 })
                 crewMap.set(key, {
                     name: c.name,
                     role: 'Creator',
-                    photo: c.profile_path ? `${TMDB_IMAGE_BASE}/w500${c.profile_path}` : undefined,
+                    photo: c.profile_path ? tmdbCastPhotoUrl(c.profile_path) : undefined,
                 })
             }
         }
@@ -896,7 +1112,7 @@ export async function fetchTmdbDetailsAsMeta(
         if (isDirector && !directorMap.has(key)) {
             directorMap.set(key, {
                 name: c.name,
-                photo: c.profile_path ? `${TMDB_IMAGE_BASE}/w500${c.profile_path}` : undefined,
+                photo: c.profile_path ? tmdbCastPhotoUrl(c.profile_path) : undefined,
             })
         }
 
@@ -914,7 +1130,7 @@ export async function fetchTmdbDetailsAsMeta(
                 crewMap.set(key, {
                     name: c.name,
                     role,
-                    photo: c.profile_path ? `${TMDB_IMAGE_BASE}/w500${c.profile_path}` : undefined,
+                    photo: c.profile_path ? tmdbCastPhotoUrl(c.profile_path) : undefined,
                 })
             }
         }
@@ -978,8 +1194,8 @@ export async function fetchTmdbDetailsAsMeta(
                 id: String(r.id),
                 title: r.title || r.name || 'Untitled',
                 type: mediaType === 'tv' ? 'series' : 'movie',
-                poster: r.poster_path ? `${TMDB_IMAGE_BASE}/w500${r.poster_path}` : undefined,
-                backdrop: r.backdrop_path ? `${TMDB_IMAGE_BASE}/original${r.backdrop_path}` : undefined,
+                poster: tmdbPosterUrl(r.poster_path),
+                backdrop: tmdbBackdropUrl(r.backdrop_path, { compact: true }),
                 year: relDate ? relDate.slice(0, 4) : undefined,
                 voteAverage: typeof r.vote_average === 'number' ? Number(r.vote_average.toFixed(1)) : undefined,
             }
@@ -989,7 +1205,7 @@ export async function fetchTmdbDetailsAsMeta(
 
     const rawLogos = Array.isArray(data.images?.logos) ? data.images.logos : []
     const bestLogo = rawLogos.find(l => l.iso_639_1 === 'en') ?? rawLogos[0]
-    const logoUrl = bestLogo?.file_path ? `${TMDB_IMAGE_BASE}/w500${bestLogo.file_path}` : undefined
+    const logoUrl = tmdbImageUrl(bestLogo?.file_path, 'w500')
 
     const rawBackdrops = Array.isArray(data.images?.backdrops) ? data.images.backdrops : []
     const galleryBackdrops = rawBackdrops
@@ -997,7 +1213,7 @@ export async function fetchTmdbDetailsAsMeta(
         .slice(0, 12)
         .map(b => b.file_path)
         .filter((p): p is string => !!p)
-        .map(p => `${TMDB_IMAGE_BASE}/w780${p}`)
+        .map(p => tmdbGalleryThumbUrl(p) ?? '')
 
     const rawKeywords = data.keywords?.keywords ?? data.keywords?.results ?? []
     const keywordIds = rawKeywords.map(k => k.id).filter((id): id is number => typeof id === 'number')
@@ -1013,13 +1229,13 @@ export async function fetchTmdbDetailsAsMeta(
         ...(wpRegion?.free ?? []),
     ].slice(0, 10).map(p => ({
         name: p.provider_name ?? '',
-        logo: p.logo_path ? `${TMDB_IMAGE_BASE}/w92${p.logo_path}` : undefined,
+        logo: tmdbImageUrl(p.logo_path, 'w92'),
     })).filter(p => p.name)
 
     const meta: Partial<CinemetaMeta> = {
         name: data.title || data.name,
-        poster: data.poster_path ? `${TMDB_IMAGE_BASE}/w500${data.poster_path}` : undefined,
-        background: data.backdrop_path ? `${TMDB_IMAGE_BASE}/original${data.backdrop_path}` : undefined,
+        poster: tmdbPosterUrl(data.poster_path),
+        background: tmdbBackdropUrl(data.backdrop_path),
         logo: logoUrl,
         description: data.overview,
         genre: genres.join(', ') || undefined,

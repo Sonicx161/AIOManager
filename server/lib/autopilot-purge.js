@@ -7,8 +7,10 @@
 // silently removed: the confirm is refused and the caller refreshes the preview.
 import { createHash } from 'node:crypto'
 import { recordRuleTombstones } from './autopilot-rule-tombstones.js'
+import { chunkList, valuesRows } from './sql-batch.js'
 
 const CHUNK = 500
+const DELETE_CHUNK = 200
 
 export class PurgeStaleError extends Error {
     constructor(ruleIds) {
@@ -195,6 +197,47 @@ export async function cleanupRuleAuxiliary(tx, ruleIds) {
     return { stats, history }
 }
 
+// Chunked owner+revision-checked delete: the chunk is rechecked, then removed with
+// one statement. Rows come back in input order; a missing id is reported (strict).
+async function deleteRowsChunked(tx, owner, rows, { accountId = null, strict = false } = {}) {
+    const deleted = []
+    const head = accountId === null ? [owner] : [owner, accountId]
+    const headSql = accountId === null ? '' : ' AND account_id = $2'
+    for (const chunk of chunkList(rows, DELETE_CHUNK)) {
+        const inList = chunk.map((_, i) => `$${i + head.length + 1}`).join(', ')
+        const current = await tx.query(
+            `SELECT id, COALESCE(updated_at, 0) AS updated_at FROM autopilot_rules
+             WHERE owner_sync_user = $1${headSql} AND id IN (${inList})`,
+            [...head, ...chunk.map(row => row.id)]
+        )
+        const revisionById = new Map((current || []).map(row => [row.id, String(Number(row.updated_at) || 0)]))
+        const claimed = new Set()
+        const matched = []
+        for (const row of chunk) {
+            const revision = String(Number(row.revision) || 0)
+            if (!claimed.has(row.id) && revisionById.get(row.id) === revision) {
+                claimed.add(row.id)
+                matched.push(row)
+            } else if (strict) {
+                throw new PurgeStaleError([row.id])
+            }
+        }
+        if (matched.length === 0) continue
+        const values = valuesRows(matched.map(row => [row.id, Number(row.revision) || 0]), head.length + 1)
+        const returned = await tx.query(
+            `DELETE FROM autopilot_rules WHERE owner_sync_user = $1${headSql}
+             AND (id, COALESCE(updated_at, 0)) IN (${values.sql}) RETURNING id`,
+            [...head, ...values.params]
+        )
+        const gone = new Set((returned || []).map(row => row.id))
+        for (const row of matched) {
+            if (gone.has(row.id)) deleted.push(row)
+            else if (strict) throw new PurgeStaleError([row.id])
+        }
+    }
+    return deleted
+}
+
 // Deletes exactly the reviewed rows, rechecking owner and revision in the same
 // statement. A changed row rolls the whole transaction back via PurgeStaleError.
 // Every deleted id gets a durable tombstone in this same transaction, so a stale
@@ -202,15 +245,7 @@ export async function cleanupRuleAuxiliary(tx, ruleIds) {
 export async function deleteReviewedPurgeRules(tx, owner, reviewed, accountIdsById = new Map()) {
     const entries = normalizePurgeReview(reviewed)
     if (entries.length === 0) throw new PurgeStaleError([])
-    const deletedRuleIds = []
-    for (const entry of entries) {
-        const result = await tx.run(
-            'DELETE FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND COALESCE(updated_at, 0) = $3',
-            [entry.id, owner, Number(entry.revision) || 0]
-        )
-        if (!result?.changes) throw new PurgeStaleError([entry.id])
-        deletedRuleIds.push(entry.id)
-    }
+    const deletedRuleIds = (await deleteRowsChunked(tx, owner, entries, { strict: true })).map(row => row.id)
     const auxiliary = await cleanupRuleAuxiliary(tx, deletedRuleIds)
     const deletedRules = entries.map(entry => ({ id: entry.id, updated_at: Number(entry.revision) || 0 }))
     const tombstoned = await recordRuleTombstones(
@@ -237,18 +272,14 @@ export async function deleteAccountRulesSnapshot(tx, owner, accountId) {
          WHERE account_id = $1 AND owner_sync_user = $2`,
         [accountId, owner]
     )) || []
-    const deletedRuleIds = []
-    const deletedRules = []
-    for (const row of snapshot) {
-        const result = await tx.run(
-            'DELETE FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2 AND account_id = $3 AND COALESCE(updated_at, 0) = $4',
-            [row.id, owner, accountId, Number(row.updated_at) || 0]
-        )
-        if (result?.changes) {
-            deletedRuleIds.push(row.id)
-            deletedRules.push({ id: row.id, updated_at: Number(row.updated_at) || 0 })
-        }
-    }
+    const deletedRows = await deleteRowsChunked(
+        tx,
+        owner,
+        snapshot.map(row => ({ id: row.id, revision: row.updated_at })),
+        { accountId }
+    )
+    const deletedRuleIds = deletedRows.map(row => row.id)
+    const deletedRules = deletedRows.map(row => ({ id: row.id, updated_at: Number(row.revision) || 0 }))
     const auxiliary = await cleanupRuleAuxiliary(tx, deletedRuleIds)
     const tombstoned = await recordRuleTombstones(tx, owner, deletedRules.map(rule => ({ id: rule.id, accountId })))
     return {

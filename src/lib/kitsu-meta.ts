@@ -26,6 +26,27 @@ const KITSU_CACHE_MAX = 300
 const KITSU_TIMEOUT_MS = 8000
 const KITSU_ANIME_URL = 'https://kitsu.io/api/edge/anime'
 const KITSU_GENRES_MAX = 6
+// Global in-flight cap: later-pass chunks can fan out hundreds of lookups at once.
+const KITSU_CONCURRENCY_MAX = 6
+let kitsuActive = 0
+const kitsuWaiters: Array<() => void> = []
+
+const acquireKitsuSlot = (): Promise<void> => new Promise<void>(resolve => {
+    if (kitsuActive < KITSU_CONCURRENCY_MAX && kitsuWaiters.length === 0) {
+        kitsuActive++
+        resolve()
+        return
+    }
+    kitsuWaiters.push(resolve)
+})
+
+const releaseKitsuSlot = () => {
+    kitsuActive--
+    while (kitsuActive < KITSU_CONCURRENCY_MAX && kitsuWaiters.length > 0) {
+        kitsuActive++
+        kitsuWaiters.shift()!()
+    }
+}
 
 /**
  * Extract the numeric kitsu id from canonical and episode-scoped forms:
@@ -176,7 +197,14 @@ export async function fetchKitsuMeta(kitsuIdOrRaw: string): Promise<KitsuMeta | 
     if (cached !== undefined) return cached
     let flight = kitsuInFlight.get(id)
     if (!flight) {
-        flight = fetchKitsuUncached(id).finally(() => {
+        flight = (async () => {
+            await acquireKitsuSlot()
+            try {
+                return await fetchKitsuUncached(id)
+            } finally {
+                releaseKitsuSlot()
+            }
+        })().finally(() => {
             kitsuInFlight.delete(id)
         })
         kitsuInFlight.set(id, flight)

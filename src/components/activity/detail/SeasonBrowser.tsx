@@ -9,6 +9,7 @@ import { fetchSeasonEpisodes, fetchSeasonsList, proxyFetch, type SeasonInfo, typ
 import { SeasonControl } from '@/components/activity/detail/SeasonControl'
 import { shouldUseCompactSeasonPicker, watchedSeasonNumbers } from '@/components/activity/detail/season-picker'
 import type { DetailItem } from '@/components/activity/detail/types'
+import { TMDB_EPISODE_STILL_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 
 interface SeasonBrowserProps {
     seriesTmdbId: number | null
@@ -390,7 +391,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                                 aria-current={isSelected ? 'true' : undefined}
                                 onClick={() => handleEpisodeClick(ep)}
                                 className={cn(
-                                    'group flex w-full items-center gap-3 rounded-xl border p-2 text-left transition-all',
+                                    'group flex w-full items-center gap-3 rounded-xl border p-2 text-left transition-all [content-visibility:auto] [contain-intrinsic-size:auto_76px]',
                                     isSelected
                                         ? 'border-primary bg-primary/10 shadow-sm ring-2 ring-primary/40'
                                         : 'border-border/40 bg-muted/20 hover:border-border hover:bg-muted/40'
@@ -398,7 +399,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                             >
                                 <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-lg bg-muted sm:h-16 sm:w-28">
                                     {ep.still ? (
-                                        <img src={ep.still} alt="" loading="lazy" className="h-full w-full object-cover" />
+                                        <img src={sizedForDisplay(ep.still, TMDB_EPISODE_STILL_SIZE)} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                                     ) : null}
                                     <span className={cn(
                                         'absolute left-1 top-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none',

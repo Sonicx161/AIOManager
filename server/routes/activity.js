@@ -11,6 +11,7 @@ import { deleteAccountActivity, tombstonedAccountIds, withAccountWriteLock } fro
 import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount, readActivityCount } from '../lib/activity-counts.js'
 import { assertAccountActive, assertWritablePrimary } from '../admin/account-state.js'
 import { kvHeadSource } from '../lib/kv-head.js'
+import { chunkList, valuesRows } from '../lib/sql-batch.js'
 
 async function validateSyncAuth(request, reply) {
     // Account state gate: first statement, ahead of the deviceAuth early return and
@@ -467,6 +468,80 @@ export function registerActivityRoutes(fastify, activityEngine) {
             let pruned = 0
             await conn.tx(async (tx) => {
                 const now = Date.now()
+                // Upserts are queued and flushed as multi-row statements (one round trip per
+                // chunk on Postgres); a chunk that does not fully land is settled row by row.
+                const BATCH_ROWS = 100
+                const pending = []
+                const pendingIds = new Set()
+                const upsertSql = (kind, values) => {
+                    if (kind === 'account') {
+                        return db.type === 'postgres'
+                            ? `INSERT INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, canonical_connection_id)
+                               VALUES ${values}
+                               ON CONFLICT (id) DO UPDATE SET
+                                  account_name = EXCLUDED.account_name,
+                                  auth_key = EXCLUDED.auth_key,
+                                  updated_at = EXCLUDED.updated_at,
+                                  canonical_connection_id = EXCLUDED.canonical_connection_id
+                               WHERE server_credentials.sync_user = EXCLUDED.sync_user
+                                   AND (server_credentials.credential_type IS NULL OR server_credentials.credential_type = 'stremio')`
+                            : `INSERT INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, canonical_connection_id)
+                               VALUES ${values}
+                               ON CONFLICT (id) DO UPDATE SET
+                                  account_name = excluded.account_name,
+                                  auth_key = excluded.auth_key,
+                                  updated_at = excluded.updated_at,
+                                  canonical_connection_id = excluded.canonical_connection_id
+                               WHERE sync_user = excluded.sync_user
+                                   AND (credential_type IS NULL OR credential_type = 'stremio')`
+                    }
+                    return db.type === 'postgres'
+                        ? `INSERT INTO server_credentials (id, sync_user, account_id, auth_key, connection_id, credential_type, updated_at, connection_generation)
+                           VALUES ${values}
+                           ON CONFLICT (id) DO UPDATE SET
+                              auth_key = EXCLUDED.auth_key,
+                              updated_at = EXCLUDED.updated_at,
+                              connection_generation = COALESCE(EXCLUDED.connection_generation, server_credentials.connection_generation)
+                           WHERE server_credentials.sync_user = EXCLUDED.sync_user
+                               AND (server_credentials.credential_type IS NULL OR server_credentials.credential_type = 'stremio')`
+                        : `INSERT INTO server_credentials (id, sync_user, account_id, auth_key, connection_id, credential_type, updated_at, connection_generation)
+                           VALUES ${values}
+                           ON CONFLICT (id) DO UPDATE SET
+                              auth_key = excluded.auth_key,
+                              updated_at = excluded.updated_at,
+                              connection_generation = COALESCE(excluded.connection_generation, connection_generation)
+                           WHERE sync_user = excluded.sync_user
+                               AND (credential_type IS NULL OR credential_type = 'stremio')`
+                }
+                const flushUpserts = async () => {
+                    const rows = pending.splice(0, pending.length)
+                    pendingIds.clear()
+                    const runs = []
+                    for (const row of rows) {
+                        const last = runs[runs.length - 1]
+                        if (last && last[0].kind === row.kind) last.push(row)
+                        else runs.push([row])
+                    }
+                    for (const run of runs) {
+                        for (const chunk of chunkList(run, BATCH_ROWS)) {
+                            const values = valuesRows(chunk.map(row => row.params))
+                            // RETURNING tells exactly which rows the owner/type guards let through,
+                            // so a blocked row is settled with the same collision check as before.
+                            const written = new Set((await tx.query(`${upsertSql(chunk[0].kind, values.sql)} RETURNING id`, values.params) || []).map(row => row.id))
+                            for (const row of chunk) {
+                                if (written.has(row.id)) { upserted++; continue }
+                                if (await heldByOtherWorkspace(tx, row.id)) rejected.push(row.rejection)
+                            }
+                        }
+                    }
+                }
+                const queueUpsert = async (kind, credId, params, rejection) => {
+                    // A repeated id inside one statement is a Postgres error and would reorder
+                    // side effects, so the earlier pending row is flushed first.
+                    if (pendingIds.has(credId)) await flushUpserts()
+                    pending.push({ kind, id: credId, params, rejection })
+                    pendingIds.add(credId)
+                }
 
                 for (const acc of capped) {
                     if (!acc.accountId) continue
@@ -478,6 +553,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     if (acc.disabled === true && !acc.authKey) {
                         const existing = existingById.get(credId)
                         if (existing) {
+                            if (pendingIds.has(credId)) await flushUpserts()
                             await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [credId, syncUser])
                             pruned++
                         }
@@ -565,41 +641,15 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         }
                     }
                     const encryptedAuthKey = encrypt(acc.authKey, PRIMARY_KEY)
-
-                    let accountWrite
-                    if (db.type === 'postgres') {
-                        accountWrite = await tx.run(
-                            `INSERT INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, canonical_connection_id)
-                             VALUES ($1, $2, $3, $4, $5, $6, $7)
-                             ON CONFLICT (id) DO UPDATE SET
-                                account_name = EXCLUDED.account_name,
-                                auth_key = EXCLUDED.auth_key,
-                                updated_at = EXCLUDED.updated_at,
-                                canonical_connection_id = EXCLUDED.canonical_connection_id
-                             WHERE server_credentials.sync_user = EXCLUDED.sync_user
-                                 AND (server_credentials.credential_type IS NULL OR server_credentials.credential_type = 'stremio')`,
-                            [credId, syncUser, acc.accountId, accountName, encryptedAuthKey, now, acc.connectionId || null]
-                        )
-                    } else {
-                        accountWrite = await tx.run(
-                            `INSERT INTO server_credentials (id, sync_user, account_id, account_name, auth_key, updated_at, canonical_connection_id)
-                             VALUES ($1, $2, $3, $4, $5, $6, $7)
-                             ON CONFLICT (id) DO UPDATE SET
-                                account_name = excluded.account_name,
-                                auth_key = excluded.auth_key,
-                                updated_at = excluded.updated_at,
-                                canonical_connection_id = excluded.canonical_connection_id
-                             WHERE sync_user = excluded.sync_user
-                                 AND (credential_type IS NULL OR credential_type = 'stremio')`,
-                            [credId, syncUser, acc.accountId, accountName, encryptedAuthKey, now, acc.connectionId || null]
-                        )
-                    }
-                    if (!accountWrite?.changes && await heldByOtherWorkspace(tx, credId)) {
-                        rejected.push({ accountId: acc.accountId, ...(acc.connectionId ? { connectionId: acc.connectionId } : {}), reason: 'id-collision' })
-                        continue
-                    }
-                    upserted++
+                    await queueUpsert(
+                        'account',
+                        credId,
+                        [credId, syncUser, acc.accountId, accountName, encryptedAuthKey, now, acc.connectionId || null],
+                        { accountId: acc.accountId, ...(acc.connectionId ? { connectionId: acc.connectionId } : {}), reason: 'id-collision' }
+                    )
                 }
+                // Flush at the phase boundary so rejection entries keep the per-row order.
+                await flushUpserts()
 
                 for (const conn of cappedConnections) {
                     if (!conn.accountId || !conn.connectionId || !conn.authKey) continue
@@ -631,6 +681,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                             // that incarnation's generation; a stale cleanup must not
                             // later claim the row the live login uses.
                             if (generationToken && existing.connection_generation !== generationToken) {
+                                if (pendingIds.has(credId)) await flushUpserts()
                                 await tx.run(
                                     'UPDATE server_credentials SET connection_generation = $1 WHERE id = $2 AND sync_user = $3 AND connection_id = $4',
                                     [generationToken, credId, syncUser, conn.connectionId]
@@ -641,38 +692,14 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         }
                     }
                     const encryptedAuthKey = encrypt(conn.authKey, PRIMARY_KEY)
-                    let connectionWrite
-                    if (db.type === 'postgres') {
-                        connectionWrite = await tx.run(
-                            `INSERT INTO server_credentials (id, sync_user, account_id, auth_key, connection_id, credential_type, updated_at, connection_generation)
-                             VALUES ($1, $2, $3, $4, $5, 'stremio', $6, $7)
-                             ON CONFLICT (id) DO UPDATE SET
-                                auth_key = EXCLUDED.auth_key,
-                                updated_at = EXCLUDED.updated_at,
-                                connection_generation = COALESCE(EXCLUDED.connection_generation, server_credentials.connection_generation)
-                             WHERE server_credentials.sync_user = EXCLUDED.sync_user
-                                 AND (server_credentials.credential_type IS NULL OR server_credentials.credential_type = 'stremio')`,
-                            [credId, syncUser, conn.accountId, encryptedAuthKey, conn.connectionId, now, generationToken]
-                        )
-                    } else {
-                        connectionWrite = await tx.run(
-                            `INSERT INTO server_credentials (id, sync_user, account_id, auth_key, connection_id, credential_type, updated_at, connection_generation)
-                             VALUES ($1, $2, $3, $4, $5, 'stremio', $6, $7)
-                             ON CONFLICT (id) DO UPDATE SET
-                                auth_key = excluded.auth_key,
-                                updated_at = excluded.updated_at,
-                                connection_generation = COALESCE(excluded.connection_generation, connection_generation)
-                             WHERE sync_user = excluded.sync_user
-                                 AND (credential_type IS NULL OR credential_type = 'stremio')`,
-                            [credId, syncUser, conn.accountId, encryptedAuthKey, conn.connectionId, now, generationToken]
-                        )
-                    }
-                    if (!connectionWrite?.changes && await heldByOtherWorkspace(tx, credId)) {
-                        rejected.push({ accountId: conn.accountId, connectionId: conn.connectionId, reason: 'id-collision' })
-                        continue
-                    }
-                    upserted++
+                    await queueUpsert(
+                        'connection',
+                        credId,
+                        [credId, syncUser, conn.accountId, encryptedAuthKey, conn.connectionId, 'stremio', now, generationToken],
+                        { accountId: conn.accountId, connectionId: conn.connectionId, reason: 'id-collision' }
+                    )
                 }
+                await flushUpserts()
 
                 const knownIds = Array.isArray(allAccountIds) && allAccountIds.length > 0
                     ? new Set(allAccountIds)

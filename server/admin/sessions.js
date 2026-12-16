@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import db from '../db.js'
 import { isReadOnlyReplica } from '../config.js'
 import { ADMIN_LIMITS } from './config.js'
+import { chunkList } from '../lib/sql-batch.js'
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 export const hashSessionId = (id) => sha256(`aiom-admin-session:${id}`)
@@ -36,6 +37,18 @@ export function createSessionStore({ limits = ADMIN_LIMITS } = {}) {
     const idleExpiry = (row) => Math.min(row.expiresAt, row.lastSeenAt + idleMsFor(row.remembered))
     const SESSION_COLS = 'id_hash, created_at, last_seen_at, expires_at, ip_prefix, ua_hash, ua_family, remembered'
 
+    // One delete per chunk instead of one round trip per session; the in-memory
+    // last-seen bookkeeping is dropped for exactly the ids removed.
+    async function deleteSessions(idHashes) {
+        for (const idHash of idHashes) {
+            lastSeen.delete(idHash)
+            persistedAt.delete(idHash)
+        }
+        for (const chunk of chunkList(idHashes, 200)) {
+            await db.run(`DELETE FROM admin_sessions WHERE id_hash IN (${chunk.map((_, i) => `$${i + 1}`).join(', ')})`, chunk)
+        }
+    }
+
     // Creation is serialized in process (the Dashboard is single-process and off on replicas):
     // insert, then trim the least recently seen (then oldest created, then id_hash) down to
     // the cap, never the session just created, so an active main tab is never evicted. created_at is kept strictly increasing so "oldest" is
@@ -68,11 +81,7 @@ export function createSessionStore({ limits = ADMIN_LIMITS } = {}) {
         )
         const others = await db.query('SELECT id_hash FROM admin_sessions WHERE id_hash <> $1 ORDER BY last_seen_at ASC, created_at ASC, id_hash ASC', [idHash])
         const excess = others.length + 1 - limits.maxSessions
-        for (const stale of others.slice(0, Math.max(0, excess))) {
-            lastSeen.delete(stale.id_hash)
-            persistedAt.delete(stale.id_hash)
-            await db.run('DELETE FROM admin_sessions WHERE id_hash = $1', [stale.id_hash])
-        }
+        await deleteSessions(others.slice(0, Math.max(0, excess)).map((stale) => stale.id_hash))
         lastSeen.set(idHash, now)
         return { id, idHash, csrf: csrfForSession(id), expiresAt: row.expires_at, idleExpiresAt: now + idleMsFor(remembered), remembered }
     }
@@ -111,9 +120,7 @@ export function createSessionStore({ limits = ADMIN_LIMITS } = {}) {
     }
 
     async function remove(idHash) {
-        lastSeen.delete(idHash)
-        persistedAt.delete(idHash)
-        await db.run('DELETE FROM admin_sessions WHERE id_hash = $1', [idHash])
+        await deleteSessions([idHash])
     }
 
     async function list(now = Date.now()) {
@@ -126,7 +133,7 @@ export function createSessionStore({ limits = ADMIN_LIMITS } = {}) {
     async function removeByHandle(handle) {
         if (!/^[0-9a-f]{16}$/.test(String(handle))) return 0
         const match = (await list()).filter((r) => sessionHandle(r.idHash) === handle)
-        for (const r of match) await remove(r.idHash)
+        await deleteSessions(match.map((r) => r.idHash))
         return match.length
     }
 

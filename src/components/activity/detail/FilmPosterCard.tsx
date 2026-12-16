@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { WatcherBadges } from '@/components/activity/detail/WatcherBadges'
 import type { FilmographyItem } from '@/components/activity/detail/types'
 import type { RailWatcher } from '@/components/ui/content-rail'
+import { TMDB_CAST_PHOTO_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 
 interface FilmPosterCardProps {
     film: FilmographyItem
@@ -22,12 +23,13 @@ export const FilmPosterCard = memo(function FilmPosterCard({
         <button
             type="button"
             onClick={onClick}
-            className={className ?? 'group flex flex-col items-center text-center focus:outline-none'}
+            className={className ?? 'group flex flex-col items-center text-center focus:outline-none [content-visibility:auto] [contain-intrinsic-size:auto_220px]'}
         >
             <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted border border-[color:var(--chrome-line)] shadow-sm transition-[transform,opacity,box-shadow] duration-200 group-hover:border-primary/50 group-hover:shadow-lg">
                 {film.poster ? (
                     <img
-                        src={film.poster}
+                        src={sizedForDisplay(film.poster, TMDB_CAST_PHOTO_SIZE)}
+                        decoding="async"
                         alt={film.title}
                         className="media-ring h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         loading="lazy"

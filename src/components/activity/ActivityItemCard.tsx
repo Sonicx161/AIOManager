@@ -3,7 +3,7 @@ import { useTheme } from '@/contexts/ThemeContext'
 import { ActivityItem } from '@/types/activity'
 import { formatDistanceToNow } from 'date-fns'
 import { PlayCircle, Trash2, Check } from 'lucide-react'
-import { memo, useMemo, useState, useEffect } from 'react'
+import { memo, useMemo, useRef, useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -19,6 +19,7 @@ import { PlatformSourceBadge } from '@/components/activity/PlatformSourceBadge'
 import { SwipeActionRow } from '@/components/activity/SwipeActionRow'
 import { isReadOnlyMediaActivity, isTimeApproximate, type ActivityNowStatus } from '@/lib/jellyfin/activity'
 import { useRelativeTimeValue } from '@/hooks/use-relative-time'
+import { createIntentPrefetchScheduler, type IntentPrefetchScheduler } from '@/lib/idle-route-preload'
 
 const AVATAR_COLORS = [
   'bg-blue-500/20 text-blue-400',
@@ -41,6 +42,19 @@ interface ActivityItemCardProps {
     onToggleSelect?: (id: string | string[]) => void
     onDelete?: (id: string | string[], removeFromLibrary: boolean) => void
     onOpenDetail?: (item: ActivityItem) => void
+}
+
+const TMDB_TV_CARD_TYPES = new Set(['series', 'anime', 'episode', 'tv'])
+
+async function warmActivityCardDetail(item: ActivityItem): Promise<void> {
+    const jobs: Array<Promise<unknown>> = [
+        import('@/components/activity/ActivityDetailModal').catch(() => null),
+    ]
+    if (typeof item.tmdbId === 'number' && item.tmdbId > 0) {
+        const mediaType = TMDB_TV_CARD_TYPES.has(item.type) ? 'tv' : 'movie'
+        jobs.push(import('@/api/metadata/adapters/tmdb').then(m => m.prefetchTmdbDetails(item.tmdbId!, mediaType)).catch(() => null))
+    }
+    await Promise.allSettled(jobs)
 }
 
 export const ActivityItemCard = memo(({
@@ -141,6 +155,23 @@ export const ActivityItemCard = memo(({
         return AVATAR_COLORS[index % AVATAR_COLORS.length]
     }
 
+    const warmStateRef = useRef({ item, onOpenDetail, isBulkMode })
+    warmStateRef.current = { item, onOpenDetail, isBulkMode }
+    const intentRef = useRef<IntentPrefetchScheduler | null>(null)
+    if (!intentRef.current) {
+        intentRef.current = createIntentPrefetchScheduler({
+            run: () => {
+                const warm = warmStateRef.current
+                if (!warm.onOpenDetail || warm.isBulkMode) return
+                void warmActivityCardDetail(warm.item)
+            },
+        })
+    }
+    useEffect(() => () => { intentRef.current?.cancel() }, [])
+    const intentEnter = () => intentRef.current?.enter()
+    const intentLeave = () => intentRef.current?.leave()
+    const intentTouch = () => intentRef.current?.touch()
+
     const handleClick = () => {
         if ((isBulkMode || isSelected) && !readOnly) {
             onToggleSelect?.(item.id)
@@ -166,6 +197,11 @@ export const ActivityItemCard = memo(({
                 role="button"
                 tabIndex={0}
                 onClick={handleClick}
+                onPointerEnter={intentEnter}
+                onPointerLeave={intentLeave}
+                onFocus={intentEnter}
+                onBlur={intentLeave}
+                onTouchStart={intentTouch}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick() } }}
             >
 
@@ -190,6 +226,7 @@ export const ActivityItemCard = memo(({
                         name={item.name}
                         preferredSrc={preferredPoster}
                         alt={item.name}
+                        displayWidth={296}
                         sizes="(min-width: 1536px) 296px, (min-width: 1280px) 244px, (min-width: 1024px) 242px, (min-width: 768px) 238px, (min-width: 640px) 232px, (min-width: 480px) 288px, 204px"
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         loading="lazy"
@@ -335,6 +372,11 @@ export const ActivityItemCard = memo(({
                     : 'border-border/40 hover:border-border hover:bg-muted/25 hover:shadow-md'
             )}
             onClick={handleClick}
+            onPointerEnter={intentEnter}
+            onPointerLeave={intentLeave}
+            onFocus={intentEnter}
+            onBlur={intentLeave}
+            onTouchStart={intentTouch}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick() } }}
         >
 
@@ -355,6 +397,7 @@ export const ActivityItemCard = memo(({
                     tmdbId={item.tmdbId}
                     name={item.name}
                     preferredSrc={preferredPoster}
+                    displayWidth={80}
                     sizes="(min-width: 768px) 80px, 64px"
                     className="w-full h-full object-cover"
                     loading="lazy"

@@ -99,15 +99,29 @@ export function useActivityMetadata(items: ActivityItem[]): ActivityItem[] {
         }
         const run = async () => {
             const startedAt = Date.now()
+            const chunks: PendingMetadataTarget[][] = []
+            for (let i = 0; i < batch.length; i += PASS_CHUNK_SIZE) chunks.push(batch.slice(i, i + PASS_CHUNK_SIZE))
+            const chunkResults: Array<Array<ResolvedMetadata | null> | undefined> = new Array(chunks.length)
+            // Later passes are below-the-fold filler: run up to 3 chunks at a time.
+            // The first pass stays serial so on-screen rows commit promptly.
+            const workerCount = Math.min(firstPass ? 1 : 3, chunks.length)
+            let nextChunk = 0
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                while (nextChunk < chunks.length) {
+                    if (!active) return
+                    // At least one chunk always runs; later chunks obey the commit budget.
+                    if (nextChunk > 0 && Date.now() - startedAt >= PASS_COMMIT_BUDGET_MS) return
+                    const index = nextChunk++
+                    chunkResults[index] = await Promise.all(chunks[index].map(lookup))
+                }
+            }))
+            if (!active) return
             const attempted: PendingMetadataTarget[] = []
             const results: Array<ResolvedMetadata | null> = []
-            for (let i = 0; i < batch.length; i += PASS_CHUNK_SIZE) {
-                const chunk = batch.slice(i, i + PASS_CHUNK_SIZE)
-                const settled = await Promise.all(chunk.map(lookup))
-                if (!active) return
-                attempted.push(...chunk)
-                results.push(...settled)
-                if (Date.now() - startedAt >= PASS_COMMIT_BUDGET_MS) break
+            for (let i = 0; i < chunks.length; i++) {
+                if (!chunkResults[i]) break
+                attempted.push(...chunks[i])
+                results.push(...chunkResults[i]!)
             }
             if (!firstPass) await waitForTypingPause(() => active)
             if (!active) return

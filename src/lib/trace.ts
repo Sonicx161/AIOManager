@@ -7,7 +7,8 @@
 type TraceData = Record<string, unknown>
 
 interface TraceEntry extends TraceData {
-  t: string
+  // Epoch ms on the hot path; ISO formatting is deferred to read time (dump/flush).
+  t: number
   scope: string
   event: string
 }
@@ -55,7 +56,7 @@ const flush = () => {
   if (buffer.length === 0) return
   const entries = buffer
   buffer = []
-  send(entries)
+  send(entries.map(entry => redactEntry(entry)))
 }
 
 export const traceEnabled = isOn
@@ -84,10 +85,16 @@ export function redactTraceValue(value: unknown, depth = 0): unknown {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [redactTraceValue(k) as string, redactTraceValue(v, depth + 1)]))
 }
 
+// Redaction runs only here (dump/flush reads), never on the trace() hot path.
+function redactEntry(entry: TraceEntry): TraceEntry {
+  const t = typeof entry.t === 'number' ? new Date(entry.t).toISOString() : entry.t
+  return redactTraceValue({ ...entry, t }) as TraceEntry
+}
+
 export function trace(scope: string, event: string, data: TraceData = {}) {
-  // In dev, always ship to the server file so no flag/console step is needed; in a prod build
-  // only ship when the user has explicitly opted in via localStorage.
-  const entry: TraceEntry = { t: new Date().toISOString(), scope, event, ...(redactTraceValue(data) as TraceData) }
+  // Ring entries stay shallow/unredacted so dump() works in prod with no hot-path cost;
+  // shipping is still opt-in (DEV or aiomanTrace=1) and flushes redact at send time.
+  const entry: TraceEntry = { t: Date.now(), scope, event, ...data }
   ring[(head + size) % RING_MAX] = entry
   if (size < RING_MAX) size++
   else head = (head + 1) % RING_MAX
@@ -107,8 +114,8 @@ export const briefAddons = (addons: Array<{ manifest?: { id?: string }; transpor
   }))
 
 const formatEntry = (e: TraceEntry): string => {
-  const { t, scope, event, ...rest } = e
-  const time = t.slice(11, 23)
+  const { t, scope, event, ...rest } = redactEntry(e)
+  const time = String(t).slice(11, 23)
   let body = ''
   try {
     body = JSON.stringify(rest)

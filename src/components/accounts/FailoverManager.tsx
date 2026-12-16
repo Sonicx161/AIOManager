@@ -37,6 +37,7 @@ import { restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { identifyAddon } from "@/lib/addon-identifier"
 import { toast } from "@/hooks/use-toast"
 import { checkAddonHealth } from "@/lib/addon-health"
+import { mapConcurrent } from "@/lib/concurrency"
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog"
 import { Tooltip } from "@/components/ui/tooltip"
 import { RuleConfidenceLayer, RuleHealthDot } from "@/components/accounts/RuleConfidenceLayer"
@@ -99,6 +100,8 @@ export function FailoverManager({
     const [simulationResults, setSimulationResults] = useState<Record<string, { healthy: boolean; checking: boolean; error?: string; latencyMs?: number }>>({})
     const [simulatedCustomChecks, setSimulatedCustomChecks] = useState<CustomCheckEntry[]>([])
     const [customCheckResults, setCustomCheckResults] = useState<Record<string, { healthy: boolean; checking: boolean; error?: string; code?: number }>>({})
+    const simulateRunRef = useRef(0)
+    useEffect(() => () => { simulateRunRef.current++ }, [])
     // Escape closes an open simulation card first and consumes the key, so the sheet behind it stays.
     useEffect(() => {
         if (!simulatingRuleId) return
@@ -271,65 +274,48 @@ export function FailoverManager({
     }
 
     const handleSimulateRule = async (ruleId: string, chain: string[], customCheckUrls?: CustomCheckEntry[]) => {
+        const run = ++simulateRunRef.current
+        const live = () => simulateRunRef.current === run
         setSimulatingRuleId(ruleId)
-        setSimulationResults({})
-        setCustomCheckResults({})
         const applicableChecks = getApplicableCustomChecks(chain, customCheckUrls)
         setSimulatedCustomChecks(applicableChecks)
+        setSimulationResults(Object.fromEntries(chain.map(url => [url, { healthy: false, checking: true }])))
+        const customUrls = [...new Set(applicableChecks.map(c => c.url))]
+        setCustomCheckResults(Object.fromEntries(customUrls.map(url => [url, { healthy: false, checking: true }])))
 
-        for (const url of chain) {
-            setSimulationResults(prev => ({
-                ...prev,
-                [url]: { healthy: false, checking: true }
-            }))
-
+        await mapConcurrent(chain, 6, async url => {
+            let next: { healthy: boolean; checking: boolean; error?: string; latencyMs?: number }
             try {
                 const health = await checkAddonHealth(url)
-                setSimulationResults(prev => ({
-                    ...prev,
-                    [url]: { healthy: health.isOnline, checking: false, error: health.error, latencyMs: health.latencyMs }
-                }))
-            } catch (err) {
-                setSimulationResults(prev => ({
-                    ...prev,
-                    [url]: { healthy: false, checking: false, error: 'Check failed' }
-                }))
+                next = { healthy: health.isOnline, checking: false, error: health.error, latencyMs: health.latencyMs }
+            } catch {
+                next = { healthy: false, checking: false, error: 'Check failed' }
             }
-        }
+            if (live()) setSimulationResults(prev => ({ ...prev, [url]: next }))
+        })
 
-        for (const url of [...new Set(applicableChecks.map(c => c.url))]) {
-            setCustomCheckResults(prev => ({
-                ...prev,
-                [url]: { healthy: false, checking: true }
-            }))
-
+        if (!live()) return
+        const { useSyncStore } = await import('@/store/syncStore')
+        const serverUrl = useSyncStore.getState().serverUrl
+        await mapConcurrent(customUrls, 6, async url => {
+            let next: { healthy: boolean; checking: boolean; error?: string; code?: number }
             try {
-                const { useSyncStore } = await import('@/store/syncStore')
-                const { serverUrl } = useSyncStore.getState()
                 const result = await apiFetch<{ ok?: boolean; status?: number; error?: string }>('/autopilot/test-url', {
                     method: 'POST',
                     baseUrl: (serverUrl || '').startsWith('http') ? serverUrl : undefined,
                     body: { url },
                 })
                 if (!result.ok) {
-                    setCustomCheckResults(prev => ({
-                        ...prev,
-                        [url]: { healthy: false, checking: false, error: result.error || `Server error (${result.status})` }
-                    }))
-                    continue
+                    next = { healthy: false, checking: false, error: result.error || `Server error (${result.status})` }
+                } else {
+                    const data = result.data
+                    next = { healthy: !!data?.ok, checking: false, error: data?.error, code: data?.status }
                 }
-                const data = result.data
-                setCustomCheckResults(prev => ({
-                    ...prev,
-                    [url]: { healthy: !!data?.ok, checking: false, error: data?.error, code: data?.status }
-                }))
-            } catch (err) {
-                setCustomCheckResults(prev => ({
-                    ...prev,
-                    [url]: { healthy: false, checking: false, error: 'Request failed' }
-                }))
+            } catch {
+                next = { healthy: false, checking: false, error: 'Request failed' }
             }
-        }
+            if (live()) setCustomCheckResults(prev => ({ ...prev, [url]: next }))
+        })
     }
 
     const getTierClassName = (isActiveInRule: boolean, isTier1: boolean) => {

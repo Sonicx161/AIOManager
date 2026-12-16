@@ -23,6 +23,7 @@ import type { PictureRowState } from '@/lib/connection-pictures/types'
 import { mergeConnectionPictures, migrateConnectionPictures, staleConnectionPictureRowIds, CONNECTION_PICTURES_SCHEMA_VERSION } from '@/lib/connection-pictures/sync-merge'
 import { useProfileStore } from '@/store/profileStore'
 import localforage from 'localforage'
+import { loadAccounts } from '@/lib/account-storage'
 import { triggerSync } from '@/lib/sync-trigger'
 import { toast } from '@/hooks/use-toast'
 import { applySyncedSettings } from '@/lib/synced-settings'
@@ -33,7 +34,6 @@ import {
     persistAccountMembership,
     acquireSyncMutex,
     ACCOUNT_MEMBERSHIP_MUTEX,
-    STORAGE_KEY,
     CHANGELOG_KEY,
     BACKUP_KEY,
     getStremioAuthKey,
@@ -722,7 +722,9 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                     own.assert()
                     const results = await Promise.allSettled([
                         preImport.accounts !== null && preImport.membership !== null ? persistAccountMembership(preImport.accounts, preImport.membership, own) : Promise.resolve(),
-                        localforage.setItem('aioman:addon-library', useAddonStore.getState().library),
+                        // Roll back through the chunked library storage: a raw
+                        // legacy write would be ignored by the v2 index.
+                        (async () => { const { saveAddonLibrary } = await import('@/lib/addon-storage'); await saveAddonLibrary(useAddonStore.getState().library) })(),
                         localforage.setItem('aioman:account-addons', useAddonStore.getState().accountStates),
                         localforage.setItem('aioman:failover-rules', useFailoverStore.getState().rules),
                         localforage.setItem('aioman:profiles', useProfileStore.getState().profiles),
@@ -1307,7 +1309,7 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         }
 
         if (finalAccounts.length > 0) {
-            const diskData = await localforage.getItem<Account[]>(STORAGE_KEY)
+            const diskData = await loadAccounts(localforage)
             if (diskData && Array.isArray(diskData) && diskData.length > 0) {
                 own.assert()
                 await localforage.setItem(BACKUP_KEY, diskData)

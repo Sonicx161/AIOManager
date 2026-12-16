@@ -37,6 +37,12 @@ export const syncRuntime = {
     serverCanonicalAddonsV2: null as CanonicalV2Latch | null,
     // Workspace+markedAt of the pending-push marker this boot already retried (one attempt per marker).
     pendingPushMarkerAttemptKey: null as string | null,
+    // Last server-certified per-section envelope (keyed, real-plaintext) hashes and sealed ciphertexts.
+    lastSyncedSectionHashes: null as Record<string, string> | null,
+    // Local-only skip-normalized hashes for change detection; never sent to or stored by the server.
+    lastSyncedSectionSkipHashes: null as Record<string, string> | null,
+    lastSyncedSectionCiphertexts: null as Record<string, { ct: string; hash: string; compressed?: boolean }> | null,
+    serverSupportsSectioned: false,
     lastSyncedAccountCount: null as number | null,
     // An account import kept a fresher local credential over the pulled cloud copy;
     // the pull loop schedules the follow-up push after the import returns.

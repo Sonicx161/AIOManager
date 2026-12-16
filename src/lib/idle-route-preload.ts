@@ -5,7 +5,17 @@
 // route stays covered by hover/intent prefetch. Skipped on Save-Data and slow
 // connections.
 
-export const IDLE_PRELOAD_ROUTES: readonly string[] = ['/saved-addons', '/activity']
+export const IDLE_PRELOAD_ROUTES: readonly string[] = [
+    '/saved-addons',
+    '/activity',
+    '/',
+    '/metrics',
+    '/notes',
+    '/vault',
+    '/failover',
+    '/replay',
+    '/settings',
+]
 
 export interface IdlePreloadConnection {
     saveData?: boolean
@@ -15,6 +25,59 @@ export interface IdlePreloadConnection {
 export function shouldSkipIdlePreload(connection: IdlePreloadConnection | undefined): boolean {
     if (connection?.saveData) return true
     return connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g'
+}
+
+export const INTENT_PREFETCH_DELAY_MS = 100
+
+export interface IntentPrefetchOptions {
+    /** Sustained-hover/focus dwell before firing; rapid leave cancels (default 100). */
+    delayMs?: number
+    connection?: () => IdlePreloadConnection | undefined
+    /** Warms caches/chunks; must be idempotent and coalesced by the callee. */
+    run: () => unknown
+}
+
+export interface IntentPrefetchScheduler {
+    /** Pointer hover or keyboard focus entered: arm the dwell timer. */
+    enter: () => void
+    /** Pointer/focus left before the dwell elapsed: cancel the pending prefetch. */
+    leave: () => void
+    /** Touch start is strong intent: fire immediately (still connection-gated). */
+    touch: () => void
+    cancel: () => void
+}
+
+function defaultIntentConnection(): IdlePreloadConnection | undefined {
+    if (typeof navigator === 'undefined') return undefined
+    return (navigator as Navigator & { connection?: IdlePreloadConnection }).connection
+}
+
+/** Debounced hover/focus/touch intent prefetch, fired at most once per scheduler. */
+export function createIntentPrefetchScheduler(options: IntentPrefetchOptions): IntentPrefetchScheduler {
+    const delayMs = options.delayMs ?? INTENT_PREFETCH_DELAY_MS
+    const connection = options.connection ?? defaultIntentConnection
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let fired = false
+    const clearTimer = (): void => {
+        if (timer !== null) { clearTimeout(timer); timer = null }
+    }
+    const fire = (): void => {
+        clearTimer()
+        if (fired) return
+        if (shouldSkipIdlePreload(connection())) return
+        fired = true
+        try { void Promise.resolve(options.run()).catch(() => { }) } catch { /* prefetch is best-effort */ }
+    }
+    return {
+        enter: () => {
+            if (fired || timer !== null) return
+            if (shouldSkipIdlePreload(connection())) return
+            timer = setTimeout(() => { timer = null; fire() }, delayMs)
+        },
+        leave: () => { clearTimer() },
+        touch: () => { fire() },
+        cancel: () => { clearTimer() },
+    }
 }
 
 export interface IdlePreloadOptions {

@@ -32,6 +32,7 @@ import {
 import { buildCinemetaFatRails } from '@/lib/cinemeta-rails'
 import { useTmdbKeyStatus } from '@/hooks/useTmdbKeyStatus'
 import { tmdbAdapter, proxyFetch, fetchTmdbDetailsAsMeta, pickTmdbIdFromFind, type TmdbFindPayload } from '@/api/metadata/adapters/tmdb'
+import { TMDB_AMBIENT_BLUR_SIZE, TMDB_HERO_BACKDROP_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 import { TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceTabs } from '@/components/ui/workspace-tabs'
 import { PublishToPmdbDialog } from '@/components/for-you/PublishToPmdbDialog'
@@ -115,9 +116,10 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
         <div className="relative w-full overflow-hidden rounded-3xl bg-black text-white shadow-2xl ring-1 ring-border/30" style={{ height: 'clamp(280px, 42vh, 420px)' }}>
             {!loading && activeBackdrop && !backdropFailed && (
                 <img
-                    src={activeBackdrop}
+                    src={sizedForDisplay(activeBackdrop, TMDB_AMBIENT_BLUR_SIZE)}
                     alt=""
                     aria-hidden="true"
+                    decoding="async"
                     className="absolute inset-0 h-full w-full object-cover filter blur-3xl opacity-50 scale-125"
                     onError={() => setBackdropFailed(true)}
                 />
@@ -145,9 +147,11 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
                     >
                         {activeBackdrop && !backdropFailed ? (
                             <img
-                                src={activeBackdrop}
+                                src={sizedForDisplay(activeBackdrop, TMDB_HERO_BACKDROP_SIZE)}
                                 alt=""
                                 aria-hidden="true"
+                                fetchPriority="high"
+                                decoding="async"
                                 className="absolute inset-0 h-full w-full object-cover opacity-95 transition-opacity duration-300 sm:object-[center_25%]"
                                 style={{
                                     maskImage: 'linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.9) 70%, rgba(0,0,0,0) 100%)',

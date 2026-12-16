@@ -1,5 +1,6 @@
 import localforage from 'localforage'
 import { searchTmdbPerson } from '@/api/metadata/adapters/tmdb'
+import { TMDB_CAST_PHOTO_SIZE, sizedForDisplay, tmdbCastPhotoUrl } from '@/lib/tmdb-image'
 
 const personPhotoCache = new Map<string, string | null>()
 const PERSON_PHOTO_CACHE_MAX = 1000
@@ -73,6 +74,6 @@ export async function resolvePersonPhoto(name: string): Promise<string | null> {
 
 export function getCastPhotoUrl(photo?: string): string | null {
     if (!photo) return null
-    if (photo.startsWith('http')) return photo
-    return `https://image.tmdb.org/t/p/w500${photo.startsWith('/') ? '' : '/'}${photo}`
+    if (photo.startsWith('http')) return sizedForDisplay(photo, TMDB_CAST_PHOTO_SIZE) ?? photo
+    return tmdbCastPhotoUrl(photo) ?? null
 }

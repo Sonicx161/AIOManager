@@ -17,6 +17,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { PinnedBarMaterial } from '@/components/activity/detail/bar-material'
 import { heroCollapseState, type HeroCollapseGeometry } from '@/components/activity/detail/hero-collapse'
 import type { EpisodeWatcherIndex } from '@/lib/episode-watchers'
+import { TMDB_CAST_PHOTO_SIZE, TMDB_EPISODE_STILL_SIZE, TMDB_GALLERY_THUMB_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 
 export interface EpisodeDetailPageProps {
     seriesName: string
@@ -363,7 +364,7 @@ export function EpisodeDetailPage({
                             style={{ opacity: 'var(--bar-title)', transform: 'scale(calc(0.85 + 0.15 * var(--bar-title)))' } as CSSProperties}
                         >
                             {heroStill ? (
-                                <img src={heroStill} alt="" className="h-full w-full object-cover" loading="lazy" />
+                                <img src={sizedForDisplay(heroStill, TMDB_CAST_PHOTO_SIZE)} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                             ) : (
                                 <div className="flex h-full w-full items-center justify-center">
                                     <Clapperboard className="h-3.5 w-3.5 text-muted-foreground/40" />
@@ -398,7 +399,7 @@ export function EpisodeDetailPage({
                 <div ref={episodeHeroRef} className="flex items-start gap-3 sm:gap-6">
                     <div className="relative h-20 w-32 shrink-0 overflow-hidden rounded-xl border border-primary/40 bg-muted shadow-2xl sm:h-24 sm:w-40">
                         {heroStill ? (
-                            <img src={heroStill} alt={displayName} className="h-full w-full object-cover" />
+                            <img src={sizedForDisplay(heroStill, TMDB_EPISODE_STILL_SIZE)} alt={displayName} className="h-full w-full object-cover" fetchPriority="high" decoding="async" />
                         ) : (
                             <div className="flex h-full w-full items-center justify-center bg-muted">
                                 <Clapperboard className="h-8 w-8 text-muted-foreground/40" />
@@ -588,7 +589,7 @@ export function EpisodeDetailPage({
                         <div ref={scrollGalleryRef} className="scrollbar-hide -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 scroll-smooth">
                             {galleryImages.map((img, i) => (
                                 <button key={i} type="button" onClick={() => { setLightboxIndex(i); setLightboxZoom(false) }} className="group relative aspect-video w-48 shrink-0 overflow-hidden rounded-lg border border-border/30 bg-muted shadow-sm transition-all hover:border-border/60 hover:shadow-md sm:w-64">
-                                    <img src={img} alt="" loading="lazy" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                                    <img src={sizedForDisplay(img, TMDB_GALLERY_THUMB_SIZE)} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
                                     <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover:bg-black/20 group-hover:opacity-100">
                                         <span className="rounded-full bg-black/60 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm">Expand</span>
                                     </div>

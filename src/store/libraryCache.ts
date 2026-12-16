@@ -9,7 +9,7 @@ import { getCachedAuthKey, getStremioAuthKey, getStremioConnection, getStremioCo
 import { useAuthStore } from '@/store/authStore'
 import { Account } from '@/types/account'
 import { toast } from '@/hooks/use-toast'
-import { createSemaphore, mapConcurrent } from '@/lib/concurrency'
+import { allInOrder, createSemaphore, mapConcurrent } from '@/lib/concurrency'
 import { trace } from '@/lib/trace'
 import { planMetaDelta, validateByIdRows, type MetaDiff } from '@/lib/stremio-delta'
 import { dedupeMetaRows, isStremioAuthError } from '@/lib/stremio-rows'
@@ -20,20 +20,10 @@ import { keepStaleNuvioItems } from '@/lib/nuvio-stale-items'
 import { pointerListOf } from '@/lib/pointer-in-watched-list'
 import { newestLibraryRows } from '@/lib/stremio-library-rows'
 import { canonicalConnectionIdOf, enabledConnectionsOf, hasRealWatchTime, libraryMtimeKey, libraryScopeKey as watchContextKey, mtimeItemId, requiredCoverageKeys as platformCoverageKeys, resolveItemMtime } from '@/lib/library-source'
+import { clearLibraryCache, loadLibraryCache, readLibraryCacheManifest, saveLibraryCache } from '@/lib/library-cache-storage'
 
-// v4: v3-era blobs persist transformed ActivityItems from before imported-saved-state
-// tagging; the fresh-TTL restore and identical-meta skip would keep serving that old
-// projection forever. Bumping the version discards the derived cache exactly once —
-// deleted-item markers, watch-event history and credentials live in separate stores
-// and survive. The legacy keys are cleared too so a pre-rename blob can never
-// resurrect an old projection through the migration path (removed below).
-const CACHE_KEY = 'aio_library_cache_v4'
-const LEGACY_CACHE_KEYS = ['aio_library_cache_v3', 'aio_library_cache']
-
-let _lastPersistedLibraryContent: string | null = null
-function invalidatePersistedLibraryFingerprint() {
-    _lastPersistedLibraryContent = null
-}
+// v2 chunks: a manifest plus one chunk per account, so a refresh rewrites only the
+// changed account; legacy blobs are read once and retired after the first v2 save.
 const seriesRowsForBackfill = new Map<string, LibraryItem[]>()
 export const DELETED_ITEMS_KEY = 'aio_library_deleted'
 const CACHE_TTL = 5 * 60 * 1000
@@ -48,6 +38,17 @@ let loadPromiseGeneration = 0
 let cacheGeneration = 0
 let removeItemsLock: Promise<void> = Promise.resolve()
 const toastedNuvioFailures = new Set<string>()
+
+// One clear path for callers: fenced to its workspace, and able to enumerate
+// manifest-owned chunks when the backend cannot list keys.
+const clearCache = (kv = localforage) => {
+    const { encryptionKey } = useAuthStore.getState()
+    return clearLibraryCache(kv, {
+        scope: getActiveWorkspaceId,
+        key: encryptionKey ?? undefined,
+        cipher: encryptionKey ? { encrypt, decrypt: decryptData } : undefined,
+    })
+}
 
 // Watch-history fetch failures get cause-specific copy: a lost or expired
 // sign-in points at the fix (amber toast plus an inbox action that opens that
@@ -146,17 +147,6 @@ const hasAccountCoverage = (
 
 const PROJECTION_VERSION = 2
 
-interface CacheData {
-    projectionVersion?: number
-    items: ActivityItem[]
-    lastFetched: number
-    lastMtimeByAccount: Record<string, string>
-    metaMtimesByAccount?: Record<string, Record<string, number>>
-    activityCountByCtx?: Record<string, number>
-    fullReadAtByAccount?: Record<string, number>
-    fullReadGenerationByAccount?: Record<string, number>
-}
-
 interface DeletedEntry {
     deletedAt: number
 }
@@ -223,7 +213,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
         set({ items: newItems, deletedItemIds: newDeleted })
 
         removeItemsLock = removeItemsLock.then(async () => {
-            await localforage.removeItem(CACHE_KEY); invalidatePersistedLibraryFingerprint()
+            await clearCache()
             const existing = await localforage.getItem<Record<string, DeletedEntry>>(DELETED_ITEMS_KEY)
             const entries = existing || {}
             itemIds.forEach(id => { entries[id] = { deletedAt: now } })
@@ -261,7 +251,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
             if (key === accountId || key.startsWith(scopePrefix)) seriesRowsForBackfill.delete(key)
         }
         set({ items: filtered, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetas, activityCountByCtx: newCounts, fullReadAtByAccount: newFullReadAt, fullReadGenerationByAccount: newFullReadGen, isStale: true })
-        localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
+        clearCache().catch(() => {})
     },
 
     // Rows whose content changed without an mtime bump (bitfield rewrites keep the original
@@ -292,7 +282,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
         clearDeltaRows()
         clearDeltaStates()
         set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true })
-        localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
+        clearCache().catch(() => {})
     },
 
     // Refresh without dropping last-known items: a failed account keeps them, and
@@ -320,7 +310,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
         clearDeltaRows()
         clearDeltaStates()
         set({ items: [], lastFetched: 0, lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {}, isStale: true, deletedItemIds: new Set() })
-        await localforage.removeItem(CACHE_KEY); invalidatePersistedLibraryFingerprint()
+        await clearCache()
         await localforage.removeItem(DELETED_ITEMS_KEY)
     },
 
@@ -332,11 +322,7 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
 
         const storedVersion = localStorage.getItem('aio-cache-version')
         if (storedVersion !== String(CACHE_VERSION)) {
-            await localforage.removeItem(CACHE_KEY)
-            for (const legacyKey of LEGACY_CACHE_KEYS) {
-                await localforage.removeItem(legacyKey)
-            }
-            invalidatePersistedLibraryFingerprint()
+            await clearCache()
             localStorage.setItem('aio-cache-version', String(CACHE_VERSION))
             set({ items: [], lastMtimeByAccount: {}, metaMtimesByAccount: {}, activityCountByCtx: {}, fullReadAtByAccount: {}, fullReadGenerationByAccount: {} })
         }
@@ -391,13 +377,24 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
 
                 try {
                 if (state.items.length === 0) {
-                    const encrypted = await localforage.getItem<string>(CACHE_KEY)
                     const { encryptionKey } = useAuthStore.getState()
 
-                    if (encrypted && encryptionKey && !state.isStale) {
-                        try {
-                            const decrypted = await decryptData(encrypted, encryptionKey)
-                            const cached = JSON.parse(decrypted) as CacheData
+                    if (encryptionKey && !state.isStale) {
+                        const cipher = { encrypt, decrypt: decryptData }
+                        // Decide from the tiny manifest first: freshness and coverage are
+                        // known without decrypting a single items chunk.
+                        const manifest = await readLibraryCacheManifest({ kv: localforage, key: encryptionKey, cipher })
+                        const manifestFresh = !!manifest && now - manifest.lastFetched < CACHE_TTL
+                        const manifestCovered = !!manifest && hasAccountCoverage(manifest.lastMtimeByAccount, accounts)
+                        const manifestCurrent = !!manifest && manifest.projectionVersion === PROJECTION_VERSION
+                        const worthLoading = !manifest || manifestFresh || manifestCurrent
+                        trace('libraryCache', 'ensureLoaded.cache-check', { manifest: !!manifest, fresh: manifestFresh, covered: manifestCovered, current: manifestCurrent, hydrate: worthLoading })
+                        const loaded = worthLoading
+                            ? await loadLibraryCache({ kv: localforage, key: encryptionKey, cipher, scope: getActiveWorkspaceId })
+                            : null
+                        if (generation !== cacheGeneration) return
+                        if (loaded) {
+                            const cached = loaded.data
                             const cachedMtimes = cached.lastMtimeByAccount || {}
                             const isCurrentProjection = cached.projectionVersion === PROJECTION_VERSION
                             const cachedMetas = isCurrentProjection ? cached.metaMtimesByAccount || {} : {}
@@ -454,9 +451,6 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 // let unchanged metadata skip the full library read.
                                 set({ lastMtimeByAccount: cachedMtimes, metaMtimesByAccount: cachedMetas, activityCountByCtx: cachedCounts })
                             }
-                        } catch (e) {
-                            if (import.meta.env.DEV) console.error('[LibraryCache] Failed to decrypt cache:', e)
-                            localforage.removeItem(CACHE_KEY).then(() => invalidatePersistedLibraryFingerprint()).catch(() => {})
                         }
                     }
                 }
@@ -886,24 +880,27 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                                 newMtimes[account.id] = newMtimes[account.id] ?? '0'
                             }
 
-                            // Secondary Stremio logins: each history loads under its own
-                            // context with its own sealed key. A failed secondary never
-                            // blocks or wipes the canonical login's items (isolated catch),
-                            // and its own last-known items are preserved like Nuvio's.
+                            // Secondary Stremio logins load under their own context and sealed key through
+                            // the shared upstream limiter; a failed one never blocks the canonical login.
                             const secondaries = secondaryAuthKeysByAccount.get(account.id) || []
-                            for (const secondary of secondaries) {
+                            // Each login fills its own sink; merging by input index
+                            // keeps item order independent of completion order.
+                            const secondaryItems = await allInOrder(secondaries, (secondary) => upstreamReadLimiter.run(async () => {
+                                const sink: ActivityItem[] = []
                                 const ctx = watchContextKey(account.id, secondary.connectionId)
                                 try {
-                                    await fetchStremioLogin(account, { authKey: secondary.authKey, ctx, connectionId: secondary.connectionId }, accountItems)
+                                    await fetchStremioLogin(account, { authKey: secondary.authKey, ctx, connectionId: secondary.connectionId }, sink)
                                     trace('libraryCache', 'stremio.secondary.loaded', { accountId: account.id, connectionId: secondary.connectionId })
                                 } catch (err) {
                                     if (import.meta.env.DEV) console.warn(`[LibraryCache] Secondary Stremio history fetch failed for ${account.name || account.id} (${secondary.connectionId}), preserving last known items:`, err)
                                     trace('libraryCache', 'stremio.secondary.error', { accountId: account.id, connectionId: secondary.connectionId, error: (err as Error)?.message })
                                     const existingSecondary = currentItems.filter(item => item.sourceConnectionId === secondary.connectionId)
-                                    if (existingSecondary.length > 0) accountItems.push(...existingSecondary)
+                                    if (existingSecondary.length > 0) sink.push(...existingSecondary)
                                     newMtimes[ctx] = newMtimes[ctx] ?? '0'
                                 }
-                            }
+                                return sink
+                            }))
+                            for (const sink of secondaryItems) accountItems.push(...sink)
                             // Undecryptable secondary keys still count toward coverage: keep their
                             // last-known rows and mark the context so ensureLoaded does not loop.
                             for (const connectionId of unreadableSecondariesByAccount.get(account.id) || []) {
@@ -1266,15 +1263,22 @@ export const useLibraryCache = create<LibraryCacheState>((set, get) => ({
                 trace('libraryCache', 'ensureLoaded.load.complete', { accountCount: accounts.length, items: filteredFinal.length, timing: Date.now() - loadStart })
 
                 if (encryptionKey) {
-                    const content = JSON.stringify({ projectionVersion: PROJECTION_VERSION, items: filteredFinal, lastMtimeByAccount: newMtimes, metaMtimesByAccount: newMetaMtimes, activityCountByCtx: newActivityCounts, fullReadAtByAccount: newFullReadAt, fullReadGenerationByAccount: newFullReadGen })
-                    if (content !== _lastPersistedLibraryContent) {
-                        _lastPersistedLibraryContent = content
-                        // Reuse the content serialized for deduplication: walking a
-                        // large library a second time only to add its fetch time
-                        // doubles the serialization work on every changed read.
-                        const encrypted = await encrypt(`${content.slice(0, -1)},"lastFetched":${now}}`, encryptionKey)
-                        await localforage.setItem(CACHE_KEY, encrypted)
-                    }
+                    await saveLibraryCache({
+                        kv: localforage,
+                        key: encryptionKey,
+                        cipher: { encrypt, decrypt: decryptData },
+                        scope: getActiveWorkspaceId,
+                        data: {
+                            projectionVersion: PROJECTION_VERSION,
+                            items: filteredFinal,
+                            lastFetched: now,
+                            lastMtimeByAccount: newMtimes,
+                            metaMtimesByAccount: newMetaMtimes,
+                            activityCountByCtx: newActivityCounts,
+                            fullReadAtByAccount: newFullReadAt,
+                            fullReadGenerationByAccount: newFullReadGen,
+                        },
+                    })
                 }
                 } catch (err) {
                     loadFailed = true

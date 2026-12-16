@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, ZoomIn, X, ExternalLink } from 'lucide-react
 import { cn } from '@/lib/utils'
 import { useDialogEscapeLayer } from '@/components/ui/dialog'
 import { lightboxFocusAfterStep, lightboxStrayKey } from './lightbox-focus'
+import { tmdbGalleryFullUrl } from '@/lib/tmdb-image'
 
 export interface LightboxViewerProps {
     images: string[]
@@ -132,7 +133,9 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
             onKeyDown={handleKeyDown}
         >
             <img
-                src={images[index]}
+                src={tmdbGalleryFullUrl(images[index]) ?? images[index]}
+                fetchPriority="high"
+                decoding="async"
                 alt=""
                 className={cn(
                     'rounded-lg object-contain shadow-2xl transition-transform duration-200 cursor-pointer',
@@ -189,7 +192,7 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
             </button>
             <a
                 data-theme-part="button"
-                href={images[index]}
+                href={tmdbGalleryFullUrl(images[index]) ?? images[index]}
                 download
                 target="_blank"
                 rel="noopener noreferrer"
