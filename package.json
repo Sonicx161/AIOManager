@@ -17,7 +17,7 @@
     "check:boot-budget": "node scripts/check-boot-budget.mjs",
     "generate:api": "npm --prefix server run generate-openapi && openapi-typescript server/openapi.json -o src/api/schema.d.ts",
     "test": "npm run test:client && npm run test:server:smoke",
-    "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.{ts,tsx,css,json}\"",
     "preview": "vite preview",
@@ -67,6 +67,7 @@
     "zustand": "^5.0.10"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.0.0",
     "@types/crypto-js": "^4.2.2",
     "@types/node": "^22.5.4",
@@ -77,15 +78,16 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.2.1",
     "cross-env": "^10.1.0",
-    "eslint": "^8.57.1",
-    "eslint-plugin-react-hooks": "^4.6.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "fumadocs-mdx": "14.3.2",
+    "globals": "^17.15.0",
     "openapi-fetch": "^0.17.0",
     "openapi-typescript": "^7.13.0",
     "rollup-plugin-visualizer": "^7.1.1",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.5.3",
-    "vite": "^6.2.0"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "@radix-ui/react-slot": "$@radix-ui/react-slot"
