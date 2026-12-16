@@ -8,6 +8,7 @@ const REST_TIMEOUT_MS = 15000
 const NUVIO_SNAPSHOT_LIMIT = 100000
 
 import { trace } from '../trace.ts'
+import { nuvioAddonRow, type NuvioAddonInput } from '../nuvio-wire.ts'
 import { mapAvatarRows } from '../nuvio-avatars.ts'
 import { resolveProfileIndexWith } from './nuvio-profile.ts'
 import { getNuvioProfiles, invalidateNuvioProfileCache } from '../nuvio-profile-cache.ts'
@@ -119,13 +120,6 @@ function deltaCursorValue(value: unknown): number {
     const raw = unwrap(value)
     const cursor = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : 0
     return Number.isFinite(cursor) && cursor > 0 ? cursor : 0
-}
-
-interface DriverAddon {
-    transportUrl?: string
-    manifest?: { name?: string }
-    flags?: { enabled?: boolean }
-    enabled?: boolean
 }
 
 interface DriverPlugin {
@@ -303,7 +297,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
             }
         },
 
-        async writeAddons(accessToken: string, addons: DriverAddon[], profileId?: string | number) {
+        async writeAddons(accessToken: string, addons: NuvioAddonInput[], profileId?: string | number) {
             const start = Date.now()
             trace('nuvioDriver', 'writeAddons.start', { count: addons.length, urls: addons.map(a => a.transportUrl || '') })
             try {
@@ -311,12 +305,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
                 await assertWritableProfile(accessToken, idx, 'addons')
                 const result = await rpc('sync_push_addons', {
                     p_profile_id: idx,
-                    p_addons: addons.map((a, i) => ({
-                        url: a.transportUrl || '',
-                        name: a.manifest?.name || '',
-                        enabled: (a.flags?.enabled ?? a.enabled) !== false,
-                        sort_order: i,
-                    })),
+                    p_addons: addons.map(nuvioAddonRow),
                 }, accessToken)
                 trace('nuvioDriver', 'writeAddons.success', { count: addons.length, profileIndex: idx, timing: Date.now() - start })
                 return result

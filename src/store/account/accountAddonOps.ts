@@ -17,7 +17,7 @@ import { normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
 import { syncManager } from '@/lib/sync/syncManager'
 import { autopilotManager } from '@/lib/autopilot/autopilotManager'
 import { getEffectiveManifest } from '@/lib/addon-utils'
-import { nuvioWireAddons } from '@/lib/nuvio-wire'
+import { nuvioWireAddons, sameNuvioAddons } from '@/lib/nuvio-wire'
 import { getCachedManifest, setCachedManifest } from '@/lib/manifest-cache'
 import { isPlaceholderManifest } from '@/lib/manifest-placeholder'
 import { captureOriginalDetails, planDetailReset, applyDetailReset } from '@/lib/addon-original-details'
@@ -194,7 +194,7 @@ async function serverReconcile(accountId: string, account: Account, connections:
     }
 }
 
-export async function pushToConnections(accountId: string, options: { addons?: AddonDescriptor[]; allowCollectionShrink?: boolean; ownership?: SyncOwnership; skipPlatforms?: string[]; signal?: AbortSignal } = {}) {
+export async function pushToConnections(accountId: string, options: { addons?: AddonDescriptor[]; allowCollectionShrink?: boolean; ownership?: SyncOwnership; skipPlatforms?: string[]; signal?: AbortSignal; beforeEdit?: Account } = {}) {
     const ownership = options.ownership
     // A cancelled deploy batch stops the fan-out at the same points a lost ownership does.
     const stopped = () => !!options.signal?.aborted
@@ -268,11 +268,22 @@ export async function pushToConnections(accountId: string, options: { addons?: A
     }
 
     const nuvioConnections = eligible.filter(conn => conn.platform === 'nuvio')
+    const before = options.beforeEdit
+    const previousEnabled = before && before.id === accountId && before.activeProfileId === account.activeProfileId
+        ? before.addons.filter(a => a?.flags?.enabled !== false)
+        : undefined
     const outcomes = await mapConcurrent(nuvioConnections, PUSH_CONCURRENCY, async (conn): Promise<ConnectionStatusOutcome | null> => {
         if (stopped() || (ownership && !ownership.current())) {
             return null
         }
         const payload = effectiveFor(conn)
+        // Only a local edit can prove its own projection was unchanged. Explicit sync still repairs remote drift.
+        if (previousEnabled && before?.connections?.includes(conn) && conn.connectionType === 'native'
+            && conn.status === 'active' && conn.lastSync > 0 && !conn.consecutiveFailures && !conn.lastError
+            && !conn.pluginList?.length && !options.allowCollectionShrink) {
+            const previous = effectiveAddonsFor(previousEnabled, { platform: conn.platform, connectionId: conn.id })
+            if (sameNuvioAddons(previous, payload)) return null
+        }
         try {
             await pushNuvio(conn, payload, accountId, account.activeProfileId, ownership, options.signal)
             return { connectionId: conn.id, status: 'active', error: null, remote: true }
@@ -326,7 +337,7 @@ async function backgroundSync(
     accountId: string,
     account: Account,
     updatedAddons: AddonDescriptor[],
-    options?: { allowCollectionShrink?: boolean },
+    options?: { allowCollectionShrink?: boolean; beforeEdit?: Account },
     trigger = 'unknown',
     behavior: { deferPrimaryAuthError?: boolean } = {},
 ): Promise<BackgroundSyncResult> {
@@ -403,7 +414,7 @@ async function backgroundSync(
     }
 
     if (pushTargets.native.length > 0) {
-        promises.push(pushToConnections(accountId, { addons: updatedAddons, allowCollectionShrink: options?.allowCollectionShrink }).catch(err => { console.error('Failed to push to connections:', err) }))
+        promises.push(pushToConnections(accountId, { addons: updatedAddons, ...options }).catch(err => { console.error('Failed to push to connections:', err) }))
     }
 
     try {
@@ -860,7 +871,7 @@ export async function toggleAddonProtection(accountId: string, transportUrl: str
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, updatedAccount, updatedAddons)
+        backgroundSync(accountId, updatedAccount, updatedAddons, { beforeEdit: account })
     } catch (e) {
         store.setState({ accounts: prevAccounts })
         persistAccounts(prevAccounts)
@@ -1281,7 +1292,7 @@ export async function updateAddonSettings(
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
     } finally {
         releaseMutex()
     }
@@ -1306,7 +1317,7 @@ export async function bulkProtectAddons(accountId: string, isProtected: boolean)
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
         return changedCount
     } finally {
         releaseMutex()
@@ -1337,7 +1348,7 @@ export async function bulkProtectSelectedAddons(accountId: string, transportUrls
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
         return changedCount
     } finally {
         releaseMutex()
@@ -1499,7 +1510,7 @@ export async function bulkSetHideConfigure(accountId: string, hideConfigure: boo
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
         return changedCount
     } finally {
         releaseMutex()
@@ -1532,7 +1543,7 @@ export async function bulkSetHideConfigureSelected(accountId: string, transportU
         )
         store.setState({ accounts })
         persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons)
+        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
         return changedCount
     } finally {
         releaseMutex()
