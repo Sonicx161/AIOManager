@@ -111,14 +111,21 @@ function normalizeNameOf(s: string): string {
     return s.normalize('NFC').toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-// Split the log into per-account scopes exactly as the cold pipeline sees it: tombstones and
-// non-identity rows dropped first, then one row per event id (newest detection wins).
-export function planWatchScopes(
+export interface HistoricalWatchPlan {
+    eventsByAccount: Map<string, WatchEvents>
+    eventConnectionsByAccount: Map<string, Set<string | undefined>>
+    rankById: Map<string, number>
+    eventCount: number
+    hasCrossAccountDupId: boolean
+}
+
+// Stable historical-event planning: tombstones and non-identity rows dropped first, then
+// one row per event id (newest detection wins), grouped by account.
+export function planHistoricalWatchEvents(
     events: WatchEvents,
-    liveItems: ActivityItem[],
     accountId: string | undefined,
     deletedEventKeys: Record<string, number>,
-): WatchScopePlan {
+): HistoricalWatchPlan {
     const hasTombstones = Object.keys(deletedEventKeys).length > 0
 
     const sourceEvents = hasTombstones
@@ -143,15 +150,35 @@ export function planWatchScopes(
     }
 
     const eventsByAccount = new Map<string, WatchEvents>()
-    const connectionsByAccount = new Map<string, Set<string | undefined>>()
+    const eventConnectionsByAccount = new Map<string, Set<string | undefined>>()
     for (let i = 0; i < deduped.length; i++) {
         const event = deduped[i]
         const rows = eventsByAccount.get(event.accountId)
         if (rows) rows.push(event)
         else eventsByAccount.set(event.accountId, [event])
-        const connections = connectionsByAccount.get(event.accountId)
+        const connections = eventConnectionsByAccount.get(event.accountId)
         if (connections) connections.add(event.sourceConnectionId)
-        else connectionsByAccount.set(event.accountId, new Set([event.sourceConnectionId]))
+        else eventConnectionsByAccount.set(event.accountId, new Set([event.sourceConnectionId]))
+    }
+
+    return {
+        eventsByAccount,
+        eventConnectionsByAccount,
+        rankById: indexById,
+        eventCount: deduped.length,
+        hasCrossAccountDupId,
+    }
+}
+
+// Overlay current live playback items on a historical plan without rescanning event groups.
+export function applyLiveWatchItems(
+    historical: HistoricalWatchPlan,
+    liveItems: ActivityItem[],
+    accountId: string | undefined,
+): WatchScopePlan {
+    const connectionsByAccount = new Map<string, Set<string | undefined>>()
+    for (const [id, connections] of historical.eventConnectionsByAccount) {
+        connectionsByAccount.set(id, new Set(connections))
     }
     const liveByAccount = new Map<string, ActivityItem[]>()
     for (let i = 0; i < liveItems.length; i++) {
@@ -165,18 +192,28 @@ export function planWatchScopes(
         else connectionsByAccount.set(item.accountId, new Set([item.sourceConnectionId]))
     }
 
-    const accountIds = Array.from(eventsByAccount.keys())
-    for (const id of liveByAccount.keys()) if (!eventsByAccount.has(id)) accountIds.push(id)
+    const accountIds = Array.from(historical.eventsByAccount.keys())
+    for (const id of liveByAccount.keys()) if (!historical.eventsByAccount.has(id)) accountIds.push(id)
 
     return {
-        eventsByAccount,
+        eventsByAccount: historical.eventsByAccount,
         liveByAccount,
         connectionsByAccount,
         accountIds,
-        rankById: indexById,
-        eventCount: deduped.length,
-        hasCrossAccountDupId,
+        rankById: historical.rankById,
+        eventCount: historical.eventCount,
+        hasCrossAccountDupId: historical.hasCrossAccountDupId,
     }
+}
+
+// Split the log into per-account scopes exactly as the cold pipeline sees it.
+export function planWatchScopes(
+    events: WatchEvents,
+    liveItems: ActivityItem[],
+    accountId: string | undefined,
+    deletedEventKeys: Record<string, number>,
+): WatchScopePlan {
+    return applyLiveWatchItems(planHistoricalWatchEvents(events, accountId, deletedEventKeys), liveItems, accountId)
 }
 
 // Classify a checked film from the time measured on that observation.

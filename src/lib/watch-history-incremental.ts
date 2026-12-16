@@ -3,13 +3,15 @@ import type { ActivityItem } from '@/types/activity'
 import { tmdbAliasVersion } from '@/lib/activity-id-alias'
 import {
     accountMetaOf,
+    applyLiveWatchItems,
     deriveCombinedWatchHistory,
     deriveWatchHistory,
     deriveWatchScope,
     hasCrossAccountCtxCollision,
     hasLiveCtxCollisionForAccount,
     mergeWatchScopes,
-    planWatchScopes,
+    planHistoricalWatchEvents,
+    type HistoricalWatchPlan,
     type ScopeSlice,
     type WatchScopePlan,
 } from '@/lib/watch-history-derive'
@@ -52,17 +54,14 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
     let lastCollisionAccounts: WatchHistoryInput['accounts'] | null = null
     let lastCollisionCtxOf: WatchHistoryInput['ctxOf'] | null = null
     let lastCollision = false
-    let lastPlanEvents: WatchEvents | null = null
-    let lastPlanLive: ActivityItem[] | null = null
-    let lastPlanDeleted: Record<string, number> | null = null
-    let lastPlanAccountId: string | undefined
-    let lastPlanAliasVersion = -1
-    let lastPlan: WatchScopePlan | null = null
-    let lastFullPlanEvents: WatchEvents | null = null
-    let lastFullPlanLive: ActivityItem[] | null = null
-    let lastFullPlanDeleted: Record<string, number> | null = null
-    let lastFullPlanAliasVersion = -1
-    let lastFullPlan: WatchScopePlan | null = null
+    type CachedPlan = {
+        historical: HistoricalWatchPlan
+        liveItems: ActivityItem[]
+        plan: WatchScopePlan
+    }
+    let planInputs: Pick<WatchHistoryInput, 'events' | 'deletedEventKeys' | 'accounts' | 'ctxOf'> & { aliasVersion: number } | undefined
+    let full: CachedPlan | undefined
+    let filtered: (CachedPlan & { accountId: string }) | undefined
 
     const derive = (input: WatchHistoryInput): DerivedWatchHistory => {
         const { events, liveItems, accounts, ctxOf, accountId, deletedEventKeys, savedEpisodeEvents } = input
@@ -81,47 +80,32 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
             if (lastCollision) return deriveWatchHistory(input)
         }
 
+        if (!planInputs || events !== planInputs.events || deletedEventKeys !== planInputs.deletedEventKeys
+            || aliasVersion !== planInputs.aliasVersion || accounts !== planInputs.accounts || ctxOf !== planInputs.ctxOf) {
+            planInputs = { events, deletedEventKeys, aliasVersion, accounts, ctxOf }
+            full = filtered = undefined
+        }
+        const cachedPlan = accountId === undefined ? full : filtered?.accountId === accountId ? filtered : undefined
         let plan: WatchScopePlan
-        if (lastPlan && events === lastPlanEvents && liveItems === lastPlanLive
-            && deletedEventKeys === lastPlanDeleted && accountId === lastPlanAccountId
-            && aliasVersion === lastPlanAliasVersion) {
-            plan = lastPlan
-        } else if (accountId !== undefined && lastFullPlan && !lastFullPlan.hasCrossAccountDupId
-            && events === lastFullPlanEvents && liveItems === lastFullPlanLive
-            && deletedEventKeys === lastFullPlanDeleted && aliasVersion === lastFullPlanAliasVersion) {
-            const scopeEvents = lastFullPlan.eventsByAccount.get(accountId)
-            const scopeLive = lastFullPlan.liveByAccount.get(accountId)
-            const scopeConnections = lastFullPlan.connectionsByAccount.get(accountId)
-            plan = {
-                eventsByAccount: scopeEvents ? new Map([[accountId, scopeEvents]]) : new Map(),
-                liveByAccount: scopeLive ? new Map([[accountId, scopeLive]]) : new Map(),
-                connectionsByAccount: scopeConnections ? new Map([[accountId, scopeConnections]]) : new Map(),
-                accountIds: scopeEvents || scopeLive ? [accountId] : [],
-                rankById: lastFullPlan.rankById,
-                eventCount: lastFullPlan.eventCount,
-                hasCrossAccountDupId: false,
-            }
-            lastPlan = plan
-            lastPlanEvents = events
-            lastPlanLive = liveItems
-            lastPlanDeleted = deletedEventKeys
-            lastPlanAccountId = accountId
-            lastPlanAliasVersion = aliasVersion
+        if (cachedPlan?.liveItems === liveItems) {
+            plan = cachedPlan.plan
         } else {
-            plan = planWatchScopes(events, liveItems, accountId, deletedEventKeys)
-            lastPlan = plan
-            lastPlanEvents = events
-            lastPlanLive = liveItems
-            lastPlanDeleted = deletedEventKeys
-            lastPlanAccountId = accountId
-            lastPlanAliasVersion = aliasVersion
-            if (accountId === undefined) {
-                lastFullPlan = plan
-                lastFullPlanEvents = events
-                lastFullPlanLive = liveItems
-                lastFullPlanDeleted = deletedEventKeys
-                lastFullPlanAliasVersion = aliasVersion
+            let historical = cachedPlan?.historical
+            // Cross-account duplicate IDs must be resolved after filtering to the selected account.
+            if (!historical && accountId !== undefined && full && !full.historical.hasCrossAccountDupId) {
+                const all = full.historical
+                const rows = all.eventsByAccount.get(accountId)
+                const connections = all.eventConnectionsByAccount.get(accountId)
+                historical = {
+                    ...all,
+                    eventsByAccount: rows ? new Map([[accountId, rows]]) : new Map(),
+                    eventConnectionsByAccount: connections ? new Map([[accountId, connections]]) : new Map(),
+                }
             }
+            historical ??= planHistoricalWatchEvents(events, accountId, deletedEventKeys)
+            plan = applyLiveWatchItems(historical, liveItems, accountId)
+            if (accountId === undefined) full = { historical, liveItems, plan }
+            else filtered = { historical, liveItems, plan, accountId }
         }
         if (accountId !== undefined
             && !(events === lastCollisionEvents && liveItems === lastCollisionLive
@@ -198,17 +182,8 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
             lastCollisionAccounts = null
             lastCollisionCtxOf = null
             lastCollision = false
-            lastPlanEvents = null
-            lastPlanLive = null
-            lastPlanDeleted = null
-            lastPlanAccountId = undefined
-            lastPlanAliasVersion = -1
-            lastPlan = null
-            lastFullPlanEvents = null
-            lastFullPlanLive = null
-            lastFullPlanDeleted = null
-            lastFullPlanAliasVersion = -1
-            lastFullPlan = null
+            planInputs = undefined
+            full = filtered = undefined
         },
     }
 }

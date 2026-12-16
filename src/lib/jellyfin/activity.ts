@@ -7,6 +7,7 @@ import type { JellyfinItem, JellyfinNowPlayingItem, JellyfinSession } from './ty
 import { metahubPosterUrl } from '../activity-artwork.ts'
 import { jellyfinCanonicalId, jellyfinImdbId, jellyfinTmdbId } from './metadata.ts'
 import { createWorkspaceResetSubscription } from '../workspace-reset-subscription.ts'
+import { reuseActivityItems } from '../activity-structural-sharing.ts'
 import { useAuthStore } from '@/store/authStore'
 
 export interface MediaAccount { id: string; name: string }
@@ -407,6 +408,96 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
             : adoptResolved(merged, prior, item)
     }
     return history
+}
+
+/** One owner account's cached history projection. */
+export interface MediaHistoryPartition {
+    /** Source arrays in fold order; reference equality identifies an unchanged account. */
+    sources: ActivityItem[][]
+    /** Folded rows before deletion filtering. */
+    merged: ActivityItem[]
+    /** Deletion map the filtered rows were computed against. */
+    deleted: Record<string, number>
+    /** Filtered, structurally shared rows. */
+    history: ActivityItem[]
+}
+
+/** Hook-instance cache for partitioned history; cleared on workspace or time-zone changes. */
+export interface MediaHistoryPartitionCache {
+    workspace: string
+    zone: string
+    partitions: Map<string, MediaHistoryPartition>
+}
+
+export function createMediaHistoryPartitionCache(): MediaHistoryPartitionCache {
+    return { workspace: '', zone: '', partitions: new Map() }
+}
+
+// Fall back to the original fold if an owner appears in separate blocks.
+export function groupMediaHistorySources(sources: ActivityItem[][]): Map<string, ActivityItem[][]> | undefined {
+    const groups = new Map<string, ActivityItem[][]>()
+    let previousOwner: string | undefined
+    for (const source of sources) {
+        if (source.length === 0) continue
+        const owner = source[0].accountId
+        if (!source.every(item => item.accountId === owner)) return undefined
+        if (groups.has(owner) && previousOwner !== owner) return undefined
+        const rows = groups.get(owner)
+        if (rows) rows.push(source)
+        else groups.set(owner, [source])
+        previousOwner = owner
+    }
+    return groups.size > 1 ? groups : undefined
+}
+
+function foldMediaHistory(sources: ActivityItem[][], previous: ActivityItem[], keep: (item: ActivityItem) => boolean): ActivityItem[] {
+    let history: ActivityItem[] = []
+    for (const source of sources) history = mergeMediaHistory(history, source)
+    return reuseActivityItems(previous, history.filter(keep))
+}
+
+// Reuse unchanged owner blocks in their original order.
+export function projectMediaHistory(
+    sources: ActivityItem[][],
+    previous: ActivityItem[],
+    cache: MediaHistoryPartitionCache,
+    resolveScope: () => { workspace: string; zone: string },
+    deleted: Record<string, number>,
+    keep: (item: ActivityItem) => boolean,
+): ActivityItem[] {
+    const groups = sources.length > 1 ? groupMediaHistorySources(sources) : undefined
+    if (!groups) {
+        cache.partitions.clear()
+        return foldMediaHistory(sources, previous, keep)
+    }
+    const { workspace, zone } = resolveScope()
+    if (!zone) {
+        cache.partitions.clear()
+        return foldMediaHistory(sources, previous, keep)
+    }
+    if (cache.workspace !== workspace || cache.zone !== zone) {
+        cache.partitions.clear()
+        cache.workspace = workspace
+        cache.zone = zone
+    }
+    const partitions = new Map<string, MediaHistoryPartition>()
+    const combined: ActivityItem[] = []
+    for (const [owner, rows] of groups) {
+        const last = cache.partitions.get(owner)
+        let merged: ActivityItem[]
+        let history: ActivityItem[]
+        if (last && last.sources.length === rows.length && rows.every((row, index) => row === last.sources[index])) {
+            merged = last.merged
+            history = last.deleted === deleted ? last.history : reuseActivityItems(last.history, merged.filter(keep))
+        } else {
+            merged = rows.reduce<ActivityItem[]>((history, row) => mergeMediaHistory(history, row), [])
+            history = reuseActivityItems(last?.history ?? [], merged.filter(keep))
+        }
+        partitions.set(owner, { sources: rows, merged, deleted, history })
+        for (const item of history) combined.push(item)
+    }
+    cache.partitions = partitions
+    return combined.length === previous.length && combined.every((item, index) => item === previous[index]) ? previous : combined
 }
 
 const COPY_SOURCE_LABELS: Record<string, string> = { nuvio: 'Nuvio', realstream: 'RealStream', jellyfin: 'Jellyfin' }

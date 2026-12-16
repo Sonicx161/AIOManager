@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAccountStore } from '@/store/accountStore'
 import { useJellyfinMediaConnections, type JellyfinMediaOptions } from '@/components/providers/useJellyfinMedia'
-import { compareMediaPlayback, createJellyfinActivityProjector, mediaDeletedAt, mergeMediaItems, mergeMediaHistory, type JellyfinActivityItem, type MediaPlayback } from '@/lib/jellyfin/activity'
+import { compareMediaPlayback, createJellyfinActivityProjector, createMediaHistoryPartitionCache, mediaDeletedAt, mergeMediaItems, projectMediaHistory, type JellyfinActivityItem, type MediaPlayback } from '@/lib/jellyfin/activity'
 import type { ActivityItem } from '@/types/activity'
 import type { Account } from '@/types/account'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import { getEpisodeIdentity } from '@/lib/activity-utils'
-import { reuseActivityItems } from '@/lib/activity-structural-sharing'
+import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import type { MediaReadCause } from '@/lib/jellyfin/reads'
 
 export interface MediaReadIssue {
@@ -55,6 +55,7 @@ export function useJellyfinActivity(accountId?: string, enabled = true, options:
     const previousHistory = useRef<ActivityItem[]>([])
     const projectors = useRef(new Map<string, ReturnType<typeof createJellyfinActivityProjector>>())
     const historyInputs = useRef<{ sources: ActivityItem[][]; deleted: typeof deletedEventKeys } | null>(null)
+    const historyPartitions = useRef(createMediaHistoryPartitionCache())
     const activity = useMemo(() => {
     const sources: ActivityItem[][] = []
     const activeProjectors = new Map<string, ReturnType<typeof createJellyfinActivityProjector>>()
@@ -89,9 +90,16 @@ export function useJellyfinActivity(accountId?: string, enabled = true, options:
         && sources.every((source, index) => source === previous.sources[index])
     let sharedHistory = previousHistory.current
     if (!unchanged) {
-        let history: ActivityItem[] = []
-        for (const source of sources) history = mergeMediaHistory(history, source)
-        sharedHistory = reuseActivityItems(previousHistory.current, history.filter(notDeleted))
+        sharedHistory = projectMediaHistory(sources, previousHistory.current, historyPartitions.current, () => {
+            let zone = ''
+            try {
+                const resolved = Intl.DateTimeFormat().resolvedOptions()
+                zone = `${resolved.timeZone}|${new Date().getTimezoneOffset()}|${resolved.locale}`
+            } catch {
+                zone = ''
+            }
+            return { workspace: getActiveWorkspaceId(), zone }
+        }, deletedEventKeys, notDeleted)
     }
     historyInputs.current = { sources, deleted: deletedEventKeys }
     previousHistory.current = sharedHistory
