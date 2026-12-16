@@ -13,6 +13,7 @@ import { canSkipAddonCollectionRead, parseAddonCollectionStamp } from '@/lib/add
 import { ACCOUNT_CONTEXT_UPDATE_CHECK, ACCOUNT_CONTEXT_LIBRARY_UPDATE } from '@/lib/account-contexts'
 import { trace, briefAddons } from '@/lib/trace'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
+import { cooldownRemaining, noteRateLimited, waitForOrigin } from '@/lib/nuvio-rate-limit'
 
 const KNOWN_DEAD_DOMAINS = ['opensubtitles.strem.io']
 const MAX_ADDON_COLLECTION_SIZE = 250
@@ -294,6 +295,17 @@ export async function removeAddon(authKey: string, transportUrl: string, account
   return updatedAddons
 }
 
+// Concurrent callers for the same manifest share one in-flight request.
+const manifestInflight = new Map<string, Promise<AddonDescriptor>>()
+
+function cloneAddonDescriptor(desc: AddonDescriptor): AddonDescriptor {
+  try {
+    return structuredClone(desc)
+  } catch {
+    return JSON.parse(JSON.stringify(desc)) as AddonDescriptor
+  }
+}
+
 export async function fetchAddonManifest(url: string, accountContext: string = 'Unknown', force: boolean = false): Promise<AddonDescriptor> {
   let origin: string;
   try {
@@ -302,11 +314,27 @@ export async function fetchAddonManifest(url: string, accountContext: string = '
     throw new Error(`Invalid addon URL: ${url}`);
   }
 
-  await acquireDomainSlot(origin)
+  const inflightKey = `${force ? 'force' : 'normal'}:${url}`
+  const pending = manifestInflight.get(inflightKey)
+  if (pending) return pending.then(cloneAddonDescriptor)
+
+  const promise = (async () => {
+    await waitForOrigin(origin)
+    await acquireDomainSlot(origin)
+    try {
+      return await stremioClient.fetchAddonManifest(url, accountContext, force)
+    } catch (error) {
+      if (error instanceof Error && /\b429\b/.test(error.message)) noteRateLimited(origin, null)
+      throw error
+    } finally {
+      releaseDomainSlot(origin)
+    }
+  })()
+  manifestInflight.set(inflightKey, promise)
   try {
-    return await stremioClient.fetchAddonManifest(url, accountContext, force)
+    return cloneAddonDescriptor(await promise)
   } finally {
-    releaseDomainSlot(origin)
+    if (manifestInflight.get(inflightKey) === promise) manifestInflight.delete(inflightKey)
   }
 }
 
@@ -379,31 +407,33 @@ const PENDING_CHECKS: Record<string, Promise<HealthStatus>> = {}
 // Track active manifest fetches per origin domain to avoid rate limiting
 const DOMAIN_ACTIVE_FETCHES: Record<string, number> = {}
 const DOMAIN_QUEUE: Record<string, (() => void)[]> = {}
-const MAX_CONCURRENT_PER_DOMAIN = 1
+const MAX_CONCURRENT_PER_DOMAIN = 3
 
-function acquireDomainSlot(origin: string): Promise<void> {
-  return new Promise((resolve) => {
-    const active = DOMAIN_ACTIVE_FETCHES[origin] || 0
-    if (active < MAX_CONCURRENT_PER_DOMAIN) {
-      DOMAIN_ACTIVE_FETCHES[origin] = active + 1
-      resolve()
-    } else {
-      if (!DOMAIN_QUEUE[origin]) DOMAIN_QUEUE[origin] = []
-      DOMAIN_QUEUE[origin].push(() => {
-        DOMAIN_ACTIVE_FETCHES[origin] = (DOMAIN_ACTIVE_FETCHES[origin] || 0) + 1
-        resolve()
-      })
-    }
+async function acquireDomainSlot(origin: string): Promise<void> {
+  if ((DOMAIN_ACTIVE_FETCHES[origin] || 0) < MAX_CONCURRENT_PER_DOMAIN && !DOMAIN_QUEUE[origin]?.length) {
+    DOMAIN_ACTIVE_FETCHES[origin] = (DOMAIN_ACTIVE_FETCHES[origin] || 0) + 1
+    await waitForOrigin(origin)
+    return
+  }
+  await new Promise<void>((resolve) => {
+    if (!DOMAIN_QUEUE[origin]) DOMAIN_QUEUE[origin] = []
+    DOMAIN_QUEUE[origin].push(resolve)
   })
+  await waitForOrigin(origin)
 }
 
 function releaseDomainSlot(origin: string): void {
-  DOMAIN_ACTIVE_FETCHES[origin] = Math.max(0, (DOMAIN_ACTIVE_FETCHES[origin] || 1) - 1)
-  const next = DOMAIN_QUEUE[origin]?.shift()
+  const queue = DOMAIN_QUEUE[origin]
+  const next = queue?.shift()
   if (next) {
-    // Stagger slightly to avoid burst 429s
-    setTimeout(next, 100)
+    if (queue && queue.length === 0) delete DOMAIN_QUEUE[origin]
+    const jitter = Math.floor(Math.random() * 30)
+    setTimeout(next, Math.max(jitter, cooldownRemaining(origin)))
+    return
   }
+  const remaining = Math.max(0, (DOMAIN_ACTIVE_FETCHES[origin] || 1) - 1)
+  if (remaining === 0) delete DOMAIN_ACTIVE_FETCHES[origin]
+  else DOMAIN_ACTIVE_FETCHES[origin] = remaining
 }
 
 export async function checkAddonUpdates(addons: AddonDescriptor[],   accountContext: string = ACCOUNT_CONTEXT_UPDATE_CHECK, onProgress?: (current: number, total: number) => void): Promise<AddonUpdateInfo[]> {
@@ -442,10 +472,12 @@ export async function checkAddonUpdates(addons: AddonDescriptor[],   accountCont
             const healthVal = await healthPromise
             if (!healthVal.isOnline) return null
 
+            await waitForOrigin(origin)
             await acquireDomainSlot(origin)
             try {
               return await stremioClient.fetchAddonManifest(addon.transportUrl, accountContext)
-            } catch {
+            } catch (manifestError) {
+              if (manifestError instanceof Error && /\b429\b/.test(manifestError.message)) noteRateLimited(origin, null)
               return null
             } finally {
               releaseDomainSlot(origin)

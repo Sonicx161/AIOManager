@@ -219,7 +219,7 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
     const rpcPage = async (fn: string, body: unknown, accessToken: string, page: NuvioPageRequest, filter = ''): Promise<NuvioPageResult> => {
         const res = await rpcFetch(`${baseUrl}${RPC_PATH}/${fn}?${nuvioPageQuery(page)}${filter}`, {
             method: 'POST',
-            headers: { ...makeHeaders(accessToken), ...(page.after === null ? { Prefer: 'count=exact' } : {}) },
+            headers: { ...makeHeaders(accessToken), ...(page.after === null && !page.offset ? { Prefer: 'count=exact' } : {}) },
             body: JSON.stringify(body),
         }, 2)
         if (!res.ok) {
@@ -240,9 +240,13 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         const readPage = async (page: NuvioPageRequest): Promise<NuvioPageResult> => {
             const result = await rpcPage(fn, body, accessToken, page, filter)
             if (firstTotal === undefined) firstTotal = result.total
-            const total = page.after === null || firstTotal === null || firstTotal === undefined
-                ? result.total
-                : Math.max(0, firstTotal - rowsRead)
+            // Offset fan-out pages run concurrently, so their remaining count derives from the
+            // page's own offset against the proven total, never from completion order.
+            const total = page.offset
+                ? Math.max(0, (firstTotal ?? 0) - page.offset)
+                : page.after === null || firstTotal === null || firstTotal === undefined
+                    ? result.total
+                    : Math.max(0, firstTotal - rowsRead)
             rowsRead += Array.isArray(result.rows) ? result.rows.length : 0
             return { rows: result.rows, total }
         }

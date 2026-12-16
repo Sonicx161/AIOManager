@@ -3,7 +3,7 @@ import { createJellyfinClient, JellyfinError, normalizeJellyfinUrl } from '../je
 import type { JellyfinWatchClient } from '../jellyfin/client.ts'
 import { openJellyfinSecret } from '../jellyfin/connection-data.ts'
 import type { JellyfinSecret } from '../jellyfin/connection-data.ts'
-import type { JellyfinItem, JellyfinProduct, JellyfinServerDetails, JellyfinSession, JellyfinUser, JellyfinUserDataUpdate } from '../jellyfin/types.ts'
+import type { JellyfinItem, JellyfinServerDetails, JellyfinSession, JellyfinUser, JellyfinUserDataUpdate } from '../jellyfin/types.ts'
 import { hasSavedWatchState, sameWatchTitle, sourceTime, watchFingerprint } from './records.ts'
 import type { MigrationProgress, MigrationWriteResult, WatchStateApplyOptions, WatchStateDestination, WatchStatePatch, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
 import { GlobalMatchFailure } from './failures.ts'
@@ -69,13 +69,13 @@ async function jellyfinScope(baseUrl: string, userId: string, details: JellyfinS
     return `jellyfin:${await watchFingerprint([details.product, ...identity])}`
 }
 
-async function verifyJellyfinBinding(connection: Connection, open: (value: string) => Promise<string>, signal: AbortSignal): Promise<JellyfinBinding> {
-    if (connection.platform !== 'jellyfin') throw new Error('This connection is not a Jellyfin-family media connection.')
-    const secret = await openJellyfinSecret(connection, open)
-    const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-    const user = await client.getUser(secret.accessToken, secret.userId, signal)
-    const details = await client.inspect(secret.accessToken, user, signal)
-    await verifySessionUser(client, secret, details.product, signal)
+// Verified bindings are reused for 45s keyed by base URL + user + token fingerprint (repeated
+// preview/verify cycles skip identity round trips); writes still re-verify fresh before applying.
+const BINDING_CACHE_TTL_MS = 45_000
+interface CachedBinding { user: JellyfinUser; details: JellyfinServerDetails; scope: string; subject: string; label: string; expiresAt: number }
+const bindingCache = new Map<string, CachedBinding>()
+
+function assertSavedServerIdentity(connection: Connection, details: JellyfinServerDetails): void {
     const saved = connection.mediaServer
     if (saved?.serverId) {
         if (!details.serverId) throw new Error('The server identity could not be verified. Reconnect this connection, then try again.')
@@ -83,8 +83,35 @@ async function verifyJellyfinBinding(connection: Connection, open: (value: strin
             throw new Error('Reconnect to the same server for this remote user. Use Add Connection for a different server.')
         }
     }
+}
+
+async function verifyJellyfinBinding(connection: Connection, open: (value: string) => Promise<string>, signal: AbortSignal): Promise<JellyfinBinding> {
+    if (connection.platform !== 'jellyfin') throw new Error('This connection is not a Jellyfin-family media connection.')
+    const secret = await openJellyfinSecret(connection, open)
+    const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
+    const cacheKey = await watchFingerprint([secret.baseUrl, secret.userId, secret.accessToken])
+    const cached = bindingCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) {
+        signal.throwIfAborted()
+        assertSavedServerIdentity(connection, cached.details)
+        return { client, secret, user: cached.user, details: cached.details, scope: cached.scope, subject: cached.subject, label: cached.label }
+    }
+    // getUser, inspect and (for known facades) /Users/Me are independent: inspect only needs the
+    // already-known user Id, so all three run in parallel instead of as a serial chain.
+    const savedProduct = connection.mediaServer?.product
+    const sessionFired = savedProduct === 'aiometadata' || savedProduct === 'aiostreams'
+    const [user, details, sessionUser] = await Promise.all([
+        client.getUser(secret.accessToken, secret.userId, signal),
+        client.inspect(secret.accessToken, { Id: secret.userId }, signal),
+        sessionFired ? client.getSessionUser(secret.accessToken, signal) : Promise.resolve(null),
+    ])
+    if (details.product === 'aiometadata' || details.product === 'aiostreams') {
+        const session = sessionFired ? sessionUser : await client.getSessionUser(secret.accessToken, signal)
+        if (session && session.Id !== secret.userId) throw new Error(PROFILE_MISMATCH_MESSAGE)
+    }
+    assertSavedServerIdentity(connection, details)
     const subject = typeof user.Name === 'string' && user.Name.trim() !== '' ? user.Name.trim() : secret.userId
-    return {
+    const binding: JellyfinBinding = {
         client,
         secret,
         user,
@@ -93,19 +120,24 @@ async function verifyJellyfinBinding(connection: Connection, open: (value: strin
         subject,
         label: details.serverName ?? details.productName,
     }
-}
-
-async function verifySessionUser(client: JellyfinWatchClient, secret: JellyfinSecret, product: JellyfinProduct, signal: AbortSignal): Promise<void> {
-    if (product !== 'aiometadata' && product !== 'aiostreams') return
-    const user = await client.getSessionUser(secret.accessToken, signal)
-    if (user && user.Id !== secret.userId) throw new Error(PROFILE_MISMATCH_MESSAGE)
+    if (bindingCache.size > 100) bindingCache.clear()
+    bindingCache.set(cacheKey, { user, details, scope: binding.scope, subject: binding.subject, label: binding.label, expiresAt: Date.now() + BINDING_CACHE_TTL_MS })
+    return binding
 }
 
 async function reverifyJellyfinScope(binding: JellyfinBinding, signal: AbortSignal): Promise<void> {
-    const user = await binding.client.getUser(binding.secret.accessToken, binding.secret.userId, signal)
+    // Same parallel identity reads as verify; every check below still runs on the fresh results.
+    const sessionFired = binding.details.product === 'aiometadata' || binding.details.product === 'aiostreams'
+    const [user, details, sessionUser] = await Promise.all([
+        binding.client.getUser(binding.secret.accessToken, binding.secret.userId, signal),
+        binding.client.inspect(binding.secret.accessToken, { Id: binding.secret.userId }, signal),
+        sessionFired ? binding.client.getSessionUser(binding.secret.accessToken, signal) : Promise.resolve(null),
+    ])
     if (user.Id !== binding.secret.userId) throw new Error('The remote user changed. Preview again.')
-    const details = await binding.client.inspect(binding.secret.accessToken, user, signal)
-    await verifySessionUser(binding.client, binding.secret, details.product, signal)
+    if (details.product === 'aiometadata' || details.product === 'aiostreams') {
+        const session = sessionFired ? sessionUser : await binding.client.getSessionUser(binding.secret.accessToken, signal)
+        if (session && session.Id !== binding.secret.userId) throw new Error(PROFILE_MISMATCH_MESSAGE)
+    }
     if (details.product !== binding.details.product) throw new Error('The remote server product changed. Preview again.')
     if (details.product === 'aiometadata' && details.addonVersion !== binding.details.addonVersion) {
         throw new Error('The AIOMetadata version changed. Preview again.')
@@ -193,13 +225,29 @@ export async function createJellyfinWatchSource(connection: Connection, open: (v
             await reverifyJellyfinScope(binding, readSignal)
             readSignal.throwIfAborted()
             progress?.('Reading the watched history…')
-            const played = await binding.client.readAllPlayed(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
-            readSignal.throwIfAborted()
-            progress?.('Reading the resume points…')
-            const resume = await binding.client.readAllResume(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
-            readSignal.throwIfAborted()
-            progress?.('Reading favorites and ratings…')
-            const favorites = await binding.client.readAllFavorites(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, readSignal)
+            // The three library listings are independent walks; run them concurrently and merge by id below.
+            const child = new AbortController()
+            const onParentAbort = () => child.abort()
+            if (readSignal.aborted) child.abort()
+            else readSignal.addEventListener('abort', onParentAbort, { once: true })
+            let played: Awaited<ReturnType<typeof binding.client.readAllPlayed>>
+            let resume: Awaited<ReturnType<typeof binding.client.readAllResume>>
+            let favorites: Awaited<ReturnType<typeof binding.client.readAllFavorites>>
+            try {
+                const listings = await Promise.all([
+                    binding.client.readAllPlayed(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, child.signal),
+                    binding.client.readAllResume(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, child.signal),
+                    binding.client.readAllFavorites(binding.secret.accessToken, binding.secret.userId, pagedReadOptions, child.signal),
+                ])
+                played = listings[0]
+                resume = listings[1]
+                favorites = listings[2]
+            } catch (error) {
+                child.abort()
+                throw error
+            } finally {
+                readSignal.removeEventListener('abort', onParentAbort)
+            }
             readSignal.throwIfAborted()
             const byId = new Map<string, JellyfinItem>()
             for (const item of played.items) if (isWatchableLeaf(item)) byId.set(item.Id, item)

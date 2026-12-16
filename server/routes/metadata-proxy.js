@@ -7,7 +7,7 @@ import { verifyAuth } from '../auth.js'
 import { metadataCache, PERMANENT_TTL } from '../lib/metadata-cache.js'
 import { loadUserKey } from '../lib/user-key-cache.js'
 import { maskContext } from '../utils/log-helpers.js'
-import { resilientFetch } from '../utils/api-resilience.js'
+import { guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
 
 const TMDB_V3_API_BASE = 'https://api.themoviedb.org/3'
 const SUPPORTED_PROVIDERS = new Set(['tmdb'])
@@ -180,7 +180,7 @@ const UPSTREAM_TIMEOUT_MS = 15_000
 const UPSTREAM_RETRIES = 1
 
 async function fetchUpstream(requestDescriptor) {
-    const response = await resilientFetch(requestDescriptor.url, {
+    const response = await guardedResilientFetch(requestDescriptor.url, {
         ...requestDescriptor.init,
         timeout: UPSTREAM_TIMEOUT_MS,
         retries: UPSTREAM_RETRIES,
@@ -207,8 +207,7 @@ export function registerMetadataProxyRoutes(fastify) {
         config: { rateLimit: RATE_LIMIT_PROXY },
     }, async (request, reply) => {
         const authUser = await verifyAuth(request)
-        const binding = authUser ? await workspaceBinding(authUser) : null
-        if (binding === null) {
+        if (!authUser) {
             reply.status(401); return { error: 'Unauthorized' }
         }
 
@@ -223,6 +222,24 @@ export function registerMetadataProxyRoutes(fastify) {
             reply.status(400); return { error: 'Missing resource path' }
         }
 
+        const incomingQuery = request.query && typeof request.query === 'object' ? request.query : {}
+        const sortedQuery = Object.keys(incomingQuery)
+            .sort()
+            .filter(k => k && typeof incomingQuery[k] !== 'undefined' && incomingQuery[k] !== null)
+            .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(incomingQuery[k]))}`)
+            .join('&')
+
+        const classification = classifyTmdbKey(pathParts, sortedQuery)
+        const cacheKey = buildCacheKey(provider, pathParts, sortedQuery)
+
+        const binding = await workspaceBinding(authUser)
+        if (binding === null) {
+            reply.status(401); return { error: 'Unauthorized' }
+        }
+
+        const peeked = await metadataCache.peek(cacheKey)
+        if (peeked) return (peeked.value !== undefined) ? peeked.value : null
+
         let keyRecord
         try {
             keyRecord = await loadUserKey(authUser, provider, binding)
@@ -235,16 +252,7 @@ export function registerMetadataProxyRoutes(fastify) {
             reply.status(401); return { error: 'Provider key not configured' }
         }
 
-        const incomingQuery = request.query && typeof request.query === 'object' ? request.query : {}
-        const sortedQuery = Object.keys(incomingQuery)
-            .sort()
-            .filter(k => k && typeof incomingQuery[k] !== 'undefined' && incomingQuery[k] !== null)
-            .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(incomingQuery[k]))}`)
-            .join('&')
-
         const requestDescriptor = buildTmdbRequest(pathParts, sortedQuery, keyRecord.key, keyRecord.format)
-        const classification = classifyTmdbKey(pathParts, sortedQuery)
-        const cacheKey = buildCacheKey(provider, pathParts, sortedQuery)
 
         const options = classification.kind === 'find'
             ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue }
@@ -411,7 +419,7 @@ export function registerMetadataProxyRoutes(fastify) {
                 if (request.socket && !request.socket.destroyed) {
                     request.socket.once('close', () => controller.abort())
                 }
-                const response = await resilientFetch(url, {
+                const response = await guardedResilientFetch(url, {
                     headers: {
                         Authorization: `Bearer ${keyRecord.key}`,
                         Accept: 'application/json',
@@ -421,6 +429,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     retries: UPSTREAM_RETRIES,
                 })
                 const text = await response.text()
+                if (response.status === 499) throw Object.assign(new Error('Client closed request'), { name: 'AbortError' })
                 if (!response.ok) throw makeUpstreamError('PMDB', response.status)
                 return text
             }, AUX_CACHE_TTL_DEFAULT, owner)
@@ -475,8 +484,9 @@ export function registerMetadataProxyRoutes(fastify) {
             if (method !== 'DELETE' && request.body !== undefined && request.body !== null) {
                 fetchOptions.headers['Content-Type'] = 'application/json'
                 fetchOptions.body = typeof request.body === 'string' ? request.body : JSON.stringify(request.body)
+                fetchOptions.headers['Content-Length'] = String(Buffer.byteLength(fetchOptions.body))
             }
-            const response = await fetch(url, fetchOptions)
+            const response = await guardedWebFetch(url, fetchOptions)
             clearTimeout(timeout)
             const text = await response.text()
             if (!response.ok) {
@@ -548,7 +558,7 @@ export function registerMetadataProxyRoutes(fastify) {
 
         try {
             const { value, hit } = await auxMetadataGet('mdblist', cacheKey, async () => {
-                const response = await resilientFetch(url, {
+                const response = await guardedResilientFetch(url, {
                     headers: { Accept: 'application/json' },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
@@ -595,7 +605,7 @@ export function registerMetadataProxyRoutes(fastify) {
         const cacheKey = JSON.stringify(['tvdb', String(authUser), url])
         try {
             const { value, hit } = await auxMetadataGet('tvdb', cacheKey, async () => {
-                const response = await resilientFetch(url, {
+                const response = await guardedResilientFetch(url, {
                     headers: { Authorization: `Bearer ${keyRecord.key}`, Accept: 'application/json' },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
@@ -636,7 +646,7 @@ export function registerMetadataProxyRoutes(fastify) {
 
         try {
             const { value, hit } = await auxMetadataGet('fanart', JSON.stringify(['fanart', String(authUser), cleanPath]), async () => {
-                const response = await resilientFetch(url, {
+                const response = await guardedResilientFetch(url, {
                     headers: { Accept: 'application/json' },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,

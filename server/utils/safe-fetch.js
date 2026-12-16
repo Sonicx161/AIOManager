@@ -21,9 +21,10 @@ export async function safeFetchWithRedirects(url, { signal, headers, method = 'H
     let currentUrl = url
 
     for (let hop = 0; hop <= maxHops; hop++) {
-        let res = await fetch(currentUrl, { method, signal, redirect: 'manual', headers: reqHeaders })
+        // Pooled guarded transport (keep-alive + connect-time DNS guard) instead of global fetch.
+        let res = await guardedWebFetch(currentUrl, { method, signal, redirect: 'manual', headers: reqHeaders })
         if (methodFallback && method === 'HEAD' && (res.status === 405 || res.status === 404)) {
-            res = await fetch(currentUrl, { method: 'GET', signal, redirect: 'manual', headers: reqHeaders })
+            res = await guardedWebFetch(currentUrl, { method: 'GET', signal, redirect: 'manual', headers: reqHeaders })
         }
 
         if (res.status >= 300 && res.status < 400) {

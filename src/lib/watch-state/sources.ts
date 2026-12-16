@@ -272,7 +272,7 @@ export async function nuvioWatchSession(account: Account, connection: Connection
         rpcPage: async (fn: 'sync_pull_watched_items' | 'sync_pull_watch_progress', body: Record<string, unknown>, page: NuvioPageRequest, requestSignal: AbortSignal): Promise<NuvioPageResult> => {
             guard(fn)
             if (body.p_profile_id !== profileIndex) throw profileChanged()
-            const response = await send(fn, body, requestSignal, undefined, { query: nuvioPageQuery(page), count: page.after === null })
+            const response = await send(fn, body, requestSignal, undefined, { query: nuvioPageQuery(page), count: page.after === null && !page.offset })
             return { rows: await readBody(response), total: contentRangeTotal(response.headers.get('content-range')) }
         },
         select: async (table: 'watch_progress' | 'watched_items', query: string, requestSignal: AbortSignal): Promise<{ rows: unknown; total: number | null }> => {

@@ -195,6 +195,33 @@ class MetadataCache {
         }
     }
 
+    // Read-only probe for shared-cache routes: returns a fresh hit (or an in-flight result)
+    // without fetching, storing, or counting a miss. Callers fall through to get() on a miss.
+    async peek(key) {
+        if (typeof key !== 'string' || !key) return null
+        const now = this._now()
+        const l1Hit = this._getL1(key, now)
+        if (l1Hit !== null) {
+            this.stats.l1_hits_total++
+            return { value: l1Hit, source: 'l1' }
+        }
+        const pending = this.pendingRequests.get(key)
+        if (pending) {
+            try {
+                return { value: await pending, source: 'dedup' }
+            } catch {
+                return null
+            }
+        }
+        const l2Result = await this._getL2(key, now)
+        if (l2Result && !l2Result.expired) {
+            this.stats.l2_hits_total++
+            if (l2Result.expiresAt && l2Result.expiresAt > now) this._setL1(key, l2Result.value, l2Result.expiresAt)
+            return { value: l2Result.value, source: 'l2' }
+        }
+        return null
+    }
+
     async get(key, fetcher, options = {}) {
         if (typeof key !== 'string' || !key) {
             throw new Error('MetadataCache.get requires a non-empty string key')

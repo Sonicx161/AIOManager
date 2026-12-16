@@ -436,15 +436,10 @@ function headSortRejected(played: Pick<LibraryReads, 'played'>['played'] | undef
     return played?.status === 'success' && played.data.inProgress !== true && played.data.sortAccepted === false
 }
 
-/**
- * Native Jellyfin walks use 1000-row windows with 3 in flight. AIOMetadata's facade clamps
- * Limit to 500 (addon/lib/jellyfin/index.ts, Users/:userId/Items) and rebuilds the whole
- * played list per request, so it walks 500-row windows, 2 in flight. Other facades keep the
- * 250-row sequential walk until their cap is verified.
- */
+/** Native Jellyfin: 1000-row windows, 4 in flight. AIOMetadata clamps Limit to 500 and stays at 2. */
 function archiveWalkOptions(job: { connection: Connection }): { pageSize?: number; windowConcurrency: number; allowSparseTotal?: boolean } {
     const product = job.connection.mediaServer?.product
-    if (product === 'jellyfin') return { pageSize: 1000, windowConcurrency: 3 }
+    if (product === 'jellyfin') return { pageSize: 1000, windowConcurrency: 4 }
     // AIOMetadata reports raw TotalRecordCount over a filtered shelf; other products stay fail-closed.
     if (product === 'aiometadata') return { pageSize: 500, windowConcurrency: 2, allowSparseTotal: true }
     return { windowConcurrency: 1 }

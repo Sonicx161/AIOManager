@@ -20,6 +20,7 @@ const runQueuedTask = async (request) => {
         releaseKey(request)
         serverState.activeProxyRequests--
         processQueue()
+        for (const lane of lanes.values()) pumpLane(lane)
     }
 }
 
@@ -97,12 +98,13 @@ const runLaneTask = async (lane, request) => {
         serverState.activeProxyRequests--
         lane.active--
         pumpLane(lane)
+        if (proxyQueue.length > 0) processQueue()
     }
 }
 
 const pumpLane = (lane) => {
     let minThrottleWait = Infinity
-    for (let i = 0; i < lane.entries.length && lane.active < lane.concurrency;) {
+    for (let i = 0; i < lane.entries.length && lane.active < lane.concurrency && serverState.activeProxyRequests < PROXY_CONCURRENCY_LIMIT;) {
         const request = lane.entries[i]
         const lastRequest = domainLastRequestTime.get(request.origin) || 0
         const waitTime = Math.max(0, (request.throttleMs ?? DOMAIN_THROTTLE_MS) - (Date.now() - lastRequest))
@@ -118,7 +120,7 @@ const pumpLane = (lane) => {
         serverState.activeProxyRequests++
         runLaneTask(lane, request)
     }
-    if (minThrottleWait !== Infinity && lane.entries.length > 0 && lane.active < lane.concurrency) {
+    if (minThrottleWait !== Infinity && lane.entries.length > 0 && lane.active < lane.concurrency && serverState.activeProxyRequests < PROXY_CONCURRENCY_LIMIT) {
         const waitMs = Math.max(Math.min(minThrottleWait, 60000), 10)
         const at = Date.now() + waitMs
         if (lane.timer && lane.wakeAt <= at) return

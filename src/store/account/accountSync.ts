@@ -67,7 +67,7 @@ let _syncAllRunning = false
 // Per-account debounce: rapid sequential triggers (toggle, addon op, etc.) coalesce into one sync.
 const _pendingSyncs = new Map<string, ReturnType<typeof setTimeout>>()
 const SYNC_DEBOUNCE_MS = 800
-const SYNC_BATCH_DELAY_MS = 200
+const SYNC_POOL_CONCURRENCY = 6
 
 export type SyncIntent = 'passive' | 'user'
 const _pendingIntents = new Map<string, SyncIntent>()
@@ -789,20 +789,20 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
         setAccountsLoading(accounts.map(a => a.id))
         let hasAnyChange = false
 
-        const BATCH_SIZE = 5
         const syncOne = async (account: typeof accounts[0]) => {
             // Busy accounts are skipped without waiting, and the sweep runs before the
             // eligibility skips so connectionless (local-only) accounts lift too. The
             // sweep releases its probe before running, so the mutex comes back with its
             // return value: null means the account went busy and is skipped here too.
-            const { preSyncSweep, reconcileServerAddonActions } = await import('./addonActions')
-            const releaseMutex = await preSyncSweep({
-                tryAcquire: () => tryAcquireSyncMutex(account.id),
-                sweep: () => reconcileServerAddonActions(account.id),
-            })
-            if (!releaseMutex) return
+            let releaseMutex: (() => void) | null | undefined
 
             try {
+                const { preSyncSweep, reconcileServerAddonActions } = await import('./addonActions')
+                releaseMutex = await preSyncSweep({
+                    tryAcquire: () => tryAcquireSyncMutex(account.id),
+                    sweep: () => reconcileServerAddonActions(account.id),
+                })
+                if (!releaseMutex) return
                 if (getServerAddonReview(account.id)) return
                 const hasAnyEnabledConnection = account.connections?.some(c => c.enabled)
                 const hasRootAuthKey = !!getStremioAuthKey(account)
@@ -828,17 +828,18 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
                 }))
                 hasAnyChange = true
             } finally {
-                releaseMutex()
+                releaseMutex?.()
                 clearAccountLoading(account.id)
             }
         }
 
-        for (let i = 0; i < accounts.length; i += BATCH_SIZE) {
-            await Promise.all(accounts.slice(i, i + BATCH_SIZE).map(syncOne))
-            if (i + BATCH_SIZE < accounts.length) {
-                await new Promise(r => setTimeout(r, SYNC_BATCH_DELAY_MS))
+        // Rolling pool: a freed slot starts the next account immediately (no barrier, no idle gap).
+        let nextAccount = 0
+        await Promise.all(Array.from({ length: Math.min(SYNC_POOL_CONCURRENCY, accounts.length) }, async () => {
+            while (nextAccount < accounts.length) {
+                await syncOne(accounts[nextAccount++])
             }
-        }
+        }))
 
         if (hasAnyChange) {
             persistAccounts(store.getState().accounts)

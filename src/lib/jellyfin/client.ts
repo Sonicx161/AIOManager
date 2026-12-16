@@ -1251,27 +1251,79 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         let stoppedByPageBound = false
         let exhaustedNaturally = false
         let observedMaxPage = 0
-        for (;;) {
-            if (items.length >= maxItems) {
-                stoppedByCap = true
-                break
-            }
-            if (pages >= maxPages) {
-                stoppedByPageBound = true
-                break
-            }
+        // Windowed prefetch: after a full page, issue the next windows at the exact serial offsets
+        // in parallel (processed in order); any clamped/short/empty page discards the speculation.
+        const windowConcurrency = Math.max(1, Math.min(options?.windowConcurrency ?? (options?.allowSparseTotal ? 2 : 4), 4))
+        interface ResumeWindow { promise: Promise<unknown>; controller: AbortController }
+        const prefetched = new Map<number, ResumeWindow>()
+        const discardPrefetch = () => {
+            for (const window of prefetched.values()) window.controller.abort()
+            prefetched.clear()
+        }
+        const issueWindow = (start: number) => {
             const query = new URLSearchParams({
-                StartIndex: String(cursor),
+                StartIndex: String(start),
                 Limit: String(pageSize),
                 Fields: 'UserData,ProviderIds',
                 EnableImages: 'false',
             })
-            const res = await request({
+            const controller = new AbortController()
+            const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+            const promise = request({
                 label: 'Users/{userId}/Items/Resume',
                 path: `${basePath}?${query.toString()}`,
                 token: accessToken,
-                signal,
+                signal: requestSignal,
             })
+            promise.catch(() => {})
+            prefetched.set(start, { promise, controller })
+        }
+        const fillPipeline = () => {
+            if (windowConcurrency <= 1 || limitIgnored) return
+            let start = cursor
+            while (prefetched.size < windowConcurrency - 1) {
+                if (start >= maxItems) break
+                if (total !== null && start > total) break
+                if (!prefetched.has(start)) issueWindow(start)
+                start += pageSize
+            }
+        }
+        for (;;) {
+            if (items.length >= maxItems) {
+                stoppedByCap = true
+                discardPrefetch()
+                break
+            }
+            if (pages >= maxPages) {
+                stoppedByPageBound = true
+                discardPrefetch()
+                break
+            }
+            let res: unknown
+            const window = prefetched.get(cursor)
+            if (window) {
+                prefetched.delete(cursor)
+                try {
+                    res = await window.promise
+                } catch (err) {
+                    discardPrefetch()
+                    throw err
+                }
+            } else {
+                if (prefetched.size > 0) discardPrefetch()
+                const query = new URLSearchParams({
+                    StartIndex: String(cursor),
+                    Limit: String(pageSize),
+                    Fields: 'UserData,ProviderIds',
+                    EnableImages: 'false',
+                })
+                res = await request({
+                    label: 'Users/{userId}/Items/Resume',
+                    path: `${basePath}?${query.toString()}`,
+                    token: accessToken,
+                    signal,
+                })
+            }
             pages++
             let page: unknown[]
             if (Array.isArray(res)) {
@@ -1284,6 +1336,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                     total = rawTotal
                 }
             } else {
+                discardPrefetch()
                 throw new JellyfinError('invalid-response', 'Users/{userId}/Items/Resume returned an unexpected shape')
             }
             if (page.length > pageSize) {
@@ -1304,6 +1357,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 else truncatedByCap = true
             }
             if (page.length === 0) {
+                discardPrefetch()
                 // An empty window inside the claimed raw space may be a filtered facade
                 // window: the requested window was covered, so continue while the total says more.
                 // Advance by the largest window this server actually served: a clamped server
@@ -1317,15 +1371,18 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             }
             if (items.length === before) {
                 sawRepeatedPage = true
+                discardPrefetch()
                 break
             }
             if (page.length < pageSize) {
+                discardPrefetch()
                 // A short window is not exhaustion while the total claims more raw entries.
                 // The cursor follows what the server returned, so a clamped page is neither skipped nor re-read.
                 if (total !== null && cursor < total) continue
                 exhaustedNaturally = true
                 break
             }
+            fillPipeline()
         }
         const contradicted =
             stoppedByCap || stoppedByPageBound || truncatedByCap || sawRepeatedPage || sawDuplicates || totalMoved || limitIgnored

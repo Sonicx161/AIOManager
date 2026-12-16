@@ -47,7 +47,10 @@ async function pagedRows(fn: NuvioPullName, body: Record<string, unknown>, rpcPa
     const readPage = async (page: NuvioPageRequest): Promise<NuvioPageResult> => {
         const result = await rpcPage(fn, body, page, signal)
         if (firstTotal === undefined) firstTotal = result.total
-        const total = page.after === null || firstTotal === null || firstTotal === undefined ? result.total : Math.max(0, firstTotal - rowsRead)
+        // Offset fan-out pages run concurrently: derive their remaining count from the page offset.
+        const total = page.offset
+            ? Math.max(0, (firstTotal ?? 0) - page.offset)
+            : page.after === null || firstTotal === null || firstTotal === undefined ? result.total : Math.max(0, firstTotal - rowsRead)
         rowsRead += Array.isArray(result.rows) ? result.rows.length : 0
         return { rows: result.rows, total }
     }

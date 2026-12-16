@@ -316,6 +316,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
     }
 
     // Resolves to { status, body, contentType? } so one upstream fetch can answer many replies.
+    // Shareable (public) manifest misses get a dedicated lane (like Cinemeta) so the shared queue's
+    // 200ms per-origin spacing cannot serialize same-origin bursts; authorized fetches stay throttled.
     const fetchManifestUpstream = (url, authorization, shareable) => enqueueProxyRequest(url, async () => {
         if (shareable) {
             const cached = manifestCacheGet(url)
@@ -421,7 +423,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             fastify.log.error({ category: 'MetaProxy' }, `Failed to fetch ${truncateUrl(url)}: ${err.message}`)
             return failed({ status: 500, body: { error: 'Internal Proxy Error', details: 'Internal error' } })
         }
-    })
+    }, shareable ? { lane: 'manifest', concurrency: 16, throttleMs: 0 } : undefined)
 
     fastify.get('/api/meta-proxy', {
         config: { rateLimit: { max: 1200, timeWindow: '1 minute' } },
@@ -923,10 +925,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 }
                 let response
                 try {
-                    response = await fetch('https://api.strem.io/api/' + apiPath, {
+                    const upstreamBody = JSON.stringify(upstreamPayload)
+                    response = await guardedWebFetch('https://api.strem.io/api/' + apiPath, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(upstreamPayload),
+                        headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(upstreamBody)) },
+                        body: upstreamBody,
                         signal: controller.signal
                     })
                 } finally {
@@ -1165,10 +1168,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 else request.raw.once('aborted', onRequestAbort)
                 const timeout = setTimeout(() => controller.abort(), DATASTORE_META_BATCH_ENTRY_TIMEOUT_MS)
                 try {
-                    const res = await fetch(`${STREMIO_API}/datastoreMeta`, {
+                    const metaBody = JSON.stringify({ type: 'DatastoreMeta', authKey, collection: 'libraryItem' })
+                    const res = await guardedWebFetch(`${STREMIO_API}/datastoreMeta`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type: 'DatastoreMeta', authKey, collection: 'libraryItem' }),
+                        headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(metaBody)) },
+                        body: metaBody,
                         signal: controller.signal
                     })
                     if (!res.ok) { nullSlots++; continue }
@@ -1920,7 +1924,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     const controller = new AbortController()
                     const timeout = setTimeout(() => controller.abort(), 15000)
                     try {
-                        const res = await fetch(targetUrl, {
+                        const res = await guardedWebFetch(targetUrl, {
                             signal: controller.signal,
                             headers: { 'Accept': 'application/json' }
                         })
