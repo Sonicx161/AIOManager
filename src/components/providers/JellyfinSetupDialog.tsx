@@ -4,8 +4,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePicture'
 import { cn, maskNameLevel } from '@/lib/utils'
 import { maskIds } from '@/lib/mask-ids'
+import { sanitizePlatformAvatarSrc } from '@/lib/connection-pictures/avatar-value'
+import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { JellyfinClient, jellyfinSignInErrorMessage, normalizeJellyfinUrl, PIN_REJECTED_MESSAGE, type JellyfinSession } from '@/lib/jellyfin/session'
 import { JellyfinError } from '@/lib/jellyfin/client'
 import { runQuickConnect, quickConnectAttemptCurrent } from '@/lib/jellyfin/quick-connect'
@@ -30,10 +33,19 @@ interface Props {
     onBackToPicker?: () => void
 }
 
-interface AddonUserSuggestion { id: string; name: string; provider: 'AIOStreams' | 'AIOMetadata'; baseUrl: string; username: string; password: string; locked?: boolean }
+interface AddonUserSuggestion { id: string; name: string; provider: 'AIOStreams' | 'AIOMetadata'; baseUrl: string; username: string; password: string; locked?: boolean; avatar?: string }
+
+interface DiscoveredUser { id: string; name: string; picture?: string }
 
 // Fictitious sample values only — never a real user's name, password or server.
 const RETRY_MESSAGE = 'Retrying addon user discovery…'
+
+function safeAddonAvatar(value: unknown): string | undefined {
+    const src = sanitizePlatformAvatarSrc(value)
+    if (!src || src.startsWith('data:')) return src ?? undefined
+    const url = new URL(src)
+    return url.username || url.password ? undefined : src
+}
 
 function Example({ children }: { children: string }) {
     return <span className="rounded border border-border/40 bg-muted px-1 py-0.5 font-mono text-[10px]">{children}</span>
@@ -94,7 +106,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
     const [accessToken, setAccessToken] = useState('')
     const [userId, setUserId] = useState('')
     const [session, setSession] = useState<JellyfinSession | null>(null)
-    const [discoveredUsers, setDiscoveredUsers] = useState<Array<{ Id: string; Name?: string }>>([])
+    const [discoveredUsers, setDiscoveredUsers] = useState<DiscoveredUser[]>([])
     const [discoveringUsers, setDiscoveringUsers] = useState(false)
     const [discoveryMessage, setDiscoveryMessage] = useState('')
     const [addonSuggestions, setAddonSuggestions] = useState<AddonUserSuggestion[]>([])
@@ -137,7 +149,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                         if (!parsed || !password) return
                         const result = await fetchAIOStreamsUser(parsed.baseUrl, parsed.uuid, password)
                         for (const profile of aiostreamsQuickAddUsers(result.userData)) {
-                            suggestions.push({ id: profile.owner ? `aios:primary:${parsed.uuid}` : `aios:${parsed.uuid}:${profile.id}`, name: profile.name, provider: 'AIOStreams', baseUrl: `${parsed.baseUrl}/jellyfin`, username: profile.owner ? parsed.uuid : `${parsed.uuid}/${profile.id}`, password, locked: profile.locked })
+                            suggestions.push({ id: profile.owner ? `aios:primary:${parsed.uuid}` : `aios:${parsed.uuid}:${profile.id}`, name: profile.name, provider: 'AIOStreams', baseUrl: `${parsed.baseUrl}/jellyfin`, username: profile.owner ? parsed.uuid : `${parsed.uuid}/${profile.id}`, password, locked: profile.locked, avatar: safeAddonAvatar(profile.avatar) })
                         }
                     } else if (isAIOMetadataAddon(addon)) {
                         const parsed = parseAIOMetadataUrl(addon.transportUrl)
@@ -152,12 +164,12 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                         const users = Array.isArray(config.jellyfinUsers) ? config.jellyfinUsers : []
                         const configuredName = typeof config.jellyfinUserName === 'string' ? config.jellyfinUserName.trim() : ''
                         if (users.length === 0 && configuredName) {
-                            suggestions.push({ id: `aiom:${parsed.uuid}:configured`, name: configuredName, provider: 'AIOMetadata', baseUrl: `${parsed.baseUrl}/jellyfin/${parsed.uuid}`, username: configuredName, password })
+                            suggestions.push({ id: `aiom:${parsed.uuid}:configured`, name: configuredName, provider: 'AIOMetadata', baseUrl: `${parsed.baseUrl}/jellyfin/${parsed.uuid}`, username: configuredName, password, avatar: safeAddonAvatar(config.jellyfinUserAvatar) })
                         }
                         for (const entry of users) {
                             if (!entry || typeof entry !== 'object') continue
                             const person = entry as Record<string, unknown>
-                            if (typeof person.name === 'string' && person.name.trim()) suggestions.push({ id: `aiom:${parsed.uuid}:${String(person.id || person.name)}`, name: person.name.trim(), provider: 'AIOMetadata', baseUrl: `${parsed.baseUrl}/jellyfin/${parsed.uuid}`, username: person.name.trim(), password })
+                            if (typeof person.name === 'string' && person.name.trim()) suggestions.push({ id: `aiom:${parsed.uuid}:${String(person.id || person.name)}`, name: person.name.trim(), provider: 'AIOMetadata', baseUrl: `${parsed.baseUrl}/jellyfin/${parsed.uuid}`, username: person.name.trim(), password, avatar: safeAddonAvatar(person.avatar) })
                         }
                     }
                 } catch { /* unavailable addon config stays out of the picker */ }
@@ -260,7 +272,11 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
         try {
             const users = await new JellyfinClient(targetBaseUrl, crypto.randomUUID()).listPublicUsers(controller.signal)
             if (generation !== discoveryGeneration.current || targetBaseUrl !== baseUrl) return
-            const usable = users.filter(user => typeof user.Id === 'string' && user.Id && typeof user.Name === 'string' && user.Name.trim())
+            const usable: DiscoveredUser[] = users.flatMap(user =>
+                typeof user.Name === 'string' && user.Name.trim()
+                    ? [{ id: user.Id, name: user.Name, picture: jellyfinProfileImageUrl(targetBaseUrl, user.Id, user.PrimaryImageTag) }]
+                    : [],
+            )
             setDiscoveredUsers(usable)
             setDiscoveryMessage(usable.length > 0 ? `${usable.length} user${usable.length === 1 ? '' : 's'} found. Choose one to prefill the sign-in.` : 'No public users were returned. Enter the username manually.')
         } catch (err) {
@@ -383,10 +399,63 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                     <p className="text-muted-foreground">Confirm this is the user whose media you want to read. The server address and token are saved encrypted. {pinUser && session.identity.authMethod === 'password' ? 'Your password and PIN are never saved.' : 'Your password is never saved.'}</p>
                     {session.identity.authMethod === 'quickconnect' && <p className="flex items-center gap-1.5 text-xs text-success"><Check className="h-3.5 w-3.5" />Approved with Quick Connect in your Jellyfin app.</p>}
                 </div> : <fieldset disabled={busy || loadingAddress} className="min-w-0 space-y-3">
-                    {hasProviderAddons && <div className="min-w-0 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3"><p className="text-sm font-medium">From the installed AIOS / AIOM addons on this account</p>{addonSuggestions.length > 0 ? <><p className="text-xs leading-relaxed text-muted-foreground">Choose a user from the AIOStreams and AIOMetadata addons already installed on this AIOManager account.</p><div className="grid min-w-0 gap-2 sm:grid-cols-2">{addonSuggestions.map(suggestion => <button type="button" key={suggestion.id} className="min-w-0 w-full rounded-lg border border-border/40 bg-card/70 px-3 py-2 text-left hover:border-primary/50" onClick={() => { discoveryGeneration.current++; discoveryRequest.current?.abort(); resetQuickConnect(); setDiscoveringUsers(false); setBaseUrl(suggestion.baseUrl); setUsername(suggestion.username); setPassword(suggestion.password); setPin(''); setPinError(''); setPinUser(suggestion.locked ? suggestion.name : ''); setMethod('password'); setQuickConnectUnavailable(false); setDiscoveredUsers([]); setDiscoveryMessage(suggestion.locked ? `${suggestion.provider} user selected. Enter the user PIN, then verify sign-in.` : `${suggestion.provider} user selected. Verify sign-in to continue.`) }}><span className="block truncate text-sm font-medium">{suggestion.name}</span>{suggestion.locked ? <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground"><span className="truncate">{suggestion.provider} · {maskIds(suggestion.username)}</span><span className="flex shrink-0 items-center gap-1">· <Lock className="h-3 w-3" />PIN</span></span> : <span className="mt-0.5 block truncate text-xs text-muted-foreground">{suggestion.provider} · {maskIds(suggestion.username)}</span>}</button>)}</div></> : <><p className="rounded-lg border border-dashed border-border/50 px-3 py-3 text-xs leading-relaxed text-muted-foreground">{aiomNeedsAddonPassword ? 'AIOMetadata needs its separate addon password before its users can be listed.' : 'AIOS/AIOM addons are installed, but no users could be loaded yet.'}</p><div className="flex min-w-0 gap-2"><Input className="min-w-0 flex-1" type="password" aria-label="AIOMetadata addon password" placeholder="AIOMetadata addon password (if required)" value={aiomAddonPassword} onChange={event => setAIOMAddonPassword(event.target.value)} /><Button type="button" variant="outline" className="shrink-0" onClick={() => { setDiscoveryMessage(RETRY_MESSAGE); setDiscoveryNonce(value => value + 1) }}>Retry</Button></div></>}</div>}
+                    {hasProviderAddons && <div className="min-w-0 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3"><p className="text-sm font-medium">From the installed AIOS / AIOM addons on this account</p>{addonSuggestions.length > 0 ? <><p className="text-xs leading-relaxed text-muted-foreground">Choose a user from the AIOStreams and AIOMetadata addons already installed on this AIOManager account.</p><div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                        {addonSuggestions.map(suggestion => (
+                            <button
+                                type="button"
+                                key={suggestion.id}
+                                className="flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg border border-border/40 bg-card/70 px-3 py-2 text-left hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                onClick={() => {
+                                    discoveryGeneration.current++
+                                    discoveryRequest.current?.abort()
+                                    resetQuickConnect()
+                                    setDiscoveringUsers(false)
+                                    setBaseUrl(suggestion.baseUrl)
+                                    setUsername(suggestion.username)
+                                    setPassword(suggestion.password)
+                                    setPin('')
+                                    setPinError('')
+                                    setPinUser(suggestion.locked ? suggestion.name : '')
+                                    setMethod('password')
+                                    setQuickConnectUnavailable(false)
+                                    setDiscoveredUsers([])
+                                    setDiscoveryMessage(suggestion.locked
+                                        ? `${suggestion.provider} user selected. Enter the user PIN, then verify sign-in.`
+                                        : `${suggestion.provider} user selected. Verify sign-in to continue.`)
+                                }}
+                            >
+                                <JellyfinProfilePicture name={suggestion.name} account={{ name: suggestion.name, avatar: suggestion.avatar }} />
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm font-medium">{maskNameLevel(suggestion.name, namePrivacyLevel)}</span>
+                                    <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                                        <span className="truncate">{suggestion.provider}{namePrivacyLevel === 0 && ` · ${maskIds(suggestion.username)}`}</span>
+                                        {suggestion.locked && <span className="flex shrink-0 items-center gap-1">· <Lock className="h-3 w-3" />PIN</span>}
+                                    </span>
+                                </span>
+                            </button>
+                        ))}
+                    </div></> : <><p className="rounded-lg border border-dashed border-border/50 px-3 py-3 text-xs leading-relaxed text-muted-foreground">{aiomNeedsAddonPassword ? 'AIOMetadata needs its separate addon password before its users can be listed.' : 'AIOS/AIOM addons are installed, but no users could be loaded yet.'}</p><div className="flex min-w-0 gap-2"><Input className="min-w-0 flex-1" type="password" aria-label="AIOMetadata addon password" placeholder="AIOMetadata addon password (if required)" value={aiomAddonPassword} onChange={event => setAIOMAddonPassword(event.target.value)} /><Button type="button" variant="outline" className="shrink-0" onClick={() => { setDiscoveryMessage(RETRY_MESSAGE); setDiscoveryNonce(value => value + 1) }}>Retry</Button></div></>}</div>}
                     <div className="space-y-1"><Label htmlFor="jf-address">Full server address</Label><div className="flex min-w-0 gap-2"><Input className="min-w-0 flex-1" id="jf-address" type="url" required value={baseUrl} disabled={method === 'quickconnect'} onChange={e => { discoveryGeneration.current++; discoveryRequest.current?.abort(); clearPin(); setBaseUrl(e.target.value); setDiscoveredUsers([]); setDiscoveryMessage(''); setDiscoveringUsers(false); setQuickConnectUnavailable(false) }} placeholder="https://server.example/jellyfin" autoComplete="off" /><Button className="shrink-0" type="button" variant="outline" disabled={busy || discoveringUsers || !baseUrl.trim() || method === 'quickconnect'} onClick={() => void discoverUsers()}>{discoveringUsers ? 'Finding…' : 'Find users'}</Button></div></div>
                     <p className="text-xs text-muted-foreground">Keep the complete configuration path supplied by your server. Sign-in runs directly in your browser.</p>
-                    {discoveredUsers.length > 0 && <div className="space-y-1"><Label htmlFor="jf-discovered-user">Choose a discovered user</Label><select id="jf-discovered-user" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={username} onChange={event => { clearPin(); setUsername(event.target.value) }}><option value="">Select a user…</option>{discoveredUsers.map(user => <option key={user.Id} value={user.Name}>{user.Name}</option>)}</select></div>}
+                    {discoveredUsers.length > 0 && (
+                        <div className="space-y-1">
+                            <p id="jf-discovered-user" className="text-sm font-medium">Choose a discovered user</p>
+                            <div role="group" aria-labelledby="jf-discovered-user" className="grid min-w-0 gap-2 sm:grid-cols-2">
+                                {discoveredUsers.map(user => (
+                                    <button
+                                        type="button"
+                                        key={user.id}
+                                        aria-pressed={username === user.name}
+                                        onClick={() => { clearPin(); setUsername(user.name) }}
+                                        className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-border/40 bg-card/70 px-2.5 py-1.5 text-left text-sm hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary/60 aria-pressed:bg-primary/5"
+                                    >
+                                        <JellyfinProfilePicture name={user.name} src={user.picture} />
+                                        <span className="truncate">{maskNameLevel(user.name, namePrivacyLevel)}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                     {discoveryMessage && <p className="text-xs text-muted-foreground" role="status">{discoveryMessage}</p>}
                     {!expectedSignIn && <div className="flex flex-wrap gap-2" role="group" aria-label="Sign-in method">
                         <Button type="button" variant={method === 'password' ? 'default' : 'outline'} onClick={() => selectMethod('password')}>Username &amp; password</Button>
@@ -411,7 +480,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                     </> : method === 'password' ? <>
                         <div className="space-y-1"><Label htmlFor="jf-username">Server username</Label><Input id="jf-username" required value={username} onChange={e => { clearPin(); setUsername(e.target.value) }} placeholder="e.g. sonic, media-room or media-room/sonic" autoComplete="username" /></div>
                         <div className="space-y-1"><Label htmlFor="jf-password">Password</Label><Input id="jf-password" type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Blank if this user has none" autoComplete="current-password" /></div>
-                        {pinUser && <div className="space-y-1"><Label htmlFor="jf-pin">User PIN</Label><Input ref={pinInput} id="jf-pin" type="password" inputMode="numeric" value={pin} onChange={e => { setPin(e.target.value.replace(/\D/g, '').slice(0, 12)); if (pinError) setPinError('') }} autoComplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" aria-invalid={pinError ? true : undefined} aria-describedby={pinError === 'missing' || pinError === 'short' ? 'jf-pin-missing jf-pin-help' : 'jf-pin-help'} className={cn(pinError && 'border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20')} />{(pinError === 'missing' || pinError === 'short') && <p id="jf-pin-missing" role="alert" className="text-xs font-medium text-destructive">{pinError === 'short' ? 'The PIN is 4 to 12 digits.' : "Enter this user's PIN."}</p>}<p id="jf-pin-help" className="text-xs leading-relaxed text-muted-foreground">{pinUser} is locked with a PIN in AIOStreams. It is used for this sign-in only.</p></div>}
+                        {pinUser && <div className="space-y-1"><Label htmlFor="jf-pin">User PIN</Label><Input ref={pinInput} id="jf-pin" type="password" inputMode="numeric" value={pin} onChange={e => { setPin(e.target.value.replace(/\D/g, '').slice(0, 12)); if (pinError) setPinError('') }} autoComplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" aria-invalid={pinError ? true : undefined} aria-describedby={pinError === 'missing' || pinError === 'short' ? 'jf-pin-missing jf-pin-help' : 'jf-pin-help'} className={cn(pinError && 'border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20')} />{(pinError === 'missing' || pinError === 'short') && <p id="jf-pin-missing" role="alert" className="text-xs font-medium text-destructive">{pinError === 'short' ? 'The PIN is 4 to 12 digits.' : "Enter this user's PIN."}</p>}<p id="jf-pin-help" className="text-xs leading-relaxed text-muted-foreground">{maskNameLevel(pinUser, namePrivacyLevel)} is locked with a PIN in AIOStreams. It is used for this sign-in only.</p></div>}
                         {!expectedSignIn && !quickConnectUnavailable && <p className="text-xs leading-relaxed text-muted-foreground">Quick Connect signs you in without typing your password here.</p>}
                     </> : <>
                         <div className="space-y-1"><Label htmlFor="jf-token">Session token or API key</Label><Input id="jf-token" type="password" required value={accessToken} onChange={e => setAccessToken(e.target.value)} autoComplete="off" /></div>

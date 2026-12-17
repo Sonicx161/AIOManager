@@ -40,7 +40,7 @@ import type {
     JellyfinUser,
 } from './types.ts'
 import { liveObservationFresh } from './now-status.ts'
-import { buildRemoteCommandPath, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
+import { buildRemoteCommandPath, isExactEpisode, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
 import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-lookup.ts'
 import { aiometadataLeafItemId, aiometadataSeriesItemId, aiostreamsLeafItemId, aiostreamsSeriesItemId } from '../watch-state/aiostreams-item-ids.ts'
 
@@ -1519,8 +1519,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return parseRemoteDevices(res, trimmedUser, { ownDeviceId: deviceId, scoped })
     }
 
-    /** Every episode page of one series, capped so a broken server cannot loop forever. */
-    async function readSeriesEpisodes(accessToken: string, userId: string, seriesId: string, signal: AbortSignal): Promise<JellyfinItem[]> {
+    async function readSeriesEpisode(accessToken: string, userId: string, seriesId: string, target: JellyfinRemotePlayItem, signal: AbortSignal): Promise<JellyfinItem | null> {
         const episodes: JellyfinItem[] = []
         const seen = new Set<string>()
         let startIndex = 0
@@ -1534,6 +1533,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             let fresh = 0
             for (const episode of result.items) {
                 if (seen.has(episode.Id)) continue
+                if (isExactEpisode(episode, target)) return episode
                 seen.add(episode.Id)
                 episodes.push(episode)
                 fresh++
@@ -1542,7 +1542,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             if (result.items.length === 0 || fresh === 0) break
             if (result.total !== null ? startIndex >= result.total : result.items.length < 200) break
         }
-        if (episodes.some(episode => episode.Type === 'Episode')) return episodes
+        if (episodes.some(episode => episode.Type === 'Episode')) return pickEpisodeMatch(episodes, target)
         // Servers that ignore ParentId here still serve /Shows/{id}/Episodes (both facades do).
         const shown: JellyfinItem[] = []
         const shownSeen = new Set<string>()
@@ -1562,6 +1562,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 for (const row of rows) {
                     const episode = parseItem(row, 'Episode lookup')
                     if (shownSeen.has(episode.Id)) continue
+                    if (isExactEpisode(episode, target)) return episode
                     shownSeen.add(episode.Id)
                     shown.push(episode)
                     fresh++
@@ -1572,9 +1573,9 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             }
         } catch (error) {
             if (signal.aborted) throw error
-            return episodes
+            return null
         }
-        return shown.length > 0 ? shown : episodes
+        return pickEpisodeMatch(shown, target)
     }
 
     /** AIOStreams and AIOMetadata build deterministic packed ids, and their /Items can ignore
@@ -1645,7 +1646,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 if (match !== null) return { itemId: match.Id, itemType: match.Type ?? kind, itemName: match.Name }
             } else {
                 if (match !== null) {
-                    const episode = pickEpisodeMatch(await readSeriesEpisodes(accessToken, userId, match.Id, runSignal), item)
+                    const episode = await readSeriesEpisode(accessToken, userId, match.Id, item, runSignal)
                     if (episode !== null) return { itemId: episode.Id, itemType: 'Episode', itemName: episode.Name }
                 }
                 try {

@@ -135,8 +135,12 @@ export function remoteDeviceFromSession(row: unknown, userId: string, options: R
     // parse to undefined above, so idle live clients use LastActivityDate.
     const isPaused = isRecord(row.PlayState) && row.PlayState.IsPaused === true
     const online = liveObservationFresh(now, lastSeenMs, isPaused, now)
+    const userPrimaryImageTag = rowUser && nonEmptyString(row.UserPrimaryImageTag)
+    const userName = rowUser && nonEmptyString(row.UserName)
     return {
         sessionId,
+        ...(userPrimaryImageTag && { userPrimaryImageTag }),
+        ...(userName && { userName }),
         deviceId,
         deviceName,
         client,
@@ -183,10 +187,10 @@ export interface LastUsedDeviceHint {
 }
 
 /** Last-used device first, then a playing session, then playable, then by name. */
-export function sortRemoteDevices(
-    devices: readonly JellyfinRemoteDevice[],
+export function sortRemoteDevices<T extends JellyfinRemoteDevice>(
+    devices: readonly T[],
     lastUsed?: LastUsedDeviceHint,
-): JellyfinRemoteDevice[] {
+): T[] {
     const rank = (device: JellyfinRemoteDevice): number => {
         if (lastUsed !== undefined) {
             if (lastUsed.deviceId !== undefined && device.deviceId === lastUsed.deviceId) return 0
@@ -319,14 +323,18 @@ export function pickProviderMatch(items: readonly JellyfinItem[], item: Jellyfin
         || a.Id.localeCompare(b.Id))[0]
 }
 
+export function isExactEpisode(row: JellyfinItem, item: JellyfinRemotePlayItem): boolean {
+    return row.Type === 'Episode' && typeof item.season === 'number' && typeof item.episode === 'number'
+        && row.ParentIndexNumber === item.season && row.IndexNumber === item.episode
+}
+
 /** Pick the requested episode, refusing to guess when indexes do not match. */
 export function pickEpisodeMatch(items: readonly JellyfinItem[], item: JellyfinRemotePlayItem): JellyfinItem | null {
+    if (typeof item.season === 'number' && typeof item.episode === 'number') {
+        return items.find(row => isExactEpisode(row, item)) ?? null
+    }
     const episodes = items.filter(row => row.Type === 'Episode')
-    if (episodes.length === 0) return null
-    const season = item.season
-    const episode = item.episode
-    if (typeof season !== 'number' || typeof episode !== 'number') return episodes.length === 1 ? episodes[0] : null
-    return episodes.find(row => row.ParentIndexNumber === season && row.IndexNumber === episode) ?? null
+    return episodes.length === 1 ? episodes[0] : null
 }
 
 /** Exact remote-control URL for one command. */

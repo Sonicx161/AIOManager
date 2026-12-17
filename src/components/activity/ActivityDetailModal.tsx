@@ -42,6 +42,7 @@ import { FilmPosterCard } from '@/components/activity/detail/FilmPosterCard'
 import { CastSection } from '@/components/activity/detail/CastSection'
 import { SeasonBrowser } from '@/components/activity/detail/SeasonBrowser'
 import { EpisodeDetailPage } from '@/components/activity/detail/EpisodeDetailPage'
+import { seriesBaseItemId } from '@/components/activity/detail/episode-play'
 import { heroCollapseState, type HeroCollapseGeometry } from '@/components/activity/detail/hero-collapse'
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -228,6 +229,8 @@ export type NavEntry =
     | {
         kind: 'episode'
         seriesName: string
+        /** Base show id used to start this episode (never the series' native episode targets). */
+        seriesItemId?: string
         seriesImdbId?: string
         seasonNumber: number
         episodeNumber: number
@@ -605,10 +608,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             if (p && p.detail === item.itemId && (p.person || p.account || (p.season != null && p.episode != null))) {
                 const rebuilt: NavEntry[] = [{ kind: 'item', item }]
                 if (p.season != null && p.episode != null) {
+                    const showItemId = seriesBaseItemId(item.itemId)
                     rebuilt.push({
                         kind: 'episode',
                         seriesName: item.name || 'Series',
-                        seriesImdbId: item.itemId.startsWith('tt') ? item.itemId : undefined,
+                        seriesItemId: showItemId,
+                        seriesImdbId: showItemId?.startsWith('tt') ? showItemId : undefined,
                         seasonNumber: p.season,
                         episodeNumber: p.episode,
                         episodeName: `Episode ${p.episode}`,
@@ -715,10 +720,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         let personToFetch: string | null = null
         let top = stack[stack.length - 1]
         if (target.season != null && target.episode != null && top.kind === 'item') {
+            const showItemId = seriesBaseItemId(target.detail)
             stack.push({
                 kind: 'episode',
                 seriesName: top.item.name || 'Series',
-                seriesImdbId: target.detail.startsWith('tt') ? target.detail : undefined,
+                seriesItemId: showItemId,
+                seriesImdbId: showItemId?.startsWith('tt') ? showItemId : undefined,
                 seasonNumber: target.season,
                 episodeNumber: target.episode,
                 episodeName: `Episode ${target.episode}`,
@@ -1103,10 +1110,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         seasonNumber: number
         seriesTmdbId: number | null
     }) => {
+        const showItemId = seriesBaseItemId(renderItem?.itemId)
         pushNavEntry({
             kind: 'episode',
             seriesName: renderItem?.name || 'Series',
-            seriesImdbId: renderItem?.itemId?.startsWith('tt') ? renderItem.itemId : undefined,
+            seriesItemId: showItemId,
+            seriesImdbId: showItemId?.startsWith('tt') ? showItemId : resolvedImdbId ?? undefined,
             seasonNumber: data.seasonNumber,
             episodeNumber: data.episodeNumber,
             episodeName: data.episodeName,
@@ -1116,7 +1125,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             seriesTmdbId: data.seriesTmdbId,
             seriesPoster: renderItem?.poster,
         })
-    }, [renderItem?.name, renderItem?.poster, renderItem?.itemId, pushNavEntry])
+    }, [renderItem?.name, renderItem?.poster, renderItem?.itemId, resolvedImdbId, pushNavEntry])
 
     const handleAccountClick = useCallback((accountId: string) => {
         pushNavEntry({ kind: 'account', accountId })
@@ -1904,6 +1913,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 ) : currentEntry?.kind === 'episode' ? (
                     <EpisodeDetailPage
                         seriesName={currentEntry.seriesName}
+                        seriesItemId={currentEntry.seriesItemId}
                         seriesImdbId={currentEntry.seriesImdbId}
                         seasonNumber={currentEntry.seasonNumber}
                         episodeNumber={currentEntry.episodeNumber}

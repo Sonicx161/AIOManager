@@ -9,7 +9,13 @@ import { fetchSeasonEpisodes, fetchSeasonsList, proxyFetch, type SeasonInfo, typ
 import { SeasonControl } from '@/components/activity/detail/SeasonControl'
 import { shouldUseCompactSeasonPicker, watchedSeasonNumbers } from '@/components/activity/detail/season-picker'
 import type { DetailItem } from '@/components/activity/detail/types'
+import { seriesBaseItemId } from './episode-play'
 import { TMDB_EPISODE_STILL_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
+
+function firstRegularSeason(seasons: SeasonInfo[]): number {
+    return seasons.reduce((first, { seasonNumber }) =>
+        seasonNumber > 0 && (!first || seasonNumber < first) ? seasonNumber : first, 0)
+}
 
 interface SeasonBrowserProps {
     seriesTmdbId: number | null
@@ -41,7 +47,7 @@ interface SeasonBrowserProps {
 export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watchedEpisodes, episodeWatchers, joined, onEpisodeClick }: SeasonBrowserProps) {
     const [seasons, setSeasons] = useState<SeasonInfo[]>([])
     const [selectedSeason, setSelectedSeason] = useState<number | null>(null)
-    const [episodes, setEpisodes] = useState<EpisodeInfo[]>([])
+    const [episodePage, setEpisodePage] = useState<{ series: number; season: number; episodes: EpisodeInfo[] }>()
     const [episodesLoading, setEpisodesLoading] = useState(false)
     const [cinemetaSeasons, setCinemetaSeasons] = useState<SeasonInfo[]>([])
     const [cinemetaEpisodesBySeason, setCinemetaEpisodesBySeason] = useState<Map<number, EpisodeInfo[]>>(new Map())
@@ -66,7 +72,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
     useEffect(() => {
         setSeasons([])
         setSelectedSeason(null)
-        setEpisodes([])
+        setEpisodePage(undefined)
         setCinemetaTmdbId(null)
         absoluteSeasonRedirectRef.current = null
     }, [activeItem])
@@ -78,13 +84,13 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
         fetchSeasonsList(seriesTmdbId)
             .then(list => {
                 if (!active) return
-                const filtered = list.filter(s => s.seasonNumber > 0)
+                const filtered = list.filter(s => s.seasonNumber >= 0)
                 if (filtered.length === 0) { setTmdbSeasonsFailed(true); return }
                 setSeasons(filtered)
                 const watched = activeItem?.season ?? latestWatchedSeason
                 const target = watched != null && filtered.some(s => s.seasonNumber === watched)
                     ? watched
-                    : filtered[0].seasonNumber
+                    : firstRegularSeason(filtered)
                 setSelectedSeason(target)
             })
             .catch(() => { if (active) setTmdbSeasonsFailed(true) })
@@ -92,19 +98,19 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
     }, [seriesTmdbId, activeItem?.season, latestWatchedSeason])
 
     useEffect(() => {
-        if (!seriesTmdbId || selectedSeason === null) return
+        if (!seriesTmdbId || selectedSeason === null || tmdbSeasonsFailed) return
         let active = true
         const controller = new AbortController()
         setEpisodesLoading(true)
         fetchSeasonEpisodes(seriesTmdbId, selectedSeason, controller.signal)
             .then(eps => {
                 if (!active || controller.signal.aborted) return
-                setEpisodes(eps)
+                setEpisodePage({ series: seriesTmdbId, season: selectedSeason, episodes: eps })
             })
-            .catch(() => { })
+            .catch(() => { if (active) setEpisodePage(undefined) })
             .finally(() => { if (active && !controller.signal.aborted) setEpisodesLoading(false) })
         return () => { active = false; controller.abort() }
-    }, [seriesTmdbId, selectedSeason])
+    }, [seriesTmdbId, selectedSeason, tmdbSeasonsFailed])
 
     useEffect(() => {
         setCinemetaSeasons([])
@@ -130,7 +136,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                     for (const v of vids) {
                         const season = typeof v.season === 'number' ? v.season : 1
                         const episode = typeof v.episode === 'number' ? v.episode : typeof v.number === 'number' ? v.number : 0
-                        if (season < 1 || episode < 1) continue
+                        if (season < 0 || episode < 1) continue
                         seasonSet.add(season)
                         const ep: EpisodeInfo = {
                             episodeNumber: episode,
@@ -158,7 +164,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                 })
                 .catch(() => { })
         }
-        const itemId = activeItem.itemId
+        const itemId = seriesBaseItemId(activeItem.itemId) ?? ''
         if (itemId.startsWith('tt')) {
             fetchCinemeta(itemId)
         } else if (seriesTmdbId && tmdbSeasonsFailed) {
@@ -205,7 +211,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
         const watched = activeItem?.season ?? latestWatchedSeason
         const target = watched != null && cinemetaSeasons.some(s => s.seasonNumber === watched)
             ? watched
-            : cinemetaSeasons[0].seasonNumber
+            : firstRegularSeason(cinemetaSeasons)
         setSelectedSeason(target)
     }, [cinemetaSeasons, seriesTmdbId, selectedSeason, activeItem, tmdbSeasonsFailed, latestWatchedSeason])
 
@@ -227,8 +233,11 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
     if (loading || (seasons.length === 0 && cinemetaSeasons.length === 0)) return null
 
     const activeSeasons = seasons.length > 0 ? seasons : cinemetaSeasons
-    const activeEpisodes = seriesTmdbId ? episodes : (cinemetaEpisodesBySeason.get(selectedSeason ?? -1) ?? [])
-    const isLoadingEps = seriesTmdbId ? episodesLoading : false
+    const fromTmdb = !!seriesTmdbId && !tmdbSeasonsFailed
+    const activeEpisodes = fromTmdb
+        ? (episodePage?.series === seriesTmdbId && episodePage.season === selectedSeason ? episodePage.episodes : [])
+        : (cinemetaEpisodesBySeason.get(selectedSeason ?? -1) ?? [])
+    const isLoadingEps = fromTmdb && episodesLoading
     const compactPicker = shouldUseCompactSeasonPicker(activeSeasons.length)
     const watchedSeasonSet = watchedSeasonNumbers(watchedBySeason)
 
@@ -246,6 +255,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
             const ordered = [...activeSeasons].sort((a, b) => a.seasonNumber - b.seasonNumber)
             let before = 0
             for (const s of ordered) {
+                if (s.seasonNumber === 0) continue
                 const count = s.episodeCount || 0
                 if (watchedEpisode! <= before + count) {
                     return { season: s.seasonNumber, episode: watchedEpisode! - before }

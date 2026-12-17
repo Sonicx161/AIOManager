@@ -231,6 +231,8 @@ export interface JellyfinSession {
 /** A connected Jellyfin client session that may accept remote-control commands. */
 export interface JellyfinRemoteDevice {
     sessionId: string
+    userPrimaryImageTag?: string
+    userName?: string
     deviceId?: string
     deviceName: string
     client: string

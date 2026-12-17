@@ -11,7 +11,7 @@
 
 import { createJellyfinClient, JellyfinError, jellyfinAuthHeaderValue, normalizeJellyfinUrl } from '../jellyfin/client.ts'
 import { bytesToBase64 } from '../base64.ts'
-import { isAllowedAvatarImageMime, AVATAR_UPLOAD_MAX_BYTES } from './avatar-value.ts'
+import { isAllowedAvatarImageMime, AVATAR_UPLOAD_MAX_BYTES, sanitizeServerImageSrc } from './avatar-value.ts'
 
 export interface JellyfinAvatarContext {
     baseUrl: string
@@ -40,7 +40,7 @@ export interface JellyfinAvatarRead {
     route: JellyfinImageRoute
 }
 
-function imageUrlFor(ctx: JellyfinAvatarContext, route: JellyfinImageRoute, tag?: string): string {
+function imageUrlFor(ctx: Pick<JellyfinAvatarContext, 'baseUrl' | 'userId'>, route: JellyfinImageRoute, tag?: string): string {
     const base = normalizeJellyfinUrl(ctx.baseUrl)
     const params = new URLSearchParams()
     if (tag) params.set('tag', tag)
@@ -49,6 +49,16 @@ function imageUrlFor(ctx: JellyfinAvatarContext, route: JellyfinImageRoute, tag?
         return `${base}/UserImage?userId=${encodeURIComponent(ctx.userId)}${query ? '&' + query : ''}`
     }
     return `${base}/Users/${encodeURIComponent(ctx.userId)}/Images/Primary${query ? '?' + query : ''}`
+}
+
+export function jellyfinProfileImageUrl(baseUrl: string, userId: string, tag?: string, version?: string): string | undefined {
+    if (typeof tag !== 'string' || !tag.trim() || !userId || userId === '.' || userId === '..') return
+    try {
+        const url = imageUrlFor({ baseUrl, userId }, pickJellyfinImageRoute(version), tag)
+        return sanitizeServerImageSrc(url + '&maxWidth=80&maxHeight=80') ?? undefined
+    } catch {
+        return undefined
+    }
 }
 
 /** Reads the user DTO for PrimaryImageTag (the byteless picture marker). */

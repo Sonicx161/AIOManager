@@ -226,13 +226,26 @@ function lockedProfileIds(userData: unknown): Set<string> {
     return locked
 }
 
-export function aiostreamsQuickAddUsers(userData: unknown): Array<{ id: string; owner: boolean; name: string; locked: boolean }> {
-    const users: Array<{ id: string; owner: boolean; name: string; locked: boolean }> = []
+export interface AIOStreamsQuickAddUser {
+    id: string
+    owner: boolean
+    name: string
+    locked: boolean
+    /** http(s) picture kept by listProfiles (profiles[] or legacy jellyfin.primary/personas); every other value is dropped there. */
+    avatar?: string
+}
+
+export function aiostreamsQuickAddUsers(userData: unknown): AIOStreamsQuickAddUser[] {
+    const users: AIOStreamsQuickAddUser[] = []
     const locked = lockedProfileIds(userData)
+    const { profiles } = listProfiles(userData)
     const ownerName = ownerDisplayName(userData)
-    if (ownerName) users.push({ id: OWNER_PROFILE_ID, owner: true, name: ownerName.trim(), locked: locked.has(OWNER_PROFILE_ID) })
-    for (const profile of listProfiles(userData).profiles) {
-        if (!profile.owner && profile.name) users.push({ id: profile.id, owner: false, name: profile.name.trim(), locked: locked.has(profile.id) })
+    if (ownerName) {
+        const owner = profiles.find(profile => profile.owner)
+        users.push({ id: OWNER_PROFILE_ID, owner: true, name: ownerName.trim(), locked: locked.has(OWNER_PROFILE_ID), ...(owner?.avatar ? { avatar: owner.avatar } : {}) })
+    }
+    for (const profile of profiles) {
+        if (!profile.owner && profile.name) users.push({ id: profile.id, owner: false, name: profile.name.trim(), locked: locked.has(profile.id), ...(profile.avatar ? { avatar: profile.avatar } : {}) })
     }
     return users
 }

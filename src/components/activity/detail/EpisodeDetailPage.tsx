@@ -18,9 +18,13 @@ import { PinnedBarMaterial } from '@/components/activity/detail/bar-material'
 import { heroCollapseState, type HeroCollapseGeometry } from '@/components/activity/detail/hero-collapse'
 import type { EpisodeWatcherIndex } from '@/lib/episode-watchers'
 import { TMDB_CAST_PHOTO_SIZE, TMDB_EPISODE_STILL_SIZE, TMDB_GALLERY_THUMB_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
+import { UniversalPlayButton } from '@/components/activity/UniversalPlayButton'
+import { buildEpisodePlayItem } from '@/components/activity/detail/episode-play'
 
 export interface EpisodeDetailPageProps {
     seriesName: string
+    /** Base show id for starting this exact episode; never an episode's native target. */
+    seriesItemId?: string
     seasonNumber: number
     episodeNumber: number
     episodeName: string
@@ -47,6 +51,7 @@ export interface EpisodeDetailPageProps {
 
 export function EpisodeDetailPage({
     seriesName,
+    seriesItemId,
     seasonNumber,
     episodeNumber,
     episodeName,
@@ -157,6 +162,17 @@ export function EpisodeDetailPage({
     if (voteAverage != null && voteAverage > 0 && !ratings.some(r => r.source === 'tmdb')) {
         ratings.push({ source: 'tmdb', value: voteAverage.toFixed(1), votes: voteCount?.toLocaleString() })
     }
+
+    // Explicit episode target: no series mediaTargets, resume ticks or history.
+    const playItem = buildEpisodePlayItem({
+        seriesItemId,
+        seriesImdbId,
+        seriesTmdbId,
+        seasonNumber,
+        episodeNumber,
+        episodeName: displayName,
+        seriesName,
+    })
 
     const heroFrostedBtn = isLight
         ? 'border-border bg-card/80 text-foreground hover:bg-card'
@@ -460,6 +476,12 @@ export function EpisodeDetailPage({
                         {ratings.length > 0 && (
                             <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                 {ratings.map(r => <RatingBadge key={r.source} rating={r} />)}
+                            </div>
+                        )}
+
+                        {playItem && (
+                            <div data-episode-play="" className="mt-3 flex flex-wrap items-center gap-2">
+                                <UniversalPlayButton item={playItem} accounts={accounts} variant="hero" />
                             </div>
                         )}
                     </div>

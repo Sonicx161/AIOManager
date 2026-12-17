@@ -2,19 +2,22 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronDown, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
-import { cn, openStremioDetail } from '@/lib/utils'
+import { cn, maskNameLevel, openStremioDetail } from '@/lib/utils'
 import { rgbCss, type ArtworkChrome } from '@/lib/artwork-color'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useAuthStore } from '@/store/authStore'
+import { useUIStore } from '@/store/uiStore'
 import { decrypt } from '@/lib/crypto'
 import { getPlatformEntry } from '@/lib/platform-registry'
 import type { Account } from '@/types/account'
 import type { Connection } from '@/types/connection'
 import type { JellyfinRemoteDevice, JellyfinRemoteItemMatch } from '@/lib/jellyfin/types'
 import { openJellyfinSecret } from '@/lib/jellyfin/connection-data'
+import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePicture'
+import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
-import { effectivePlayType, looksLikeJellyfinItemId, parsePlayItemId, remoteDeviceIconKind, remoteItemType, sortRemoteDevices } from '@/lib/jellyfin/remote-play'
+import { effectivePlayType, looksLikeJellyfinItemId, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, sortRemoteDevices } from '@/lib/jellyfin/remote-play'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
@@ -55,9 +58,11 @@ export interface UniversalPlayButtonProps {
     buttonRef?: Ref<HTMLButtonElement>
 }
 
+type PlayDevice = JellyfinRemoteDevice & { picture?: string }
+
 interface ConnectionDevices {
     status: 'loading' | 'ready' | 'error'
-    devices: JellyfinRemoteDevice[]
+    devices: PlayDevice[]
     silent: number
     error?: string
 }
@@ -84,7 +89,7 @@ const REMOTE_TIMEOUT_MS = 4000
 const PANEL_OPEN_EVENT = 'aiomanager:play-panel-open'
 
 interface DeviceCacheEntry {
-    devices: JellyfinRemoteDevice[]
+    devices: PlayDevice[]
     silent: number
     readAt: number
 }
@@ -134,7 +139,11 @@ async function loadDeviceEntry(connection: Connection, encryptionKey: CryptoKey,
         if (generation !== playCacheGeneration) throw new DOMException('Session changed', 'AbortError')
         const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId, timeoutMs: REMOTE_TIMEOUT_MS })
         const read = await client.readRemoteDevices(secret.accessToken, secret.userId)
-        const entry: DeviceCacheEntry = { devices: read.devices, silent: read.silentClients, readAt: Date.now() }
+        const devices = read.devices.map(device => ({
+            ...device,
+            picture: jellyfinProfileImageUrl(secret.baseUrl, device.userId, device.userPrimaryImageTag, connection.mediaServer?.version),
+        }))
+        const entry: DeviceCacheEntry = { devices, silent: read.silentClients, readAt: Date.now() }
         if (moduleDeviceInflight.get(key) === promise) {
             moduleDeviceCache.delete(key)
             moduleDeviceCache.set(key, entry)
@@ -224,6 +233,7 @@ export function UniversalPlayButton({
     buttonRef,
 }: UniversalPlayButtonProps) {
     const { isLight } = useTheme()
+    const namePrivacy = useUIStore(s => s.isPrivacyModeEnabled ? s.privacyLevelNames : 0)
     const isPhone = useIsPhone()
     const reducedMotion = useReducedMotion()
     const platforms = useMemo(() => collectPlayPlatforms(accounts), [accounts])
@@ -340,7 +350,7 @@ export function UniversalPlayButton({
         setRowError(null)
         setDeviceState({})
         setShowOfflineServers(false)
-    }, [item.itemId, cancelSentTimer, abortWork])
+    }, [item.itemId, item.season, item.episode, cancelSentTimer, abortWork])
 
     // Focus returns to the Play pill on close (including auto-close); opening focuses the panel itself.
     useEffect(() => {
@@ -520,19 +530,29 @@ export function UniversalPlayButton({
     const connectionLabel = (connection: Connection) =>
         connection.mediaServer?.productName || connection.displayName || 'Jellyfin'
 
-    // Distinct "Account · Server" label so two AIOMetadata accounts never look alike.
-    const accountServerLabel = (target: { accountId: string; connection: Connection }) => {
+    type PlayTarget = { accountId: string; connection: Connection }
+    const profileName = (target: PlayTarget) => {
         const account = accounts.find(entry => entry.id === target.accountId)
-        const accountName = account?.name?.trim() || target.connection.mediaServer?.userName?.trim() || 'Me'
-        const serverName = connectionLabel(target.connection)
-        return accountName === serverName ? accountName : `${accountName} · ${serverName}`
+        return maskNameLevel(account?.name?.trim() || target.connection.mediaServer?.userName?.trim() || 'Me', namePrivacy)
     }
 
-    const effectiveType = effectivePlayType(item.type, item.episode)
+    const isConnectionProfile = (target: PlayTarget, device: PlayDevice) =>
+        !!target.connection.mediaServer && normalizeGuid(device.userId) === normalizeGuid(target.connection.mediaServer.userId)
+
+    const accountServerLabel = (target: PlayTarget, device?: PlayDevice) => {
+        const accountName = profileName(target)
+        const serverName = connectionLabel(target.connection)
+        const label = accountName === serverName ? accountName : `${accountName} · ${serverName}`
+        if (!device || isConnectionProfile(target, device)) return label
+        const sessionName = device.userName ? maskNameLevel(device.userName, namePrivacy) : 'Other profile'
+        return `${sessionName} · ${label}`
+    }
+
+    const parsed = parsePlayItemId(item.itemId)
+    const effectiveType = effectivePlayType(item.type, item.episode ?? parsed.episode)
 
     const providerItem = () => {
         // Activity ids can look like `tt1234567:1:14` or `tmdb:1234:1:14`; the suffix carries the episode.
-        const parsed = parsePlayItemId(item.itemId)
         const parsedTmdb = parsed.tmdbId !== undefined && /^\d+$/.test(parsed.tmdbId) ? Number(parsed.tmdbId) : undefined
         return {
             type: effectiveType,
@@ -733,8 +753,14 @@ export function UniversalPlayButton({
 
     const anyLoading = Object.values(deviceState).some(entry => entry.status === 'loading')
 
-    type PlayTarget = { accountId: string; connection: Connection }
-    type DevicePair = { target: PlayTarget; device: JellyfinRemoteDevice; lastUsed: boolean }
+    const profilePicture = (target: PlayTarget, device?: PlayDevice) => {
+        const identity = target.connection.mediaServer
+        const sameProfile = !device || isConnectionProfile(target, device)
+        const account = sameProfile ? accounts.find(entry => entry.id === target.accountId) : undefined
+        const name = device?.userName || account?.name || (sameProfile && identity?.userName) || 'Jellyfin'
+        return <JellyfinProfilePicture name={name} src={device?.picture} account={account} className="h-5 w-5" />
+    }
+    type DevicePair = { target: PlayTarget; device: PlayDevice; lastUsed: boolean }
 
     const deviceStatus = (device: JellyfinRemoteDevice): string =>
         device.isPaused ? 'Paused' : device.isPlaying ? 'Playing now' : 'Online'
@@ -747,7 +773,7 @@ export function UniversalPlayButton({
         const isSent = sent?.key === key
         const error = rowError?.key === key ? rowError.message : null
         const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
-        const label = accountServerLabel(target)
+        const label = accountServerLabel(target, device)
         const clientLine = device.client === device.deviceName
             ? deviceStatus(device)
             : `${device.client} · ${deviceStatus(device)}`
@@ -782,7 +808,9 @@ export function UniversalPlayButton({
                         )}
                     </span>
                     <span className="truncate text-muted-foreground" style={META_TEXT}>{clientLine}</span>
-                    <span className="mt-0.5 inline-flex max-w-full items-center truncate self-start rounded-full border border-border px-1.5 py-0.5 font-semibold text-muted-foreground" style={FINE_PRINT}>{label}</span>
+                    <span className="mt-0.5 inline-flex max-w-full items-center gap-1.5 self-start font-semibold text-muted-foreground" style={FINE_PRINT}>
+                        {profilePicture(target, device)}<span className="truncate">{label}</span>
+                    </span>
                     {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
@@ -806,7 +834,7 @@ export function UniversalPlayButton({
         const isSent = sent?.key === key
         const error = rowError?.key === key ? rowError.message : null
         const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
-        const label = accountServerLabel(target)
+        const label = accountServerLabel(target, device)
         const status = deviceStatus(device)
         const clientLine = device.client === device.deviceName ? status : `${device.client} · ${status}`
         return (
@@ -836,7 +864,10 @@ export function UniversalPlayButton({
                         <span className="self-start rounded-full bg-muted px-1.5 py-0.5 font-bold uppercase tracking-wide text-muted-foreground" style={FINE_PRINT}>Last used target</span>
                     )}
                     <span className="truncate text-[15px] font-extrabold leading-snug text-foreground">{device.deviceName}</span>
-                    <span className="truncate text-muted-foreground" style={META_TEXT}>{clientLine} · {label}</span>
+                    <span className="truncate text-muted-foreground" style={META_TEXT}>{clientLine}</span>
+                    <span className="mt-0.5 flex items-center gap-1.5 text-muted-foreground" style={META_TEXT}>
+                        {profilePicture(target, device)}<span className="truncate">{label}</span>
+                    </span>
                     {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
                     {!able && !error && <span className="mt-0.5 text-muted-foreground" style={META_TEXT}>{reason}</span>}
                 </span>
@@ -858,7 +889,7 @@ export function UniversalPlayButton({
         )
     }
 
-    const dockCell = (options: { key: string; label: string; badge: string; logo?: string; lastUsed?: boolean; ariaLabel: string; disabled?: boolean; onClick: () => void }) => (
+    const dockCell = (options: { key: string; label: string; badge: string; logo?: string; profile?: PlayTarget; lastUsed?: boolean; ariaLabel: string; disabled?: boolean; onClick: () => void }) => (
         <button
             key={options.key}
             type="button"
@@ -873,7 +904,10 @@ export function UniversalPlayButton({
                     : <Globe className="h-4 w-4 text-neutral-800" />}
             </span>
             <span className="max-w-full truncate text-[11px] font-bold leading-tight">{options.label}</span>
-            <span className="max-w-full truncate font-mono text-muted-foreground" style={FINE_PRINT}>{options.badge}</span>
+            <span className="flex max-w-full items-center gap-1 text-muted-foreground" style={FINE_PRINT}>
+                {options.profile && profilePicture(options.profile)}
+                <span className="truncate font-mono">{options.badge}</span>
+            </span>
             {options.lastUsed && (
                 <span className="inline-flex items-center gap-1 font-semibold text-muted-foreground" style={FINE_PRINT}>
                     <span className="h-1.5 w-1.5 rounded-full bg-success" />
@@ -897,7 +931,7 @@ export function UniversalPlayButton({
     }
 
     // O3 across every server: one hero, compact extras, empty servers collapsed.
-    type ServerView = { target: PlayTarget; state: ConnectionDevices | undefined; devices: JellyfinRemoteDevice[]; onlineDevices: JellyfinRemoteDevice[] }
+    type ServerView = { target: PlayTarget; state: ConnectionDevices | undefined; devices: PlayDevice[]; onlineDevices: PlayDevice[] }
     const serverViews: ServerView[] = platforms.jellyfin.map(target => {
         const state = deviceState[target.connection.id]
         // Only a fresh, successful read may offer devices: a stale list kept
@@ -960,7 +994,8 @@ export function UniversalPlayButton({
         ...jellyfinWebTargets.map(target => dockCell({
             key: `web:${target.connection.id}`,
             label: 'Jellyfin Web',
-            badge: 'web',
+            badge: profileName(target),
+            profile: target,
             logo: jellyfinLogo,
             ariaLabel: `Open Jellyfin Web for ${accountServerLabel(target)}`,
             disabled: pending !== null,
@@ -1071,13 +1106,12 @@ export function UniversalPlayButton({
                         </button>
                         {showOfflineServers && readyZeroViews.map(view => {
                             const label = accountServerLabel(view.target)
-                            const account = accounts.find(entry => entry.id === view.target.accountId)
-                            const accountName = account?.name?.trim() || view.target.connection.mediaServer?.userName?.trim() || 'Me'
+                            const accountName = profileName(view.target)
                             const offlineCount = view.devices.filter(device => !device.online).length
                             const silent = view.state?.silent ?? 0
                             return (
                                 <div key={`offline:${view.target.connection.id}`} className="flex items-center gap-2 px-2.5 py-1.5">
-                                    <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/45" />
+                                    {profilePicture(view.target)}
                                     <span className="min-w-0 flex-1">
                                         <span className="block truncate text-xs font-semibold text-foreground">{label}</span>
                                         <span className="block break-words text-xs leading-snug text-muted-foreground">
