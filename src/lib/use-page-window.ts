@@ -106,10 +106,9 @@ export function usePageWindow({ count, estimateSize, getItemKey, keepIndex = -1 
         const width = entry.contentRect.width
         if (width === lastWidth) continue
         lastWidth = width
-        // Grid columns and wrapped row heights depend on width: drop the
-        // cached measurements so rows re-measure without gaps or overlaps.
+        // measureElement already observes row sizes. Clearing them here loses
+        // the measurements delivered during the first resize notification.
         measure()
-        virtualizer.measure()
       }
       // The list height also changes with the item count: re-check whether
       // #main-content became (or stopped being) the real scroller.
@@ -123,7 +122,7 @@ export function usePageWindow({ count, estimateSize, getItemKey, keepIndex = -1 
       window.removeEventListener('resize', measure)
       cancelAnimationFrame(raf)
     }
-  }, [scroller, count, virtualizer, syncScroller])
+  }, [scroller, count, syncScroller])
 
   return { listRef, virtualizer }
 }
