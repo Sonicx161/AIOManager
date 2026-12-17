@@ -33,6 +33,20 @@ async function cacheFirst(request, cacheName, maxEntries) {
   return response
 }
 
+// Signed avatar URLs are per-user, expiring credentials: they must never be stored or served from Cache Storage.
+function isSignedAvatarUrl(url) {
+  if (url.pathname !== '/api/proxy-image') return false
+  return url.searchParams.get('kind') === 'avatar' || (url.searchParams.has('sig') && url.searchParams.has('exp'))
+}
+
+function isSignedAvatarRequest(request) {
+  try {
+    return isSignedAvatarUrl(new URL(request.url))
+  } catch {
+    return false
+  }
+}
+
 function cacheNameForRequest(request) {
   if (request.method !== 'GET') return null
   if (request.headers && typeof request.headers.get === 'function' && request.headers.get('range')) return null
@@ -46,7 +60,7 @@ function cacheNameForRequest(request) {
   if (request.mode === 'navigate') return null
   const path = url.pathname
   if (path === '/' || path === '/index.html') return null
-  if (path === '/api/proxy-image') return IMAGES_CACHE
+  if (path === '/api/proxy-image') return isSignedAvatarUrl(url) ? null : IMAGES_CACHE
   if (path.startsWith('/assets/')) return ASSETS_CACHE
   return null
 }
@@ -63,6 +77,18 @@ self.addEventListener('activate', (event) => {
         names
           .filter((name) => name.startsWith('aiomanager-') && name !== ASSETS_CACHE && name !== IMAGES_CACHE)
           .map((name) => caches.delete(name).catch(() => {}))
+      )
+      // Drop signed avatars retained by an older worker so an upgrade purges them from Cache Storage.
+      await Promise.all(
+        names
+          .filter((name) => name === ASSETS_CACHE || name === IMAGES_CACHE)
+          .map(async (name) => {
+            try {
+              const cache = await caches.open(name)
+              const keys = await cache.keys()
+              await Promise.all(keys.filter(isSignedAvatarRequest).map((key) => cache.delete(key)))
+            } catch { /* purge is best-effort */ }
+          })
       )
     } catch { /* activation cleanup is best-effort */ }
     try {
