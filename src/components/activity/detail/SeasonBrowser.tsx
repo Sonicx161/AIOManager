@@ -10,6 +10,7 @@ import { SeasonControl } from '@/components/activity/detail/SeasonControl'
 import { shouldUseCompactSeasonPicker, watchedSeasonNumbers } from '@/components/activity/detail/season-picker'
 import type { DetailItem } from '@/components/activity/detail/types'
 import { seriesBaseItemId } from './episode-play'
+import { airDateYear, formatAirDate } from './air-date'
 import { TMDB_EPISODE_STILL_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 
 function firstRegularSeason(seasons: SeasonInfo[]): number {
@@ -317,10 +318,11 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                     </h3>
                     {!compactPicker && selectedSeason !== null && (() => {
                         const s = activeSeasons.find(x => x.seasonNumber === selectedSeason)
+                        const airYear = airDateYear(s?.airDate)
                         return s ? (
                             <span className={cn('text-[11px] font-medium', joined ? 'text-foreground/70' : 'text-muted-foreground/60')}>
                                 {s.episodeCount} episode{s.episodeCount === 1 ? '' : 's'}
-                                {s.airDate ? ` \u00b7 ${new Date(s.airDate).getFullYear()}` : ''}
+                                {airYear !== null ? ` \u00b7 ${airYear}` : ''}
                             </span>
                         ) : null
                     })()}
@@ -390,6 +392,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                         const watchers = selectedSeason !== null
                             ? episodeWatchers?.get(selectedSeason)?.get(ep.episodeNumber)
                             : undefined
+                        const airDate = formatAirDate(ep.airDate, { month: 'short', day: 'numeric', year: 'numeric' })
                         return (
                             <Tooltip key={ep.episodeNumber} content="View episode details" side="top">
                             <button
@@ -445,10 +448,10 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                                                 Watched
                                             </span>
                                         )}
-                                        {ep.airDate && (
+                                        {airDate && (
                                             <span className="inline-flex items-center gap-0.5">
                                                 <Calendar className="h-3 w-3" />
-                                                {new Date(ep.airDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                                                {airDate}
                                             </span>
                                         )}
                                         {ep.runtime ? (

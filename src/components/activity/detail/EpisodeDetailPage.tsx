@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, type CSSProperties } from 'react'
+import { useState, useEffect, useRef, useMemo, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Calendar, Clock, Clapperboard, Film, ExternalLink, Image as ImageIcon, Eye, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -20,6 +20,7 @@ import type { EpisodeWatcherIndex } from '@/lib/episode-watchers'
 import { TMDB_CAST_PHOTO_SIZE, TMDB_EPISODE_STILL_SIZE, TMDB_GALLERY_THUMB_SIZE, sizedForDisplay } from '@/lib/tmdb-image'
 import { UniversalPlayButton } from '@/components/activity/UniversalPlayButton'
 import { buildEpisodePlayItem } from '@/components/activity/detail/episode-play'
+import { formatAirDate } from '@/components/activity/detail/air-date'
 
 export interface EpisodeDetailPageProps {
     seriesName: string
@@ -178,12 +179,7 @@ export function EpisodeDetailPage({
         ? 'border-border bg-card/80 text-foreground hover:bg-card'
         : 'border-white/15 bg-white/10 text-white/90 hover:bg-white/25'
 
-    const fmtDate = useCallback((d?: string) => {
-        if (!d) return null
-        const date = new Date(d)
-        if (isNaN(date.getTime())) return null
-        return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
-    }, [])
+    const airDateLabel = formatAirDate(airDate || detail?.airDate, { month: 'long', day: 'numeric', year: 'numeric' })
 
     const events = useWatchEventStore(s => s.events)
     const accounts = useAccountStore(s => s.accounts)
@@ -440,10 +436,10 @@ export function EpisodeDetailPage({
                             </h2>
                         </div>
                         <div className={cn('mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium', isLight ? 'text-muted-foreground' : 'text-white/80')}>
-                            {fmtDate(airDate || detail?.airDate) && (
+                            {airDateLabel && (
                                 <span className="inline-flex items-center gap-1">
                                     <Calendar className="h-3.5 w-3.5" />
-                                    {fmtDate(airDate || detail?.airDate)}
+                                    {airDateLabel}
                                 </span>
                             )}
                             {runtime != null && (

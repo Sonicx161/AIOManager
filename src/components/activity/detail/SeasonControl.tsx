@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { seasonStepNeighbors } from './season-picker'
+import { airDateYear } from './air-date'
 import type { SeasonInfo } from '@/api/metadata/adapters/tmdb'
 
 interface SeasonControlProps {
@@ -27,6 +28,7 @@ export function SeasonControl({ seasons, selected, onSelect, watchedSeasons, isL
 
     const selectedIndex = seasons.findIndex(s => s.seasonNumber === selected)
     const current = selectedIndex >= 0 ? seasons[selectedIndex] : null
+    const currentAirYear = airDateYear(current?.airDate)
     const { prev, next } = seasonStepNeighbors(seasons, selected)
 
     const closeList = (returnFocus = true) => {
@@ -132,9 +134,9 @@ export function SeasonControl({ seasons, selected, onSelect, watchedSeasons, isL
                             {'\u00b7 '}{current.episodeCount} episode{current.episodeCount === 1 ? '' : 's'}
                         </span>
                     )}
-                    {current?.airDate && (
+                    {currentAirYear !== null && (
                         <span className="hidden truncate font-medium text-muted-foreground sm:inline">
-                            {'\u00b7 '}{new Date(current.airDate).getFullYear()}
+                            {'\u00b7 '}{currentAirYear}
                         </span>
                     )}
                     <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-180')} />
