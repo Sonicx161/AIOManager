@@ -614,7 +614,7 @@ export function isReadOnlyMediaActivity(item: Pick<ActivityItem, 'source' | 'rea
 }
 
 export { activityNowStatus, accountRecentActivity, preferLiveRow, RECENT_ACTIVITY_WINDOW_MS, type ActivityNowStatus } from './now-status.ts'
-import { activityNowStatus, liveObservationFresh, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
+import { activityNowStatus, liveObservationDeadline, liveObservationFresh, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
 
 /** Inputs of the now-status scan that depend only on the two history lists, not on the clock. */
 interface NowStatusInputs {
@@ -720,9 +720,13 @@ function buildNowStatusInputs(history: ActivityItem[], current: ActivityItem[], 
     }
     for (const item of history) {
         considerLatest(item)
+        // Saved-state (backfill) rows are never "now": a live observation must
+        // not attach its badge to an imported row that merely sorts newest.
         const key = identity(item)
-        const prior = latestByIdentity.get(key)
-        if (!prior || item.timestamp > prior.timestamp) latestByIdentity.set(key, item)
+        if (!item.backfill) {
+            const prior = latestByIdentity.get(key)
+            if (!prior || item.timestamp > prior.timestamp) latestByIdentity.set(key, item)
+        }
         if (!rowsById.has(item.id)) rowsById.set(item.id, item)
         if (item.mediaObservation?.kind === 'live') liveHistoryRows.push(item)
     }
@@ -731,7 +735,7 @@ function buildNowStatusInputs(history: ActivityItem[], current: ActivityItem[], 
 }
 
 /** Select from the full feed so searching cannot revive an older episode's badge. */
-export function activityNowStatuses(history: ActivityItem[], now = Date.now(), current: ActivityItem[] = []): Map<string, ActivityNowStatus> {
+export function activityNowSnapshot(history: ActivityItem[], now = Date.now(), current: ActivityItem[] = []) {
     // The workspace-release subscription above activates on this first cache
     // use; importing or resetting the module without scanning rows must not
     // install a listener.
@@ -761,7 +765,7 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
 
     const liveByIdentity = new Map<string, ActivityItem>()
     for (const item of list) {
-        if (item.mediaObservation?.kind !== 'live') continue
+        if (item.backfill || item.mediaObservation?.kind !== 'live') continue
         const key = identity(item)
         liveByIdentity.set(key, preferLiveRow(liveByIdentity.get(key), item, now))
     }
@@ -769,15 +773,21 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
     // Only rows the full scan could ever report are evaluated per tick: the latest row of a
     // live identity, the account-latest rows (by id and by identity), and history rows that
     // carry a live observation themselves. Everything else can never gain a status.
-    const status = new Map<string, ActivityNowStatus>()
+    const statuses = new Map<string, ActivityNowStatus>()
+    const liveById = new Map<string, ActivityItem>()
     const evaluate = (item: ActivityItem) => {
+        if (item.backfill) return
         const key = identity(item)
         const live = liveByIdentity.get(key)
         if (live && latestByIdentity.get(key)?.id !== item.id) return
         const latestItem = latest.get(item.accountId)
         const isLatest = latestItem?.id === item.id || (!!latestItem && identity(latestItem) === key && latestByIdentity.get(key)?.id === item.id)
-        const value = activityNowStatus(live || (isLatest ? latestItem! : item), now)
-        if (value === 'playing' || value === 'paused' || (value === 'recent' && isLatest)) status.set(item.id, value)
+        const source = live ?? (isLatest ? latestItem! : item)
+        const value = activityNowStatus(source, now)
+        if (value === 'playing' || value === 'paused') {
+            statuses.set(item.id, value)
+            liveById.set(item.id, source)
+        } else if (value === 'recent' && isLatest) statuses.set(item.id, value)
     }
     for (const key of liveByIdentity.keys()) {
         const row = latestByIdentity.get(key)
@@ -790,11 +800,23 @@ export function activityNowStatuses(history: ActivityItem[], now = Date.now(), c
         if (latestRow) evaluate(latestRow)
     }
     for (const row of liveHistoryRows) evaluate(row)
-    return status
+    return { statuses, liveById }
 }
 
 /** Dated resume points compete with every platform's latest item. Only live reports override it. */
 export function accountMediaPlayback(playback: MediaPlayback[], latest: ActivityItem | null): MediaPlayback | undefined {
     return playback.find(item => item.state === 'playing') || playback.find(item => item.state === 'paused')
         || (!latest ? playback.find(item => !item.item.mediaObservation?.hasPlayedDate) : undefined)
+}
+
+/** Sessions accepted during render can expire before the effect runs. */
+export function nextPlaybackExpiryDelay(playback: readonly MediaPlayback[], now = Date.now()): number {
+    let deadline = Infinity
+    for (const entry of playback) {
+        const observation = entry.item.mediaObservation
+        if (observation?.kind !== 'live') continue
+        const expires = liveObservationDeadline(observation.checkedAt, observation.reportedAt, observation.isPaused === true)
+        if (Number.isFinite(expires)) deadline = Math.min(deadline, expires)
+    }
+    return Math.max(0, deadline - now)
 }

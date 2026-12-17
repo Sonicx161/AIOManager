@@ -140,8 +140,6 @@ function depsEqual(a: unknown[], b: unknown[]): boolean {
     return true
 }
 
-const LIVE_SESSION_FRESH_MS = 120_000
-
 /**
  * Continue Watching order: actively playing sessions, then paused live sessions and
  * recently active progress, then everything else. Newest first within a tier; full
@@ -152,11 +150,7 @@ export function orderContinueWatching(items: readonly ActivityItem[], now = Date
     const byId = (a: ActivityItem, b: ActivityItem) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     const ranked = items.map(item => {
         const status = activityNowStatus(item, now)
-        const observation = item.mediaObservation
-        const liveAge = observation?.kind === 'live' ? now - (observation.reportedAt ?? observation.checkedAt) : NaN
-        const tier = status === 'playing' ? 0
-            : status === 'recent' || (liveAge >= -5_000 && liveAge < LIVE_SESSION_FRESH_MS) ? 1
-            : 2
+        const tier = status === 'playing' ? 0 : status ? 1 : 2
         const time = item.timestamp.getTime()
         return { item, tier, time: Number.isFinite(time) ? time : 0 }
     })

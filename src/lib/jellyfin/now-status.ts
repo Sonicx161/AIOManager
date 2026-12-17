@@ -7,11 +7,15 @@ export const RECENT_ACTIVITY_WINDOW_MS = 5 * 60_000
 const LIVE_FRESH_MS = 120_000
 const LIVE_FUTURE_SKEW_MS = 5_000
 
+/** A paused player may stop sending check-ins while session polls still confirm it. */
+export function liveObservationDeadline(checkedAt: number, reportedAt: number | undefined, isPaused: boolean): number {
+    return (isPaused ? checkedAt : reportedAt ?? checkedAt) + LIVE_FRESH_MS
+}
+
 export function liveObservationFresh(checkedAt: number, reportedAt: number | undefined, isPaused: boolean, now: number): boolean {
     if (reportedAt !== undefined && (!Number.isFinite(reportedAt) || reportedAt > now + LIVE_FUTURE_SKEW_MS)) return false
-    const observedAt = isPaused ? checkedAt : reportedAt ?? checkedAt
-    const age = now - observedAt
-    return Number.isFinite(age) && age < LIVE_FRESH_MS && age >= -LIVE_FUTURE_SKEW_MS
+    const remaining = liveObservationDeadline(checkedAt, reportedAt, isPaused) - now
+    return remaining > 0 && remaining <= LIVE_FRESH_MS + LIVE_FUTURE_SKEW_MS
 }
 
 /** Live badge state; 'paused' is platform-neutral and still counts as "now". */
@@ -46,16 +50,20 @@ export function preferLiveRow(prior: ActivityItem | undefined, next: ActivityIte
     return prior
 }
 
-/** Latest item that still counts as now: playing, paused, or recent activity. */
+/** Prefer confirmed playback. Otherwise only the latest dated row can be recent. */
 export function accountRecentActivity(items: ActivityItem[], now = Date.now()): ActivityItem | undefined {
     let latest: ActivityItem | undefined
+    let live: ActivityItem | undefined
     const cutoff = now + 60_000
     for (const item of items) {
         if (item.backfill) continue
+        if (item.mediaObservation?.kind === 'live' && activityNowStatus(item, now)) {
+            live = preferLiveRow(live, item, now)
+        }
         const time = item.timestamp.getTime()
         if (!Number.isFinite(time) || time <= 0 || time > cutoff) continue
         const prior = latest ? latest.timestamp.getTime() : -Infinity
         if (!latest || time > prior || (time === prior && item.id < latest.id)) latest = item
     }
-    return latest && activityNowStatus(latest, now) ? latest : undefined
+    return live ?? (latest && activityNowStatus(latest, now) ? latest : undefined)
 }

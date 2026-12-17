@@ -34,6 +34,7 @@ const AVATAR_COLORS = [
 
 interface ActivityItemCardProps {
     entry: ActivityItem
+    liveItem?: ActivityItem
     nowStatus?: ActivityNowStatus
     viewMode: 'grid' | 'list'
     isSelected: boolean
@@ -59,6 +60,7 @@ async function warmActivityCardDetail(item: ActivityItem): Promise<void> {
 
 export const ActivityItemCard = memo(({
     entry,
+    liveItem,
     nowStatus,
     viewMode,
     isSelected,
@@ -92,8 +94,15 @@ export const ActivityItemCard = memo(({
     const episodeTitle = episodeUnknown ? 'The source recorded this show but not which episode was played' : episodeLabel ?? undefined
     // Legacy series aggregates can contain a zero episode and no measured playback.
     // Keep the history visible without claiming a 0% or completed episode.
-    const badgePct = isEpisodeLike && !hasEpisode && !(item.duration > 0) && !(item.progress > 0)
-        ? undefined : resolveWatchBadgePct(item)
+    // Only the display follows the player. Keep history, actions and watch totals intact.
+    const duration = liveItem?.duration || item.duration
+    const position = liveItem ? liveItem.mediaObservation?.positionMs ?? liveItem.watched : item.watched
+    const progress = liveItem
+        ? (duration > 0 ? Math.min(100, position / duration * 100) : liveItem.progress)
+        : item.progress
+    const badgePct = liveItem
+        ? (duration > 0 || progress > 0 ? Math.min(99, Math.round(progress)) : undefined)
+        : isEpisodeLike && !hasEpisode && !(duration > 0) && !(progress > 0) ? undefined : resolveWatchBadgePct(item)
     const savedRanges = savedState && isEpisodeLike ? formatSavedEpisodeRanges(item.savedEpisodes) : []
     const savedCount = savedState ? item.savedEpisodes?.episodeCount : undefined
 
@@ -147,9 +156,7 @@ export const ActivityItemCard = memo(({
             ? 'Playback paused'
             : 'Latest unfinished activity updated within the last 5 minutes'
 
-    const remainingMinutes = useMemo(() => item.duration && item.watched
-        ? Math.max(0, Math.round((item.duration - item.watched) / 60000))
-        : 0, [item.duration, item.watched])
+    const remainingMinutes = duration && position ? Math.max(0, Math.round((duration - position) / 60000)) : 0
 
     const getAvatarColor = (index: number) => {
         return AVATAR_COLORS[index % AVATAR_COLORS.length]
@@ -253,9 +260,9 @@ export const ActivityItemCard = memo(({
                     )}
 
 
-                    {item.progress > 0 && (
+                    {progress > 0 && (
                         <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/40">
-                            <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${item.progress}%` }} />
+                            <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${progress}%` }} />
                         </div>
                     )}
 
@@ -418,9 +425,9 @@ export const ActivityItemCard = memo(({
                         )} />
                     </div>
                 )}
-                {item.progress > 0 && (
+                {progress > 0 && (
                     <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/40">
-                        <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${item.progress}%` }} />
+                        <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${progress}%` }} />
                     </div>
                 )}
             </div>
@@ -509,7 +516,7 @@ export const ActivityItemCard = memo(({
                             </span>
                         ) : (
                             <span className="text-xs font-bold text-muted-foreground/60 tabular-nums">
-                                {badgePct}%{item.progress > 0 && remainingMinutes > 0 && ` · ${remainingMinutes}m`}
+                                {badgePct}%{progress > 0 && remainingMinutes > 0 && ` · ${remainingMinutes}m`}
                             </span>
                         )}
                     </div>

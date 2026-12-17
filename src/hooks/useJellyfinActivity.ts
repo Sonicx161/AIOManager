@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAccountStore } from '@/store/accountStore'
 import { useJellyfinMediaConnections, type JellyfinMediaOptions } from '@/components/providers/useJellyfinMedia'
-import { compareMediaPlayback, createJellyfinActivityProjector, createMediaHistoryPartitionCache, mediaDeletedAt, mergeMediaItems, projectMediaHistory, type JellyfinActivityItem, type MediaPlayback } from '@/lib/jellyfin/activity'
+import { compareMediaPlayback, createJellyfinActivityProjector, createMediaHistoryPartitionCache, mediaDeletedAt, mergeMediaItems, nextPlaybackExpiryDelay, projectMediaHistory, type JellyfinActivityItem, type MediaPlayback } from '@/lib/jellyfin/activity'
 import type { ActivityItem } from '@/types/activity'
 import type { Account } from '@/types/account'
 import { useWatchEventStore } from '@/store/watchEventStore'
@@ -108,15 +108,10 @@ export function useJellyfinActivity(accountId?: string, enabled = true, options:
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [results, accounts, accountId, ownAccount, ownColorIndex, deletedEventKeys, playbackExpiry])
     useEffect(() => {
-        let deadline = Infinity
-        // Schedule from the live entries this render accepted. If a deadline
-        // passed before effects ran, one immediate tick removes that entry.
-        for (const entry of activity.playback) {
-            const reportedAt = entry.item.mediaObservation?.reportedAt
-            if (entry.state !== 'resume' && reportedAt !== undefined && Number.isFinite(reportedAt)) deadline = Math.min(deadline, reportedAt + 120_001)
-        }
-        if (!Number.isFinite(deadline)) return
-        const timer = setTimeout(() => setPlaybackExpiry(value => value + 1), Math.max(1, deadline - Date.now()))
+        // The projector uses the same deadline and drops expired sessions on the next tick.
+        const delay = nextPlaybackExpiryDelay(activity.playback)
+        if (!Number.isFinite(delay)) return
+        const timer = setTimeout(() => setPlaybackExpiry(value => value + 1), delay)
         return () => clearTimeout(timer)
     }, [activity.playback])
     const readIssues = useMemo(() => results.flatMap(result => {

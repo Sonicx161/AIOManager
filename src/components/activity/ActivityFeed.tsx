@@ -8,7 +8,7 @@ import { TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceTabs } from '@/components/ui/workspace-tabs'
 import { ActivityEmptyState } from '@/components/common/PageEmptyStates'
 import { StatNumber } from '@/components/ui/number-ticker'
-import { activityNowStatuses } from '@/lib/jellyfin/activity'
+import { activityNowSnapshot } from '@/lib/jellyfin/activity'
 import { msToHours } from '@/lib/watch-hours'
 import { activityHeaderHoursCached, activityRuntimeIndex } from '@/lib/activity-hours'
 import { localDayToken } from '@/lib/local-time-token'
@@ -112,11 +112,16 @@ export const ActivityFeed = memo(function ActivityFeed({
         document.addEventListener('visibilitychange', update)
         return () => { clearInterval(timer); document.removeEventListener('visibilitychange', update) }
     }, [])
-    const nowStatusesRef = useRef<ReturnType<typeof activityNowStatuses> | undefined>(undefined)
-    const nowStatuses = useMemo(() => {
-        const next = keepNowStatusIdentity(nowStatusesRef.current, activityNowStatuses(allHistory, now, currentActivity))
-        nowStatusesRef.current = next
-        return next
+    const nowStatusesRef = useRef<ReturnType<typeof activityNowSnapshot>['statuses'] | undefined>(undefined)
+    const { nowStatuses, liveById } = useMemo(() => {
+        // A report can arrive between 30s ticks. Judge it at arrival so the
+        // previous tick doesn't make a fresh check-in look like a future one.
+        const snapshot = activityNowSnapshot(allHistory, Date.now(), currentActivity)
+        const statuses = keepNowStatusIdentity(nowStatusesRef.current, snapshot.statuses)
+        nowStatusesRef.current = statuses
+        return { nowStatuses: statuses, liveById: snapshot.liveById.size ? snapshot.liveById : undefined }
+    // The timer also expires badges when there are no new reports.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [allHistory, now, currentActivity])
 
     useEffect(() => {
@@ -352,6 +357,7 @@ export const ActivityFeed = memo(function ActivityFeed({
 
     const cardSlot = useMemo(() => ({
         nowStatuses,
+        liveById,
         viewMode: viewMode as 'grid' | 'list',
         safeSelectedItems,
         isBulkMode,
@@ -359,7 +365,7 @@ export const ActivityFeed = memo(function ActivityFeed({
         onToggleSelect,
         onDelete,
         onOpenDetail,
-    }), [nowStatuses, viewMode, safeSelectedItems, isBulkMode, cwPosterIndex, onToggleSelect, onDelete, onOpenDetail])
+    }), [nowStatuses, liveById, viewMode, safeSelectedItems, isBulkMode, cwPosterIndex, onToggleSelect, onDelete, onOpenDetail])
 
     const renderEmptyState = () => {
         const kind = feedEmptyKind(filteredHistory.length, combinedHistory.length, allHistory.length)

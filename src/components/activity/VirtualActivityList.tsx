@@ -32,6 +32,7 @@ function resolveFeedScroller(): HTMLElement | null {
 
 export interface ActivityCardSlotProps {
     nowStatuses: Map<string, ActivityNowStatus>
+    liveById?: ReadonlyMap<string, ActivityItem>
     viewMode: FeedViewMode
     safeSelectedItems: Set<string>
     isBulkMode: boolean
@@ -78,6 +79,7 @@ const ActivityItemSlot = memo(function ActivityItemSlot({ entry, slot }: { entry
         <div data-activity-item={entry.id} className="min-w-0">
             <ActivityItemCard
                 entry={entry}
+                liveItem={slot.liveById?.get(entry.id)}
                 nowStatus={slot.nowStatuses.get(entry.id)}
                 viewMode={slot.viewMode}
                 isSelected={slot.safeSelectedItems.has(entry.id)}
