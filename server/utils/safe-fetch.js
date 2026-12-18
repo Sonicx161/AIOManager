@@ -3,6 +3,7 @@ import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import zlib from 'node:zlib'
+import pkg from '../../package.json' with { type: 'json' }
 import { isPrivateIp, isSafeUrl, isSafeUrlResolved } from './ssrf.js'
 import { resilientFetch } from './api-resilience.js'
 
@@ -124,6 +125,11 @@ const omitHeaders = (headers, names) => {
     return Object.fromEntries(Object.entries(headers).filter(([k]) => !drop.has(k.toLowerCase())))
 }
 
+// Identify our own requests, including redirect hops, without changing other hosts.
+const headersForHost = (host, headers) => /(^|\.)anilist\.co\.?$/i.test(host)
+    ? { ...omitHeaders(headers, ['user-agent']), 'User-Agent': `AIOManager/${pkg.version}` }
+    : headers
+
 const buildResult = (status, res, buffer) => {
     const text = buffer.toString('utf8')
     const headers = new Headers()
@@ -135,6 +141,34 @@ const buildResult = (status, res, buffer) => {
         text: async () => text, json: async () => JSON.parse(text),
         arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
     }
+}
+
+// https://docs.anilist.co/guide/rate-limiting currently specifies 30/minute
+// plus burst protection. Space starts per process and share server backoff
+// across callers, including redirects and retries with shorter timeouts.
+const ANILIST_INTERVAL_MS = 60_000 / 30
+let aniListNextRequest = 0
+
+function admitAniListRequest(protocol, method) {
+    if (protocol !== 'https:') return buildResult(400, { headers: {} }, Buffer.alloc(0))
+    if (method.toUpperCase() !== 'POST') return buildResult(405, { headers: { allow: 'POST' } }, Buffer.alloc(0))
+    const now = Date.now()
+    if (now < aniListNextRequest) {
+        const seconds = Math.ceil((aniListNextRequest - now) / 1000)
+        return buildResult(429, { headers: { 'retry-after': seconds } }, Buffer.alloc(0))
+    }
+    aniListNextRequest = now + ANILIST_INTERVAL_MS
+    return null
+}
+
+function observeAniListLimit(status, headers) {
+    if (status !== 429 && headers['x-ratelimit-remaining'] !== '0') return
+    const now = Date.now()
+    const seconds = Number(headers['retry-after'])
+    const retry = Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(headers['retry-after'])
+    const reset = Number(headers['x-ratelimit-reset']) * 1000
+    const until = Math.max(Number.isFinite(retry) ? retry : 0, Number.isFinite(reset) ? reset : 0)
+    aniListNextRequest = Math.max(aniListNextRequest, until > now ? until : now + 60_000)
 }
 
 const PASS_CODES = new Set(['ssrf-blocked', 'dns-failed', 'timeout', 'connect-timeout', 'too-large', 'too-many-redirects'])
@@ -189,17 +223,23 @@ export function guardedFetch(url, {
             if (!isSafeUrl(u.toString())) return fail('ssrf-blocked')
             const host = u.hostname.replace(/^\[(.+)\]$/, '$1')
             if (net.isIP(host) && !allowPrivate() && isReservedAddress(host)) return fail('ssrf-blocked')
+            const aniListApi = /^graphql\.anilist\.co\.?$/i.test(host)
+            if (aniListApi) {
+                const refusal = admitAniListRequest(u.protocol, reqMethod)
+                if (refusal) return finish(resolve, refusal)
+            }
             const pool = agentPoolFor({ lookup, allowPrivate })
             const mod = u.protocol === 'https:' ? https : http
             let responded = false
             const req = mod.request({
                 protocol: u.protocol, hostname: host, port: u.port || undefined,
-                path: `${u.pathname}${u.search}`, method: reqMethod, headers: reqHeaders,
+                path: `${u.pathname}${u.search}`, method: reqMethod, headers: headersForHost(host, reqHeaders),
                 agent: u.protocol === 'https:' ? pool.https : pool.http,
             }, (res) => {
                 responded = true
                 phase = 'body'
                 const status = res.statusCode || 0
+                if (aniListApi) observeAniListLimit(status, res.headers)
                 const location = res.headers.location
                 if (status >= 300 && status < 400 && location && redirect !== 'manual') {
                     res.destroy()
