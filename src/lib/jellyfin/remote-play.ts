@@ -159,7 +159,17 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
     if (!Array.isArray(rows)) return { devices: [], silentClients: 0 }
     const scoped = options.scoped !== false
     let silentClients = 0
-    const bySession = new Map<string, JellyfinRemoteDevice>()
+    // One physical player can hold several sessions (one per profile); show it once.
+    const deviceKey = (device: JellyfinRemoteDevice): string => {
+        const id = device.deviceId === undefined ? '' : normalizeGuid(device.deviceId)
+        return id === '' ? `session:${device.sessionId}` : `device:${id}`
+    }
+    // Prefer the session that is actually playing, then the target user's own, then a playable one.
+    const deviceRank = (device: JellyfinRemoteDevice): number =>
+        (device.isPlaying ? 4 : 0)
+        + (normalizeGuid(device.userId) === normalizeGuid(userId) ? 2 : 0)
+        + (device.canPlay ? 1 : 0)
+    const byDevice = new Map<string, JellyfinRemoteDevice>()
     for (const row of rows) {
         if (!isRecord(row)) continue
         // Ownership and own-session gates run before any counting: a row from
@@ -171,14 +181,11 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
             if (nonEmptyString(row.Id) !== undefined && usableClientName(row.Client) === undefined) silentClients++
             continue
         }
-        const previous = bySession.get(device.sessionId)
-        if (previous === undefined || scoreDevice(device) > scoreDevice(previous)) bySession.set(device.sessionId, device)
+        const key = deviceKey(device)
+        const previous = byDevice.get(key)
+        if (previous === undefined || deviceRank(device) > deviceRank(previous)) byDevice.set(key, device)
     }
-    return { devices: [...bySession.values()], silentClients }
-}
-
-function scoreDevice(device: JellyfinRemoteDevice): number {
-    return (device.isPlaying ? 4 : 0) + (device.canPlay ? 2 : 0) + (device.canOpen ? 1 : 0)
+    return { devices: [...byDevice.values()], silentClients }
 }
 
 export interface LastUsedDeviceHint {
