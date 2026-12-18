@@ -232,6 +232,7 @@ export function effectivePlayType(type: string, episode: number | undefined): st
 export interface ParsedPlayItemId {
     imdbId?: string
     tmdbId?: string
+    tvdbId?: string
     season?: number
     episode?: number
 }
@@ -262,15 +263,19 @@ export function parsePlayItemId(itemId: string): ParsedPlayItemId {
     if (base.toLowerCase() === 'tmdb' && /^\d+$/.test(segments[1] ?? '')) {
         return { tmdbId: segments[1], ...suffix(segments.slice(2)) }
     }
+    if (base.toLowerCase() === 'tvdb' && /^\d+$/.test(segments[1] ?? '')) {
+        return { tvdbId: segments[1], ...suffix(segments.slice(2)) }
+    }
     // Other providers (`kitsu:999:1:4`): never read the id segment as a season.
     return segments.length >= 4 ? suffix(segments) : {}
 }
 
-/** Provider values in the `imdb.tt…` / `tmdb.…` form Jellyfin understands. */
+/** Provider values in the `imdb.tt…` / `tmdb.…` / `tvdb.…` form Jellyfin understands. */
 export function remoteProviderValues(item: JellyfinRemotePlayItem): string[] {
     const values: string[] = []
     if (item.imdbId && /^tt\d{5,}$/i.test(item.imdbId)) values.push(`imdb.${item.imdbId.toLowerCase()}`)
     if (typeof item.tmdbId === 'number' && Number.isInteger(item.tmdbId) && item.tmdbId > 0) values.push(`tmdb.${item.tmdbId}`)
+    if (typeof item.tvdbId === 'string' && /^\d+$/.test(item.tvdbId)) values.push(`tvdb.${item.tvdbId}`)
     return values
 }
 
@@ -305,17 +310,18 @@ function titleSimilarity(a: string | undefined, b: string | undefined): number {
     return shared / Math.max(leftTokens.size, rightTokens.size)
 }
 
-/** Pick the movie or series carrying the requested provider id, preferring IMDb and the closest title. */
+/** Pick the movie or series carrying the requested provider id, preferring IMDb, then TMDB, then TVDB, and the closest title. */
 export function pickProviderMatch(items: readonly JellyfinItem[], item: JellyfinRemotePlayItem): JellyfinItem | null {
     const wanted = remoteProviderValues(item)
     if (wanted.length === 0) return null
     const type = remoteItemType(item.type)
     const candidates = items.filter(row => row.Type === type && carriesWantedProvider(row, wanted))
     if (candidates.length === 0) return null
-    const imdb = item.imdbId !== undefined && /^tt\d{5,}$/i.test(item.imdbId) ? `imdb.${item.imdbId.toLowerCase()}` : undefined
+    const weight = (value: string): number => value.startsWith('imdb.') ? 3 : value.startsWith('tmdb.') ? 2 : 1
     const score = (row: JellyfinItem): number => {
         const values = itemProviderValues(row)
-        return (imdb !== undefined && values.has(imdb) ? 2 : 0) + titleSimilarity(item.name, row.Name)
+        const providerScore = Math.max(0, ...wanted.filter(value => values.has(value)).map(weight))
+        return providerScore + titleSimilarity(item.name, row.Name)
     }
     return [...candidates].sort((a, b) =>
         score(b) - score(a)
@@ -356,4 +362,15 @@ export function jellyfinWebDetailUrl(serverUrl: string, itemId: string): string 
 /** A 32-hex or dashed GUID is already a Jellyfin native item id. */
 export function looksLikeJellyfinItemId(value: string): boolean {
     return /^[0-9a-f]{32}$/i.test(value) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+}
+
+/** Native item id carried by an activity id for its own source connection: a bare GUID or `jellyfin:<connectionId>:<native>`. */
+export function sourceNativeItemId(itemId: string, sourceConnectionId?: string): string | null {
+    if (looksLikeJellyfinItemId(itemId)) return itemId
+    const prefix = 'jellyfin:'
+    if (!itemId.startsWith(prefix) || !sourceConnectionId) return null
+    const rest = itemId.slice(prefix.length)
+    const separator = rest.indexOf(':')
+    if (separator < 0) return rest || null
+    return rest.slice(0, separator) === sourceConnectionId ? rest.slice(separator + 1) || null : null
 }

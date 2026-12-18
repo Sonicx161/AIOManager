@@ -4,6 +4,7 @@ export type PlayErrorKind =
     | 'locked'
     | 'sign-in'
     | 'title-unavailable'
+    | 'title-unresolved'
     | 'access-denied'
     | 'rate-limited'
     | 'timeout'
@@ -18,9 +19,9 @@ export type PlayErrorSurface = 'devices' | 'send' | 'web'
 
 /** Local Play-menu failures that never came from a transport. */
 export class PlayMenuError extends Error {
-    readonly code: 'locked' | 'sign-in' | 'title-unavailable'
+    readonly code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved'
 
-    constructor(code: 'locked' | 'sign-in' | 'title-unavailable') {
+    constructor(code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved') {
         super(`Play menu: ${code}`)
         this.name = 'PlayMenuError'
         this.code = code
@@ -54,6 +55,8 @@ export function describePlayError(error: unknown, surface: PlayErrorSurface): st
             return 'Sign in again to restore this media connection.'
         case 'title-unavailable':
             return "This title isn't in your Jellyfin library."
+        case 'title-unresolved':
+            return "Couldn't identify this title to find it on that server."
         case 'access-denied':
             return 'Access denied. Check your account permissions or proxy settings.'
         case 'rate-limited':

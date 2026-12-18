@@ -1663,6 +1663,28 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return resolveDeterministicPacked(accessToken, userId, item, runSignal, product)
     }
 
+    /** Provider ids of one library item by its native id, for cross-server title resolution. */
+    async function readItemProviderIds(
+        accessToken: string,
+        userId: string,
+        itemId: string,
+        signal?: AbortSignal,
+    ): Promise<JellyfinRemotePlayItem & { name?: string } | null> {
+        const row = await readWatchItem(accessToken, userId, itemId, signal)
+        const ids = isRecord(row.ProviderIds) ? row.ProviderIds : {}
+        const imdbId = typeof ids.Imdb === 'string' && /^tt\d{5,}$/i.test(ids.Imdb) ? ids.Imdb : undefined
+        const tmdb = typeof ids.Tmdb === 'string' && /^\d+$/.test(ids.Tmdb) ? Number(ids.Tmdb) : undefined
+        const tvdbId = typeof ids.Tvdb === 'string' && /^\d+$/.test(ids.Tvdb) ? ids.Tvdb : undefined
+        if (imdbId === undefined && tmdb === undefined && tvdbId === undefined) return null
+        return {
+            type: typeof row.Type === 'string' ? row.Type : 'Movie',
+            ...(row.Name !== undefined && { name: row.Name }),
+            ...(imdbId !== undefined && { imdbId }),
+            ...(tmdb !== undefined && { tmdbId: tmdb }),
+            ...(tvdbId !== undefined && { tvdbId }),
+        }
+    }
+
     /** One user-initiated remote-control POST: PlayNow or a Viewing navigation. */
     async function sendRemoteCommand(accessToken: string, command: JellyfinRemoteCommand, signal?: AbortSignal): Promise<void> {
         if (command.sessionId === '' || command.itemId === '') {
@@ -1873,6 +1895,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         readSessions,
         readRemoteDevices,
         resolveItemIdByProvider,
+        readItemProviderIds,
         sendRemoteCommand,
         clearWatchState,
         writeUserData,

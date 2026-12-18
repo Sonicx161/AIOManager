@@ -260,6 +260,7 @@ export interface JellyfinRemotePlayItem {
     type: string
     imdbId?: string
     tmdbId?: number
+    tvdbId?: string
     name?: string
     season?: number
     episode?: number
@@ -335,6 +336,8 @@ export interface JellyfinClient {
     readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead>
     /** Resolve a library item from provider ids (and episode indexes), or null when absent. */
     resolveItemIdByProvider(accessToken: string, userId: string, item: JellyfinRemotePlayItem, signal?: AbortSignal, product?: JellyfinProduct): Promise<JellyfinRemoteItemMatch | null>
+    /** Provider ids of one library item by its native id, for cross-server title resolution. */
+    readItemProviderIds(accessToken: string, userId: string, itemId: string, signal?: AbortSignal): Promise<JellyfinRemotePlayItem & { name?: string } | null>
     /** Send a user-initiated PlayNow or Viewing command to one explicit session. */
     sendRemoteCommand(accessToken: string, command: JellyfinRemoteCommand, signal?: AbortSignal): Promise<void>
 }

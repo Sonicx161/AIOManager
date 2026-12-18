@@ -11,13 +11,13 @@ import { decrypt } from '@/lib/crypto'
 import { getPlatformEntry } from '@/lib/platform-registry'
 import type { Account } from '@/types/account'
 import type { Connection } from '@/types/connection'
-import type { JellyfinRemoteDevice, JellyfinRemoteItemMatch } from '@/lib/jellyfin/types'
+import type { JellyfinRemoteDevice, JellyfinRemoteItemMatch, JellyfinRemotePlayItem } from '@/lib/jellyfin/types'
 import { openJellyfinSecret } from '@/lib/jellyfin/connection-data'
 import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePicture'
 import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
-import { effectivePlayType, looksLikeJellyfinItemId, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, sortRemoteDevices } from '@/lib/jellyfin/remote-play'
+import { effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteProviderValues, sortRemoteDevices, sourceNativeItemId } from '@/lib/jellyfin/remote-play'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
@@ -551,18 +551,22 @@ export function UniversalPlayButton({
     const parsed = parsePlayItemId(item.itemId)
     const effectiveType = effectivePlayType(item.type, item.episode ?? parsed.episode)
 
-    const providerItem = () => {
-        // Activity ids can look like `tt1234567:1:14` or `tmdb:1234:1:14`; the suffix carries the episode.
+    const providerItem = (extra?: { imdbId?: string; tmdbId?: number; tvdbId?: string; name?: string }) => {
+        // Activity ids can look like `tt1234567:1:14`, `tmdb:1234:1:14` or `tvdb:1234:1:14`; the suffix carries the episode.
         const parsedTmdb = parsed.tmdbId !== undefined && /^\d+$/.test(parsed.tmdbId) ? Number(parsed.tmdbId) : undefined
         return {
             type: effectiveType,
-            imdbId: parsed.imdbId,
-            tmdbId: item.tmdbId ?? parsedTmdb,
-            name: item.name,
+            imdbId: extra?.imdbId ?? parsed.imdbId,
+            tmdbId: item.tmdbId ?? extra?.tmdbId ?? parsedTmdb,
+            tvdbId: extra?.tvdbId ?? parsed.tvdbId,
+            name: extra?.name ?? item.name,
             season: item.season ?? parsed.season,
             episode: item.episode ?? parsed.episode,
         }
     }
+
+    /** Native id carried by the activity id itself, for the connection it came from. */
+    const sourceNativeId = (): string | null => sourceNativeItemId(item.itemId, item.sourceConnectionId)
 
     /** Native Jellyfin id already recorded for this connection, if any. */
     const nativeItemId = (connectionId: string): string | null =>
@@ -571,17 +575,49 @@ export function UniversalPlayButton({
     type PlaySecret = Awaited<ReturnType<typeof openJellyfinSecret>>
     type PlayClient = ReturnType<typeof createJellyfinClient>
 
-    const resolveForConnection = async (connection: Connection, secret: PlaySecret, client: PlayClient): Promise<JellyfinRemoteItemMatch | null> => {
+    /** Provider ids of the cross-account source item, read from its own server when the activity id lacks them. */
+    const sourceProviderIds = async (encryptionKey: CryptoKey) => {
+        const sourceId = item.sourceConnectionId
+        const native = sourceNativeId()
+        if (!sourceId || native === null) return null
+        const source = platforms.jellyfin.find(entry => entry.connection.id === sourceId)
+        if (!source) return null
+        const secret = await openPlaySecret(source.connection, encryptionKey)
+        const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId, timeoutMs: REMOTE_TIMEOUT_MS })
+        return client.readItemProviderIds(secret.accessToken, secret.userId, native)
+    }
+
+    const sourceIdsCache = useRef(new Map<string, Promise<JellyfinRemotePlayItem & { name?: string } | null>>())
+    const sourceProviderIdsOnce = (encryptionKey: CryptoKey) => {
+        const sourceId = item.sourceConnectionId
+        const native = sourceNativeId()
+        if (!sourceId || native === null) return Promise.resolve(null)
+        const key = `${playCacheGeneration}:${sourceId}:${native}`
+        const hit = sourceIdsCache.current.get(key)
+        if (hit) return hit
+        const promise = sourceProviderIds(encryptionKey).catch(() => null)
+        sourceIdsCache.current.set(key, promise)
+        return promise
+    }
+
+    const resolveForConnection = async (connection: Connection, secret: PlaySecret, client: PlayClient, encryptionKey?: CryptoKey): Promise<JellyfinRemoteItemMatch | null> => {
         const native = nativeItemId(connection.id)
         if (native !== null) {
             // Media targets already hold this server's native id: no /Items lookup at all.
             return { itemId: native, itemType: remoteItemType(effectiveType), itemName: item.name }
         }
-        if (item.sourceConnectionId === connection.id && looksLikeJellyfinItemId(item.itemId)) {
-            return { itemId: item.itemId, itemType: remoteItemType(effectiveType), itemName: item.name }
+        if (item.sourceConnectionId === connection.id) {
+            const own = sourceNativeId()
+            if (own !== null) return { itemId: own, itemType: remoteItemType(effectiveType), itemName: item.name }
         }
-        const provider = providerItem()
-        const key = [connection.id, secret.userId, provider.type, provider.imdbId ?? '', provider.tmdbId ?? '', provider.season ?? '', provider.episode ?? ''].join(':')
+        let provider = providerItem()
+        if (remoteProviderValues(provider).length === 0 && encryptionKey !== undefined) {
+            // TVDB-only and scoped native ids carry no provider id: read them from the source item once.
+            const source = await sourceProviderIdsOnce(encryptionKey)
+            if (source !== null) provider = providerItem(source)
+        }
+        if (remoteProviderValues(provider).length === 0) throw new PlayMenuError('title-unresolved')
+        const key = [connection.id, secret.userId, provider.type, provider.imdbId ?? '', provider.tmdbId ?? '', provider.tvdbId ?? '', provider.season ?? '', provider.episode ?? ''].join(':')
         return loadResolvedItem(key, () => client.resolveItemIdByProvider(secret.accessToken, secret.userId, provider, undefined, connection.mediaServer?.product))
     }
 
@@ -600,12 +636,12 @@ export function UniversalPlayButton({
             for (const { connection } of platforms.jellyfin) {
                 void loadDeviceEntry(connection, encryptionKey, false).catch(() => {})
                 if (nativeItemId(connection.id) !== null) continue
-                if (item.sourceConnectionId === connection.id && looksLikeJellyfinItemId(item.itemId)) continue
+                if (item.sourceConnectionId === connection.id && sourceNativeId() !== null) continue
                 void (async () => {
                     const secret = await openPlaySecret(connection, encryptionKey)
                     if (generation !== playCacheGeneration) return
                     const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId, timeoutMs: REMOTE_TIMEOUT_MS })
-                    await resolveForConnection(connection, secret, client)
+                    await resolveForConnection(connection, secret, client, encryptionKey)
                 })().catch(() => {})
             }
         }, PREWARM_DEBOUNCE_MS)
@@ -628,7 +664,7 @@ export function UniversalPlayButton({
             const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-            const target: JellyfinRemoteItemMatch | null = await resolveForConnection(connection, secret, client)
+            const target: JellyfinRemoteItemMatch | null = await resolveForConnection(connection, secret, client, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             if (target === null) throw new PlayMenuError('title-unavailable')
             await client.sendRemoteCommand(secret.accessToken, {
@@ -682,7 +718,7 @@ export function UniversalPlayButton({
             const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-            const match = await resolveForConnection(connection, secret, client)
+            const match = await resolveForConnection(connection, secret, client, encryptionKey)
             const itemId: string | null = match?.itemId ?? null
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             if (itemId === null) throw new PlayMenuError('title-unavailable')
