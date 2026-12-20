@@ -4,6 +4,7 @@ import { tmdbAliasVersion } from '@/lib/activity-id-alias'
 import {
     accountMetaOf,
     applyLiveWatchItems,
+    createMergeOrderMemo,
     deriveCombinedWatchHistory,
     deriveWatchHistory,
     deriveWatchScope,
@@ -12,6 +13,7 @@ import {
     mergeWatchScopes,
     planHistoricalWatchEvents,
     type HistoricalWatchPlan,
+    type MergeOrderMemo,
     type ScopeSlice,
     type WatchScopePlan,
 } from '@/lib/watch-history-derive'
@@ -49,6 +51,8 @@ interface Deriver {
 // re-merge. It owns invalidation, slicing and merging; business rules live in watch-history-derive.
 export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver {
     const cache = new Map<string, CachedScope>()
+    // Caller-owned merge memo: it lets the merge replay an unchanged winner order.
+    let mergeMemo: MergeOrderMemo | undefined
     let lastCollisionEvents: WatchEvents | null = null
     let lastCollisionLive: ActivityItem[] | null = null
     let lastCollisionAccounts: WatchHistoryInput['accounts'] | null = null
@@ -77,13 +81,17 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
                 lastCollisionAccounts = accounts
                 lastCollisionCtxOf = ctxOf
             }
-            if (lastCollision) return deriveWatchHistory(input)
+            if (lastCollision) {
+                mergeMemo = undefined
+                return deriveWatchHistory(input)
+            }
         }
 
         if (!planInputs || events !== planInputs.events || deletedEventKeys !== planInputs.deletedEventKeys
             || aliasVersion !== planInputs.aliasVersion || accounts !== planInputs.accounts || ctxOf !== planInputs.ctxOf) {
             planInputs = { events, deletedEventKeys, aliasVersion, accounts, ctxOf }
             full = filtered = undefined
+            mergeMemo = undefined
         }
         const cachedPlan = accountId === undefined ? full : filtered?.accountId === accountId ? filtered : undefined
         let plan: WatchScopePlan
@@ -117,6 +125,7 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
                 liveItems,
                 ctxOf,
             )) {
+            mergeMemo = undefined
             return deriveWatchHistory(input)
         }
         const accountMeta = accountMetaOf(accounts)
@@ -168,15 +177,21 @@ export function createIncrementalWatchHistoryDeriver(maxAccounts = 64): Deriver 
         }
 
         if (slices.length > 1 && slices.some(s => s.hasNaNTime)) {
+            mergeMemo = undefined
             return deriveCombinedWatchHistory(input, plan, accountMeta)
         }
-        return mergeWatchScopes(slices, { events, liveItems, accounts, accountMeta, accountId, plan, ctxOf })
+        // The permutation references every slice. Do not retain evicted accounts
+        // or a previous multi-account result after narrowing to one account.
+        if (slices.length > 1 && slices.length <= maxAccounts) mergeMemo ??= createMergeOrderMemo()
+        else mergeMemo = undefined
+        return mergeWatchScopes(slices, { events, liveItems, accounts, accountMeta, accountId, plan, ctxOf, orderMemo: mergeMemo })
     }
 
     return {
         derive,
         reset: () => {
             cache.clear()
+            mergeMemo = undefined
             lastCollisionEvents = null
             lastCollisionLive = null
             lastCollisionAccounts = null

@@ -372,7 +372,90 @@ export function selectMetricsRows(
     return items.filter((_, index) => keep[index] === 1)
 }
 
-// The gate fingerprint lives in '@/lib/metrics-fingerprint' (import-free, testable).
+interface SelectionReuseEntry {
+    canonical: ReadonlyMap<string, string | undefined> | undefined
+    sorted: boolean | undefined
+    byCount: Map<number, ActivityItem[]>
+}
+
+// Bound per source rows, like the result cache: the recent periods a user
+// switches among. The WeakMap means a replaced history keeps nothing alive.
+const SELECTION_CACHE_MAX_ENTRIES = 3
+let selectionReuseEntries = new WeakMap<ReadonlyArray<ActivityItem>, SelectionReuseEntry>()
+
+function selectionReuseFor(items: ReadonlyArray<ActivityItem>): SelectionReuseEntry {
+    let entry = selectionReuseEntries.get(items)
+    if (!entry) {
+        bindMetricsCacheInvalidation()
+        entry = { canonical: undefined, sorted: undefined, byCount: new Map() }
+        selectionReuseEntries.set(items, entry)
+    }
+    return entry
+}
+
+// Newest-first history is the common case: verify it once, then the in-period
+// rows are a prefix and a binary search finds their count. Unsorted rows fall
+// back to a linear count; either count identifies the in-period set exactly.
+function countInPeriod(items: ReadonlyArray<ActivityItem>, entry: SelectionReuseEntry, periodStart: number): number {
+    if (entry.sorted === undefined) {
+        entry.sorted = true
+        for (let i = 1; i < items.length; i++) {
+            if (getTimestampMs(items[i - 1].timestamp) < getTimestampMs(items[i].timestamp)) {
+                entry.sorted = false
+                break
+            }
+        }
+    }
+    if (entry.sorted) {
+        let lo = 0
+        let hi = items.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (getTimestampMs(items[mid].timestamp) >= periodStart) lo = mid + 1
+            else hi = mid
+        }
+        return lo
+    }
+    let count = 0
+    for (let i = 0; i < items.length; i++) {
+        if (getTimestampMs(items[i].timestamp) >= periodStart) count++
+    }
+    return count
+}
+
+/**
+ * Same selection, reused: for one source rows array the in-period set is exactly
+ * the rows at/after the cutoff, so their count identifies that set. An equal
+ * count means an equal selection, including the cumulative baselines taken from
+ * earlier rows. Only the identical selection is reused; the exact cutoff still
+ * flows downstream.
+ */
+export function selectMetricsRowsReusing(
+    items: ReadonlyArray<ActivityItem>,
+    periodStart: number | null | undefined,
+    canonical?: ReadonlyMap<string, string | undefined>,
+): ActivityItem[] {
+    if (periodStart == null || !Number.isFinite(periodStart)) return selectMetricsRows(items, periodStart, canonical)
+    const entry = selectionReuseFor(items)
+    // Attribution changes rewrite every counter key, so drop old selections.
+    if (entry.canonical !== canonical) {
+        entry.canonical = canonical
+        entry.byCount.clear()
+    }
+    const count = countInPeriod(items, entry, periodStart)
+    const hit = entry.byCount.get(count)
+    if (hit) {
+        entry.byCount.delete(count)
+        entry.byCount.set(count, hit)
+        return hit
+    }
+    const selected = selectMetricsRows(items, periodStart, canonical)
+    entry.byCount.set(count, selected)
+    if (entry.byCount.size > SELECTION_CACHE_MAX_ENTRIES) {
+        entry.byCount.delete(entry.byCount.keys().next().value as number)
+    }
+    return selected
+}
 
 export type MetricsRollupInput = Pick<EventRollups, 'byMonth' | 'daysByAccount'>
 
@@ -468,6 +551,7 @@ function resetMetricsInputMemos(): void {
     mappedRowsMemo = []
     historyRowsMemo = null
     canonicalMemo = null
+    selectionReuseEntries = new WeakMap()
 }
 
 export function createMetricsSourceIdentity(
@@ -574,7 +658,7 @@ export function useMetricsWorker(items: ActivityItem[], rollups?: MetricsRollupI
     // pass, memoized per source row, so filter/period switches skip re-hashing fields.
     const { workerItems, itemsFingerprint } = useMemo(
         () => {
-            const { mapped, fingerprint } = mapRows(selectMetricsRows(items, periodStart, canonicalConnections), canonicalConnections, periodStart)
+            const { mapped, fingerprint } = mapRows(selectMetricsRowsReusing(items, periodStart, canonicalConnections), canonicalConnections, periodStart)
             return { workerItems: mapped, itemsFingerprint: fingerprint }
         },
         [items, periodStart, canonicalConnections]

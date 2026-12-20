@@ -318,9 +318,9 @@ const formatSyncTime = (iso: string | null) => {
 
 const LIVE_LABELS = new Set(['Offline', 'Syncing', 'Refreshing'])
 
-function compactSyncLabel(label: string, at: number | null): string {
+function compactSyncLabel(label: string, at: number | null, now: number): string {
   if (LIVE_LABELS.has(label) || at === null) return label
-  const mins = Math.floor((Date.now() - at) / 60000)
+  const mins = Math.floor((now - at) / 60000)
   if (mins < 1) return 'Just now'
   if (mins < 60) return `${mins}m ago`
   if (mins < 1440) return `${Math.floor(mins / 60)}h ago`
@@ -594,7 +594,7 @@ export function Header() {
   const isRefreshingFromCloud = useSyncStore(s => s.isRefreshingFromCloud)
   const lastSyncedAt = useSyncStore(s => s.lastSyncedAt)
   const lastSyncCheckedAt = useSyncStore(s => s.lastSyncCheckedAt)
-  const syncHistory = useSyncStore(s => s.history)
+  const lastSyncErrorEntry = useSyncStore(s => s.history.find(h => h.status === 'error') ?? null)
   const syncToRemote = useSyncStore(s => s.syncToRemote)
   const rules = useFailoverStore(s => s.rules)
   const lastWorkerRun = useFailoverStore(s => s.lastWorkerRun)
@@ -686,16 +686,15 @@ export function Header() {
   }, [latestSyncAt, now])
 
   const recentSyncError = useMemo(() => {
-    const lastError = syncHistory.find(h => h.status === 'error')
-    if (!lastError) return null
-    const errorAt = new Date(lastError.timestamp).getTime()
+    if (!lastSyncErrorEntry) return null
+    const errorAt = new Date(lastSyncErrorEntry.timestamp).getTime()
     const latestSuccessAt = latestSyncAt ?? 0
     return Number.isFinite(errorAt)
       && errorAt > latestSuccessAt
-      && Date.now() - errorAt < 5 * 60 * 1000
-      ? lastError
+      && now - errorAt < 5 * 60 * 1000
+      ? lastSyncErrorEntry
       : null
-  }, [syncHistory, latestSyncAt])
+  }, [lastSyncErrorEntry, latestSyncAt, now])
 
   const syncFailures = useSyncFailures(privacyLevel)
 
@@ -715,24 +714,20 @@ export function Header() {
     if (isSyncing || isRefreshingFromCloud) return 'bg-yellow-500 animate-pulse'
     if (syncState === 'error') return 'bg-red-500'
     if (latestSyncAt === null) return 'bg-muted-foreground/40'
-    if (Date.now() - latestSyncAt > 5 * 60 * 1000) return 'bg-yellow-500'
+    if (now - latestSyncAt > 5 * 60 * 1000) return 'bg-yellow-500'
     return 'bg-green-500'
-  }, [auth.isAuthenticated, isSyncing, isRefreshingFromCloud, latestSyncAt, syncState])
+  }, [auth.isAuthenticated, isSyncing, isRefreshingFromCloud, latestSyncAt, syncState, now])
 
-  const [syncLabel, setSyncLabel] = useState('')
-  const mobileSyncLabel = useMemo(() => compactSyncLabel(syncLabel, latestSyncAt), [syncLabel, latestSyncAt])
-  useEffect(() => {
-    const update = () => {
-      if (!auth.isAuthenticated) { setSyncLabel('Offline'); return }
-      if (isSyncing) { setSyncLabel('Syncing'); return }
-      if (isRefreshingFromCloud) { setSyncLabel('Refreshing'); return }
-      if (lastSyncCheckedAt || lastSyncedAt) { setSyncLabel(syncTimeAgo); return }
-      setSyncLabel('Offline')
-    }
-    update()
-    const interval = setInterval(update, 60000)
-    return () => clearInterval(interval)
+  // Derived during render off the shared minute ticker; no private interval or
+  // state mirror to go stale between ticks.
+  const syncLabel = useMemo(() => {
+    if (!auth.isAuthenticated) return 'Offline'
+    if (isSyncing) return 'Syncing'
+    if (isRefreshingFromCloud) return 'Refreshing'
+    if (lastSyncCheckedAt || lastSyncedAt) return syncTimeAgo
+    return 'Offline'
   }, [auth.isAuthenticated, isSyncing, isRefreshingFromCloud, lastSyncCheckedAt, lastSyncedAt, syncTimeAgo])
+  const mobileSyncLabel = useMemo(() => compactSyncLabel(syncLabel, latestSyncAt, now), [syncLabel, latestSyncAt, now])
 
   const [vaultOpen, setVaultOpen] = useState(false)
   const [signOutOpen, setSignOutOpen] = useState(false)

@@ -88,8 +88,9 @@ export interface ScopeSlice {
     metaName: string | undefined
     colorIndex: number
     winnerRows: ScopeRow[]
+    /** Winner rows of kind 1 (live), in the same order as the full winner list. */
+    liveWinnerRows: ScopeRow[]
     unknownEvents: UnknownEventRank[]
-    hasLiveWinners: boolean
     hasNaNTime: boolean
     hasUnresolved: boolean
     hasRanks: boolean
@@ -709,7 +710,7 @@ export function deriveWatchScope(
     }
 
     const winnerRows: ScopeRow[] = []
-    let hasLiveWinners = false
+    const liveWinnerRows: ScopeRow[] = []
     let hasNaNTime = false
     let hasUnresolved = false
     for (let i = 0; i < rows.length; i++) {
@@ -717,7 +718,7 @@ export function deriveWatchScope(
         if (Number.isNaN(row.time)) hasNaNTime = true
         if (!row.winnerEntry) continue
         winnerRows.push(row)
-        if (row.kind === 1) hasLiveWinners = true
+        if (row.kind === 1) liveWinnerRows.push(row)
         if (row.unresolved) hasUnresolved = true
     }
 
@@ -728,8 +729,8 @@ export function deriveWatchScope(
         metaName: scopeMeta?.name,
         colorIndex: scopeMeta?.colorIndex ?? 0,
         winnerRows,
+        liveWinnerRows,
         unknownEvents,
-        hasLiveWinners,
         hasNaNTime,
         hasUnresolved,
         hasRanks: computeRanks,
@@ -746,14 +747,17 @@ function compareMergedRows(a: ScopeRow, b: ScopeRow): number {
 }
 
 // K-way binary min-heap merge of pre-sorted per-scope winner arrays into exact cold order.
-function kWayMergeWinnerRows(lists: ScopeRow[][]): ScopeRow[] {
+function kWayMergeWinnerRows(
+    slices: readonly ScopeSlice[],
+    memo?: MergeOrderMemo,
+): ScopeRow[] {
     let total = 0
-    const heap: Array<{ list: ScopeRow[]; idx: number; row: ScopeRow }> = []
-    for (let i = 0; i < lists.length; i++) {
-        const list = lists[i]
+    const heap: Array<{ list: ScopeRow[]; idx: number; row: ScopeRow; slice: number }> = []
+    for (let i = 0; i < slices.length; i++) {
+        const list = slices[i].winnerRows
         if (list.length === 0) continue
         total += list.length
-        heap.push({ list, idx: 0, row: list[0] })
+        heap.push({ list, idx: 0, row: list[0], slice: i })
     }
     const siftDown = (start: number) => {
         let i = start
@@ -772,10 +776,15 @@ function kWayMergeWinnerRows(lists: ScopeRow[][]): ScopeRow[] {
         heap[i] = item
     }
     for (let i = (heap.length >> 1) - 1; i >= 0; i--) siftDown(i)
+    // Each list is consumed in order. The source slice alone identifies the
+    // next row, so the default 64-account cache needs one byte per winner.
+    const order = memo && (slices.length <= 256 ? new Uint8Array(total) : new Uint32Array(total))
+    if (memo) memo.order = order
     const out: ScopeRow[] = new Array(total)
     let pos = 0
     while (heap.length > 0) {
         const top = heap[0]
+        if (order) order[pos] = top.slice
         out[pos++] = top.row
         top.idx++
         if (top.idx < top.list.length) {
@@ -800,6 +809,41 @@ interface MergeInput {
     accountId?: string
     plan: WatchScopePlan
     ctxOf: ScopeOf
+    /** Optional caller-owned memo enabling the unchanged-order fast path. */
+    orderMemo?: MergeOrderMemo
+}
+
+/**
+ * Explicit, caller-owned memory for mergeWatchScopes. It only ever lets the merge skip
+ * recomputing an order it can prove identical; entries are always re-read from the new rows.
+ */
+export interface MergeOrderMemo {
+    slices: readonly ScopeSlice[]
+    rankById: Map<string, number>
+    eventCount: number
+    order?: Uint8Array | Uint32Array
+}
+
+export function createMergeOrderMemo(): MergeOrderMemo {
+    return {
+        slices: [],
+        rankById: new Map(),
+        eventCount: -1,
+    }
+}
+
+// Exact per-row comparison of everything compareMergedRows reads, in list order.
+function sameRowOrder(a: readonly ScopeRow[], b: readonly ScopeRow[]): boolean {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i]
+        const y = b[i]
+        if (x.time !== y.time || x.kind !== y.kind || x.localOrder !== y.localOrder || x.rank !== y.rank) return false
+        if (x.kind === 0) {
+            if (x.rankId !== y.rankId || x.series !== y.series) return false
+        } else if (x.liveIndex !== y.liveIndex) return false
+    }
+    return true
 }
 
 // Global merge of scope slices: rebuild the exact cold ordering (stable time sort over
@@ -828,28 +872,49 @@ export function mergeWatchScopes(slices: readonly ScopeSlice[], input: MergeInpu
         let needLiveIndex = false
         for (let i = 0; i < slices.length; i++) {
             const slice = slices[i]
-            if (slice.hasLiveWinners || slice.undated.length > 0) needLiveIndex = true
+            if (slice.liveWinnerRows.length > 0 || slice.undated.length > 0) needLiveIndex = true
         }
         const liveIndex = needLiveIndex ? new Map<ActivityItem, number>() : null
         if (liveIndex) for (let i = 0; i < liveItems.length; i++) liveIndex.set(liveItems[i], i)
 
+        const memo = input.orderMemo
+        const rankMapSame = memo !== undefined && memo.rankById === plan.rankById && memo.eventCount === plan.eventCount
+        let liveRowsChanged = false
+
         railLatest = new Map<string, RailProgressEvent>()
         const undated: Array<{ index: number; entry: HistoryEntry }> = []
         const unknownRanked: Array<{ accountId: string; rank: number; localOrder: number }> = []
-        const lists: ScopeRow[][] = []
 
         for (let i = 0; i < slices.length; i++) {
             const slice = slices[i]
             const winners = slice.winnerRows
-            for (let j = 0; j < winners.length; j++) {
-                const row = winners[j]
-                if (row.kind === 0) {
-                    row.rank = (plan.rankById.get(row.rankId as string) ?? 0) + (row.series ? plan.eventCount : 0)
-                } else {
-                    row.liveIndex = liveIndex!.get(row.item as ActivityItem) ?? Number.MAX_SAFE_INTEGER
+            // Live rows are the only order keys that can move while a slice is cached: the
+            // live array is rebuilt each update. Check exactly those against the new index.
+            let sliceLiveStable = true
+            if (slice.liveWinnerRows.length > 0 && memo?.slices[i] === slice) {
+                const liveRows = slice.liveWinnerRows
+                for (let j = 0; j < liveRows.length; j++) {
+                    const row = liveRows[j]
+                    if ((liveIndex!.get(row.item as ActivityItem) ?? Number.MAX_SAFE_INTEGER) !== row.liveIndex) {
+                        sliceLiveStable = false
+                        liveRowsChanged = true
+                        break
+                    }
                 }
             }
-            if (winners.length > 0) lists.push(winners)
+            // Ranks are only order keys and never leave the merge; a cached slice with an
+            // unchanged rank map (and stable live indexes) already carries valid ones.
+            const ranksValid = rankMapSame && memo.slices[i] === slice && sliceLiveStable
+            if (!ranksValid) {
+                for (let j = 0; j < winners.length; j++) {
+                    const row = winners[j]
+                    if (row.kind === 0) {
+                        row.rank = (plan.rankById.get(row.rankId as string) ?? 0) + (row.series ? plan.eventCount : 0)
+                    } else {
+                        row.liveIndex = liveIndex!.get(row.item as ActivityItem) ?? Number.MAX_SAFE_INTEGER
+                    }
+                }
+            }
             for (let j = 0; j < slice.unknownEvents.length; j++) {
                 const u = slice.unknownEvents[j]
                 unknownRanked.push({
@@ -869,7 +934,36 @@ export function mergeWatchScopes(slices: readonly ScopeSlice[], input: MergeInpu
             }
         }
 
-        ordered = kWayMergeWinnerRows(lists)
+        // Replay the last merge's permutation only when every list's order keys are provably
+        // unchanged; entries themselves are always read fresh from the current rows.
+        let canReplay = false
+        if (memo !== undefined && rankMapSame && !liveRowsChanged && memo.slices.length === slices.length) {
+            canReplay = true
+            for (let i = 0; i < slices.length; i++) {
+                const slice = slices[i]
+                if (memo.slices[i] === slice) continue
+                if (memo.slices[i].accountId !== slice.accountId
+                    || !sameRowOrder(memo.slices[i].winnerRows, slice.winnerRows)) {
+                    canReplay = false
+                    break
+                }
+            }
+        }
+        if (canReplay && memo?.order) {
+            const next = new Uint32Array(slices.length)
+            ordered = new Array(memo.order.length)
+            for (let p = 0; p < memo.order.length; p++) {
+                const i = memo.order[p]
+                ordered[p] = slices[i].winnerRows[next[i]++]
+            }
+        } else {
+            ordered = kWayMergeWinnerRows(slices, memo)
+        }
+        if (memo !== undefined) {
+            memo.slices = slices
+            memo.rankById = plan.rankById
+            memo.eventCount = plan.eventCount
+        }
 
         unknownRanked.sort((a, b) => a.rank - b.rank || a.localOrder - b.localOrder)
         unknown = unknownRanked.map(u => u.accountId)
