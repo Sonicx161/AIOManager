@@ -184,20 +184,22 @@ export interface AccountErrorAttribution {
  * Binds the account error panel to one failure: the connection credited with
  * the account's lastError is the one whose own lastError matches it. When no
  * enabled failing connection (or more than one) carries that exact message the
- * attribution is uncertain and callers must stay platform-neutral. A root auth
- * key account has exactly one implicit sign-in, Stremio, when no connection
- * fails.
+ * attribution is uncertain and callers must stay platform-neutral. A legacy root
+ * auth key is one implicit Stremio sign-in, but only when no other enabled
+ * connection could be the failing sign-in instead.
  */
 export function attributeAccountError(
     lastError: string | null | undefined,
     connections: ErrorAttributionConnection[] | undefined,
     opts: { rootStremioAuthKey?: boolean } = {},
 ): AccountErrorAttribution {
-    const failing = (connections ?? []).filter(c => c.enabled !== false && (c.status === 'error' || c.status === 'expired'))
+    const all = connections ?? []
+    const failing = all.filter(c => c.enabled !== false && (c.status === 'error' || c.status === 'expired'))
     if (lastError) {
         const matches = failing.filter(c => (c.lastError ?? '') === lastError)
         if (matches.length === 1) return { connectionId: matches[0].id, platformId: matches[0].platform }
     }
-    if (opts.rootStremioAuthKey && failing.length === 0) return { platformId: 'stremio' }
+    const stremioOnly = all.every(c => c.enabled === false || c.platform === 'stremio')
+    if (opts.rootStremioAuthKey && failing.length === 0 && stremioOnly) return { platformId: 'stremio' }
     return {}
 }

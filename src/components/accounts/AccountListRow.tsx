@@ -10,7 +10,7 @@ import { useWatchingNow } from '@/hooks/useWatchingNow'
 import { useJellyfinActivity } from '@/hooks/useJellyfinActivity'
 import { accountMediaPlayback, activityNowStatus, mergeMediaItems } from '@/lib/jellyfin/activity'
 import { RelativeTime } from '@/components/ui/relative-time'
-import { PlatformSourceChip } from '@/components/addons/PlatformSourceChip'
+import { PlatformSourceChip, platformName } from '@/components/addons/PlatformSourceChip'
 import { accountPlatformSources } from '@/components/addons/platform-source'
 import { AccountStatChips } from './AccountStatChips'
 import { addonCountLabel, addonCountTooltip, isSyncStale } from './account-stat-chips'
@@ -31,6 +31,7 @@ import { useAccountStore, getAccountEmail, getStremioAuthKey, hasPlatformConnect
 import { useShallow } from 'zustand/react/shallow'
 import { useUIStore } from '@/store/uiStore'
 import { useToast } from '@/hooks/use-toast'
+import { accountErrorFacts, accountExpiredConnection, accountStatusModel } from '@/lib/account-status'
 
 interface AccountListRowProps {
     account: Account
@@ -93,6 +94,14 @@ export const AccountListRow = memo(function AccountListRow({
     const hasAccentColor = account.accentColor && account.accentColor !== 'none'
     const accentColor = hasAccentColor ? account.accentColor! : null
 
+    // Shared with the account card: the same status model, expired connection
+    // and error attribution decide what this row shows.
+    const status = accountStatusModel({ status: account.status, refreshing: loading })
+    const expiredConnection = accountExpiredConnection(account.connections)
+    const errorFacts = accountErrorFacts(account, { rootStremioAuthKey: status.isError && !!getStremioAuthKey(account) })
+    const errorPlatformName = errorFacts.platformId ? platformName(errorFacts.platformId) : null
+    const expiredPlatformName = expiredConnection ? platformName(expiredConnection.platform) : null
+
     const handleCardClick = () => {
         if (isMenuOpen) return
         if (isSelectionMode) {
@@ -108,6 +117,8 @@ export const AccountListRow = memo(function AccountListRow({
             data-account-row={account.id}
             data-theme-part="panel"
             data-selected={Boolean(isSelected)}
+            data-refreshing={status.refreshing || undefined}
+            aria-busy={status.refreshing || undefined}
             role="button"
             tabIndex={0}
             aria-pressed={isSelectionMode ? isSelected : undefined}
@@ -145,17 +156,24 @@ export const AccountListRow = memo(function AccountListRow({
 
                 <div className="flex items-center gap-2 min-w-0">
                     <span className="truncate text-sm font-semibold tracking-tight">{displayName}</span>
-                    {account.status === 'error' && (
-                        <Tooltip content="Try syncing again. If it keeps failing, open account settings and update credentials." side="top">
-                            <span data-theme-part="badge" aria-label="Sync failed" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive shrink-0">
+                    {status.isError && (
+                        <Tooltip content={errorPlatformName ? `${errorPlatformName} failed to sync. Try syncing again. If it keeps failing, check its credentials.` : 'Try syncing again. If it keeps failing, open account settings and update credentials.'} side="top">
+                            <span data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive shrink-0">
                                 <AlertTriangle className="h-3 w-3" />
                             </span>
                         </Tooltip>
                     )}
-                    {account.status === 'expired' && (
-                        <Tooltip content="A session token was rejected. Re-authenticate this account to refresh it." side="top">
-                            <span data-theme-part="badge" aria-label="Session expired" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning shrink-0">
+                    {status.isExpired && (
+                        <Tooltip content={expiredPlatformName ? `${expiredPlatformName} session expired. Re-authenticate this account to refresh it.` : 'A session token was rejected. Re-authenticate this account to refresh it.'} side="top">
+                            <span data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning shrink-0">
                                 <AlertCircle className="h-3 w-3" />
+                            </span>
+                        </Tooltip>
+                    )}
+                    {status.refreshing && (
+                        <Tooltip content="Syncing this account..." side="top">
+                            <span data-theme-part="badge" aria-label="Syncing" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary shrink-0">
+                                <RefreshCw className="h-3 w-3 animate-spin" />
                             </span>
                         </Tooltip>
                     )}
@@ -257,7 +275,7 @@ export const AccountListRow = memo(function AccountListRow({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-52 max-w-[calc(100vw-2rem)] z-50" sheetHeader={<AccountMenuHeader account={account} name={displayName} />}>
                         {!phone && <div className="px-2 py-1.5 text-xs font-medium uppercase text-muted-foreground">Manage Account</div>}
-                        {account.status === 'expired' && (
+                        {status.isExpired && (
                             <DropdownMenuItem className="gap-2 text-warning focus:text-warning" onClick={(e) => { e.stopPropagation(); openAddAccountDialog(account); setIsMenuOpen(false) }}>
                                 <AlertCircle className="h-4 w-4 shrink-0" /> Fix Session
                             </DropdownMenuItem>

@@ -32,6 +32,7 @@ import { useAccountStore } from '@/store/accountStore'
 import { EmptyState } from '@/components/common/EmptyState'
 import { AddonIcon } from '@/components/ui/addon-icon'
 import { useNavigate } from 'react-router-dom'
+import { useCredentialSaveQueue } from '@/components/addons/credential-save'
 import {
     Loader2, ArrowRightLeft, Eye, EyeOff,
     Zap, ArrowUpDown, FolderOpen, Tv, Layers, Shield, Bookmark, Image, BarChart3,
@@ -104,6 +105,10 @@ interface CreateTargetResult {
     uuid?: string
     installUrl?: string
     error?: string
+    /** False when the remote user was created but the local vault write failed. */
+    credentialSaved?: boolean
+    /** Identity of the failed local write, for an in-place retry. */
+    credentialKey?: string
 }
 
 type SyncPhase = 'select' | 'preview' | 'syncing' | 'results'
@@ -478,6 +483,23 @@ export function AIOStreamsSyncTab({
     const [instanceAccessKey, setInstanceAccessKey] = useState('')
     const syncInFlightRef = useRef(false)
     const sourceLocationRef = useRef(`${window.location.pathname}${window.location.search}${window.location.hash}`)
+    const {
+        attempt: attemptCredentialSave,
+        retry: retryCredentialSave,
+        clear: clearCredentialSaves,
+        pending: pendingCredentialSaves,
+        retrying: retryingCredentialSaves,
+    } = useCredentialSaveQueue(JSON.stringify([sourceBaseUrl, sourceUuid]))
+
+    const retryVaultSave = useCallback(async (key: string) => {
+        const outcome = await retryCredentialSave(key)
+        if (outcome === 'saved') {
+            setCreateTargetResults(prev => prev.map(r => (r.credentialKey === key ? { ...r, credentialSaved: true } : r)))
+            toast({ title: 'Password saved', description: 'The credential is now stored in the vault.' })
+        } else if (outcome === 'failed') {
+            toast({ title: 'Password still not saved', description: 'Unlock the vault or sign in again, then retry.', variant: 'destructive' })
+        }
+    }, [retryCredentialSave, toast])
 
     useEffect(() => {
         const validTargetUrls = new Set(targetOptions.map(target => target.transportUrl))
@@ -592,6 +614,7 @@ export function AIOStreamsSyncTab({
         if (!canCreateTargets) return
         setCreatingTargets(true)
         setCreateTargetResults([])
+        clearCredentialSaves()
 
         try {
             await fetchAIOStreamsStatus(sourceBaseUrl)
@@ -618,7 +641,13 @@ export function AIOStreamsSyncTab({
                 const result = await createAIOStreamsUser(sourceBaseUrl, targetPassword, cloneConfig(baseConfig), {
                     instanceAccessKey: instanceAccessKey.trim() || undefined,
                 })
-                try { await saveAIOStreamsPassword(sourceBaseUrl, result.uuid, targetPassword) } catch {}
+                const credentialKey = `${sourceBaseUrl}\u0000${result.uuid}`
+                const saveOutcome = await attemptCredentialSave(
+                    credentialKey,
+                    'Save the AIOStreams password to the vault',
+                    () => saveAIOStreamsPassword(sourceBaseUrl, result.uuid, targetPassword),
+                )
+                const credentialSaved = saveOutcome === 'saved'
 
                 const addonUrl = `${sourceBaseUrl}/stremio/${result.uuid}/${result.encryptedPassword}/manifest.json`
                 try {
@@ -626,17 +655,19 @@ export function AIOStreamsSyncTab({
                     if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== sourceLocation) {
                         navigate(sourceLocation, { replace: true })
                     }
-                } catch (e: unknown) {
+                } catch {
                     return {
                         accountId,
                         accountName,
                         status: 'failed',
                         uuid: result.uuid,
                         installUrl: addonUrl,
-                        error: `Created user, install failed: ${e instanceof Error ? e.message : 'Unknown error'}`,
+                        credentialSaved,
+                        credentialKey,
+                        error: 'User created, but the addon could not be installed.',
                     }
                 }
-                return { accountId, accountName, status: 'created', uuid: result.uuid }
+                return { accountId, accountName, status: 'created', uuid: result.uuid, credentialSaved, credentialKey }
             } catch (e: unknown) {
                 return {
                     accountId,
@@ -652,10 +683,12 @@ export function AIOStreamsSyncTab({
 
         const createdCount = createdResults.filter(result => result.status === 'created').length
         const failedCount = createdResults.filter(result => result.status === 'failed').length
+        const unsavedCount = createdResults.filter(result => result.credentialSaved === false).length
         toast({
-            title: failedCount === 0 ? 'Target setups created' : 'Target setup creation partially complete',
-            description: `${createdCount} created, ${failedCount} failed`,
-            variant: failedCount > 0 ? 'destructive' : undefined,
+            title: failedCount === 0 && unsavedCount === 0 ? 'Target setups created' : 'Target setup creation partially complete',
+            description: `${createdCount} created, ${failedCount} failed`
+                + (unsavedCount > 0 ? `, ${unsavedCount} password${unsavedCount !== 1 ? 's' : ''} not saved` : ''),
+            variant: failedCount > 0 || unsavedCount > 0 ? 'destructive' : undefined,
         })
     }, [
         canCreateTargets,
@@ -671,6 +704,8 @@ export function AIOStreamsSyncTab({
         toast,
         navigate,
         instanceAccessKey,
+        attemptCredentialSave,
+        clearCredentialSaves,
     ])
 
     const handleRestoreTarget = useCallback(async (result: SyncResult) => {
@@ -1421,6 +1456,17 @@ export function AIOStreamsSyncTab({
                                                         {result.status === 'created' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
                                                         <span className="min-w-0 flex-1 truncate font-medium">{result.accountName}</span>
                                                         <span className="truncate">{result.status === 'created' ? `Created ${result.uuid?.slice(0, 8)}...` : result.error}</span>
+                                                        {result.credentialSaved === false && (
+                                                            <span className="flex items-center gap-1 text-warning">
+                                                                <AlertTriangle className="h-3 w-3" /> Password not saved
+                                                                {result.credentialKey && pendingCredentialSaves.some(p => p.key === result.credentialKey) ? (
+                                                                    <button type="button" onClick={() => retryVaultSave(result.credentialKey!)} disabled={retryingCredentialSaves.includes(result.credentialKey)}
+                                                                        className="font-semibold underline disabled:opacity-60">Retry</button>
+                                                                ) : (
+                                                                    <span>Retry expired. Save the password manually.</span>
+                                                                )}
+                                                            </span>
+                                                        )}
                                                         {result.installUrl && (
                                                             <Tooltip content="Install URLs include the encrypted AIOStreams password. Only share with trusted Stremio accounts.">
                                                             <div className="flex items-center gap-1">

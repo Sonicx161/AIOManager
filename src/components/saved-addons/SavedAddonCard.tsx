@@ -25,6 +25,7 @@ import { SavedAddonDeploymentBadge } from './SavedAddonDeploymentBadge'
 import { PlatformSourceChip } from '@/components/addons/PlatformSourceChip'
 import { SavedAddonIcon } from './SavedAddonIcon'
 import { StatusDot } from '@/components/common/StatusDot'
+import { addonHealthStatus } from '@/components/addons/addon-card-helpers'
 import { useSavedAddonActions } from './hooks/useSavedAddonActions'
 import { SourceUrlBox } from '@/components/addons/SourceUrlBox'
 
@@ -77,6 +78,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
   } = useSavedAddonActions({ savedAddon, latestVersion, manifestChange, onUpdate })
   const detailsMounted = useEverTrue(showDetails)
   const deleteMounted = useEverTrue(showDeleteDialog)
+  // Availability only; restore state below stays a separate badge with its own meaning.
+  const health = savedAddon.health ? addonHealthStatus(savedAddon.health.isOnline) : null
 
   const handleDelete = () => {
     setShowDeleteDialog(true)
@@ -144,12 +147,12 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                   className="h-full w-full"
                   textClassName="text-lg text-foreground"
                 />
-                {savedAddon.health && (
+                {health && (
                   <StatusDot
-                    tone={savedAddon.health.isOnline ? 'success' : 'destructive'}
-                    label={savedAddon.health.isOnline ? 'Online' : 'Offline'}
+                    tone={health.tone}
+                    label={health.label}
                     tooltip={getHealthTooltip()}
-                    pulse={savedAddon.health.isOnline}
+                    pulse={health.pulse}
                   />
                 )}
               </div>

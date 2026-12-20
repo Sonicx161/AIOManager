@@ -35,6 +35,8 @@ import {
     BellOff,
     Zap,
     AlertTriangle,
+    ArrowRight,
+    X,
 } from 'lucide-react'
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useFailoverStore } from '@/store/failoverStore'
@@ -53,6 +55,7 @@ import { PALETTE_CATEGORY_ORDER, buildPaletteActions, resolvePaletteShortcut, ty
 import { getAllPendingPush } from '@/lib/sync/pending-push'
 import { syncPendingAndCloud } from '@/lib/sync-now'
 import { maskAccountLabel, maskEmailLevel } from '@/lib/utils'
+import { useCoarsePointer } from '@/hooks/use-coarse-pointer'
 import { isAIOStreamsAddon, parseAIOStreamsUrl } from '@/lib/aiostreams-utils'
 import { isAIOMetadataAddon, parseAIOMetadataUrl } from '@/lib/aiometadata-utils'
 import { dedupeByInstallUrl, filterCommandsByQuery, groupCommandsByCategory } from '@/lib/command-search'
@@ -140,6 +143,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
         setScrollRoot(node)
     }, [])
     const navigate = useNavigate()
+    const coarsePointer = useCoarsePointer()
     const accounts = useAccountStore((s) => indexActive ? s.accounts : NO_ACCOUNTS)
     const syncAllAccounts = useAccountStore((s) => s.syncAllAccounts)
     const signedIn = useSyncStore((s) => s.auth.isAuthenticated)
@@ -822,21 +826,27 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                         </div>
                     )}
                 </div>
-                {item.hint && (
+                {item.hint && !coarsePointer && (
                     <span className="hidden flex-shrink-0 items-center gap-1 sm:flex" aria-hidden="true">
                         {item.hint.map((key) => (
                             <kbd key={key} data-theme-part="badge" className="min-w-[1.5rem] rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-center font-mono text-[11px] text-muted-foreground shadow-sm">{key}</kbd>
                         ))}
                     </span>
                 )}
-                {isSelected && (
+                {isSelected && (coarsePointer ? (
+                    // Touch has no Enter key: one arrow pill, at least 44x44, while the
+                    // whole row stays the real accept target.
+                    <span className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary" aria-hidden="true">
+                        <ArrowRight className="h-5 w-5" />
+                    </span>
+                ) : (
                     <span className="flex flex-shrink-0 items-center gap-1 text-primary" aria-hidden="true">
                         <kbd data-theme-part="badge" className="inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border/50 bg-background/40 px-1 font-mono text-[11px] shadow-sm">
                             <CornerDownLeft className="h-3 w-3" />
                         </kbd>
                         <span className="hidden text-[11px] font-medium sm:inline">Open</span>
                     </span>
-                )}
+                ))}
             </button>
         )
 
@@ -869,11 +879,13 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                         className="h-6 w-full min-w-0 flex-1 border-0 bg-transparent p-0 text-base font-medium text-foreground outline-none placeholder:text-muted-foreground/55 focus:ring-0 sm:text-sm"
                     />
                     <button data-theme-part="button"
+                        type="button"
                         onClick={() => setOpen(false)}
-                        className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-border/50 bg-background/40 px-2 py-1 text-[11px] text-muted-foreground shadow-sm transition-colors hover:bg-muted/60 hover:text-foreground"
+                        aria-label={coarsePointer ? 'Close command palette' : undefined}
+                        className={`${coarsePointer ? 'inline-flex min-h-11 min-w-11 justify-center' : 'hidden sm:inline-flex'} items-center gap-1 rounded-lg border border-border/50 bg-background/40 px-2 py-1 text-[11px] text-muted-foreground shadow-sm transition-colors hover:bg-muted/60 hover:text-foreground`}
                     >
-                        <kbd className="font-mono">Esc</kbd>
-                        <span className="font-medium">Close</span>
+                        {coarsePointer ? <X className="h-4 w-4" /> : <kbd className="font-mono">Esc</kbd>}
+                        <span className={coarsePointer ? 'sr-only' : 'font-medium'}>Close</span>
                     </button>
                 </div>
 
@@ -904,6 +916,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                 </ScrollArea>
 
 
+                {!coarsePointer && (
                 <div data-theme-part="toolbar" className="m-3 mt-0 hidden items-center gap-4 rounded-2xl border border-border/35 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground sm:flex">
                     <span className="flex items-center gap-1">
                         <kbd data-theme-part="badge" className="rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-xs shadow-sm">↑↓</kbd>
@@ -922,6 +935,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                         {subList ? 'Back' : 'Close'}
                     </span>
                 </div>
+                )}
             </DialogContent>
         </Dialog>
         </>

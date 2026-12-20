@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { mapConcurrent } from '@/lib/concurrency'
 import { useAccountStore } from '@/store/accountStore'
 import { useNavigate } from 'react-router-dom'
+import { useCredentialSaveQueue } from '@/components/addons/credential-save'
 import {
     fetchAIOMetadataConfig,
     updateAIOMetadataConfig,
@@ -108,6 +109,10 @@ interface CreateResult {
     uuid?: string
     installUrl?: string
     error?: string
+    /** False when the remote user was created but the local vault write failed. */
+    credentialSaved?: boolean
+    /** Identity of the failed local write, for an in-place retry. */
+    credentialKey?: string
 }
 
 interface SyncReceipt {
@@ -282,6 +287,23 @@ export function AIOMetadataSyncTab({
     const [showCreatePassword, setShowCreatePassword] = useState(false)
     const [creating, setCreating] = useState(false)
     const [createResults, setCreateResults] = useState<CreateResult[]>([])
+    const {
+        attempt: attemptCredentialSave,
+        retry: retryCredentialSave,
+        clear: clearCredentialSaves,
+        pending: pendingCredentialSaves,
+        retrying: retryingCredentialSaves,
+    } = useCredentialSaveQueue(JSON.stringify([sourceBaseUrl, sourceUuid]))
+
+    const retryVaultSave = useCallback(async (key: string) => {
+        const outcome = await retryCredentialSave(key)
+        if (outcome === 'saved') {
+            setCreateResults(prev => prev.map(r => (r.credentialKey === key ? { ...r, credentialSaved: true } : r)))
+            toast({ title: 'Password saved', description: 'The credential is now stored in the vault.' })
+        } else if (outcome === 'failed') {
+            toast({ title: 'Password still not saved', description: 'Unlock the vault or sign in again, then retry.', variant: 'destructive' })
+        }
+    }, [retryCredentialSave, toast])
 
     useEffect(() => {
         const valid = new Set(targetOptions.map(t => t.transportUrl))
@@ -597,6 +619,7 @@ export function AIOMetadataSyncTab({
         if (!canCreate) return
         setCreating(true)
         setCreateResults([])
+        clearCredentialSaves()
         const accountById = new Map(missingAccounts.map(a => [a.accountId, a]))
         const baseConfig = buildNewConfig(sourceConfig, syncMode, selectedGroups, copyBranding)
         const password = createPassword.trim()
@@ -606,14 +629,20 @@ export function AIOMetadataSyncTab({
             const accountName = accountById.get(accountId)?.accountName ?? accountId
             try {
                 const { uuid, installUrl } = await createAIOMetadataUser(sourceBaseUrl, password, cloneAIOMetadataConfig(baseConfig), addonPassword || undefined)
-                try { await saveAIOMetadataPassword(sourceBaseUrl, uuid, password) } catch {}
+                const credentialKey = `${sourceBaseUrl}\u0000${uuid}`
+                const saveOutcome = await attemptCredentialSave(
+                    credentialKey,
+                    'Save the AIOMetadata password to the vault',
+                    () => saveAIOMetadataPassword(sourceBaseUrl, uuid, password),
+                )
+                const credentialSaved = saveOutcome === 'saved'
                 try {
                     await installAddonToAccount(accountId, installUrl)
                     if (`${window.location.pathname}${window.location.search}` !== loc) navigate(loc, { replace: true })
-                } catch (e: unknown) {
-                    return { accountId, accountName, status: 'failed', uuid, installUrl, error: `Created user, install failed: ${e instanceof Error ? e.message : 'Unknown error'}` }
+                } catch {
+                    return { accountId, accountName, status: 'failed', uuid, installUrl, credentialSaved, credentialKey, error: 'User created, but the addon could not be installed.' }
                 }
-                return { accountId, accountName, status: 'created', uuid }
+                return { accountId, accountName, status: 'created', uuid, credentialSaved, credentialKey }
             } catch (e: unknown) {
                 return { accountId, accountName, status: 'failed', error: e instanceof Error ? e.message : 'Unknown error' }
             }
@@ -623,12 +652,14 @@ export function AIOMetadataSyncTab({
         setCreating(false)
         const createdCount = out.filter(r => r.status === 'created').length
         const failCount = out.filter(r => r.status === 'failed').length
+        const unsavedCount = out.filter(r => r.credentialSaved === false).length
         toast({
-            title: failCount === 0 ? 'Setups deployed' : 'Deploy partially complete',
-            description: `${createdCount} created, ${failCount} failed`,
-            variant: failCount > 0 ? 'destructive' : undefined,
+            title: failCount === 0 && unsavedCount === 0 ? 'Setups deployed' : 'Deploy partially complete',
+            description: `${createdCount} created, ${failCount} failed`
+                + (unsavedCount > 0 ? `, ${unsavedCount} password${unsavedCount !== 1 ? 's' : ''} not saved` : ''),
+            variant: failCount > 0 || unsavedCount > 0 ? 'destructive' : undefined,
         })
-    }, [canCreate, missingAccounts, sourceConfig, syncMode, selectedGroups, copyBranding, createPassword, createIds, sourceBaseUrl, addonPassword, installAddonToAccount, navigate, toast])
+    }, [canCreate, missingAccounts, sourceConfig, syncMode, selectedGroups, copyBranding, createPassword, createIds, sourceBaseUrl, addonPassword, installAddonToAccount, navigate, toast, attemptCredentialSave, clearCredentialSaves])
 
     if (targetOptions.length === 0 && missingAccounts.length === 0) {
         return (
@@ -750,7 +781,13 @@ export function AIOMetadataSyncTab({
                                         <Checkbox checked={active} disabled={creating} onCheckedChange={() => toggleCreate(account.accountId)} />
                                         <span className="min-w-0 flex-1 truncate font-medium">{account.accountName}</span>
                                         {result && (result.status === 'created'
-                                            ? <CheckCircle2 className="w-4 h-4 text-success" />
+                                            ? (result.credentialSaved === false
+                                                ? <Tooltip content="User created, but the password was not saved to the vault.">
+                                                    <TooltipTrigger asChild>
+                                                        <AlertTriangle className="w-4 h-4 text-warning" />
+                                                    </TooltipTrigger>
+                                                </Tooltip>
+                                                : <CheckCircle2 className="w-4 h-4 text-success" />)
                                             : <Tooltip content={result.error}>
                                                 <TooltipTrigger asChild>
                                                     <span className="text-destructive">Failed</span>
@@ -791,6 +828,17 @@ export function AIOMetadataSyncTab({
                                         {result.status === 'created' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
                                         <span className="min-w-0 flex-1 truncate font-medium">{result.accountName}</span>
                                         <span className="truncate">{result.status === 'created' ? `Created ${result.uuid?.slice(0, 8)}…` : result.error}</span>
+                                        {result.credentialSaved === false && (
+                                            <span className="flex items-center gap-1 text-warning">
+                                                <AlertTriangle className="h-3 w-3" /> Password not saved
+                                                {result.credentialKey && pendingCredentialSaves.some(p => p.key === result.credentialKey) ? (
+                                                    <button type="button" onClick={() => retryVaultSave(result.credentialKey!)} disabled={retryingCredentialSaves.includes(result.credentialKey)}
+                                                        className="font-semibold underline disabled:opacity-60">Retry</button>
+                                                ) : (
+                                                    <span>Retry expired. Save the password manually.</span>
+                                                )}
+                                            </span>
+                                        )}
                                         {result.installUrl && (
                                             <CopyButton value={result.installUrl} variant="ghost" aria-label={`Copy install URL for ${result.accountName}`}>
                                                 <span className="ml-1 text-xs font-medium">Copy URL</span>

@@ -118,8 +118,25 @@ interface VerdictContext {
   platformLabel: (platformId: string) => string
 }
 
-function reconnectReason(rule: OverviewRule, platformLabel: (platformId: string) => string) {
-  return `${platformLabel(rule.platform || 'stremio')} login expired. Reconnect to keep failover running`
+/**
+ * The platform a rule's sign-in belongs to: the live binding wins over a stale rule
+ * stamp, then the stamp itself. The legacy root auth key is one implicit Stremio
+ * sign-in, so it only names Stremio when no other connection could own the rule.
+ */
+function ruleSignInPlatform(rule: OverviewRule, account: OverviewAccount): string | null {
+  const connections = account.connections || []
+  const bound = rule.connectionId ? connections.find(connection => connection.id === rule.connectionId) : undefined
+  if (bound?.platform) return bound.platform
+  if (rule.platform) return rule.platform
+  if (account.authKey && connections.every(connection => connection.platform === 'stremio')) return 'stremio'
+  return null
+}
+
+function reconnectReason(rule: OverviewRule, account: OverviewAccount, platformLabel: (platformId: string) => string) {
+  const platform = ruleSignInPlatform(rule, account)
+  return platform
+    ? `${platformLabel(platform)} login expired. Reconnect to keep failover running`
+    : 'A login expired. Reconnect to keep failover running'
 }
 
 // Expiry belongs to the login the rule runs on, never to the account-level status of another platform's login.
@@ -138,7 +155,7 @@ function judge(rule: OverviewRule, { account, fix, now, nameOf, platformLabel }:
     const skip = rule.skipReason ? AUTOPILOT_SKIP_DETAIL[rule.skipReason] : null
     const age = checkedAge(rule.lastCheck, now)
     const reasons: Record<AutopilotRuleFix, string> = {
-      reconnect: reconnectReason(rule, platformLabel),
+      reconnect: reconnectReason(rule, account, platformLabel),
       'edit-chain': 'An addon is in two rules here. Autopilot skips it',
       'retry-conflict': ruleConflictDetail(rule) || AUTOPILOT_FIX_DETAIL['retry-conflict'],
       restore: skip || AUTOPILOT_FIX_DETAIL.restore,
@@ -151,7 +168,7 @@ function judge(rule: OverviewRule, { account, fix, now, nameOf, platformLabel }:
     return { state: 'need', reason: reasons[fix] }
   }
 
-  if (rule.isActive && ruleLoginExpired(rule, account)) return { state: 'need', reason: reconnectReason(rule, platformLabel) }
+  if (rule.isActive && ruleLoginExpired(rule, account)) return { state: 'need', reason: reconnectReason(rule, account, platformLabel) }
   if (!rule.isActive) return { state: 'pause', reason: 'Paused by you' }
 
   const chain = rule.priorityChain

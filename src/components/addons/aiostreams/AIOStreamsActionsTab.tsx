@@ -31,6 +31,8 @@ import {
 import { mapConcurrent } from '@/lib/concurrency'
 import { KNOWN_AIOSTREAMS_INSTANCES, mergeInstanceOptions } from '@/lib/known-instances'
 import { useNavigate } from 'react-router-dom'
+import { useCredentialSaveQueue } from '@/components/addons/credential-save'
+import { normalizeAddonUrl } from '@/lib/addon-url'
 
 interface AIOStreamsActionsTabProps {
     sourceConfig: Record<string, unknown>
@@ -49,6 +51,10 @@ interface BatchResult {
     uuid?: string
     installUrl?: string
     error?: string
+    /** False when the remote user was created but the local vault write failed. */
+    credentialSaved?: boolean
+    /** Identity of the failed local write, for an in-place retry. */
+    credentialKey?: string
 }
 
 const AIOSTREAMS_BATCH_CONCURRENCY = 4
@@ -80,7 +86,8 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
     const [showCreatePassword, setShowCreatePassword] = useState(false)
     const [prefillConfig, setPrefillConfig] = useState(true)
     const [creating, setCreating] = useState(false)
-    const [createResult, setCreateResult] = useState<{ uuid: string; encryptedPassword: string } | null>(null)
+    const [createResult, setCreateResult] = useState<{ uuid: string; encryptedPassword: string; baseUrl: string } | null>(null)
+    const [createVault, setCreateVault] = useState<{ key: string; saved: boolean } | null>(null)
     const [createError, setCreateError] = useState('')
 
     const [deletePassword, setDeletePassword] = useState('')
@@ -99,59 +106,137 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
     const [batchCreating, setBatchCreating] = useState(false)
     const [batchResults, setBatchResults] = useState<BatchResult[]>([])
     const [batchPrefill, setBatchPrefill] = useState(true)
+    const [cleanup, setDeleteCleanup] = useState<{ scope: string; vaultKey: string; addonKey: string; vaultLabel: string; addonLabel: string; vaultDone: boolean; addonDone: boolean } | null>(null)
 
     const activeBaseUrl = useCustomUrl ? customUrl : createBaseUrl
+    const {
+        attempt: attemptCredentialSave,
+        retry: retryCredentialSave,
+        clear: clearCredentialSaves,
+        pending: pendingCredentialSaves,
+        retrying: retryingCredentialSaves,
+    } = useCredentialSaveQueue(activeBaseUrl)
+
+    // Deletion belongs to the source setup, independent of the create form.
+    const profileId = accountById.get(accountId)?.activeProfileId
+    const deleteScope = JSON.stringify([baseUrl, uuid, accountId])
+    const deleteCleanup = cleanup?.scope === deleteScope ? cleanup : null
+    const { attempt: attemptCleanup, retry: retryCleanup, pending: pendingCleanup, retrying: retryingCleanup } = useCredentialSaveQueue(deleteScope)
+
+    const retryLocalStep = useCallback(async (key: string, isCleanup = false) => {
+        const outcome = await (isCleanup ? retryCleanup : retryCredentialSave)(key)
+        if (outcome === 'saved') {
+            setCreateVault(prev => (prev?.key === key ? { ...prev, saved: true } : prev))
+            setBatchResults(prev => prev.map(r => (r.credentialKey === key ? { ...r, credentialSaved: true } : r)))
+            setDeleteCleanup(prev => {
+                if (!prev) return prev
+                if (prev.vaultKey === key) return { ...prev, vaultDone: true }
+                if (prev.addonKey === key) return { ...prev, addonDone: true }
+                return prev
+            })
+            toast({ title: 'Retry succeeded', description: 'The local step is now complete.' })
+        } else if (outcome === 'failed') {
+            toast({ title: 'Retry failed', description: 'The local step is still incomplete. Unlock the vault or sign in again, then retry.', variant: 'destructive' })
+        }
+    }, [retryCredentialSave, retryCleanup, toast])
 
     const handleCreate = useCallback(async () => {
         if (creating || !activeBaseUrl || !createPassword.trim()) return
         setCreating(true)
         setCreateError('')
         setCreateResult(null)
+        setCreateVault(null)
         setAddedAccountIds(new Set())
+        clearCredentialSaves()
         try {
             const password = createPassword.trim()
             try { await fetchAIOStreamsStatus(activeBaseUrl) } catch { throw new Error('Instance unreachable') }
             const config = prefillConfig ? sanitizeAIOStreamsConfigForCreate(sourceConfig) : {}
             const result = await createAIOStreamsUser(activeBaseUrl, password, config)
-            setCreateResult(result)
-            try {
-                await saveAIOStreamsPassword(activeBaseUrl, result.uuid, password)
-            } catch {}
-            toast({ title: 'User created', description: `UUID: ${result.uuid.slice(0, 8)}…` })
+            const key = `${activeBaseUrl}\u0000${result.uuid}`
+            const saveOutcome = await attemptCredentialSave(
+                key,
+                'Save the AIOStreams password to the vault',
+                () => saveAIOStreamsPassword(activeBaseUrl, result.uuid, password),
+            )
+            setCreateVault({ key, saved: saveOutcome === 'saved' })
+            setCreateResult({ ...result, baseUrl: activeBaseUrl })
+            toast(saveOutcome === 'saved'
+                ? { title: 'User created', description: `UUID: ${result.uuid.slice(0, 8)}…` }
+                : { title: 'User created', description: 'The password could not be saved to the vault.', variant: 'destructive' })
         } catch (e: unknown) {
             setCreateError(e instanceof Error ? e.message : 'Failed to create user')
         } finally {
             setCreating(false)
         }
-    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, toast])
+    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, attemptCredentialSave, clearCredentialSaves, toast])
 
     const handleDelete = useCallback(async () => {
-        if (deleting || !deletePassword.trim()) return
+        if (deleting || deleteCleanup || !deletePassword.trim()) return
         setDeleting(true)
+        setDeleteCleanup(null)
         try {
             await deleteAIOStreamsUser(baseUrl, uuid, deletePassword)
-            try { await removeAIOStreamsPassword(baseUrl, uuid) } catch {}
-            try { await useAccountStore.getState().removeAddonFromAccount(accountId, transportUrl) } catch {}
-            toast({ title: 'User deleted', description: 'The AIOStreams user, vault entry, and addon have been removed.' })
-            onClose()
-        } catch (e: unknown) {
+            // The remote user is gone; the confirmation secret is no longer needed.
+            setDeletePassword('')
+            const vaultKey = 'delete:vault'
+            const addonKey = 'delete:addon'
+            const vaultLabel = 'Remove the saved password'
+            const addonLabel = 'Detach the addon from the original profile'
+            const vaultOutcome = await attemptCleanup(
+                vaultKey,
+                vaultLabel,
+                () => removeAIOStreamsPassword(baseUrl, uuid),
+            )
+            const addonOutcome = await attemptCleanup(
+                addonKey,
+                addonLabel,
+                () => {
+                    // Idempotent: a retry after a partial removal must not add a second changelog entry.
+                    const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
+                    if (account && account.activeProfileId !== profileId) throw new Error('Original profile required')
+                    const target = normalizeAddonUrl(transportUrl)
+                    if (!account?.addons.some(a => normalizeAddonUrl(a.transportUrl) === target)) return Promise.resolve()
+                    return useAccountStore.getState().removeAddonFromAccount(accountId, transportUrl)
+                },
+            )
+            if (vaultOutcome === 'saved' && addonOutcome === 'saved') {
+                toast({ title: 'User deleted', description: 'The AIOStreams user, vault entry, and addon have been removed.' })
+                onClose()
+            } else {
+                setDeleteCleanup({
+                    scope: deleteScope,
+                    vaultKey,
+                    addonKey,
+                    vaultLabel,
+                    addonLabel,
+                    vaultDone: vaultOutcome === 'saved',
+                    addonDone: addonOutcome === 'saved',
+                })
+                toast({
+                    title: 'User deleted. Cleanup incomplete',
+                    description: 'Retry the remaining steps below. This will not delete the user again.',
+                    variant: 'destructive',
+                })
+            }
+        } catch {
             toast({
                 title: 'Delete failed',
-                description: e instanceof Error ? e.message : 'Unknown error',
+                description: 'The AIOStreams user could not be deleted. Check the password and try again.',
                 variant: 'destructive',
             })
         } finally {
             setDeleting(false)
             setShowDeleteConfirm(false)
         }
-    }, [deleting, baseUrl, uuid, deletePassword, accountId, transportUrl, toast, onClose])
+    }, [deleting, baseUrl, uuid, deletePassword, accountId, transportUrl, deleteCleanup, deleteScope, profileId, attemptCleanup, toast, onClose])
 
     const handleAddToAccount = useCallback(async (accountId: string) => {
         if (!createResult) return
         setAddingToAccount(accountId)
         const sourceLocation = sourceLocationRef.current
         try {
-            const addonUrl = `${activeBaseUrl}/stremio/${createResult.uuid}/${createResult.encryptedPassword}/manifest.json`
+            const addonUrl = `${createResult.baseUrl}/stremio/${createResult.uuid}/${createResult.encryptedPassword}/manifest.json`
             await installAddonToAccount(accountId, addonUrl)
             if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== sourceLocation) {
                 navigate(sourceLocation, { replace: true })
@@ -168,12 +253,13 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
         } finally {
             setAddingToAccount(null)
         }
-    }, [createResult, activeBaseUrl, installAddonToAccount, accountById, toast, navigate])
+    }, [createResult, installAddonToAccount, accountById, toast, navigate])
 
     const handleBatchCreate = useCallback(async () => {
         if (batchCreating || !activeBaseUrl || !batchPassword.trim() || batchSelectedAccounts.size === 0) return
         setBatchCreating(true)
         setBatchResults([])
+        clearCredentialSaves()
 
         try {
             await fetchAIOStreamsStatus(activeBaseUrl)
@@ -212,9 +298,13 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
 
             try {
                 const result = await createAIOStreamsUser(activeBaseUrl, password, JSON.parse(JSON.stringify(config)))
-                try {
-                    await saveAIOStreamsPassword(activeBaseUrl, result.uuid, password)
-                } catch {}
+                const credentialKey = `${activeBaseUrl}\u0000${result.uuid}`
+                const saveOutcome = await attemptCredentialSave(
+                    credentialKey,
+                    'Save the AIOStreams password to the vault',
+                    () => saveAIOStreamsPassword(activeBaseUrl, result.uuid, password),
+                )
+                const credentialSaved = saveOutcome === 'saved'
 
                 const addonUrl = `${activeBaseUrl}/stremio/${result.uuid}/${result.encryptedPassword}/manifest.json`
                 try {
@@ -222,18 +312,20 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                     if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== sourceLocation) {
                         navigate(sourceLocation, { replace: true })
                     }
-                } catch (e: unknown) {
+                } catch {
                     return {
                         accountId,
                         accountName,
                         success: false,
                         uuid: result.uuid,
                         installUrl: addonUrl,
-                        error: `User created, install failed: ${e instanceof Error ? e.message : 'Unknown error'}`,
+                        credentialSaved,
+                        credentialKey,
+                        error: 'User created, but the addon could not be installed.',
                     }
                 }
 
-                return { accountId, accountName, success: true, uuid: result.uuid }
+                return { accountId, accountName, success: true, uuid: result.uuid, credentialSaved, credentialKey }
             } catch (e: unknown) {
                 return {
                     accountId,
@@ -252,14 +344,16 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
         const successCount = results.filter(r => r.success).length
         const failCount = results.filter(r => !r.success).length
         const skipCount = skipped.length
-        if (failCount === 0 && skipCount === 0) {
+        const unsavedCount = results.filter(r => r.credentialSaved === false).length
+        const unsavedNote = unsavedCount > 0 ? `, ${unsavedCount} password${unsavedCount !== 1 ? 's' : ''} not saved` : ''
+        if (failCount === 0 && skipCount === 0 && unsavedCount === 0) {
             toast({ title: 'Batch create complete', description: `${successCount} user${successCount !== 1 ? 's' : ''} created and installed` })
-        } else if (skipCount > 0 && failCount === skipCount) {
+        } else if (skipCount > 0 && failCount === skipCount && unsavedCount === 0) {
             toast({ title: 'Batch create skipped', description: `${skipCount} account${skipCount !== 1 ? 's' : ''} already had this instance`, variant: 'destructive' })
         } else {
-            toast({ title: 'Batch create partially complete', description: `${successCount} succeeded, ${failCount} failed`, variant: 'destructive' })
+            toast({ title: 'Batch create partially complete', description: `${successCount} succeeded, ${failCount} failed${unsavedNote}`, variant: 'destructive' })
         }
-    }, [batchCreating, activeBaseUrl, batchPassword, batchSelectedAccounts, batchPrefill, sourceConfig, accountById, installAddonToAccount, toast, navigate])
+    }, [batchCreating, activeBaseUrl, batchPassword, batchSelectedAccounts, batchPrefill, sourceConfig, accountById, installAddonToAccount, toast, navigate, attemptCredentialSave, clearCredentialSaves])
 
     const toggleBatchAccount = (accountId: string) => {
         setBatchSelectedAccounts(prev => {
@@ -388,9 +482,22 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                                     </div>
                                 </div>
                             </div>
-                            <p className="text-xs text-muted-foreground flex items-center gap-1">
-                                <Check className="w-3 h-3 text-success" /> Password saved to vault. Treat install URLs as sensitive.
-                            </p>
+                            {createVault?.saved === true ? (
+                                <p className="text-xs text-muted-foreground flex items-center gap-1">
+                                    <Check className="w-3 h-3 text-success" /> Password saved to vault. Treat install URLs as sensitive.
+                                </p>
+                            ) : (
+                                <div role="status" className="flex items-center gap-2 text-xs text-destructive">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>User created, but the password was not saved to the vault.</span>
+                                    {createVault && pendingCredentialSaves.some(p => p.key === createVault.key) ? (
+                                        <button type="button" onClick={() => retryLocalStep(createVault.key)} disabled={retryingCredentialSaves.includes(createVault.key)}
+                                            className="ml-auto font-semibold underline disabled:opacity-60">Retry</button>
+                                    ) : (
+                                        <span>Retry expired. Save the password manually.</span>
+                                    )}
+                                </div>
+                            )}
                             <div className="pt-3 border-t border-success/10 space-y-1.5">
                                 <p className="text-xs font-medium text-muted-foreground uppercase">Add to Account</p>
                                 {accounts.map(acc => {
@@ -553,6 +660,17 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                                     {r.uuid && (
                                         <span className="text-muted-foreground font-mono truncate">{r.uuid.slice(0, 8)}…</span>
                                     )}
+                                    {r.credentialSaved === false && (
+                                        <span className="flex items-center gap-1 text-warning">
+                                            <AlertTriangle className="w-3 h-3" /> Password not saved
+                                            {r.credentialKey && pendingCredentialSaves.some(p => p.key === r.credentialKey) ? (
+                                                <button type="button" onClick={() => retryLocalStep(r.credentialKey!)} disabled={retryingCredentialSaves.includes(r.credentialKey)}
+                                                    className="font-semibold underline disabled:opacity-60">Retry</button>
+                                            ) : (
+                                                <span>Retry expired. Save the password manually.</span>
+                                            )}
+                                        </span>
+                                    )}
                                     {!r.success && r.error && (
                                         <span className="text-destructive truncate ml-auto">{r.error}</span>
                                     )}
@@ -588,6 +706,35 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                     <p>Permanently deletes <span className="font-mono font-bold">{uuid.slice(0, 8)}…</span> and all configuration.</p>
                 </div>
 
+                {deleteCleanup && (
+                    <div role="status" data-theme-tone="status" data-theme-part="panel" className="space-y-2 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-xs">
+                        <p className="flex items-center gap-2 font-semibold text-destructive">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> User deleted. Finish local cleanup:
+                        </p>
+                        {[
+                            { key: deleteCleanup.vaultKey, label: deleteCleanup.vaultLabel, done: deleteCleanup.vaultDone },
+                            { key: deleteCleanup.addonKey, label: deleteCleanup.addonLabel, done: deleteCleanup.addonDone },
+                        ].filter(step => !step.done).map(step => (
+                            <div key={step.key} className="flex items-center gap-2">
+                                <span className="min-w-0 flex-1 truncate">{step.label}</span>
+                                {pendingCleanup.some(p => p.key === step.key) ? (
+                                    <button type="button" onClick={() => retryLocalStep(step.key, true)} disabled={retryingCleanup.includes(step.key)}
+                                        className="font-semibold underline disabled:opacity-60">Retry</button>
+                                ) : (
+                                    <span className="text-muted-foreground">Retry unavailable after the instance changed</span>
+                                )}
+                            </div>
+                        ))}
+                        {deleteCleanup.vaultDone && deleteCleanup.addonDone && (
+                            <div className="flex items-center gap-2 text-success">
+                                <Check className="w-3.5 h-3.5" /> Local cleanup complete.
+                                <button type="button" onClick={onClose} className="ml-auto font-semibold underline">Close</button>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {!deleteCleanup && (<>
                 <div className="space-y-2">
                     <label className="text-xs font-medium text-muted-foreground uppercase">Confirm password</label>
                     <div className="relative">
@@ -621,6 +768,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete User
                 </Button>
+                </>)}
             </div>
 
             <ConfirmationDialog

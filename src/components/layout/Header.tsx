@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { useMemo, useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useMemo, useState, useCallback, useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { preloadRouteChunk } from '@/routes'
 import { useTheme } from '@/contexts/ThemeContext'
@@ -68,14 +68,20 @@ interface MobileMoreTriggerProps {
   moreOpen: boolean
   setMoreOpen: (v: boolean | ((prev: boolean) => boolean)) => void
   isMoreActive: boolean
+  controlsId: string
+  triggerRef: RefObject<HTMLButtonElement | null>
 }
 
-function MobileMoreTrigger({ moreOpen, setMoreOpen, isMoreActive }: MobileMoreTriggerProps) {
+function MobileMoreTrigger({ moreOpen, setMoreOpen, isMoreActive, controlsId, triggerRef }: MobileMoreTriggerProps) {
   return (
     <button
+      ref={triggerRef}
+      type="button"
       data-theme-part="nav-item"
       data-state={isMoreActive || moreOpen ? 'active' : 'inactive'}
       aria-expanded={moreOpen}
+      aria-haspopup="dialog"
+      aria-controls={controlsId}
       onClick={() => setMoreOpen(v => !v)}
       className={`relative flex flex-col items-center justify-center pt-3 pb-1 px-1 w-full transition-colors ${isMoreActive || moreOpen ? 'text-primary' : 'text-muted-foreground hover:text-foreground'}`}
       aria-label="More options"
@@ -95,8 +101,61 @@ export function MobileBottomNav() {
   const wasPrimaryActive = useRef(false)
   const crossfade = wasPrimaryActive.current && isPrimaryActive
   const barRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const wasMoreOpen = useRef(false)
+  const sheetId = useId()
+  const sheetTitleId = useId()
 
   useEffect(() => { wasPrimaryActive.current = isPrimaryActive }, [isPrimaryActive])
+
+  // A route change always dismisses the sheet, including browser back/forward.
+  useEffect(() => { setMoreOpen(false) }, [location.pathname])
+
+  // Move focus into the sheet while it is open and hand it back to the trigger
+  // on close, so keyboard users never land on the offscreen (inert) panel.
+  useEffect(() => {
+    if (moreOpen) {
+      wasMoreOpen.current = true
+      const frame = requestAnimationFrame(() => sheetRef.current?.focus({ preventScroll: true }))
+      return () => cancelAnimationFrame(frame)
+    }
+    if (!wasMoreOpen.current) return
+    wasMoreOpen.current = false
+    triggerRef.current?.focus({ preventScroll: true })
+  }, [moreOpen])
+
+  const handleSheetKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setMoreOpen(false)
+      return
+    }
+    if (event.key !== 'Tab') return
+    const container = sheetRef.current
+    if (!container) return
+    const focusable = Array.from(container.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .filter(el => el.offsetParent !== null)
+    if (focusable.length === 0) {
+      event.preventDefault()
+      container.focus()
+      return
+    }
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    const active = document.activeElement
+    if (!focusable.includes(active as HTMLElement)) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus()
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  }, [])
 
   // The More sheet anchors to this bar's border-box height so taller themed bars and safe-area padding never overlap it.
   useEffect(() => {
@@ -105,7 +164,9 @@ export function MobileBottomNav() {
     const root = document.documentElement
     const syncBarHeight = () => {
       const h = el.getBoundingClientRect().height
-      if (h > 0) root.style.setProperty('--aioman-tabbar-height', `${Math.ceil(h)}px`)
+      // The portalled sheet outlives the bar's mobile breakpoint on rotation.
+      if (h === 0) setMoreOpen(false)
+      else root.style.setProperty('--aioman-tabbar-height', `${Math.ceil(h)}px`)
     }
     syncBarHeight()
     const observer = new ResizeObserver(syncBarHeight)
@@ -128,6 +189,7 @@ export function MobileBottomNav() {
             aria-current={isActive ? 'page' : undefined}
             key={item.to}
             to={item.to}
+            onClick={() => setMoreOpen(false)}
             onPointerEnter={() => preloadRouteChunk(item.to)}
             onFocus={() => preloadRouteChunk(item.to)}
             onTouchStart={() => preloadRouteChunk(item.to)}
@@ -139,7 +201,7 @@ export function MobileBottomNav() {
           </Link>
         )
       })}
-      <MobileMoreTrigger moreOpen={moreOpen} setMoreOpen={setMoreOpen} isMoreActive={isMoreActive} />
+      <MobileMoreTrigger moreOpen={moreOpen} setMoreOpen={setMoreOpen} isMoreActive={isMoreActive} controlsId={sheetId} triggerRef={triggerRef} />
 
       {createPortal(
         <>
@@ -150,22 +212,30 @@ export function MobileBottomNav() {
             className={`fixed inset-0 z-40 bg-black/20 backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${moreOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
             onClick={() => setMoreOpen(false)}
           />
-          <nav
+          <div
+            ref={sheetRef}
+            id={sheetId}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={sheetTitleId}
+            inert={!moreOpen}
+            tabIndex={-1}
+            onKeyDown={handleSheetKeyDown}
             data-theme-part="menu"
             data-theme-overlay=""
-            aria-label="Mobile navigation"
-            aria-hidden={!moreOpen}
-            inert={!moreOpen}
-            className={`fixed left-0 right-0 z-40 bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
-            style={{ bottom: 'var(--aioman-tabbar-height, 80px)' }}
+            className={`fixed left-0 right-0 z-40 overflow-y-auto overscroll-contain bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] outline-none transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
+            style={{
+              bottom: 'var(--aioman-tabbar-height, 80px)',
+              maxHeight: 'calc(100dvh - var(--aioman-tabbar-height, 80px) - env(safe-area-inset-top, 0px))',
+            }}
           >
             <div className="flex items-center justify-between px-5 pt-5 pb-3">
-                <span className="text-xs font-medium uppercase text-foreground/60">More</span>
+                <span id={sheetTitleId} className="text-xs font-medium uppercase text-foreground/60">More</span>
                 <Button variant="ghost" onClick={() => setMoreOpen(false)} className="h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
                     <X className="h-4 w-4" />
                 </Button>
             </div>
-            <div className="grid grid-cols-3 gap-3 px-4 pb-6">
+            <nav aria-label="Mobile navigation" className="grid grid-cols-3 gap-3 px-4 pb-6">
                 {MORE_NAV.map((item) => {
                     const isActive = item.match(location.pathname)
                     const Icon = item.icon
@@ -194,8 +264,8 @@ export function MobileBottomNav() {
                         </Link>
                 )
               })}
-            </div>
-          </nav>
+            </nav>
+          </div>
         </>,
         document.body
       )}

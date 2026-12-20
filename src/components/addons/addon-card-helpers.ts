@@ -119,6 +119,28 @@ export function resolveAddonLogo(addon: LogoTarget, index?: AddonLogoIndex | nul
     return usableLogo(identifyAddon(addon.transportUrl || '', { id: addon.manifest?.id, name: addon.manifest?.name }).logo)
 }
 
+export interface AddonHealthStatus {
+    tone: 'success' | 'destructive'
+    label: 'Online' | 'Offline'
+    pulse: boolean
+    tooltip: string
+}
+
+/**
+ * Availability dot shared by the installed addon card and the saved addon card.
+ * This is reachability only: a saved addon's restore state (restoring, circuit
+ * open) is a separate meaning and is rendered separately, never merged in here.
+ */
+export function addonHealthStatus(isOnline: boolean, error?: string | null): AddonHealthStatus {
+    const label = isOnline ? 'Online' : 'Offline'
+    return {
+        tone: isOnline ? 'success' : 'destructive',
+        label,
+        pulse: isOnline,
+        tooltip: isOnline ? label : error ? `Offline: ${error}` : label,
+    }
+}
+
 // First line of a markdown sticky note as plain text, for the card's one-line note preview.
 export function notePreview(note?: string | null): string {
     if (!note) return ''

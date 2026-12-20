@@ -54,7 +54,7 @@ import { AddonMetadataDialog } from './AddonMetadataDialog'
 import { CinemetaConfigurationDialog } from './CinemetaConfigurationDialog'
 import { PlatformSourceChip } from './PlatformSourceChip'
 import { addonPlatformChipState } from './platform-source'
-import { addonPropertySummary, autopilotRole, buildAddonLogoIndex, notePreview, resolveAddonLogo, type AddonLogoIndex, type AutopilotRole } from './addon-card-helpers'
+import { addonHealthStatus, addonPropertySummary, autopilotRole, buildAddonLogoIndex, notePreview, resolveAddonLogo, type AddonLogoIndex, type AutopilotRole } from './addon-card-helpers'
 import { StatusDot } from '@/components/common/StatusDot'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
@@ -858,7 +858,7 @@ export const AddonCard = React.memo(function AddonCard({
   const configureHidden = !!addon.metadata?.hideConfigure || (isCinemeta && addon.manifest?.behaviorHints?.configurable !== true)
   const propertySummary = addonPropertySummary({ official: isCinemeta, patched: isPatched, protected: !!addon.flags?.protected, configureHidden })
   const apRole = autopilotRole({ isPrimary, isPrimaryPaused, failoverPrimaryName, failoverPaused })
-  const healthLabel = isOnline ? 'Online' : (healthError ? `Offline: ${healthError}` : 'Offline')
+  const health = isOnline === undefined ? null : addonHealthStatus(isOnline, healthError)
   const noteLine = notePreview(addon.note)
   const noteAddonName = addon.metadata?.customName || addon.manifest.name || 'Addon'
   const menuTriggerClass = '-mr-1 h-8 w-7 shrink-0 rounded-full p-0 max-sm:-mr-2 max-sm:h-11 max-sm:w-11 text-muted-foreground hover:bg-muted/45 hover:text-foreground'
@@ -909,8 +909,8 @@ export const AddonCard = React.memo(function AddonCard({
                     className={cn('h-full w-full', dimClass)}
                     textClassName="text-xs"
                   />
-                  {isOnline !== undefined && (
-                    <StatusDot tone={isOnline ? 'success' : 'destructive'} label={isOnline ? 'Online' : 'Offline'} tooltip={healthLabel} pulse={isOnline} />
+                  {health && (
+                    <StatusDot tone={health.tone} label={health.label} tooltip={health.tooltip} pulse={health.pulse} />
                   )}
                 </div>
 
@@ -1209,8 +1209,8 @@ export const AddonCard = React.memo(function AddonCard({
                   className={cn('h-11 w-11', dimClass)}
                   textClassName="text-sm"
                 />
-                {isOnline !== undefined && (
-                  <StatusDot tone={isOnline ? 'success' : 'destructive'} label={isOnline ? 'Online' : 'Offline'} tooltip={healthLabel} pulse={isOnline} />
+                {health && (
+                  <StatusDot tone={health.tone} label={health.label} tooltip={health.tooltip} pulse={health.pulse} />
                 )}
               </div>
               <div className={cn('flex flex-col min-w-0', dimClass)}>

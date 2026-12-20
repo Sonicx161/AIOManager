@@ -64,4 +64,22 @@ export default [
       }],
     },
   },
+  {
+    // These modules own platform-neutral labels and sync copy. Never turn an
+    // unknown platform into Stremio: resolve the rule's bound connection, use
+    // the explicit legacy-root case, or keep the copy neutral.
+    files: ['src/lib/account-status.ts', 'src/lib/failover-overview.ts', 'src/lib/sync-error-copy.ts', 'src/lib/sync/pending-summary.ts'],
+    rules: {
+      'no-restricted-syntax': ['error',
+        {
+          selector: "LogicalExpression[operator=/^(\\|\\||\\?\\?)$/] > Literal.right[value=/^stremio$/i]",
+          message: 'Do not default an unknown platform to Stremio: resolve the bound connection or keep the copy neutral.',
+        },
+        {
+          selector: "AssignmentPattern > Literal.right[value=/^stremio$/i]",
+          message: 'Do not default a missing platform to Stremio: resolve the bound connection or keep the copy neutral.',
+        },
+      ],
+    },
+  },
 ]

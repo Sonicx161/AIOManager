@@ -10,6 +10,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { DiscardChangesDialog } from '@/components/ui/discard-changes-dialog'
 import { useUIStore } from '@/store/uiStore'
 import { useAccountStore } from '@/store/accountStore'
 import { ClipboardPaste, Zap, Loader2 } from 'lucide-react'
@@ -29,6 +30,7 @@ export function AddonInstaller() {
   const [error, setError] = useState('')
   const [installing, setInstalling] = useState(false)
   const [isClipboardScanActive, setIsClipboardScanActive] = useState(false)
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false)
   const addonUrlRef = useRef(addonUrl)
   addonUrlRef.current = addonUrl
   const [debouncedUrl, setDebouncedUrl] = useState('')
@@ -59,6 +61,8 @@ export function AddonInstaller() {
       return
     }
 
+    setDiscardConfirmOpen(false)
+
     const checkClipboard = async () => {
       try {
         if (!navigator.clipboard) return
@@ -79,9 +83,19 @@ export function AddonInstaller() {
   }, [isOpen])
 
   const handleClose = () => {
+    setDiscardConfirmOpen(false)
     setAddonUrl('')
     setError('')
     closeDialog()
+  }
+
+  // Escaping, the backdrop or the X only throws the URL away after an explicit Discard.
+  const requestClose = () => {
+    if (addonUrl.trim() !== '') {
+      setDiscardConfirmOpen(true)
+      return
+    }
+    handleClose()
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -131,7 +145,8 @@ export function AddonInstaller() {
   }
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
+    <>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose() }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Install Addon</DialogTitle>
@@ -224,5 +239,12 @@ export function AddonInstaller() {
         </form>
       </DialogContent>
     </Dialog>
+    <DiscardChangesDialog
+      open={discardConfirmOpen && isOpen}
+      onOpenChange={setDiscardConfirmOpen}
+      onDiscard={handleClose}
+      description="The addon URL you entered will be lost."
+    />
+    </>
   )
 }

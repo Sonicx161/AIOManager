@@ -1,6 +1,7 @@
 import { AddonDescriptor } from '@/types/addon'
 import { useVaultStore } from '@/store/vaultStore'
 import type { VaultKey } from '@/types/vault'
+import { findAddonVaultEntry } from './addon-vault-entry'
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import {
@@ -184,20 +185,16 @@ export function vaultEntryName(baseUrl: string, uuid: string): string {
 export function getStoredAIOMetadataPassword(baseUrl: string, uuid: string): string | null {
     const { keys, isLocked } = useVaultStore.getState()
     if (isLocked) return null
-    const structured = keys.find(k => k.provider === 'aiometadata' && k.addonUuid === uuid && k.serverUrl === baseUrl)
-    if (structured?.value) return structured.value
     const lookupName = vaultEntryName(baseUrl, uuid)
-    const entry = keys.find(k => k.provider === 'aiometadata' && k.name === lookupName)
+    const entry = findAddonVaultEntry(keys, 'aiometadata', baseUrl, uuid, lookupName)
     return entry?.value ?? null
 }
 
 export async function saveAIOMetadataPassword(baseUrl: string, uuid: string, password: string): Promise<void> {
     const lookupName = vaultEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
-    const existing = keys.find(k =>
-        k.provider === 'aiometadata' &&
-        (k.addonUuid === uuid || k.name === lookupName)
-    )
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
+    const existing = findAddonVaultEntry(keys, 'aiometadata', baseUrl, uuid, lookupName)
     if (existing) {
         await useVaultStore.getState().updateKey(existing.id, { value: password, serverUrl: baseUrl, addonUuid: uuid })
     } else {

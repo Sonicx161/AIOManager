@@ -20,6 +20,7 @@ import { mapConcurrent } from '@/lib/concurrency'
 import { useNavigate } from 'react-router-dom'
 import { Plus, Loader2, Check, AlertTriangle, UserPlus, Eye, EyeOff, Users, Info } from 'lucide-react'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
+import { useCredentialSaveQueue } from '@/components/addons/credential-save'
 
 interface AIOMetadataActionsTabProps {
     sourceConfig: Record<string, unknown>
@@ -35,6 +36,10 @@ interface BatchResult {
     uuid?: string
     installUrl?: string
     error?: string
+    /** False when the remote user was created but the local vault write failed. */
+    credentialSaved?: boolean
+    /** Identity of the failed local write, for an in-place retry. */
+    credentialKey?: string
 }
 
 const BATCH_CONCURRENCY = 4
@@ -68,6 +73,7 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
     const [showCreatePassword, setShowCreatePassword] = useState(false)
     const [creating, setCreating] = useState(false)
     const [createResult, setCreateResult] = useState<{ uuid: string; installUrl: string } | null>(null)
+    const [createVault, setCreateVault] = useState<{ key: string; saved: boolean } | null>(null)
     const [createError, setCreateError] = useState('')
     const [addingToAccount, setAddingToAccount] = useState<string | null>(null)
     const [addedAccountIds, setAddedAccountIds] = useState<Set<string>>(new Set())
@@ -82,27 +88,55 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
     const sourceLocationRef = useRef(`${window.location.pathname}${window.location.search}`)
     const activeBaseUrl = useCustomUrl ? customUrl.trim() : createBaseUrl
     const addonPwd = addonPassword.trim() || undefined
+    const {
+        attempt: attemptCredentialSave,
+        retry: retryCredentialSave,
+        clear: clearCredentialSaves,
+        pending: pendingCredentialSaves,
+        retrying: retryingCredentialSaves,
+    } = useCredentialSaveQueue(activeBaseUrl)
+
+    const retryVaultSave = useCallback(async (key: string) => {
+        const outcome = await retryCredentialSave(key)
+        if (outcome === 'saved') {
+            setCreateVault(prev => (prev?.key === key ? { ...prev, saved: true } : prev))
+            setBatchResults(prev => prev.map(r => (r.credentialKey === key ? { ...r, credentialSaved: true } : r)))
+            toast({ title: 'Password saved', description: 'The credential is now stored in the vault.' })
+        } else if (outcome === 'failed') {
+            toast({ title: 'Password still not saved', description: 'Unlock the vault or sign in again, then retry.', variant: 'destructive' })
+        }
+    }, [retryCredentialSave, toast])
 
     const handleCreate = useCallback(async () => {
         if (creating || !activeBaseUrl || !createPassword.trim()) return
         setCreating(true)
         setCreateError('')
         setCreateResult(null)
+        setCreateVault(null)
         setAddedAccountIds(new Set())
+        clearCredentialSaves()
         try {
             const password = createPassword.trim()
             if (!(await fetchAIOMetadataStatus(activeBaseUrl))) throw new Error('Instance unreachable')
             const config = prefillConfig ? sanitizeAIOMetadataConfigForCreate(sourceConfig) : {}
             const result = await createAIOMetadataUser(activeBaseUrl, password, config, addonPwd)
+            const key = `${activeBaseUrl}\u0000${result.uuid}`
+            const saveOutcome = await attemptCredentialSave(
+                key,
+                'Save the AIOMetadata password to the vault',
+                () => saveAIOMetadataPassword(activeBaseUrl, result.uuid, password),
+            )
+            setCreateVault({ key, saved: saveOutcome === 'saved' })
             setCreateResult(result)
-            try { await saveAIOMetadataPassword(activeBaseUrl, result.uuid, password) } catch {}
-            toast({ title: 'User created', description: `UUID: ${result.uuid.slice(0, 8)}…` })
+            toast(saveOutcome === 'saved'
+                ? { title: 'User created', description: `UUID: ${result.uuid.slice(0, 8)}…` }
+                : { title: 'User created', description: 'The password could not be saved to the vault.', variant: 'destructive' })
         } catch (e: unknown) {
             setCreateError(e instanceof Error ? e.message : 'Failed to create user')
         } finally {
             setCreating(false)
         }
-    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, addonPwd, toast])
+    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, addonPwd, attemptCredentialSave, clearCredentialSaves, toast])
 
     const handleAddToAccount = useCallback(async (accountId: string) => {
         if (!createResult) return
@@ -131,6 +165,7 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
         if (batchCreating || !activeBaseUrl || !batchPassword.trim() || batchSelected.size === 0) return
         setBatchCreating(true)
         setBatchResults([])
+        clearCredentialSaves()
         if (!(await fetchAIOMetadataStatus(activeBaseUrl))) {
             setBatchCreating(false)
             toast({ title: 'Instance unreachable', description: `Could not connect to ${activeBaseUrl}`, variant: 'destructive' })
@@ -159,14 +194,20 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
             const accountName = acc?.name || acc?.email || accountId
             try {
                 const result = await createAIOMetadataUser(activeBaseUrl, password, JSON.parse(JSON.stringify(config)), addonPwd)
-                try { await saveAIOMetadataPassword(activeBaseUrl, result.uuid, password) } catch {}
+                const credentialKey = `${activeBaseUrl}\u0000${result.uuid}`
+                const saveOutcome = await attemptCredentialSave(
+                    credentialKey,
+                    'Save the AIOMetadata password to the vault',
+                    () => saveAIOMetadataPassword(activeBaseUrl, result.uuid, password),
+                )
+                const credentialSaved = saveOutcome === 'saved'
                 try {
                     await installAddonToAccount(accountId, result.installUrl)
                     if (`${window.location.pathname}${window.location.search}` !== sourceLocation) navigate(sourceLocation, { replace: true })
-                } catch (e: unknown) {
-                    return { accountId, accountName, success: false, uuid: result.uuid, installUrl: result.installUrl, error: `User created, install failed: ${e instanceof Error ? e.message : 'Unknown error'}` }
+                } catch {
+                    return { accountId, accountName, success: false, uuid: result.uuid, installUrl: result.installUrl, credentialSaved, credentialKey, error: 'User created, but the addon could not be installed.' }
                 }
-                return { accountId, accountName, success: true, uuid: result.uuid }
+                return { accountId, accountName, success: true, uuid: result.uuid, credentialSaved, credentialKey }
             } catch (e: unknown) {
                 return { accountId, accountName, success: false, error: e instanceof Error ? e.message : 'Unknown error' }
             }
@@ -177,12 +218,14 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
         setBatchCreating(false)
         const successCount = results.filter(r => r.success).length
         const failCount = results.filter(r => !r.success).length
+        const unsavedCount = results.filter(r => r.credentialSaved === false).length
         toast({
-            title: failCount === 0 ? 'Batch create complete' : 'Batch create partially complete',
-            description: `${successCount} created, ${failCount} skipped or failed`,
-            variant: failCount > 0 ? 'destructive' : undefined,
+            title: failCount === 0 && unsavedCount === 0 ? 'Batch create complete' : 'Batch create partially complete',
+            description: `${successCount} created, ${failCount} skipped or failed`
+                + (unsavedCount > 0 ? `, ${unsavedCount} password${unsavedCount !== 1 ? 's' : ''} not saved` : ''),
+            variant: failCount > 0 || unsavedCount > 0 ? 'destructive' : undefined,
         })
-    }, [batchCreating, activeBaseUrl, batchPassword, batchSelected, prefillConfig, sourceConfig, accountById, addonPwd, installAddonToAccount, navigate, toast])
+    }, [batchCreating, activeBaseUrl, batchPassword, batchSelected, prefillConfig, sourceConfig, accountById, addonPwd, installAddonToAccount, navigate, toast, attemptCredentialSave, clearCredentialSaves])
 
     const InstancePicker = (
         <div className="space-y-2">
@@ -267,7 +310,20 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
                                     <div className="flex items-start gap-1.5"><p className="text-xs font-mono break-all flex-1">{maskSecretUrl(createResult.installUrl)}</p><CopyButton value={createResult.installUrl} iconSize={12} variant="ghost" /></div>
                                 </div>
                             </div>
-                            <p className="text-xs text-muted-foreground flex items-center gap-1"><Check className="w-3 h-3 text-success" /> Password saved to vault.</p>
+                            {createVault?.saved === true ? (
+                                <p className="text-xs text-muted-foreground flex items-center gap-1"><Check className="w-3 h-3 text-success" /> Password saved to vault.</p>
+                            ) : (
+                                <div role="status" className="flex items-center gap-2 text-xs text-destructive">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>User created, but the password was not saved to the vault.</span>
+                                    {createVault && pendingCredentialSaves.some(p => p.key === createVault.key) ? (
+                                        <button type="button" onClick={() => retryVaultSave(createVault.key)} disabled={retryingCredentialSaves.includes(createVault.key)}
+                                            className="ml-auto font-semibold underline disabled:opacity-60">Retry</button>
+                                    ) : (
+                                        <span>Retry expired. Save the password manually.</span>
+                                    )}
+                                </div>
+                            )}
                             <div className="pt-3 border-t border-success/10 space-y-1.5">
                                 <p className="text-xs font-medium text-muted-foreground uppercase">Add to Account</p>
                                 {accounts.map(acc => {
@@ -342,6 +398,17 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
                                     <span className={r.success ? 'text-success' : 'text-destructive'}>{r.success ? '✓' : '✗'}</span>
                                     <span className="font-semibold truncate">{r.accountName}</span>
                                     {r.uuid && <span className="text-muted-foreground font-mono truncate">{r.uuid.slice(0, 8)}…</span>}
+                                    {r.credentialSaved === false && (
+                                        <span className="flex items-center gap-1 text-warning">
+                                            <AlertTriangle className="w-3 h-3" /> Password not saved
+                                            {r.credentialKey && pendingCredentialSaves.some(p => p.key === r.credentialKey) ? (
+                                                <button type="button" onClick={() => retryVaultSave(r.credentialKey!)} disabled={retryingCredentialSaves.includes(r.credentialKey)}
+                                                    className="font-semibold underline disabled:opacity-60">Retry</button>
+                                            ) : (
+                                                <span>Retry expired. Save the password manually.</span>
+                                            )}
+                                        </span>
+                                    )}
                                     {!r.success && r.error && <span className="text-destructive truncate ml-auto">{r.error}</span>}
                                     {r.installUrl && (
                                         <CopyButton value={r.installUrl} variant="ghost" aria-label={`Copy install URL for ${r.accountName}`}>

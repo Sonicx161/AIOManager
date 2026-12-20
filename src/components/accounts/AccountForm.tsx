@@ -15,6 +15,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { DiscardChangesDialog } from '@/components/ui/discard-changes-dialog'
 import { useAccounts } from '@/hooks/useAccounts'
 import { useUIStore } from '@/store/uiStore'
 import { useAccountStore, hasPlatformConnection, getStremioConnection } from '@/store/accountStore'
@@ -157,6 +158,25 @@ export function AccountForm() {
   const avatarFileInputRef = useRef<HTMLInputElement>(null)
   const [signInAgainTarget, setSignInAgainTarget] = useState<{ id: string; nonce: number } | null>(null)
   const maskedAccountLabel = useMaskedAccountLabel()
+  // Draft guard: Keep editing is the default; only an explicit Discard throws the draft away.
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false)
+  // Use the same non-secret defaults for both initialization and the close
+  // check. With multiple sign-ins, the canonical Stremio connection owns them.
+  const initialDraft = useMemo(() => {
+    const credentials = editingAccount ? getStremioConnection(editingAccount)?.credentials : undefined
+    const mode: AccountAuthMode = !credentials?.email && credentials?.authKey ? 'authKey' : 'credentials'
+    return {
+      name: editingAccount?.name ?? '',
+      email: credentials?.email ?? '',
+      mode,
+      accentColor: editingAccount?.accentColor,
+      emoji: editingAccount?.emoji ?? '',
+      avatar: editingAccount?.avatar ?? '',
+      hideLastWatched: editingAccount?.hideLastWatched ?? false,
+      hideAddonPreview: editingAccount?.hideAddonPreview ?? false,
+      hidePlatformLogos: editingAccount?.hidePlatformLogos ?? false,
+    }
+  }, [editingAccount])
 
   // Draft-aware dashboard card preview: the same read-only activity sources the real
   // AccountCard reads, hoisted here so the add flow never polls them.
@@ -185,6 +205,7 @@ export function AccountForm() {
   useEffect(() => {
     if (!isOpen) return
     setClosingAccount(null)
+    setDiscardConfirmOpen(false)
     setOauthAuthKey('')
     setOauthEmail('')
     setOauthPassword('')
@@ -213,53 +234,26 @@ export function AccountForm() {
     setSignInAgainTarget(editingAccount && focusConnectionId ? { id: focusConnectionId, nonce: Date.now() } : null)
     setSubmitting(false)
 
-    if (editingAccount) {
-      setName(editingAccount.name)
-      setAuthKey('')
-      setPassword('')
-      // Canonical resolution (primary-pointed Stremio login, else first stored, else the
-      // legacy authKey synth): with several logins bound, the edit dialog's defaults must
-      // describe the CANONICAL one, not whichever login happens to be stored first.
-      const stremioConn = getStremioConnection(editingAccount)
-      const connEmail = stremioConn?.credentials?.email
-      const connAuthKey = stremioConn?.credentials?.authKey
-      if (connEmail) {
-        setMode('credentials')
-        setEmail(connEmail)
-      } else if (connAuthKey) {
-        setMode('authKey')
-        setEmail('')
-        setAuthKey('')
-      } else {
-        setMode('credentials')
-        setEmail('')
-        setAuthKey('')
-      }
-      setAccentColor(editingAccount.accentColor)
-      setEmoji(editingAccount.emoji || '')
-      setAvatar(editingAccount.avatar || '')
-      setHideLastWatched(editingAccount.hideLastWatched ?? false)
-      setHideAddonPreview(editingAccount.hideAddonPreview ?? false)
-      setHidePlatformLogos(editingAccount.hidePlatformLogos ?? false)
-    } else {
-      setMode('credentials')
-      setAuthIntent('login')
-      setName('')
-      setAuthKey('')
-      setEmail('')
-      setPassword('')
-      setAccentColor(undefined)
-      setEmoji('')
-      setAvatar('')
-      setHideLastWatched(false)
-    }
-  }, [editingAccount, isOpen, focusConnectionId, resetEditPage])
+    setName(initialDraft.name)
+    setMode(initialDraft.mode)
+    setEmail(initialDraft.email)
+    setAuthIntent('login')
+    setAuthKey('')
+    setPassword('')
+    setAccentColor(initialDraft.accentColor)
+    setEmoji(initialDraft.emoji)
+    setAvatar(initialDraft.avatar)
+    setHideLastWatched(initialDraft.hideLastWatched)
+    setHideAddonPreview(initialDraft.hideAddonPreview)
+    setHidePlatformLogos(initialDraft.hidePlatformLogos)
+  }, [editingAccount, initialDraft, isOpen, focusConnectionId, resetEditPage])
 
   useEffect(() => () => {
     if (closingTimerRef.current !== null) window.clearTimeout(closingTimerRef.current)
   }, [])
 
   const handleClose = () => {
+    setDiscardConfirmOpen(false)
     setClosingAccount(editingAccount)
     if (closingTimerRef.current !== null) window.clearTimeout(closingTimerRef.current)
     closingTimerRef.current = window.setTimeout(() => {
@@ -269,6 +263,24 @@ export function AccountForm() {
     setCreatedAccountId(null)
     setConnectedPlatforms(new Set())
     closeDialog()
+  }
+
+  const requestClose = () => {
+    // A created account has already been saved. Compare only on dismissal,
+    // so undoing an edit is pristine and no password snapshot is needed.
+    const dirty = name !== initialDraft.name || email !== initialDraft.email
+      || password || authKey || oauthAuthKey || oauthPassword || oauthEmail
+      || (accentColor === 'none' ? undefined : accentColor) !== initialDraft.accentColor
+      || emoji !== initialDraft.emoji || avatar !== initialDraft.avatar
+      || mode !== initialDraft.mode || authIntent !== 'login'
+      || hideLastWatched !== initialDraft.hideLastWatched
+      || hideAddonPreview !== initialDraft.hideAddonPreview
+      || hidePlatformLogos !== initialDraft.hidePlatformLogos
+    if (!createdAccountId && dirty) {
+      setDiscardConfirmOpen(true)
+      return
+    }
+    handleClose()
   }
 
   const handleAvatarFile = async (file: File) => {
@@ -1813,7 +1825,8 @@ export function AccountForm() {
 
   if (isEditing) {
     return (
-      <Dialog open={isOpen} onOpenChange={(open) => { if (!open) handleClose() }}>
+      <>
+      <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose() }}>
         <DialogContent ref={editSheetRef} tabIndex={-1} className="outline-none sm:max-w-2xl" hideClose>
           <DialogBack active={editPage === 'connections' && editCanBack} onBack={editPageBack} />
           {/* Registered before the Connections content so its panel history stays deeper in the shared Alt stack. */}
@@ -1827,12 +1840,19 @@ export function AccountForm() {
           {renderEditingView()}
         </DialogContent>
       </Dialog>
+      <DiscardChangesDialog
+        open={discardConfirmOpen && isOpen}
+        onOpenChange={setDiscardConfirmOpen}
+        onDiscard={handleClose}
+        description="Your changes to this account will be lost."
+      />
+      </>
     )
   }
 
   return (
     <>
-    <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose() }}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>
@@ -1949,6 +1969,13 @@ export function AccountForm() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <DiscardChangesDialog
+      open={discardConfirmOpen && isOpen}
+      onOpenChange={setDiscardConfirmOpen}
+      onDiscard={handleClose}
+      description="The account details you entered will be lost."
+    />
 
     <Fragment key={editingAccount?.id ?? 'new'}>
     <QRLinkDialog

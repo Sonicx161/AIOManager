@@ -10,7 +10,8 @@ import { AccountLastWatched } from './AccountLastWatched'
 import { useWatchingNow } from '@/hooks/useWatchingNow'
 import { useJellyfinActivity } from '@/hooks/useJellyfinActivity'
 import { accountMediaPlayback, mergeMediaItems } from '@/lib/jellyfin/activity'
-import { syncErrorPanelCopy, classifySyncError, attributeAccountError } from '@/lib/sync-error-copy'
+import { syncErrorPanelCopy } from '@/lib/sync-error-copy'
+import { accountErrorFacts, accountExpiredConnection, accountStatusModel } from '@/lib/account-status'
 import { PlatformSourceChip, platformName } from '@/components/addons/PlatformSourceChip'
 import { accountPlatformSources } from '@/components/addons/platform-source'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -264,29 +265,21 @@ export const AccountCard = memo(function AccountCard({
   const previewAddons = addonPreviewCount === 0 ? enabledAddons : enabledAddons.slice(0, addonPreviewCount)
   const remainingCount = addonPreviewCount === 0 ? 0 : Math.max(0, enabledAddons.length - addonPreviewCount)
   const hasPlatformSources = accountPlatformSources(account).length > 0
-  const expiredConnection = account.connections?.find(connection => connection.enabled !== false && connection.status === 'expired')
+  // Shared with the list row: status classification, the expired connection and
+  // the error's platform attribution all come from one model so they agree.
+  const status = accountStatusModel({ status: account.status, refreshing: loading })
+  const expiredConnection = accountExpiredConnection(account.connections)
 
   // The panel's cause, platform and sign-in target must describe the SAME
   // failure: attribute the account error to the connection whose own lastError
   // matches it, and stay platform-neutral when that attribution is uncertain.
-  const errorAttribution = account.status === 'error'
-    ? attributeAccountError(account.lastError, account.connections, { rootStremioAuthKey: !!getStremioAuthKey(account) })
-    : {}
-  const errorKind = account.status === 'error' ? classifySyncError(account.lastError) : null
-  const firstEnabledConnection = account.connections?.find(connection => connection.enabled !== false)
-  const unattributedSignIn = (errorKind === 'signin-lost' || errorKind === 'signin-expired') && !errorAttribution.platformId
-  const syncErrorPlatformName = errorAttribution.platformId
-    ? platformName(errorAttribution.platformId)
-    : unattributedSignIn
-      ? null
-      : firstEnabledConnection
-        ? platformName(firstEnabledConnection.platform)
-        : 'Stremio'
-  const errorPanelCopy = account.status === 'error' ? syncErrorPanelCopy(account.lastError, syncErrorPlatformName) : null
+  const errorFacts = accountErrorFacts(account, { rootStremioAuthKey: status.isError && !!getStremioAuthKey(account) })
+  const syncErrorPlatformName = errorFacts.platformId ? platformName(errorFacts.platformId) : null
+  const errorPanelCopy = errorFacts.kind ? syncErrorPanelCopy(account.lastError, syncErrorPlatformName) : null
 
   const handleOpenSignIn = (e: React.MouseEvent) => {
     e.stopPropagation()
-    openAddAccountDialog(account, errorAttribution.connectionId ? { focusConnectionId: errorAttribution.connectionId } : undefined)
+    openAddAccountDialog(account, errorFacts.attribution.connectionId ? { focusConnectionId: errorFacts.attribution.connectionId } : undefined)
   }
 
   const runSyncWithToast = async () => {
@@ -328,6 +321,8 @@ export const AccountCard = memo(function AccountCard({
     <Card
       data-account-card={account.id}
       data-selected={Boolean(isSelected)}
+      data-refreshing={status.refreshing || undefined}
+      aria-busy={status.refreshing || undefined}
       {...longPressProps}
       role="button"
       tabIndex={0}
@@ -425,7 +420,7 @@ export const AccountCard = memo(function AccountCard({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="z-50 w-56" sheetHeader={<AccountMenuHeader account={account} name={displayName} />}>
                     {!phone && <div className="px-2 py-1.5 text-xs font-medium uppercase text-muted-foreground">MANAGE ACCOUNT</div>}
-                    {account.status === 'expired' && (
+                    {status.isExpired && (
                       <DropdownMenuItem className="gap-2 text-warning focus:text-warning" onClick={(e) => { e.stopPropagation(); handleEdit(); }}>
                         <AlertCircle className="h-4 w-4 shrink-0" />
                         Fix Session
@@ -513,7 +508,7 @@ export const AccountCard = memo(function AccountCard({
             {account.addons.length === 0 && (
               <p className="py-1 text-xs text-muted-foreground">No addons yet</p>
             )}
-            {account.status === 'error' && isStabilized && errorPanelCopy && (
+            {status.isError && isStabilized && errorPanelCopy && (
               <div data-theme-tone="status" data-theme-part="panel" className={cn('rounded-xl p-3 mt-3', errorPanelCopy.tone === 'warning' ? 'border border-warning/25 bg-warning/10' : 'border border-destructive/50 bg-destructive/10')}>
                 <div className="flex items-start gap-2">
                   {errorPanelCopy.kind === 'unreachable'
@@ -579,7 +574,7 @@ export const AccountCard = memo(function AccountCard({
                 </details>
               </div>
             )}
-            {account.status === 'expired' && isStabilized && (
+            {status.isExpired && isStabilized && (
               <div data-theme-tone="status" data-theme-part="panel" className="flex items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2 py-1.5 text-warning">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-[11px]">

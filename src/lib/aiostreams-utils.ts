@@ -1,6 +1,7 @@
 import { AddonDescriptor } from '@/types/addon'
 import { useVaultStore } from '@/store/vaultStore'
 import type { VaultKey } from '@/types/vault'
+import { findAddonVaultEntry } from './addon-vault-entry'
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { useAccountStore } from '@/store/accountStore'
@@ -487,14 +488,13 @@ function collectInstalledUuids(): Map<string, string> {
 export function getStoredAIOStreamsPassword(baseUrl: string, uuid: string): string | null {
     const { keys, isLocked } = useVaultStore.getState()
     if (isLocked) return null
-    const structured = keys.find(k => k.provider === 'aiostreams' && k.addonUuid === uuid && k.serverUrl === baseUrl)
-    if (structured?.value) return structured.value
     const lookupName = vaultEntryName(baseUrl, uuid)
-    const entry = keys.find(k => k.provider === 'aiostreams' && k.name === lookupName)
+    const entry = findAddonVaultEntry(keys, 'aiostreams', baseUrl, uuid, lookupName)
     if (entry?.value) return entry.value
     const host = baseUrl.replace(/^https?:\/\//, '')
     const candidates = keys.filter(k =>
         k.provider === 'aiostreams' &&
+        !k.addonUuid && (!k.serverUrl || k.serverUrl === baseUrl) &&
         k.name.startsWith(`AIOStreams · ${host} ·`) &&
         k.name !== lookupName
     )
@@ -504,11 +504,9 @@ export function getStoredAIOStreamsPassword(baseUrl: string, uuid: string): stri
 
 export async function saveAIOStreamsPassword(baseUrl: string, uuid: string, password: string): Promise<void> {
     const lookupName = vaultEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
-    const existing = keys.find(k =>
-        k.provider === 'aiostreams' &&
-        (k.addonUuid === uuid || k.name === lookupName)
-    )
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
+    const existing = findAddonVaultEntry(keys, 'aiostreams', baseUrl, uuid, lookupName)
     if (existing) {
         await useVaultStore.getState().updateKey(existing.id, { value: password, serverUrl: baseUrl, addonUuid: uuid })
     } else {
@@ -524,11 +522,9 @@ export async function saveAIOStreamsPassword(baseUrl: string, uuid: string, pass
 
 export async function removeAIOStreamsPassword(baseUrl: string, uuid: string): Promise<void> {
     const lookupName = vaultEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
-    const entry = keys.find(k =>
-        k.provider === 'aiostreams' &&
-        (k.addonUuid === uuid || k.name === lookupName)
-    )
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
+    const entry = findAddonVaultEntry(keys, 'aiostreams', baseUrl, uuid, lookupName)
     if (entry) {
         await useVaultStore.getState().removeKey(entry.id)
     }
