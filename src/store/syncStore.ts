@@ -20,7 +20,7 @@ import type { WatchDelta, WatchSyncPayload } from '@/lib/watch-sync-delta'
 import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snapshotSyncedSettingsValues } from '@/lib/synced-settings'
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
 import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
-import { clearServerAddonReviews, getServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
+import { clearServerAddonReviews, getServerAddonReview, reviewAccountCurrent, type ReviewSave } from '@/lib/canonical-review'
 import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal, healMissingCredentials } from '@/lib/credential-heal'
@@ -28,7 +28,7 @@ import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/accoun
 import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
 import { shouldSendPullEtag, readServerSyncTimestamp, shouldMirrorAccountPull } from '@/lib/pull-restore'
-import { setActiveWorkspace, getActiveWorkspaceId, ANON_WORKSPACE_ID } from '@/lib/workspace-persistence'
+import { setActiveWorkspace, getActiveWorkspaceId, getWorkspacePersistence, ANON_WORKSPACE_ID } from '@/lib/workspace-persistence'
 import {
     readPendingPushMarker,
     writePendingPushMarker,
@@ -100,6 +100,21 @@ import { createHydrationRunner } from './hydration-runner'
 import { getWatchRevision } from '@/lib/watch-state-revision'
 
 let queuedAutoPush: { accountId: string; workspace: string } | null = null
+
+// Each operation that owns isSyncing advances this claim. A stale operation may
+// release only the flag it claimed, never a newer session's sync, and still
+// clears its own flag when auth or workspace changes out from under it.
+let syncFlagSeq = 0
+let syncFlagOwner = 0
+function claimSyncFlag(): number {
+    syncFlagOwner = ++syncFlagSeq
+    return syncFlagOwner
+}
+function releaseSyncFlag(claim: number): boolean {
+    if (!claim || syncFlagOwner !== claim) return false
+    syncFlagOwner = 0
+    return true
+}
 // Post-pull housekeeping waits for completed hydration (and hydrated accounts
 // for server cleanup) instead of the old fixed 1.5-4 s timers, then yields.
 const runWhenHydrated = createHydrationRunner({
@@ -222,9 +237,17 @@ async function applyCommittedNote(value: unknown, signal: AbortSignal): Promise<
             if (!ownership.current()) throw new Error('Note delivery session changed')
         },
     }
+    let noteSyncClaim = 0
     const lock = createSyncLock(
         () => useSyncStore.getState().isSyncing,
-        value => useSyncStore.setState({ isSyncing: value }),
+        value => {
+            if (value) {
+                noteSyncClaim = claimSyncFlag()
+                useSyncStore.setState({ isSyncing: true })
+            } else if (releaseSyncFlag(noteSyncClaim)) {
+                useSyncStore.setState({ isSyncing: false })
+            }
+        },
     )
     if (!lock.acquire()) return false
     try {
@@ -312,13 +335,45 @@ function readWatchDeltaEntries(raw: unknown): WatchDeltaEntry[] {
     return entries
 }
 
+async function readSavedWatchScopeHints(
+    workspace: string,
+    authId: string,
+    isCurrent: () => boolean,
+): Promise<string[]> {
+    // Saved scope names are hints only from the active authenticated workspace's
+    // own persisted watch snapshot. Local events and snapshot values are never
+    // consulted, and a workspace switch or lost session supplies none.
+    if (!workspace || workspace !== authId || getActiveWorkspaceId() !== workspace || !isCurrent()) return []
+    try {
+        const { readSavedWatchSnapshotScopeNames } = await import('@/lib/watch-event-storage')
+        if (getActiveWorkspaceId() !== workspace || !isCurrent()) return []
+        const hints = await readSavedWatchSnapshotScopeNames(getWorkspacePersistence(workspace))
+        if (getActiveWorkspaceId() !== workspace || !isCurrent()) return []
+        return hints
+    } catch {
+        return []
+    }
+}
+
 // Replays the delta chain a newer device appended on top of the base watch blob.
 // Returns null on any decode failure or a chain that misses its advertised target.
-async function applyPulledWatchDeltas(baseJson: string, entries: WatchDeltaEntry[], keys: SyncBlobKeys): Promise<{ json: string; target: string } | null> {
+// A chain written by an older beta client can be recovered only from explicit
+// old-format empty-scope evidence, cloud-authoritative scope names, or scope
+// names from the active authenticated workspace's saved watch snapshot, and only
+// when the recovered canonical payload hashes to the exact advertised target.
+// Local events and snapshot values never serve as recovery evidence.
+async function applyPulledWatchDeltas(
+    baseJson: string,
+    entries: WatchDeltaEntry[],
+    keys: SyncBlobKeys,
+    cloudExport?: unknown,
+    savedScopeHints?: () => Promise<readonly string[]>,
+): Promise<{ json: string; target: string; recovered: boolean; recoveryMethod?: string; recoveredScopes?: string[] } | null> {
     const { applyWatchDeltaChain, canonicalWatchJson, parseWatchPayload } = await import('@/lib/watch-sync-delta')
     const base = parseWatchPayload(baseJson)
     if (!base) return null
-    let head = await computeHash(canonicalWatchJson(base))
+    const canonicalBase = canonicalWatchJson(base)
+    let head = await computeHash(canonicalBase)
     const deltas: WatchDelta[] = []
     for (const entry of entries) {
         if (entry.base !== head) return null
@@ -330,9 +385,24 @@ async function applyPulledWatchDeltas(baseJson: string, entries: WatchDeltaEntry
         deltas.push(delta)
         head = entry.target
     }
-    const json = applyWatchDeltaChain(canonicalWatchJson(base), deltas)
-    if (!json || await computeHash(json) !== head) return null
-    return { json, target: head }
+    const json = applyWatchDeltaChain(canonicalBase, deltas)
+    if (json && await computeHash(json) === head) return { json, target: head, recovered: false }
+    const { collectCloudWatchScopes, recoverWatchDeltaTarget } = await import('@/lib/watch-sync-recovery')
+    const recovered = await recoverWatchDeltaTarget({
+        baseJson: canonicalBase,
+        deltas,
+        expectedTarget: head,
+        cloudScopes: collectCloudWatchScopes(cloudExport),
+        savedScopeHints: savedScopeHints ? await savedScopeHints() : undefined,
+    })
+    if (!recovered || await computeHash(recovered.json) !== head) return null
+    return {
+        json: recovered.json,
+        target: head,
+        recovered: true,
+        recoveryMethod: recovered.method,
+        recoveredScopes: recovered.addedScopes,
+    }
 }
 
 // Random per-session identity for retained-watch reuse. It is never derived
@@ -739,6 +809,7 @@ export const useSyncStore = create<SyncState>()(
                 if (!recovery) syncRuntime.adoptedSeq = null
 
                 const ownership = recovery?.ownership ?? captureSyncOwnership(pullToken)
+                const syncClaim = claimSyncFlag()
                 set({ isSyncing: true })
                 const { serverUrl } = get()
                 const apiPath = getSyncApiPath(serverUrl)
@@ -1359,6 +1430,7 @@ export const useSyncStore = create<SyncState>()(
                     let pullIncomplete: string | null = null
                     if (watchBlobWire) {
                         const decoded = await decodeSyncBlob(watchBlobWire, responseKey)
+                        fence()
                         if (decoded === null) {
                             watchBlobBroken = true
                             pullIncomplete = 'Cloud watch history could not be decoded (wrong key or corrupt blob); this pull is incomplete.'
@@ -1377,13 +1449,28 @@ export const useSyncStore = create<SyncState>()(
                                         watchBlobBroken = true
                                         pullIncomplete = 'Cloud watch history carried an unreadable delta chain; this pull is incomplete.'
                                     } else if (deltaEntries.length > 0) {
-                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, responseKey)
+                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, responseKey, syncData, async () => {
+                                            const current = () => ownership.current()
+                                                && get().auth.id === id && get().auth.isAuthenticated
+                                            return readSavedWatchScopeHints(ownership.workspace, id, current)
+                                        })
+                                        fence()
                                         if (!replayed) {
                                             watchBlobBroken = true
                                             pullIncomplete = 'Cloud watch history delta chain did not verify; this pull is incomplete.'
                                         } else {
                                             parsed = JSON.parse(replayed.json) as unknown
-                                            watchDeltaChain = { count: deltaEntries.length, target: replayed.target }
+                                            // A recovered old chain is not a live delta base: clear the
+                                            // chain state so the next eligible save rewrites the cloud
+                                            // with a full watch blob on top of this recovered revision.
+                                            watchDeltaChain = replayed.recovered ? null : { count: deltaEntries.length, target: replayed.target }
+                                            if (replayed.recovered) {
+                                                retainedWatch = null
+                                                trace('sync', 'pull.watch-delta-recovered', {
+                                                    accountId: id, method: replayed.recoveryMethod,
+                                                    recoveredScopeCount: replayed.recoveredScopes?.length ?? 0, deltas: deltaEntries.length,
+                                                })
+                                            }
                                         }
                                     } else {
                                         watchDeltaChain = null
@@ -1707,9 +1794,9 @@ export const useSyncStore = create<SyncState>()(
                     }
                     throw e
                 } finally {
-                    // A failed login may restore its prior workspace before releasing the flag.
-                    const rolledBack = syncRuntime.pullSeq === pullToken && getActiveWorkspaceId() === priorWorkspace
-                    if (ownership.current() || rolledBack) set({ isSyncing: false })
+                    // Always release the flag this pull claimed, even after a mid-pull
+                    // session switch; a superseded pull never clears a newer owner.
+                    if (releaseSyncFlag(syncClaim)) set({ isSyncing: false })
                 }
             },
 
@@ -1815,9 +1902,9 @@ export const useSyncStore = create<SyncState>()(
                 const forceFull = !!fullSync
                 const resolving = typeof fullSync === 'object' ? fullSync : undefined
                 const resolvingHub = resolving?.original.id
-                const pushCurrent = () => ownership.current() && get().auth.isAuthenticated && get().auth.id === auth.id
-                    && (!resolving || (resolving.review.current() && getServerAddonReview(resolving.original.id) === resolving.review
-                        && useAccountStore.getState().accounts.includes(resolving.original)))
+                const sessionCurrent = () => ownership.current() && get().auth.isAuthenticated && get().auth.id === auth.id
+                const pushCurrent = () => sessionCurrent()
+                    && (!resolving || reviewAccountCurrent(resolving, useAccountStore.getState().accounts))
                 const { isLocked } = useAuthStore.getState()
                 // Bug #52: a password-session that refreshed keeps its derived session credential,
                 // so pushes resume instead of silently skipping ("no in-session credentials").
@@ -1931,6 +2018,7 @@ export const useSyncStore = create<SyncState>()(
                     && syncRuntime.syncDebounceTimer === null
                     && Date.now() - get().lastActionTimestamp >= SYNC_DEBOUNCE_BASE_MS) {
                     const primaryStarted = Date.now()
+                    const primaryClaim = claimSyncFlag()
                     set({ isSyncing: true })
                     markSender('sync-lock-wait')
                     const release = tryAcquireSyncLock() ?? await acquireSyncLock()
@@ -1978,7 +2066,7 @@ export const useSyncStore = create<SyncState>()(
                         // The existing full push handles auth, conflicts and retry.
                     } finally {
                         release()
-                        if (pushCurrent()) set({ isSyncing: false })
+                        if (releaseSyncFlag(primaryClaim)) set({ isSyncing: false })
                     }
                     if (!primarySessionCurrent()) return false
                     savedPrimary = null
@@ -2011,33 +2099,29 @@ export const useSyncStore = create<SyncState>()(
                     return false
                 }
 
-                set({ isSyncing: true })
-
-                set({ lastActionTimestamp: Date.now() })
-
-                // Fold inbound canonical-store writes (e.g. AIOStreams) into non-Stremio
-                // Hubs before we build the push body, so the blob + canonical both reflect
-                // the three-way merge. The client is the single merger (D2). isSyncing is
-                // already true here, so this cannot re-enter syncToRemote; best-effort, so
-                // a failure never blocks the push.
-                try {
-                    const { reconcileInboundCanonical } = await import('@/store/account/accountCanonical')
-                    if (!pushCurrent()) return false
-                    await reconcileInboundCanonical(ownership, undefined, { skipAccountId: resolvingHub })
-                } catch (e) { if (import.meta.env.DEV) console.error('[Sync] Inbound canonical reconcile failed:', e) }
-                if (!pushCurrent()) return false
-
-                const releaseSyncLock = await acquireSyncLock()
-                if (!pushCurrent()) {
-                    releaseSyncLock()
-                    return false
-                }
-
+                // Preparation above can yield to another push. Claim the flag
+                // only once, and release it even if the review becomes stale.
+                if (resolving && (get().isSyncing || !pushCurrent())) return false
                 const apiPath = getSyncApiPath(serverUrl)
-                const pushStart = Date.now()
+                let releaseSyncLock: (() => void) | undefined
+                let pushStart = Date.now()
                 let forceCanonicalRepublish = false
 
+                const syncClaim = claimSyncFlag()
+                set({ isSyncing: true, lastActionTimestamp: Date.now() })
                 try {
+                    // Fold other hubs before exporting. A failed fold remains
+                    // best-effort, but lost ownership must stop publication.
+                    try {
+                        const { reconcileInboundCanonical } = await import('@/store/account/accountCanonical')
+                        if (!pushCurrent()) return false
+                        await reconcileInboundCanonical(ownership, undefined, { skipAccountId: resolvingHub })
+                    } catch (e) { if (import.meta.env.DEV) console.error('[Sync] Inbound canonical reconcile failed:', e) }
+                    if (!pushCurrent()) return false
+                    releaseSyncLock = await acquireSyncLock()
+                    if (!pushCurrent()) return false
+
+                    pushStart = Date.now()
                     trace('sync', 'push.start', { accountId: auth.id, isAuto })
                     const publishAccounts = useAccountStore.getState().accounts
                     const publishSlices = primaryPublishEnabled ? await capturePrimarySlices().catch(() => null) : null
@@ -2047,7 +2131,7 @@ export const useSyncStore = create<SyncState>()(
                     const saltBase64 = salt ? btoa(String.fromCharCode(...salt)) : undefined
 
                     const { exportAccountsForSyncWithLocked } = await import('@/store/account/accountImportExport')
-                    const reviewedAccounts = resolving ? publishAccounts.map(a => a === resolving.original ? resolving.account : a) : undefined
+                    const reviewedAccounts = resolving ? publishAccounts.map(a => a.id === resolvingHub ? resolving.account : a) : undefined
                     const { data: exportedAccounts, lockedAccounts } = await exportAccountsForSyncWithLocked(reviewedAccounts)
                     ownership.assert()
                     const rawAddons = useAddonStore.getState().exportLibrary(true)
@@ -2797,8 +2881,8 @@ export const useSyncStore = create<SyncState>()(
                     }
                     return false
                 } finally {
-                    if (pushCurrent()) set({ isSyncing: false })
-                    releaseSyncLock()
+                    releaseSyncLock?.()
+                    if (releaseSyncFlag(syncClaim)) set({ isSyncing: false })
                 }
             },
 
@@ -2849,6 +2933,7 @@ export const useSyncStore = create<SyncState>()(
                 const ownership = captureSyncOwnership(mirrorToken)
                 const fence = ownership.assert
                 if (get().pendingConflictAccountId === auth.id) set({ pendingConflictAccountId: null })
+                const mirrorClaim = claimSyncFlag()
                 set({ isSyncing: true })
 
                 const apiPath = getSyncApiPath(serverUrl)
@@ -2969,12 +3054,25 @@ export const useSyncStore = create<SyncState>()(
                                         watchBlobBroken = true
                                         mirrorIncomplete.push('cloud watch history')
                                     } else if (deltaEntries.length > 0) {
-                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, mirrorBlobKeys)
+                                        const replayed = await applyPulledWatchDeltas(decoded, deltaEntries, mirrorBlobKeys, data, async () => {
+                                            const current = () => ownership.current()
+                                                && get().auth.id === auth.id && get().auth.isAuthenticated
+                                            return readSavedWatchScopeHints(ownership.workspace, auth.id, current)
+                                        })
+                                        fence()
                                         if (!replayed) {
                                             watchBlobBroken = true
                                             mirrorIncomplete.push('cloud watch history')
                                         } else {
                                             parsed = JSON.parse(replayed.json) as unknown
+                                            if (replayed.recovered) {
+                                                watchDeltaChain = null
+                                                retainedWatch = null
+                                                trace('sync', 'mirror.watch-delta-recovered', {
+                                                    accountId: auth.id, method: replayed.recoveryMethod,
+                                                    recoveredScopeCount: replayed.recoveredScopes?.length ?? 0, deltas: deltaEntries.length,
+                                                })
+                                            }
                                         }
                                     }
                                     if (!watchBlobBroken) secondary = { ...data, ...(parsed as Record<string, unknown>) }
@@ -3166,8 +3264,8 @@ export const useSyncStore = create<SyncState>()(
                             isAuto: false
                         })
                 } finally {
-                    // Only the owning mirror may release its in-progress flag.
-                    if (ownership.current()) set({ isSyncing: false })
+                    // Release only the flag this mirror claimed; a newer owner keeps its own.
+                    if (releaseSyncFlag(mirrorClaim)) set({ isSyncing: false })
                 }
             },
 

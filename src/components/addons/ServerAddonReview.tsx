@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { getServerAddonReview, subscribeServerAddonReviews } from '@/lib/canonical-review'
+import { getServerAddonReview, ReviewInitialSyncFailedError, ReviewInitialSyncIncompleteError, ReviewSyncBusyError, subscribeServerAddonReviews } from '@/lib/canonical-review'
 
 type Review = NonNullable<ReturnType<typeof getServerAddonReview>>
 const NO_SELECTION: ReadonlySet<number> = new Set()
@@ -51,10 +51,15 @@ export function ServerAddonReview({ accountId }: { accountId: string }) {
             const { resolveServerAddonReview } = await import('@/store/account/accountCanonical')
             await resolveServerAddonReview(target, review, [...selected].sort((a, b) => a - b))
             if (currentAccount.current === target) setOpenFor(null)
-        } catch {
+        } catch (cause) {
             if (currentAccount.current !== target) return
             const pending = getServerAddonReview(target)
-            if (pending === review) setFailure({ review, message: 'Could not verify this list. Please try again.' })
+            if (pending === review) {
+                const message = cause instanceof ReviewSyncBusyError || cause instanceof ReviewInitialSyncIncompleteError
+                    || cause instanceof ReviewInitialSyncFailedError
+                    ? cause.message : 'Could not verify this list. Please try again.'
+                setFailure({ review, message })
+            }
             else if (pending) toast({ title: 'The saved list changed. Review it again.' })
             else toast({ title: 'Sync incomplete', description: 'Check the addon list and refresh this account.', variant: 'destructive' })
         } finally {

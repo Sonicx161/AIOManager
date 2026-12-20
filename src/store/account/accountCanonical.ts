@@ -1,12 +1,13 @@
 import { threeWayMergeCanonical, type CanonicalAddon } from '@/lib/canonical-merge'
 import { addTombstones, filterResurrected, mergeAddonDeletionState, normUrl, restoreAddonDeletions } from '@/lib/addon-tombstones'
-import { firstSyncEvidence, reviewCandidates, clearServerAddonReviews, getServerAddonReview, type ServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
+import { firstSyncEvidence, reviewCandidates, clearServerAddonReviews, getServerAddonReview, reviewAccountCurrent, ReviewSyncBusyError, ReviewInitialSyncIncompleteError, ReviewInitialSyncFailedError, type ServerAddonReview, type ReviewSave } from '@/lib/canonical-review'
 import { addonDeleteAcks, queueAddonActionDeletes } from './addonActions'
 import { getCanonicalBaseEntry, hasCanonicalBase, setCanonicalBases } from '@/lib/canonical-base'
 import { fetchCanonical, registerCanonicalReview, type CanonicalFetchResult } from '@/api/hydra-providers'
 import { learnServerCredentialedAccounts } from '../syncStore'
 import { triggerSync } from '@/lib/sync-trigger'
 import { markFoldedHub } from '@/lib/folded-hubs'
+import { getAddonInstanceKey } from '@/lib/addon-instance-identity'
 import {
     getAccountById,
     persistAccounts,
@@ -77,12 +78,27 @@ export async function resolveServerAddonReview(id: string, review: ServerAddonRe
     const { useSyncStore } = await import('../syncStore')
     const store = await getStore()
     ownership.assert()
-    if (!await useSyncStore.getState().syncToRemote(false, false, save)) throw new Error('Sync failed.')
-    ownership.assert()
-    if (!review.current() || getServerAddonReview(id) !== review || !store.getState().accounts.includes(save.original)) {
-        throw new Error('Review expired.')
+    if (!await useSyncStore.getState().syncToRemote(false, false, save)) {
+        ownership.assert()
+        const syncState = useSyncStore.getState()
+        if (!syncState.isInitialSyncCompleted) {
+            // A login releases isSyncing before deferred hydration finishes. Only
+            // report the initial pull as ongoing while that work is actually live;
+            // a failed or paused pull needs the retry message instead.
+            const deferredPull = syncRuntime.hydration?.status === 'pending'
+                && syncRuntime.hydration.id === syncState.auth.id
+            if (syncState.isSyncing || (syncState.auth.isAuthenticated && deferredPull)) {
+                throw new ReviewInitialSyncIncompleteError()
+            }
+            throw new ReviewInitialSyncFailedError()
+        }
+        if (syncState.isSyncing) throw new ReviewSyncBusyError()
+        throw new Error('Sync failed.')
     }
-    const accounts = store.getState().accounts.map(a => a === save.original ? save.account : a)
+    ownership.assert()
+    const current = store.getState().accounts
+    if (!reviewAccountCurrent(save, current)) throw new Error('Review expired.')
+    const accounts = current.map(a => a.id === id ? save.account : a)
     store.setState({ accounts })
     persistAccounts(accounts, ownership)
     clearServerAddonReviews(id)
@@ -202,7 +218,7 @@ export async function reconcileInboundCanonical(
                 if (evidence || remoteEntry.review || choice) {
                     const known = new Set([...(evidence?.installs ?? []), ...Object.keys(deletionState.deletedAddons)])
                     for (const row of (base ? remoteAddons : current.addons || [])) known.add(normUrl(row.transportUrl))
-                    const candidates = (entry: typeof remoteEntry) => reviewCandidates(account.id, current.activeProfileId, entry, new Set(known), ownership.current)
+                    const candidates = (entry: typeof remoteEntry) => reviewCandidates(account.id, current.activeProfileId, entry, new Set(known), ownership.current, current.addons || [])
                     let { rows, review } = candidates(remoteEntry)
                     if (review && !review.id && remoteEntry.hash) {
                         const registered = await registerCanonicalReview(account.id, remoteEntry.hash, [...review.positions]).catch(() => null)
@@ -218,7 +234,27 @@ export async function reconcileInboundCanonical(
                         if (review !== choice.review || !review.current() || !review.hash || !review.id) throw new Error('Review expired.')
                         const kept = rows.filter((_, i) => choice.selected.has(i))
                         deletionState = restoreAddonDeletions(deletionState.deletedAddons, deletionState.restoredAddons, kept)
-                        choice.removed = rows.filter((_, i) => !choice.selected.has(i)).map(row => row.transportUrl)
+                        const rejected = rows.filter((_, i) => !choice.selected.has(i))
+                        // A re-saved AIOStreams config changes the encrypted URL segment but not the
+                        // instance key. Removing the reviewed URL must remove and tombstone the other
+                        // local URLs of that same instance, or the stale link returns from the provider
+                        // on the next refresh. Never widen past one instance: the key carries origin,
+                        // manifest id and stable path, so different configs, origins or unanchored
+                        // instances keep distinct keys. Every row the user explicitly kept is spared.
+                        const keptUrls = new Set(kept.map(row => normUrl(row.transportUrl)))
+                        const rejectedKeys = new Set(rejected.map(row => getAddonInstanceKey(row)))
+                        const shadowed = (current.addons || [])
+                            .filter(addon => !keptUrls.has(normUrl(addon.transportUrl)) && rejectedKeys.has(getAddonInstanceKey(addon)))
+                            .map(addon => addon.transportUrl)
+                        const removedByKey = new Map<string, string>()
+                        for (const url of [...rejected.map(row => row.transportUrl), ...shadowed]) {
+                            const key = normUrl(url)
+                            // An explicitly kept row always wins, even if another
+                            // reviewed row normalizes to the same URL.
+                            if (!key || keptUrls.has(key) || removedByKey.has(key)) continue
+                            removedByKey.set(key, url)
+                        }
+                        choice.removed = [...removedByKey.values()]
                         deletionState.deletedAddons = addTombstones(deletionState.deletedAddons, choice.removed, Date.now(), deletionState.restoredAddons)
                     } else held = !!review
                 } else clearServerAddonReviews(account.id)

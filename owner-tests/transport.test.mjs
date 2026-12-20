@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import http from 'node:http'
+import https from 'node:https'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { addonManifestUrl, addonEndpointUrl } from '../server/utils/addon-endpoint-url.js'
@@ -33,51 +37,142 @@ test('provider emits corrected collection without mutating names, flags or input
   } finally { mock.restore() }
 })
 
+// guardedWebFetch talks to node:http(s) directly, so a global fetch stub can never intercept
+// it. Replace the transport itself for the whole file and fail closed: with no installed
+// handler a request throws instead of reaching the network.
+let transportHandler = null
+http.request = (options, callback) => {
+  if (!transportHandler) throw Object.assign(new Error('unmocked guarded HTTP transport'), { code: 'E_TEST_NETWORK_BLOCKED' })
+  return createMockRequest(transportHandler, options, callback)
+}
+https.request = http.request
+
+function mockGuardedTransport(handler) {
+  const calls = []
+  transportHandler = async call => { calls.push(call); return handler(call, calls.length) }
+  return { calls, restore: () => { transportHandler = null } }
+}
+
+function eventTarget() {
+  const listeners = new Map()
+  const target = {
+    on(event, listener) {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(listener)
+      return target
+    },
+    once(event, listener) {
+      const wrapped = (...args) => { target.off(event, wrapped); listener(...args) }
+      return target.on(event, wrapped)
+    },
+    off(event, listener) {
+      listeners.set(event, (listeners.get(event) || []).filter(item => item !== listener))
+      return target
+    },
+    emit(event, ...args) { for (const listener of [...(listeners.get(event) || [])]) listener(...args) },
+  }
+  return target
+}
+
+function createMockRequest(handler, options, callback) {
+  const events = eventTarget()
+  return {
+    ...events,
+    reusedSocket: false,
+    destroy() {},
+    end(body) {
+      events.emit('socket', { connecting: false })
+      const call = {
+        url: `${options.protocol}//${options.hostname}${options.port ? `:${options.port}` : ''}${options.path}`,
+        method: options.method,
+        headers: options.headers,
+        body: body ? JSON.parse(body) : null,
+      }
+      Promise.resolve().then(() => handler(call)).then(result => {
+        const payload = Buffer.from(JSON.stringify(result.body ?? result))
+        const response = {
+          ...eventTarget(),
+          statusCode: result.status ?? 200,
+          statusMessage: result.statusText ?? '',
+          headers: { 'content-type': 'application/json', 'content-length': String(payload.length), ...(result.headers || {}) },
+          destroy() {},
+        }
+        callback(response)
+        queueMicrotask(() => { response.emit('data', payload); response.emit('end') })
+      }, error => events.emit('error', error))
+    },
+  }
+}
+
 test('authenticated proxy corrects outbound URLs; keeps authorization and validation', async () => {
   const app = await setupTestEnv()
   app.addHook('onRequest', async request => {
     if (request.headers['x-test-device'] === 'authorized') request.deviceAuth = { accountUuid: 'synthetic' }
   })
   registerProxyRoutes(app, { checkAddonHealthInternal: async () => ({}) })
-  const mock = mockFetch(() => ({ result: true }))
+  assert.throws(() => https.request({}), /unmocked guarded HTTP transport/)
+  const transport = mockGuardedTransport(() => ({ status: 200, body: { result: true } }))
   try {
     const payload = { type: 'AddonCollectionSet', authKey: 'synthetic', addons: [addon] }
     assert.equal((await app.inject({ method: 'POST', url: '/api/stremio-proxy', payload })).statusCode, 401)
-    assert.equal(mock.calls.length, 0)
+    assert.equal(transport.calls.length, 0)
     const result = await app.inject({ method: 'POST', url: '/api/stremio-proxy', headers: { 'x-test-device': 'authorized' }, payload })
     assert.equal(result.statusCode, 200, result.body)
-    assert.deepEqual(mock.calls[0].body.addons, [expected])
+    assert.deepEqual(transport.calls[0].body.addons, [expected])
     const invalid = await app.inject({ method: 'POST', url: '/api/stremio-proxy', headers: { 'x-test-device': 'authorized' }, payload: { ...payload, addons: [{ ...addon, transportUrl: 'javascript:bad' }] } })
     assert.equal(invalid.statusCode, 400)
-    assert.equal(mock.calls.length, 1)
-  } finally { mock.restore(); await app.close(); cleanupTestEnv() }
+    assert.equal(transport.calls.length, 1)
+  } finally { transport.restore(); await app.close(); cleanupTestEnv() }
 })
+
+const srcRoot = fileURLToPath(new URL('../src/', import.meta.url))
+
+async function resolveSource(candidate) {
+  for (const path of [candidate, `${candidate}.ts`, `${candidate}.tsx`, join(candidate, 'index.ts')]) {
+    try { await readFile(path); return path } catch {}
+  }
+  assert.fail(`Cannot resolve module ${candidate}`)
+}
+
+// Load the real TypeScript source graph into one VM context, replacing only the
+// modules named in `mocks` (network, store, UI and crypto boundaries).
+async function loadSourceModule(file, context, mocks, cache) {
+  const resolved = await resolveSource(file)
+  if (cache.has(resolved)) return cache.get(resolved)
+  const loaded = (async () => {
+    const code = ts.transpileModule(await readFile(resolved, 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+    const module = new vm.SourceTextModule(code, { context, identifier: resolved, initializeImportMeta: meta => { meta.env = { DEV: false } } })
+    await module.link(async specifier => {
+      const exports = mocks[specifier]
+      if (exports) {
+        return new vm.SyntheticModule(Object.keys(exports), function () { for (const [key, value] of Object.entries(exports)) this.setExport(key, value) }, { context })
+      }
+      const target = specifier.startsWith('@/') ? join(srcRoot, specifier.slice(2)) : specifier.startsWith('.') ? resolve(dirname(resolved), specifier) : null
+      assert.ok(target, `Unexpected dependency: ${specifier}`)
+      return loadSourceModule(target, context, mocks, cache)
+    })
+    await module.evaluate()
+    return module
+  })()
+  cache.set(resolved, loaded)
+  return loaded
+}
 
 // Execute the real compiled client class with only network/auth/UI dependencies replaced.
 async function clientModule() {
   const context = vm.createContext({ URL, console, Date, Response, Error })
   const calls = []
-  const mockExports = {
-    '@/lib/addon-endpoint-url': { addonManifestUrl },
+  const mocks = {
     '@/lib/api-resilience': { resilientFetch: async (url, options) => {
       calls.push({ url, body: options?.body && JSON.parse(options.body) })
       return new Response(JSON.stringify(options?.body ? { result: true } : addon.manifest))
     } },
     '@/store/syncStore': { useSyncStore: { getState: () => ({ auth: { isAuthenticated: false } }) } },
     '@/lib/crypto': { deriveSyncToken: () => 'synthetic' },
-    '@/lib/addon-identifier': { getHostnameIdentifier: () => 'test', identifyAddon: (_url, manifest) => manifest },
     '@/lib/trace': { trace: () => {} },
-    '@/lib/account-contexts': { ACCOUNT_CONTEXT_SYSTEM_CHECK: 'System-Check' },
     './stremio-relay': { exchangeFacebookLogin: () => {}, exchangeAppleLogin: () => {}, deleteStremioUser: () => {} },
   }
-  const code = ts.transpileModule(await readFile('src/api/stremio-client.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const module = new vm.SourceTextModule(code, { context, initializeImportMeta: meta => { meta.env = { DEV: false } } })
-  await module.link(specifier => {
-    const exports = mockExports[specifier]
-    assert.ok(exports, `Unexpected dependency: ${specifier}`)
-    return new vm.SyntheticModule(Object.keys(exports), function () { for (const [key, value] of Object.entries(exports)) this.setExport(key, value) }, { context })
-  })
-  await module.evaluate()
+  const module = await loadSourceModule(join(srcRoot, 'api/stremio-client.ts'), context, mocks, new Map())
   return { client: module.namespace.stremioClient, calls }
 }
 

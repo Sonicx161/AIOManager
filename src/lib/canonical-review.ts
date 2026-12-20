@@ -1,11 +1,58 @@
 import type { CanonicalEntry } from '@/api/hydra-providers'
 import { normUrl, type Tombstones } from './addon-tombstones'
+import { getAddonInstanceKey } from './addon-instance-identity'
 import type { Account } from '@/types/account'
+import type { AddonDescriptor } from '@/types/addon'
 
 export interface ReviewSave {
     review: ServerAddonReview
     original: Account
     account: Account
+}
+
+export class ReviewSyncBusyError extends Error {
+    constructor() {
+        super('A sync is in progress. Wait for it to finish, then try again.')
+    }
+}
+
+export class ReviewInitialSyncIncompleteError extends Error {
+    constructor() {
+        super('Your account is still finishing its first sync. Wait for it to complete, then try again.')
+    }
+}
+
+export class ReviewInitialSyncFailedError extends Error {
+    constructor() {
+        super("Your account's first sync did not finish. Retry sync, then try again.")
+    }
+}
+
+// Plain JSON/import clones can reorder object keys. Serialize with sorted keys so
+// only a real field change rejects the account compared with the reviewed copy.
+function stableAccountSnapshot(account: Account): string {
+    return JSON.stringify(account, (_key, value) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+        const sorted: Record<string, unknown> = {}
+        for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+            sorted[key] = (value as Record<string, unknown>)[key]
+        }
+        return sorted
+    })
+}
+
+// An import can replace an account with an identical copy while a review is
+// saving. Accept that copy only if the entire persisted account still matches.
+// An id alone cannot protect a concurrent profile, credential or addon edit.
+export function reviewAccountCurrent(save: ReviewSave, accounts: readonly Account[]): boolean {
+    const current = accounts.find(account => account.id === save.original.id)
+    if (!current || !save.review.current() || getServerAddonReview(current.id) !== save.review) return false
+    if (current === save.original) return true
+    try {
+        return stableAccountSnapshot(current) === stableAccountSnapshot(save.original)
+    } catch {
+        return false
+    }
 }
 
 export interface ServerAddonReview {
@@ -48,7 +95,7 @@ export function firstSyncEvidence(entry: CanonicalEntry) {
     return { deletes, installs }
 }
 
-export function reviewCandidates(id: string, profile: string | undefined, entry: CanonicalEntry, known: Set<string>, current: () => boolean) {
+export function reviewCandidates(id: string, profile: string | undefined, entry: CanonicalEntry, known: Set<string>, current: () => boolean, local: readonly AddonDescriptor[] = []) {
     const hint = entry.review
     const held = new Set(hint?.positions ?? [])
     if (hint && (typeof hint.id !== 'string' || !hint.id || !held.size || held.size !== hint.positions.length ||
@@ -68,7 +115,18 @@ export function reviewCandidates(id: string, profile: string | undefined, entry:
         return { rows, review: undefined }
     }
     const registered = positions.every(index => held.has(index)) ? hint?.id : undefined
-    const signature = JSON.stringify([profile, entry.hash, registered, positions])
+    // Resolving a removal can also remove other local URLs of the reviewed
+    // instance, so the exact same-instance local membership shown with this
+    // review is part of its identity. A newer same-instance install after the
+    // review was presented must expire it instead of being decided unseen.
+    // Keys and normalized URLs only: an identical clone is not a change, and no
+    // transport URL text is logged.
+    const rowKeys = new Set(rows.map(row => getAddonInstanceKey(row)))
+    const localMembership = local
+        .filter(addon => rowKeys.has(getAddonInstanceKey(addon)))
+        .map(addon => `${getAddonInstanceKey(addon)}\n${normUrl(addon.transportUrl)}`)
+        .sort()
+    const signature = JSON.stringify([profile, entry.hash, registered, positions, localMembership])
     const existing = pending.get(id)
     if (existing?.signature === signature && existing.review.current()) return { rows, review: existing.review }
     const names = rows.map((row, index) => {

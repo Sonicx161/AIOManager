@@ -176,6 +176,26 @@ function withInProcessLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
 
 type ReadResult<T> = { ok: true; value: T | null } | { ok: false }
 
+// Read only the saved snapshot's scope names from a workspace's own persisted
+// watch storage (the current manifest or the legacy snapshot key). This is
+// hint input for old-chain recovery: it never reads event rows or snapshot item
+// values, never writes or repairs storage, and returns [] when unreadable.
+export async function readSavedWatchSnapshotScopeNames(kv: WatchStorageKV): Promise<string[]> {
+    try {
+        const manifestRead = await kv.getItem<unknown>(MANIFEST_KEY)
+        if (isManifest(manifestRead) && !Array.isArray(manifestRead.snapshotChunks)) {
+            return Object.keys(manifestRead.snapshotChunks)
+                .filter(scope => scope.length > 0)
+        }
+        const legacyRead = await kv.getItem<unknown>(LEGACY_WATCH_STORAGE_KEY)
+        if (isLegacyState(legacyRead) && !Array.isArray(legacyRead.snapshot)) {
+            return Object.keys(legacyRead.snapshot)
+                .filter(scope => scope.length > 0)
+        }
+    } catch { /* unreadable saved snapshot supplies no hints */ }
+    return []
+}
+
 export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: WatchStorageBatch; lockName?: string; lock?: WatchStorageLock } = {}) {
     const batch = options.batch
     const lockName = options.lockName ?? `${WATCH_STORAGE_PREFIX}:lock`

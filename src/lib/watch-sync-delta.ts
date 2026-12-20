@@ -123,7 +123,10 @@ export function encodeWatchDelta(base: WatchSyncPayload, target: WatchSyncPayloa
             changed[itemId] = item
         }
         const removed = previous ? Object.keys(previous).filter(itemId => items[itemId] === undefined) : []
-        if (Object.keys(changed).length > 0) snapshotSet[scope] = changed
+        // An empty scope is state, not an absent one: the reader drops a scope when
+        // removeItems empties it, so set it explicitly to keep {} present.
+        const explicitEmpty = Object.keys(items).length === 0 && (!previous || Object.keys(previous).length > 0)
+        if (Object.keys(changed).length > 0 || explicitEmpty) snapshotSet[scope] = changed
         if (removed.length > 0) removeItems[scope] = removed
     }
     if (Object.keys(snapshotSet).length > 0 || removeScopes.length > 0 || Object.keys(removeItems).length > 0) {
