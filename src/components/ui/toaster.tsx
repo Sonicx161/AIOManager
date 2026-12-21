@@ -1,11 +1,11 @@
 import { cn } from '@/lib/utils'
 import { DEFAULT_TOAST_DURATION, dismissToast as dismiss, useToastList, type Toast } from '@/hooks/use-toast'
 import { AlertCircle, AlertTriangle, CheckCircle, X } from 'lucide-react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, m } from 'framer-motion'
 import { useEffect, useState } from 'react'
 
 // Aim each tick at the countdown's next second boundary so drift never freezes the label.
-export function scheduleCountdownTicks(end: number, onTick: () => void): () => void {
+function scheduleCountdownTicks(end: number, onTick: () => void): () => void {
   const msToNextBoundary = () => {
     const remaining = ((end - Date.now()) % 1000 + 1000) % 1000
     return (remaining || 1000) + 5
@@ -68,7 +68,7 @@ export function Toaster() {
           const Icon = toast.icon ?? (isDestructive ? AlertCircle : isWarning || isAttention ? AlertTriangle : CheckCircle)
 
           return (
-            <motion.div
+            <m.div
               key={toast.id}
               data-theme-part="toast"
               data-variant={toast.variant ?? 'default'}
@@ -123,7 +123,7 @@ export function Toaster() {
               {toast.action && Number.isFinite(toast.duration ?? DEFAULT_TOAST_DURATION) && (
                 <div aria-hidden="true" className="-mt-1.5 pb-3.5 pl-12 pr-4">
                   <div className="h-1 overflow-hidden rounded-full bg-foreground/[0.07]">
-                    <motion.div
+                    <m.div
                       key={toast.createdAt}
                       className="h-full origin-left rounded-full bg-foreground/30"
                       initial={{ scaleX: 1 }}
@@ -133,7 +133,7 @@ export function Toaster() {
                   </div>
                 </div>
               )}
-            </motion.div>
+            </m.div>
           )
         })}
       </AnimatePresence>

@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/button'
 import { AlertTriangle, RefreshCw, Home, LifeBuoy } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import pkg from '../../../package.json'
 
 interface Props {
     children: ReactNode
@@ -144,7 +143,7 @@ export class ErrorBoundary extends Component<Props, State> {
                         </div>
 
                         <span className="mt-6 block text-xs text-muted-foreground">
-                            AIOManager v{pkg.version}{(pkg as { build?: number }).build ? ` · Build ${(pkg as { build?: number }).build}` : ''}
+                            AIOManager v{__BUILD_VERSION__}
                         </span>
                     </section>
                 </div>

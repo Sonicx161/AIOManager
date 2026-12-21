@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams } from 'react-router-dom'
+import { LazyMotion, domAnimation } from 'framer-motion'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 import { ReplayHero } from '@/components/replay/ReplayHero'
 import { ReplayYearInNumbers } from '@/components/replay/ReplayYearInNumbers'
@@ -24,6 +25,14 @@ const sections = [
 ]
 
 export function ReplaySharePage() {
+    return (
+        <LazyMotion features={domAnimation} strict>
+            <ReplayShareContent />
+        </LazyMotion>
+    )
+}
+
+function ReplayShareContent() {
     useDocumentTitle('Replay')
     const { token } = useParams<{ token: string }>()
     const [decoded, setDecoded] = useState<DecodedReplayShare | null | 'error' | 'loading'>('loading')
@@ -120,7 +129,7 @@ export function ReplaySharePage() {
                 }}
             >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <img src="/logo.png" alt="" loading="lazy" style={{ width: '20px', height: '20px', objectFit: 'contain' }} />
+                    <img src="/logo-96.webp" alt="" loading="lazy" style={{ width: '20px', height: '20px', objectFit: 'contain' }} />
                     <span style={{ fontFamily: '"Inter", monospace', fontSize: '11px', fontWeight: 700, letterSpacing: '0.1em', color: 'white', textTransform: 'uppercase' }}>AIOManager</span>
                 </div>
                 <a href="/" style={{ fontFamily: '"Inter", sans-serif', fontSize: '13px', fontWeight: 700, color: '#818cf8', textDecoration: 'none', background: 'rgba(99,102,241,0.15)', border: '1px solid rgba(99,102,241,0.3)', borderRadius: '999px', padding: '6px 16px' }}>

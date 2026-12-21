@@ -2,10 +2,10 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { X } from 'lucide-react'
 import { ReactNode } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, AnimatePresence } from 'framer-motion'
 import { Tooltip } from '@/components/ui/tooltip'
 
-export interface FloatingActionItem {
+interface FloatingActionItem {
     label: string
     icon?: ReactNode
     onClick: () => void
@@ -34,7 +34,7 @@ export function FloatingActionBar({
     return (
         <AnimatePresence>
             {open && (
-                <motion.div
+                <m.div
                     key="fab"
                     initial={{ opacity: 0, y: 20, scale: 0.95 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -93,7 +93,7 @@ export function FloatingActionBar({
                             ))}
                         </div>
                     </div>
-                </motion.div>
+                </m.div>
             )}
         </AnimatePresence>
     )

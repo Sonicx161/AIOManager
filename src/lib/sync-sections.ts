@@ -24,7 +24,7 @@ const KEY_SECTIONS: Record<string, SectionName> = {
 const HASH_RE = /^[a-f0-9]{64}$/
 const COMPRESS_THRESHOLD = 51200
 
-export function partitionState(state: Record<string, unknown>): Record<SectionName, Record<string, unknown>> {
+function partitionState(state: Record<string, unknown>): Record<SectionName, Record<string, unknown>> {
     const out = Object.fromEntries(SECTION_NAMES.map(name => [name, {}])) as Record<SectionName, Record<string, unknown>>
     for (const [key, value] of Object.entries(state)) {
         if (key === 'syncedAt') continue
@@ -36,6 +36,17 @@ export function partitionState(state: Record<string, unknown>): Record<SectionNa
 export function sectionPlaintexts(state: Record<string, unknown>): Record<SectionName, string> {
     const parts = partitionState(state)
     return Object.fromEntries(SECTION_NAMES.map(name => [name, JSON.stringify(parts[name])])) as Record<SectionName, string>
+}
+
+// Same JSON as sectionPlaintexts, assembled from per-key parts already
+// serialized once by serializeStateForPush; syncedAt is skipped identically.
+export function sectionPlaintextsFromParts(parts: Iterable<readonly [string, string]>): Record<SectionName, string> {
+    const grouped = Object.fromEntries(SECTION_NAMES.map(name => [name, [] as string[]])) as Record<SectionName, string[]>
+    for (const [key, part] of parts) {
+        if (key === 'syncedAt') continue
+        grouped[KEY_SECTIONS[key] ?? 'misc'].push(`${JSON.stringify(key)}:${part}`)
+    }
+    return Object.fromEntries(SECTION_NAMES.map(name => [name, `{${grouped[name].join(',')}}`])) as Record<SectionName, string>
 }
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -67,11 +78,11 @@ export function parseSectionedEnvelope(value: unknown): SectionedEnvelope | null
 
 // Keyed by workspace salt + section name: identical plaintexts in different
 // workspaces (or sections) hash differently, closing the equality oracle.
-export function sectionHashInput(plaintext: string, name: SectionName | string, saltB64?: string | null): string {
+function sectionHashInput(plaintext: string, name: SectionName | string, saltB64?: string | null): string {
     return `${saltB64 ?? ''}:${name}:${plaintext}`
 }
 
-export async function sealSection(plaintext: string, key: CryptoKey,
+async function sealSection(plaintext: string, key: CryptoKey,
     name: SectionName | string = 'misc', saltB64?: string | null): Promise<SectionSealed> {
     const { encryptSyncPayloadWithKey } = await import('./crypto')
     const compressed = plaintext.length > COMPRESS_THRESHOLD

@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { useRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -90,7 +90,7 @@ export function DiscoverRow({
 
         <div ref={scrollRef} className="-mx-3 flex snap-x gap-4 overflow-x-auto px-3 py-3 [scrollbar-width:thin]">
           {addons.map((addon, i) => (
-          <motion.div
+          <m.div
             key={addon.uuid}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -112,7 +112,7 @@ export function DiscoverRow({
               onInjectAIOStreams={onInjectAIOStreams}
               hasAIOStreams={hasAIOStreams}
             />
-          </motion.div>
+          </m.div>
         ))}
         </div>
       </div>

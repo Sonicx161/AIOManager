@@ -28,6 +28,7 @@ import type { ProfileRosterState } from '@/lib/profile-claims'
 import { resolveNuvioSyncTarget, storedNuvioTargetId } from './nuvio-sync-target'
 import type { NuvioTargetProfile } from './nuvio-sync-target'
 import { ProfileQuickAddReview } from './ProfileQuickAddReview'
+import { nuvioReadIdentity } from './nuvio-identity'
 import type { ProfileQuickAddEntry as NuvioQuickAddEntry } from '@/store/account/profileQuickAdd'
 
 const errMsg = (e: unknown, fallback = 'Try again.') => (e instanceof Error ? e.message : fallback)
@@ -165,16 +166,7 @@ function TabError({ message, onRetry }: { message: string; onRetry: () => void }
 // backend credentials and the stored profile scope. so those fields, not the
 // whole connection object, form the resource identity. Unrelated connection
 // churn (status/lastSync updates during a sync) must not re-issue reads.
-export function nuvioReadIdentity(accountId: string, connection: Connection, includeScope: boolean): string {
-    const creds = connection.credentials
-    return [
-        accountId,
-        connection.id,
-        creds?.baseUrl || '',
-        creds?.publishableKey || '',
-        ...(includeScope ? [creds?.profileId || ''] : []),
-    ].join('|')
-}
+export { nuvioReadIdentity }
 
 function LibrarySection({ accountId, connection }: { accountId: string; connection: Connection }) {
     const identity = nuvioReadIdentity(accountId, connection, true)
@@ -750,7 +742,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
     )
 }
 
-export function NuvioBackupButton({ accountId, connectionId }: { accountId: string; connectionId: string }) {
+function NuvioBackupButton({ accountId, connectionId }: { accountId: string; connectionId: string }) {
     const [backupBusy, setBackupBusy] = useState(false)
 
     const doBackup = async () => {

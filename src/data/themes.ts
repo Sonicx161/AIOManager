@@ -10,7 +10,7 @@ import { WIN_MODERN_CSS } from './theme-css-desktop.ts'
 import { expand, derivePreview } from './theme-core.ts'
 import type { CompactPalette, Theme, ThemeOption } from './theme-core.ts'
 
-export { hslToHex, expand, derivePreview, generatePaletteFromAccent } from './theme-core.ts'
+export { hslToHex, expand, derivePreview } from './theme-core.ts'
 export type { Theme, ThemePalette, CompactPalette, ThemePreview, ThemeOption } from './theme-core.ts'
 
 function theme(
@@ -941,12 +941,6 @@ export const THEME_OPTIONS: ThemeOption[] = [
         muted: '0 20% 8%', mutedForeground: '0 15% 55%',
         destructive: '0 85% 55%', border: '0 20% 17%',
     }, { subcategory: 'dark' }),
-    theme('realstream', 'RealStream', 'Keep it real, bold OLED black with pure white accents', '📡', 'community', {
-        background: '0 0% 0%', card: '0 0% 6%', cardForeground: '0 0% 98%',
-        primary: '0 0% 100%', primaryForeground: '0 0% 0%',
-        muted: '0 0% 3%', mutedForeground: '0 0% 58%',
-        destructive: '0 70% 50%', border: '0 0% 14%',
-    }, { subcategory: 'oled' }),
     theme('aiostreams', 'AIOStreams', 'Pure Monochrome', '📡', 'community', {
         background: '0 0% 5%', card: '0 0% 16%', cardForeground: '0 0% 98%',
         primary: '0 0% 100%', muted: '0 0% 7%', mutedForeground: '0 0% 60%',

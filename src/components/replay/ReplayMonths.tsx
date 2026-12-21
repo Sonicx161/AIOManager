@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { Calendar, Clock, PlayCircle, ArrowRight } from 'lucide-react'
 import { useTheme } from '@/contexts/ThemeContext'
 import { ReplayData, MonthStat } from '@/types/ReplayTypes'
@@ -28,7 +28,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
     return (
         <section className="min-h-[100vh] w-full flex flex-col justify-center py-24 relative overflow-hidden">
             <div className="container max-w-6xl px-6 mx-auto">
-                <motion.div
+                <m.div
                     initial={{ opacity: 0, y: 20 }}
                     whileInView={{ opacity: 1, y: 0 }}
                     viewport={{ once: true, margin: "-100px" }}
@@ -36,14 +36,14 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                 >
                     <h2 className="text-5xl md:text-7xl font-bold text-white tracking-[-0.04em] leading-tight">Month by Month</h2>
                     <p className="text-white/70 font-bold mt-2 uppercase text-sm">The cadence of your year</p>
-                </motion.div>
+                </m.div>
             </div>
 
 
             <div className="relative w-full z-10 px-6 max-w-7xl mx-auto">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                     {data.monthlyBreakdown.map((month, i) => (
-                        <motion.div
+                        <m.div
                             key={month.monthKey}
                             initial={{ opacity: 0, y: 20 }}
                             whileInView={{ opacity: 1, y: 0 }}
@@ -92,7 +92,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                                     <ArrowRight className="w-4 h-4 text-white/20 group-hover:text-primary transition-all translate-x-0 group-hover:translate-x-1" />
                                 </div>
                             </button>
-                        </motion.div>
+                        </m.div>
                     ))}
                 </div>
             </div>

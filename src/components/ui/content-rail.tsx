@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, memo, createContext, useContext, type ReactNode } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { ChevronLeft, ChevronRight, X, Heart, LayoutGrid, GalleryHorizontalEnd } from 'lucide-react'
 import { Poster } from '@/components/common/Poster'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -17,7 +17,7 @@ export interface RailWatcher {
     name: string
 }
 
-export interface ContentRailCardProps {
+interface ContentRailCardProps {
     poster?: string
     title: string
     subtitle?: string
@@ -33,7 +33,7 @@ export interface ContentRailCardProps {
     index?: number
 }
 
-export interface ContentRailProps {
+interface ContentRailProps {
     title: string
     titleAccessory?: ReactNode
     subtitle?: string
@@ -65,7 +65,7 @@ export const ContentRailCard = memo(function ContentRailCard({
     const privacyLevel = useUIStore(s => (s.isPrivacyModeEnabled ? s.privacyLevelNames : 0))
 
     return (
-        <motion.div
+        <m.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: Math.min(index * 0.04, 0.4), duration: 0.3 }}
@@ -160,7 +160,7 @@ export const ContentRailCard = memo(function ContentRailCard({
                     <p className="truncate text-[10px] text-muted-foreground/60 leading-tight">{caption}</p>
                 )}
             </div>
-        </motion.div>
+        </m.div>
     )
 })
 

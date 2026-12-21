@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, AnimatePresence } from 'framer-motion'
 import {
     Trash2,
     Eye,
@@ -774,7 +774,7 @@ export function IntegrationsSection() {
                             </button>
                             <AnimatePresence initial={false}>
                                 {showAddonPassword && (
-                                    <motion.div
+                                    <m.div
                                         initial={{ height: 0, opacity: 0 }}
                                         animate={{ height: 'auto', opacity: 1 }}
                                         exit={{ height: 0, opacity: 0 }}
@@ -794,7 +794,7 @@ export function IntegrationsSection() {
                                                 Only needed if your AIOMetadata instance is protected with an addon-level password.
                                             </p>
                                         </div>
-                                    </motion.div>
+                                    </m.div>
                                 )}
                             </AnimatePresence>
                         </div>
@@ -806,7 +806,7 @@ export function IntegrationsSection() {
 
                         <AnimatePresence initial={false}>
                             {importError && (
-                                <motion.div
+                                <m.div
                                     initial={{ opacity: 0, height: 0 }}
                                     animate={{ opacity: 1, height: 'auto' }}
                                     exit={{ opacity: 0, height: 0 }}
@@ -815,7 +815,7 @@ export function IntegrationsSection() {
                                 >
                                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                                     <span>{importError}</span>
-                                </motion.div>
+                                </m.div>
                             )}
                         </AnimatePresence>
                     </div>

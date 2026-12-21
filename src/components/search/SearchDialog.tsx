@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo, type KeyboardEvent } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { Search, X, Film, Tv, Star, User, ArrowLeft, ChevronRight } from 'lucide-react'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -243,7 +243,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
     const showTitleGrid = !showPersonView && !loading && !error && results.length > 0
 
     const renderResultCard = (result: SearchResult, i: number) => (
-        <motion.button
+        <m.button
             key={`${result.id}-${i}`}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -280,7 +280,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
             {result.year && (
                 <p className="text-[10px] text-muted-foreground">{result.year}</p>
             )}
-        </motion.button>
+        </m.button>
     )
 
     return (
@@ -385,7 +385,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                             </p>
                             <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 scrollbar-thin">
                                 {peopleResults.map((person, i) => (
-                                    <motion.button
+                                    <m.button
                                         key={person.id}
                                         initial={{ opacity: 0, scale: 0.9 }}
                                         animate={{ opacity: 1, scale: 1 }}
@@ -408,7 +408,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                                             )}
                                         </div>
                                         <p className="line-clamp-2 text-[10px] font-medium leading-tight">{person.name}</p>
-                                    </motion.button>
+                                    </m.button>
                                 ))}
                             </div>
                         </div>

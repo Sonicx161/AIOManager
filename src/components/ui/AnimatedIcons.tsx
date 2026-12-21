@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { FileDown, RefreshCw, Trash2, ShieldCheck, Settings, Heart } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -10,7 +10,7 @@ interface AnimatedIconProps {
 export const AnimatedUpdateIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
         <div className={cn("relative flex items-center justify-center", className)}>
-            <motion.div
+            <m.div
                 animate={isAnimating ? {
                     y: [0, 3, 0],
                     opacity: [1, 0.5, 1],
@@ -22,9 +22,9 @@ export const AnimatedUpdateIcon = ({ className, isAnimating = false }: AnimatedI
                 }}
             >
                 <FileDown className="h-full w-full" />
-            </motion.div>
+            </m.div>
             {isAnimating && (
-                <motion.div
+                <m.div
                     className="absolute inset-0 border-2 border-primary rounded-full"
                     initial={{ scale: 0.8, opacity: 0.5 }}
                     animate={{ scale: 1.5, opacity: 0 }}
@@ -41,7 +41,7 @@ export const AnimatedUpdateIcon = ({ className, isAnimating = false }: AnimatedI
 
 export const AnimatedRefreshIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
-        <motion.div
+        <m.div
             animate={{
                 rotate: isAnimating ? 360 : 0
             }}
@@ -55,7 +55,7 @@ export const AnimatedRefreshIcon = ({ className, isAnimating = false }: Animated
             className={cn("flex items-center justify-center", className)}
         >
             <RefreshCw className="h-full w-full" />
-        </motion.div>
+        </m.div>
     )
 }
 
@@ -63,7 +63,7 @@ export const AnimatedRefreshIcon = ({ className, isAnimating = false }: Animated
 
 export const AnimatedTrashIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
-        <motion.div
+        <m.div
             whileHover={{
                 rotate: [0, -10, 10, -10, 0],
                 transition: { duration: 0.4 }
@@ -75,13 +75,13 @@ export const AnimatedTrashIcon = ({ className, isAnimating = false }: AnimatedIc
             className={cn("flex items-center justify-center", className)}
         >
             <Trash2 className="h-full w-full" />
-        </motion.div>
+        </m.div>
     )
 }
 
 export const AnimatedShieldIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
-        <motion.div
+        <m.div
             animate={isAnimating ? {
                 scale: [1, 1.1, 1],
                 opacity: [0.8, 1, 0.8]
@@ -94,13 +94,13 @@ export const AnimatedShieldIcon = ({ className, isAnimating = false }: AnimatedI
             className={cn("flex items-center justify-center", className)}
         >
             <ShieldCheck className="h-full w-full" />
-        </motion.div>
+        </m.div>
     )
 }
 
 export const AnimatedSettingsIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
-        <motion.div
+        <m.div
             whileHover={{ rotate: 90 }}
             animate={{
                 rotate: isAnimating ? 360 : 0
@@ -109,13 +109,13 @@ export const AnimatedSettingsIcon = ({ className, isAnimating = false }: Animate
             className={cn("flex items-center justify-center", className)}
         >
             <Settings className="h-full w-full" />
-        </motion.div>
+        </m.div>
     )
 }
 
 export const AnimatedHeartIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
     return (
-        <motion.div
+        <m.div
             whileHover={{ scale: 1.2 }}
             whileTap={{ scale: 0.8 }}
             animate={isAnimating ? {
@@ -125,6 +125,6 @@ export const AnimatedHeartIcon = ({ className, isAnimating = false }: AnimatedIc
             className={cn("flex items-center justify-center", className)}
         >
             <Heart className="h-full w-full" />
-        </motion.div>
+        </m.div>
     )
 }

@@ -1,5 +1,5 @@
 import './lib/polyfill'
-import { migrateLocalStorageKeys, migrateLocalforageKeys } from '@/lib/storage-migration'
+import { migrateLocalStorageKeys } from './lib/local-storage-migration'
 
 window.addEventListener('unhandledrejection', (e) => {
   if (e.reason?.name === 'AbortError') {
@@ -58,18 +58,15 @@ function showBootScreen(stage: string, error: unknown) {
 }
 
 let bootBlocked = false
-try {
-  migrateLocalStorageKeys()
-} catch (e) {
-  bootBlocked = true
-  showBootScreen('localstorage-migration', e)
-}
+
+// Rename legacy localStorage keys before the workspace id is resolved, so an
+// upgrading user's legacy data lands in the real workspace instead of `anon`.
+migrateLocalStorageKeys()
 
 if (!bootBlocked) {
-  const migration = migrateLocalforageKeys().then(async () => {
-    if (bootBlocked) return
-    // Migrate legacy keys before installing workspace routing, within the boot deadline.
-    const { initWorkspacePersistence } = await import('@/lib/workspace-persistence')
+  // Legacy key + workspace migration lives inside workspace-persistence: a
+  // dynamic import from this entry chunk would be preloaded at boot.
+  const migration = import('@/lib/workspace-persistence').then(async ({ initWorkspacePersistence }) => {
     if (bootBlocked) return
     await initWorkspacePersistence()
   })

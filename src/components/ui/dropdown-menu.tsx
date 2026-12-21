@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
 import { destructiveLast, pickMenuPresentation } from '@/lib/menu-presentation'
 import { shouldDismissSheet } from '@/lib/touch-gestures'
@@ -190,9 +190,13 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
     const menuRef = React.useRef<HTMLDivElement>(null)
     const phone = usePhoneViewport()
     const reduceMotion = useReducedMotion()
-    const dragControls = useDragControls()
     const sheet = pickMenuPresentation(phone, containsMenuItem(children)) === 'sheet'
     const [visible, setVisible] = React.useState(false)
+    // Pointer-driven sheet drag: keeps drag-to-dismiss without pulling frame
+    // motion's projection/drag feature bundle into the boot chunk.
+    const [dragY, setDragY] = React.useState(0)
+    const [dragging, setDragging] = React.useState(false)
+    const dragRef = React.useRef<{ startY: number; lastY: number; lastT: number; velocity: number; offset: number } | null>(null)
 
     React.useEffect(() => {
       if (context.open) {
@@ -219,6 +223,50 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
     const dismissSheet = () => {
       context.setOpen(false)
       context.triggerRef.current?.focus()
+    }
+
+    React.useEffect(() => {
+      if (context.open) setDragY(0)
+    }, [context.open])
+
+    const onDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      e.currentTarget.setPointerCapture(e.pointerId)
+      dragRef.current = { startY: e.clientY, lastY: e.clientY, lastT: performance.now(), velocity: 0, offset: 0 }
+      setDragging(true)
+    }
+
+    const onDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (!drag) return
+      const offset = Math.max(0, e.clientY - drag.startY)
+      const now = performance.now()
+      const dt = now - drag.lastT
+      if (dt > 0) drag.velocity = ((e.clientY - drag.lastY) / dt) * 1000
+      drag.lastY = e.clientY
+      drag.lastT = now
+      drag.offset = offset
+      setDragY(offset)
+    }
+
+    const onDragEnd = () => {
+      const drag = dragRef.current
+      if (!drag) return
+      dragRef.current = null
+      setDragging(false)
+      // A pointer that paused before release carries no flick velocity.
+      const idle = performance.now() - drag.lastT
+      const velocity = idle > 0 ? drag.velocity * Math.max(0, 1 - idle / 120) : drag.velocity
+      if (shouldDismissSheet(drag.offset, velocity)) dismissSheet()
+      else setDragY(0)
+    }
+
+    // OS interruption (call, gesture takeover) must never dismiss the sheet.
+    const onDragCancel = () => {
+      if (!dragRef.current) return
+      dragRef.current = null
+      setDragging(false)
+      setDragY(0)
     }
 
     React.useEffect(() => {
@@ -283,7 +331,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
               onMouseDown={e => e.stopPropagation()}
               onTouchStart={e => e.stopPropagation()}
             >
-              <motion.div
+              <m.div
                 className="absolute inset-0 touch-none bg-black/50"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -291,24 +339,28 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
                 transition={{ duration: reduceMotion ? 0 : 0.15 }}
                 onClick={dismissSheet}
               />
-              <motion.div
-                data-theme-part="menu-sheet"
-                className="absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-border/40 bg-card pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground shadow-[0_-8px_32px_hsl(0_0%_0%/0.32)]"
+              <m.div
+                className="absolute inset-x-0 bottom-0"
                 initial={{ y: '100%' }}
                 animate={{ y: 0 }}
                 exit={{ y: '100%' }}
                 transition={reduceMotion ? { duration: 0 } : { duration: 0.42, ease: [0.38, 0.8, 0.32, 1.07] }}
-                drag="y"
-                dragControls={dragControls}
-                dragListener={false}
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={{ top: 0, bottom: 0.4 }}
-                onDragEnd={(_, info) => { if (shouldDismissSheet(info.offset.y, info.velocity.y)) dismissSheet() }}
+              >
+              <div
+                data-theme-part="menu-sheet"
+                className="rounded-t-3xl border-t border-border/40 bg-card pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground shadow-[0_-8px_32px_hsl(0_0%_0%/0.32)]"
+                style={{
+                  transform: `translateY(${dragY}px)`,
+                  transition: dragging ? 'none' : 'transform 0.25s cubic-bezier(0.38, 0.8, 0.32, 1)',
+                }}
               >
                 <div
                   className="flex h-8 touch-none cursor-grab justify-center pt-2.5"
                   aria-hidden="true"
-                  onPointerDown={e => dragControls.start(e)}
+                  onPointerDown={onDragStart}
+                  onPointerMove={onDragMove}
+                  onPointerUp={onDragEnd}
+                  onPointerCancel={onDragCancel}
                 >
                   <span className="h-1.5 w-10 rounded-full bg-muted-foreground/30" />
                 </div>
@@ -339,7 +391,8 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
                 >
                   Cancel
                 </button>
-              </motion.div>
+              </div>
+              </m.div>
             </div>
           )}
         </AnimatePresence>,

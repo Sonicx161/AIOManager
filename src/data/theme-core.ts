@@ -96,7 +96,6 @@ export type Theme =
     | 'eclipse'
     | 'fusion'
     | 'nuvio'
-    | 'realstream'
     | 'light-retro'
     | 'light-mint'
     | 'light-sky'
@@ -194,6 +193,24 @@ export type Theme =
     | 'win-modern'
     | `custom-${string}`
 
+// Removed builtins resolve to a fallback; custom clones use `custom-*` ids.
+export const REMOVED_BUILTIN_THEMES = new Map<string, Theme>([
+    ['borderlands', 'dark'],
+    ['deep-orbit', 'dark'],
+    ['cupertino', 'dark'],
+    ['cupertino-dark', 'dark'],
+    ['realstream', 'dark'],
+])
+
+export const DEFAULT_THEME: Theme = 'dark'
+
+// Removed builtins map to their replacement, unknown ids to the default.
+export function resolveStoredTheme(saved: string | null, isKnown: (id: string) => boolean): Theme {
+    if (!saved) return DEFAULT_THEME
+    if (isKnown(saved)) return saved as Theme
+    return REMOVED_BUILTIN_THEMES.get(saved) ?? DEFAULT_THEME
+}
+
 export interface ThemePalette {
     background: string
     card: string
@@ -269,55 +286,5 @@ export function derivePreview(p: ThemePalette): ThemePreview {
         accent: hslToHex(p.primary),
         text: hslToHex(p.cardForeground),
         textMuted: hslToHex(p.mutedForeground),
-    }
-}
-
-export function generatePaletteFromAccent(
-    hue: number,
-    saturation: number,
-    base: 'dark' | 'light' | 'oled',
-    overrides?: Partial<CompactPalette>,
-): CompactPalette {
-    const h = Math.round(hue % 360)
-    const s = Math.round(Math.max(0, Math.min(100, saturation)))
-
-    if (base === 'oled') {
-        return {
-            background: `${h} 0% 0%`,
-            card: `${h} ${Math.round(s * 0.15)}% 8%`,
-            cardForeground: `${h} ${Math.round(s * 0.15)}% 98%`,
-            primary: `${h} ${s}% 60%`,
-            muted: `${h} ${Math.round(s * 0.1)}% 6%`,
-            mutedForeground: `${h} ${Math.round(s * 0.15)}% 50%`,
-            destructive: '0 63% 40%',
-            border: `${h} ${Math.round(s * 0.15)}% 14%`,
-            ...overrides,
-        }
-    }
-
-    if (base === 'dark') {
-        return {
-            background: `${h} ${Math.round(s * 0.35)}% 9%`,
-            card: `${h} ${Math.round(s * 0.25)}% 16%`,
-            cardForeground: `${h} ${Math.round(s * 0.15)}% 98%`,
-            primary: `${h} ${s}% 60%`,
-            muted: `${h} ${Math.round(s * 0.2)}% 12%`,
-            mutedForeground: `${h} ${Math.round(s * 0.15)}% 55%`,
-            destructive: '0 63% 40%',
-            border: `${h} ${Math.round(s * 0.2)}% 22%`,
-            ...overrides,
-        }
-    } else {
-        return {
-            background: `${h} ${Math.round(s * 0.25)}% 96%`,
-            card: `${h} ${Math.round(s * 0.15)}% 100%`,
-            cardForeground: `${h} ${Math.round(s * 0.2)}% 15%`,
-            primary: `${h} ${s}% 45%`,
-            muted: `${h} ${Math.round(s * 0.15)}% 93%`,
-            mutedForeground: `${h} ${Math.round(s * 0.1)}% 40%`,
-            destructive: '0 63% 40%',
-            border: `${h} ${Math.round(s * 0.15)}% 85%`,
-            ...overrides,
-        }
     }
 }

@@ -49,6 +49,7 @@ import {
 
 export { learnServerCredentialedAccounts }
 import { createSafeStorage } from './safe-storage'
+import { useSyncAuth } from './sync-auth-slice'
 import { wipeAllData } from '@/lib/storage-reset'
 import { resetAllStores } from '@/lib/store-coordinator'
 import { trace } from '@/lib/trace'
@@ -3419,6 +3420,15 @@ export const useSyncStore = create<SyncState>()(
         }
     )
 )
+
+// The login gate mirrors auth without importing this engine; keep the mirror
+// current for hydration, login, unlock and logout while the engine is loaded.
+useSyncAuth.setState({ auth: useSyncStore.getState().auth })
+useSyncStore.subscribe((state, prev) => {
+    // Sync churn (isSyncing, timestamps) changes the store but not auth; mirroring it would
+    // allocate a wrapper object and wake whole-store subscribers for nothing.
+    if (state.auth !== prev.auth) useSyncAuth.setState({ auth: state.auth })
+})
 
 // Retry a rejected push once both the session and its vault are ready.
 let vaultRetryScheduled = false

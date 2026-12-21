@@ -1,5 +1,5 @@
 import { forwardRef, useMemo, type ReactNode } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { Bell, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
@@ -17,7 +17,7 @@ export function NoticesReveal({ show, className, children }: { show: boolean; cl
     return (
         <AnimatePresence initial={false}>
             {show && (
-                <motion.div
+                <m.div
                     key="notices"
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}
@@ -26,7 +26,7 @@ export function NoticesReveal({ show, className, children }: { show: boolean; cl
                     className={cn('overflow-hidden', className)}
                 >
                     {children}
-                </motion.div>
+                </m.div>
             )}
         </AnimatePresence>
     )

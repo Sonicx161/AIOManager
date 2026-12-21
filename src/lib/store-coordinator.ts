@@ -5,15 +5,12 @@
  * This module can import all stores, but stores should NOT import this module.
  */
 
-import { useAccountStore } from '@/store/accountStore'
-import { useAddonStore } from '@/store/addonStore'
-
 export async function resetAllStores(options: { includeSync?: boolean } = {}): Promise<void> {
   const { includeSync = true } = options
 
   const resets: Promise<unknown>[] = [
-    Promise.resolve(useAccountStore.getState().reset()),
-    Promise.resolve(useAddonStore.getState().reset()),
+    import('@/store/accountStore').then(({ useAccountStore }) => useAccountStore.getState().reset()),
+    import('@/store/addonStore').then(({ useAddonStore }) => useAddonStore.getState().reset()),
     import('@/store/failoverStore').then(({ useFailoverStore }) => useFailoverStore.getState().reset()),
     import('@/store/profileStore').then(({ useProfileStore }) => useProfileStore.getState().reset()),
     import('@/store/vaultStore').then(({ useVaultStore }) => useVaultStore.getState().resetRuntime()),
@@ -41,5 +38,8 @@ export async function resetAllStores(options: { includeSync?: boolean } = {}): P
 }
 
 export function updateLatestVersions(versions: Record<string, string>): void {
-  useAddonStore.getState().updateLatestVersions(versions)
+  // Best effort by contract: a chunk or network failure must not surface as an unhandled rejection.
+  void import('@/store/addonStore')
+    .then(({ useAddonStore }) => useAddonStore.getState().updateLatestVersions(versions))
+    .catch(() => {})
 }

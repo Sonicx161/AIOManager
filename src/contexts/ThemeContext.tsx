@@ -2,8 +2,10 @@ import { triggerSync } from '@/lib/sync-trigger'
 import { createContext, useContext, useEffect, useLayoutEffect, useState, useCallback, useMemo, ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { isLightPalette, themeVariables } from '@/lib/theme-styles'
-import { derivePreview } from '@/data/theme-core'
-import { BUILTIN_THEME_META } from '@/data/theme-boot'
+import { DEFAULT_THEME, REMOVED_BUILTIN_THEMES, derivePreview, resolveStoredTheme } from '@/data/theme-core'
+import { BUILTIN_THEME_IDS, DEFAULT_THEME_META, FALLBACK_THEME_META, SKIN_THEME_IDS, bootThemeMeta } from '@/data/theme-boot'
+import { persistBootTheme, readBootTheme } from '@/lib/boot-theme'
+import { resolveThemeDisplay } from '@/lib/theme-display'
 import { persistBootBackground, retireBootPaint } from '@/lib/boot-paint'
 
 // Re-export all types so existing imports from '@/contexts/ThemeContext' keep working
@@ -15,9 +17,8 @@ import type { Theme, ThemeOption, ThemePalette } from '@/data/themes'
 
 type ThemesModule = typeof import('@/data/themes')
 
-// The full catalog (labels, emoji, previews, skin CSS) lives in a lazy chunk.
-// Boot only needs the active theme's palette, which comes from the generated
-// boot meta; everything else pulls this module on demand.
+// The full catalog (labels, emoji, previews, skin CSS) lives in a lazy chunk;
+// boot only needs the active palette from the generated boot meta.
 let fullThemesPromise: Promise<ThemesModule> | null = null
 let fullThemesLoaded: ThemesModule | null = null
 
@@ -31,17 +32,16 @@ function ensureFullThemes(): Promise<ThemesModule> {
 export function preloadActiveSkinTheme(): Promise<void> {
     try {
         const saved = localStorage.getItem('aioman-theme')
-        if (!saved || !BUILTIN_THEME_META.some((meta) => meta.id === saved && meta.hasSkin)) return Promise.resolve()
+        if (!saved || !SKIN_THEME_IDS.has(saved)) return Promise.resolve()
     } catch {
         return Promise.resolve()
     }
     return ensureFullThemes().then(() => undefined, () => undefined)
 }
 
-let bootOptionsCache: ThemeOption[] | null = null
-
-function bootThemeOptions(): ThemeOption[] {
-    bootOptionsCache ??= BUILTIN_THEME_META.map((meta) => ({
+function bootOptionFor(id: Theme): ThemeOption {
+    const meta = bootThemeMeta(id)
+    return {
         id: meta.id,
         label: meta.id,
         description: '',
@@ -50,8 +50,7 @@ function bootThemeOptions(): ThemeOption[] {
         palette: meta.palette,
         preview: derivePreview(meta.palette),
         ...(meta.logoUrl ? { logoUrl: meta.logoUrl } : {}),
-    }))
-    return bootOptionsCache
+    }
 }
 
 // ── Theme Application ────────────────────────────────────────────────────────
@@ -72,6 +71,8 @@ function applyThemeOption(option: ThemeOption) {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', option.preview.background)
     retireBootPaint()
     persistBootBackground(option.preview.background)
+    // Boot restores this record synchronously, so the next load has no FOUC.
+    persistBootTheme({ id: option.id, palette: option.palette, logoUrl: option.logoUrl })
     const existingStyle = document.getElementById('aioman-custom-theme-css')
     const css = option.customCss?.trim()
     if (!css) {
@@ -150,29 +151,9 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
 
 const STORAGE_KEY = 'aioman-theme'
 
-// Builtin themes removed from the catalog. A saved selection matching one of
-// these resolves to its fallback so the app never starts on a missing theme.
-// Custom clones use `custom-*` ids and are unaffected.
-const REMOVED_BUILTIN_THEMES = new Map<string, Theme>([
-    ['borderlands', 'dark'],
-    ['deep-orbit', 'dark'],
-    ['cupertino', 'dark'],
-    ['cupertino-dark', 'dark'],
-])
-
 export function ThemeProvider({ children }: { children: ReactNode }) {
     const [customThemes, setCustomThemes] = useState<CustomThemeData[]>(loadCustomThemes)
     const [fullThemeOptions, setFullThemeOptions] = useState<ThemeOption[] | null>(() => fullThemesLoaded?.THEME_OPTIONS ?? null)
-
-    const getAllThemeOptions = useCallback((): ThemeOption[] => {
-        // Pickers and editors need the full catalog. The first call starts the
-        // lazy load; state updates re-render callers with the complete list.
-        void ensureFullThemes()
-            .then((m) => setFullThemeOptions(m.THEME_OPTIONS))
-            .catch(() => {})
-        const customs = customThemes.map(customToOption)
-        return fullThemeOptions ? [...fullThemeOptions, ...customs] : [...bootThemeOptions(), ...customs]
-    }, [customThemes, fullThemeOptions])
 
     const location = useLocation()
     const isDocs = location.pathname.startsWith('/kronorium')
@@ -198,36 +179,35 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             }
             // Repair saved selections that point at removed builtins (e.g. an
             // old 'borderlands' pick, or one synced back from another device).
-            if (saved) {
-                const replacement = REMOVED_BUILTIN_THEMES.get(saved)
-                if (replacement) {
-                    saved = replacement
-                    localStorage.setItem(STORAGE_KEY, saved)
-                }
-            }
             const known = (id: string) =>
-                BUILTIN_THEME_META.some((meta) => meta.id === id) ||
+                BUILTIN_THEME_IDS.has(id) ||
                 loadCustomThemes().some((ct) => ct.id === id)
-            const match = saved ? known(saved) : false
-            return (match ? saved : 'dark') as Theme
+            const resolved = resolveStoredTheme(saved, known)
+            if (saved && resolved !== saved) localStorage.setItem(STORAGE_KEY, resolved)
+            return resolved
         } catch {
-            return 'dark'
+            return DEFAULT_THEME
         }
     })
 
-    const isLight = useMemo(() => {
-        const custom = customThemes.find((ct) => ct.id === theme)
-        if (custom) return isLightPalette(custom.palette)
-        const meta = BUILTIN_THEME_META.find((m) => m.id === theme)
-        if (!meta) return false
-        return isLightPalette(meta.palette)
-    }, [theme, customThemes])
+    const getAllThemeOptions = useCallback((): ThemeOption[] => {
+        // Pickers and editors need the full catalog. The first call starts the
+        // lazy load; state updates re-render callers with the complete list.
+        void ensureFullThemes()
+            .then((m) => setFullThemeOptions(m.THEME_OPTIONS))
+            .catch(() => {})
+        const customs = customThemes.map(customToOption)
+        if (fullThemeOptions) return [...fullThemeOptions, ...customs]
+        // One-frame fallback: keep the active id visible and never duplicate a
+        // custom theme that is also the current selection.
+        if (customs.some((ct) => ct.id === theme)) return customs
+        return [{ ...bootOptionFor(theme), id: theme }, ...customs]
+    }, [theme, customThemes, fullThemeOptions])
 
-    const logoUrl = useMemo(() => {
-        const custom = customThemes.find((ct) => ct.id === theme)
-        if (custom) return custom.logoUrl
-        return BUILTIN_THEME_META.find((m) => m.id === theme)?.logoUrl
-    }, [theme, customThemes])
+    const { isLight, logoUrl } = useMemo(
+        () => resolveThemeDisplay(theme, customThemes, fullThemeOptions),
+        [theme, customThemes, fullThemeOptions]
+    )
 
     // Apply theme whenever it changes
     // Layout effect: the palette must be on the root before the first paint,
@@ -266,24 +246,37 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             applyThemeOption(customToOption(custom))
             return
         }
-        const bootOption = bootThemeOptions().find((o) => o.id === theme)
-        if (bootOption) {
-            // Palette applies synchronously so first paint matches the saved
-            // theme; skin CSS lands via the lazy upgrade effect below.
-            applyThemeOption(bootOption)
-        } else {
-            const existingStyleEl = document.getElementById('aioman-custom-theme-css')
-            if (existingStyleEl) existingStyleEl.remove()
-        }
-    }, [theme, customThemes, isDocs])
+        // Prefer the loaded catalog so skin CSS and light palettes paint on the
+        // first frame; the boot record is only a fallback.
+        const full = fullThemeOptions?.find((o) => o.id === theme)
+        applyThemeOption(full ?? bootOptionFor(theme))
+    }, [theme, customThemes, isDocs, fullThemeOptions])
+
+    // A saved builtin theme with no boot record (first boot after the upgrade,
+    // or a cleared boot key) needs its palette from the lazy catalog.
+    useEffect(() => {
+        if (isDocs) return
+        if (theme === DEFAULT_THEME_META.id || theme === FALLBACK_THEME_META.id) return
+        if (!BUILTIN_THEME_IDS.has(theme)) return
+        if (readBootTheme(theme)) return
+        let cancelled = false
+        void ensureFullThemes()
+            .then((m) => {
+                if (cancelled) return
+                setFullThemeOptions(m.THEME_OPTIONS)
+                const option = m.THEME_OPTIONS.find((o) => o.id === theme)
+                if (option) applyThemeOption(option)
+            })
+            .catch(() => {})
+        return () => { cancelled = true }
+    }, [theme, isDocs])
 
     // Builtin skin CSS lives in the lazy theme chunk. Once it lands, re-apply
     // the full option so skin styling matches a non-lazy boot.
     useEffect(() => {
         if (isDocs) return
         if (customThemes.some((ct) => ct.id === theme)) return
-        const meta = BUILTIN_THEME_META.find((m) => m.id === theme)
-        if (!meta?.hasSkin) return
+        if (!SKIN_THEME_IDS.has(theme)) return
         if (fullThemeOptions) {
             const option = fullThemeOptions.find((o) => o.id === theme)
             if (option) applyThemeOption(option)
@@ -308,7 +301,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             const key = (e as StorageEvent).key ?? STORAGE_KEY
             if (key !== STORAGE_KEY || !newValue) return
             const known = (id: string) =>
-                BUILTIN_THEME_META.some((meta) => meta.id === id) ||
+                BUILTIN_THEME_IDS.has(id) ||
                 customThemes.some((ct) => ct.id === id)
             if (known(newValue)) {
                 setThemeState(newValue as Theme)
@@ -316,8 +309,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
                 const replacement = REMOVED_BUILTIN_THEMES.get(newValue)
                 if (replacement) {
                     // A removed builtin arrived from another tab or device:
-                    // fall back to its replacement and repair local storage.
-                    // Unknown ids (custom clones not synced here yet) stay untouched.
+                    // repair local storage; unknown ids stay untouched.
                     setThemeState(replacement)
                     try { localStorage.setItem(STORAGE_KEY, replacement) } catch {}
                 }
@@ -339,7 +331,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
                 applyThemeOption(customToOption(custom))
                 return
             }
-            const option = (fullThemeOptions ?? bootThemeOptions()).find((o) => o.id === theme)
+            const option = (fullThemeOptions ?? [bootOptionFor(theme)]).find((o) => o.id === theme)
             if (option) {
                 applyThemeOption(option)
             } else {

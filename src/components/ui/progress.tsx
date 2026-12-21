@@ -1,6 +1,6 @@
 import * as React from "react"
 import * as ProgressPrimitive from "@radix-ui/react-progress"
-import { motion, useReducedMotion } from "framer-motion"
+import { m, useReducedMotion } from "framer-motion"
 
 import { cn } from "@/lib/utils"
 
@@ -39,7 +39,7 @@ const Progress = React.forwardRef<
         reduceMotion ? (
           <div data-theme-part="progress-indicator" className="h-full w-full rounded-full bg-primary opacity-50" />
         ) : (
-          <motion.div
+          <m.div
             data-theme-part="progress-indicator"
             className="h-full w-1/3 rounded-full bg-primary"
             initial={{ x: "-100%" }}
@@ -48,7 +48,7 @@ const Progress = React.forwardRef<
           />
         )
       ) : (
-        <motion.div
+        <m.div
           data-theme-part="progress-indicator"
           className="h-full bg-primary rounded-full relative overflow-hidden"
           initial={reduceMotion ? false : { width: "0%" }}
@@ -58,7 +58,7 @@ const Progress = React.forwardRef<
           <div className="absolute right-0 top-0 bottom-0 w-4 bg-gradient-to-r from-transparent to-white/20 rounded-full" />
 
           {shimmer && !reduceMotion && percent > 0 && (
-            <motion.div
+            <m.div
               aria-hidden
               className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent"
               initial={{ x: "-100%" }}
@@ -66,7 +66,7 @@ const Progress = React.forwardRef<
               transition={{ duration: 2, ease: "linear", repeat: Infinity }}
             />
           )}
-        </motion.div>
+        </m.div>
       )}
     </ProgressPrimitive.Root>
   )

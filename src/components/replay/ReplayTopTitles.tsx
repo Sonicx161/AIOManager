@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { motion } from 'framer-motion'
+import { useState, useEffect } from 'react'
+import { m } from 'framer-motion'
 import { Clock } from 'lucide-react'
 import { useTheme } from '@/contexts/ThemeContext'
 import { ReplayData } from '@/types/ReplayTypes'
@@ -9,10 +9,18 @@ import { Poster } from '@/components/common/Poster'
 interface ReplayTopTitlesProps {
     data: ReplayData
     allTimeData?: ReplayData
+    onRequestAllTime?: () => void
 }
 
-export function ReplayTopTitles({ data, allTimeData }: ReplayTopTitlesProps) {
+export function ReplayTopTitles({ data, allTimeData, onRequestAllTime }: ReplayTopTitlesProps) {
     const [view, setView] = useState<'year' | 'all-time'>('year')
+    const [wantAllTime, setWantAllTime] = useState(false)
+    // All-time is computed on demand; switch the tab once its data arrives.
+    useEffect(() => {
+        if (!wantAllTime || !allTimeData) return
+        setView('all-time')
+        setWantAllTime(false)
+    }, [wantAllTime, allTimeData])
     const { isLight } = useTheme()
     const currentData = view === 'year' || !allTimeData ? data : allTimeData
     const topData = currentData.topTitles.slice(0, 10)
@@ -28,25 +36,29 @@ export function ReplayTopTitles({ data, allTimeData }: ReplayTopTitlesProps) {
             <div className="container max-w-4xl">
                 <div className="flex flex-col md:flex-row md:items-end justify-between mb-16 gap-6">
                     <div>
-                        <motion.h2
+                        <m.h2
                             initial={{ opacity: 0, y: 10 }}
                             whileInView={{ opacity: 1, y: 0 }}
                             viewport={{ once: true, margin: "-100px" }}
                             className="text-5xl md:text-7xl font-bold text-white tracking-[-0.04em] leading-tight"
                         >
                             Top Titles
-                        </motion.h2>
+                        </m.h2>
                         <p className="text-white/70 font-bold mt-2 uppercase text-sm">The content that defined your journey</p>
                     </div>
 
-                    {data.year !== 'all-time' && allTimeData && (
+                    {data.year !== 'all-time' && (
                         <div data-theme-part="tabs-list" className="flex p-1.5 border border-white/10 rounded-full bg-white/5 shadow-xl">
                             {['year', 'all-time'].map((v) => (
                                 <button
                                     key={v}
                                     data-theme-part="tab"
                                     data-state={view === v ? 'active' : 'inactive'}
-                                    onClick={() => setView(v as 'year' | 'all-time')}
+                                    onClick={() => {
+                                        if (v === 'year') { setView('year'); setWantAllTime(false); return }
+                                        if (allTimeData) setView('all-time')
+                                        else { setWantAllTime(true); onRequestAllTime?.() }
+                                    }}
                                     className={`px-6 py-2 rounded-full text-xs font-semibold uppercase transition-all ${view === v ? 'bg-white text-black' : 'text-white/40 hover:text-white'
                                         }`}
                                 >
@@ -63,7 +75,7 @@ export function ReplayTopTitles({ data, allTimeData }: ReplayTopTitlesProps) {
 
                 <div className="flex flex-col gap-6 max-w-5xl mx-auto w-full">
                     {hero && (
-                        <motion.div
+                        <m.div
                             initial={{ opacity: 0, y: 30 }}
                             whileInView={{ opacity: 1, y: 0 }}
                             viewport={{ once: true, margin: "-100px" }}
@@ -105,12 +117,12 @@ export function ReplayTopTitles({ data, allTimeData }: ReplayTopTitlesProps) {
                                 />
                                 <div className="absolute inset-0 bg-gradient-to-t from-[#151310]/50 via-transparent to-transparent z-20" />
                             </div>
-                        </motion.div>
+                        </m.div>
                     )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 pb-20 mt-4">
                         {rest.map((title, i) => (
-                            <motion.div
+                            <m.div
                                 key={title.itemId}
                                 initial={{ opacity: 0, scale: 0.95 }}
                                 whileInView={{ opacity: 1, scale: 1 }}
@@ -151,7 +163,7 @@ export function ReplayTopTitles({ data, allTimeData }: ReplayTopTitlesProps) {
                                         </div>
                                     </div>
                                 </div>
-                            </motion.div>
+                            </m.div>
                         ))}
                     </div>
                 </div>

@@ -1,5 +1,3 @@
-import localforage from 'localforage'
-
 // Route localforage calls to a separate IndexedDB database for each workspace.
 
 export const WORKSPACE_DB_PREFIX = 'aiom-ws-'
@@ -8,6 +6,7 @@ export const ANON_WORKSPACE_ID = 'anon'
 // Keep the legacy database available for one-time migration.
 export const LEGACY_DB_NAME = 'localforage'
 export const LEGACY_MIGRATED_FLAG = 'aiom:legacy-storage-migrated'
+const LEGACY_CHECKED_KEY = 'aiom:legacy-storage-checked'
 
 const SYNC_STATE_KEY = 'aioman-sync'
 const SYNC_STATE_LAST_GOOD_KEY = 'aioman-sync:last-good'
@@ -20,7 +19,7 @@ export interface AsyncKV {
     clear(): Promise<void>
 }
 
-type LF = typeof localforage
+type LF = typeof import('localforage')
 
 export function sanitizeWorkspaceId(id: unknown): string {
     if (typeof id !== 'string') return ANON_WORKSPACE_ID
@@ -63,13 +62,60 @@ export function kvFromLocalforage(instance: LF): AsyncKV {
     }
 }
 
-export function createLegacyStore(): LF {
+let localforagePromise: Promise<LF> | null = null
+let forwardersInstalled = false
+
+const FORWARDED_METHODS = ['getItem', 'setItem', 'removeItem', 'clear', 'keys'] as const
+
+// Existing localforage consumers share these workspace-aware forwarders.
+function installForwarders(instance: LF): void {
+    if (forwardersInstalled) return
+    forwardersInstalled = true
+    for (const method of FORWARDED_METHODS) {
+        const forwarder = (...args: unknown[]): unknown => {
+            const target = getActivePersistence() as unknown as Record<string, (...callArgs: unknown[]) => unknown>
+            return target[method](...args)
+        }
+        ;(instance as unknown as Record<string, unknown>)[method] = forwarder
+    }
+}
+
+// localforage is a boot-costly chunk: load it on the first real IDB call and
+// route the shared singleton to the active workspace as soon as it lands.
+export function getLocalforage(): Promise<LF> {
+    localforagePromise ??= import('localforage').then(module => {
+        // Types are `export =`; Vite interop exposes the singleton as default.
+        const instance = (module as unknown as { default?: LF }).default ?? module
+        installForwarders(instance)
+        return instance
+    })
+    return localforagePromise
+}
+
+// Call before the stores that import localforage directly start reading.
+export async function ensureWorkspaceStorageRouting(): Promise<void> {
+    await getLocalforage()
+}
+
+export async function createLegacyStore(): Promise<LF> {
+    const localforage = await getLocalforage()
     return localforage.createInstance({ name: LEGACY_DB_NAME, storeName: 'keyvaluepairs' })
 }
 
 type StoreFactory = (dbName: string) => AsyncKV
-const storeFactory: StoreFactory = dbName => kvFromLocalforage(localforage.createInstance({ name: dbName, storeName: 'keyvaluepairs' }))
-
+// Each workspace's AsyncKV resolves its localforage instance on first use, so
+// importing this module (boot) never pulls localforage by itself.
+const storeFactory: StoreFactory = dbName => {
+    let instance: Promise<LF> | null = null
+    const getInstance = () => (instance ??= getLocalforage().then(localforage => localforage.createInstance({ name: dbName, storeName: 'keyvaluepairs' })))
+    return {
+        getItem: async <T = unknown>(key: string) => (await getInstance()).getItem<T>(key),
+        setItem: async (key, value) => { await (await getInstance()).setItem(key, value) },
+        removeItem: async (key) => { await (await getInstance()).removeItem(key) },
+        keys: async () => (await getInstance()).keys(),
+        clear: async () => { await (await getInstance()).clear() },
+    }
+}
 
 let activeWorkspaceId = ANON_WORKSPACE_ID
 const workspaceStores = new Map<string, AsyncKV>()
@@ -114,36 +160,28 @@ export function setActiveWorkspace(id: string): void {
     workspaceListeners.forEach(listener => listener())
 }
 
-const FORWARDED_METHODS = ['getItem', 'setItem', 'removeItem', 'clear', 'keys'] as const
-
-// Existing localforage consumers share these workspace-aware forwarders.
-export function installWorkspaceForwarders(): void {
-    for (const method of FORWARDED_METHODS) {
-        const forwarder = (...args: unknown[]): unknown => {
-            const target = getActivePersistence() as unknown as Record<string, (...callArgs: unknown[]) => unknown>
-            return target[method](...args)
-        }
-        ;(localforage as unknown as Record<string, unknown>)[method] = forwarder
-    }
+// Kept for callers that installed the forwarders explicitly; now idempotent
+// with the lazy load.
+export function installWorkspaceForwarders(): Promise<void> {
+    return ensureWorkspaceStorageRouting()
 }
 
 // Claim legacy data for one workspace before copying. Retry partial copies for that owner,
 // preserving existing values; delete originals only after every key is covered.
-export async function migrateLegacyIntoWorkspace(legacy: AsyncKV, workspace: AsyncKV, workspaceId: string): Promise<number> {
+// Returns true only when no legacy data is left to retry.
+export async function migrateLegacyIntoWorkspace(legacy: AsyncKV, workspace: AsyncKV, workspaceId: string): Promise<boolean> {
     const claimed = await legacy.getItem<string>(LEGACY_MIGRATED_FLAG)
-    if (typeof claimed === 'string' && claimed && claimed !== workspaceId) return 0
-
     const legacyKeys = (await legacy.keys()).filter(key => key !== LEGACY_MIGRATED_FLAG)
+    if (claimed && claimed !== workspaceId) return legacyKeys.length === 0
     if (legacyKeys.length === 0) {
         await legacy.setItem(LEGACY_MIGRATED_FLAG, workspaceId)
-        return 0
+        return true
     }
     if (!claimed) {
         await legacy.setItem(LEGACY_MIGRATED_FLAG, workspaceId)
     }
 
     const existing = new Set(await workspace.keys())
-    let copied = 0
     let failed = 0
     for (const key of legacyKeys) {
         if (existing.has(key)) continue
@@ -151,7 +189,6 @@ export async function migrateLegacyIntoWorkspace(legacy: AsyncKV, workspace: Asy
             const value = await legacy.getItem(key)
             if (value === null || value === undefined) continue
             await workspace.setItem(key, value)
-            copied += 1
         } catch (error) {
             failed += 1
             console.warn(`[Workspace] Legacy key ${key} was not migrated:`, error)
@@ -160,18 +197,51 @@ export async function migrateLegacyIntoWorkspace(legacy: AsyncKV, workspace: Asy
     // Keep originals after a partial copy so the next boot can retry.
     if (failed === 0) {
         for (const key of legacyKeys) {
-            try { await legacy.removeItem(key) } catch { /* retried on the next boot via the claim */ }
+            try { await legacy.removeItem(key) } catch { failed += 1 }
         }
     }
-    return copied
+    return failed === 0
+}
+
+// True when a legacy database may exist. Without indexedDB.databases() the only
+// safe answer is "look", so an unknown platform takes the migration path once.
+async function legacyDatabaseMayExist(): Promise<boolean> {
+    if (typeof indexedDB === 'undefined') return false
+    const factory = indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }
+    if (!factory.databases) return true
+    try {
+        return (await factory.databases.call(indexedDB)).some(db => db.name === LEGACY_DB_NAME)
+    } catch {
+        return true
+    }
+}
+
+function legacyChecked(): boolean {
+    try { return localStorage.getItem(LEGACY_CHECKED_KEY) === '1' } catch { return false }
+}
+
+function markLegacyChecked(): void {
+    try { localStorage.setItem(LEGACY_CHECKED_KEY, '1') } catch { /* storage blocked: retried next boot */ }
 }
 
 export async function initWorkspacePersistence(): Promise<void> {
-    installWorkspaceForwarders()
     setActiveWorkspace(workspaceIdFromStorage())
+    // Once the legacy DB has been checked, boot never loads localforage for it.
+    if (legacyChecked()) return
+    if (!(await legacyDatabaseMayExist())) { markLegacyChecked(); return }
+
+    // Legacy key renames read the raw singleton, so they run before routing.
     try {
-        const legacy = kvFromLocalforage(createLegacyStore())
-        await migrateLegacyIntoWorkspace(legacy, getActivePersistence(), getActiveWorkspaceId())
+        const { migrateLocalforageKeys } = await import('./storage-migration')
+        await migrateLocalforageKeys()
+    } catch (error) {
+        console.warn('[Workspace] Legacy key migration skipped:', error)
+    }
+    try {
+        const legacy = kvFromLocalforage(await createLegacyStore())
+        const completed = await migrateLegacyIntoWorkspace(legacy, getActivePersistence(), getActiveWorkspaceId())
+        // A partial copy keeps its originals for retry, so only a full one is final.
+        if (completed) markLegacyChecked()
     } catch (error) {
         console.warn('[Workspace] Legacy storage migration skipped:', error)
     }

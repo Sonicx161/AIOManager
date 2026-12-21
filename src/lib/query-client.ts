@@ -2,6 +2,7 @@ import localforage from 'localforage'
 import { MutationCache, QueryClient, QueryCache } from '@tanstack/react-query'
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister'
 import { handleAdminQueryError } from './admin-session.ts'
+import { ensureWorkspaceStorageRouting } from './workspace-persistence.ts'
 
 /**
  * React Query pilot (Bold Idea 3).
@@ -49,11 +50,18 @@ export const queryClient: QueryClient = new QueryClient({
     },
 })
 
+// Restore can run before routing is engaged, so route to the workspace DB first.
+const routedStorage = {
+  getItem: async (key: string) => { await ensureWorkspaceStorageRouting(); return localforage.getItem<string>(key) },
+  setItem: async (key: string, value: string) => { await ensureWorkspaceStorageRouting(); await localforage.setItem(key, value) },
+  removeItem: async (key: string) => { await ensureWorkspaceStorageRouting(); await localforage.removeItem(key) },
+}
+
 // localforage implements the AsyncStorage interface (getItem/setItem/removeItem),
 // backed by IndexedDB. This gives the query cache the same offline persistence
 // parity that manifest-cache.ts implements manually.
 export const queryPersister = createAsyncStoragePersister({
-  storage: localforage,
+  storage: routedStorage,
   key: QUERY_PERSIST_KEY,
   throttleTime: QUERY_PERSIST_THROTTLE_MS,
 })

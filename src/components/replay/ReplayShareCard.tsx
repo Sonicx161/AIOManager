@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { ReplayData } from '@/types/ReplayTypes'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useReplayDisplayMeta } from '@/hooks/useReplayDisplayMeta'
@@ -64,7 +64,7 @@ export function ReplayShareCard({ data, userName, hideButtons }: ReplayShareCard
         <section className="w-full flex flex-col items-center justify-start py-8 px-6 relative overflow-hidden">
             <div className="container relative z-10 max-w-5xl flex flex-col items-center gap-6">
 
-                <motion.div
+                <m.div
                     initial={{ opacity: 0, y: 24 }}
                     whileInView={{ opacity: 1, y: 0 }}
                     viewport={{ once: true }}
@@ -79,7 +79,7 @@ export function ReplayShareCard({ data, userName, hideButtons }: ReplayShareCard
                             {displayMonth ? `${displayMonth} ${displayYear}` : displayYear} Replay
                         </span>
                     </h2>
-                </motion.div>
+                </m.div>
 
 
 

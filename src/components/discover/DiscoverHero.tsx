@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, m } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { Check, ChevronLeft, ChevronRight, Layers, Plus, Send, Settings2, Star } from 'lucide-react'
@@ -97,7 +97,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
 
       {/* Primary Hero Backdrop */}
       <AnimatePresence mode="wait">
-        <motion.div
+        <m.div
           key={addon.uuid}
           initial={{ opacity: 0, scale: 1.04 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -120,7 +120,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
           ) : (
             <div className="absolute inset-0 bg-black/90" />
           )}
-        </motion.div>
+        </m.div>
       </AnimatePresence>
 
       <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/50 via-black/15 to-transparent" />
@@ -128,7 +128,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
 
       {/* Hero Content */}
       <div className="relative flex h-full flex-col justify-end gap-3 px-6 pb-8 pt-10 sm:px-10 max-w-3xl">
-        <motion.div
+        <m.div
           key={`${addon.uuid}-content`}
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -216,7 +216,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
               </Button>
             )}
           </div>
-        </motion.div>
+        </m.div>
       </div>
 
       {count > 1 && (

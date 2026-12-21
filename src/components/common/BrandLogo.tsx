@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { cn } from '@/lib/utils'
+import { cn } from '@/lib/cn'
 
 interface BrandLogoProps {
   logoUrl?: string
@@ -34,8 +34,8 @@ export function BrandLogo({ logoUrl, className, label = 'AIOManager' }: BrandLog
       className={cn('inline-block shrink-0 align-middle', className)}
       style={{
         backgroundColor: 'currentColor',
-        mask: 'url("/logo.png") center / contain no-repeat',
-        WebkitMask: 'url("/logo.png") center / contain no-repeat',
+        mask: 'url("/logo-96.webp") center / contain no-repeat',
+        WebkitMask: 'url("/logo-96.webp") center / contain no-repeat',
       }}
     />
   )

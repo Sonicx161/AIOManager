@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect, useRef } from 'react'
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
+import { m, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Sparkles, AlertCircle, ChevronUp, ChevronDown, CalendarDays, X, Users } from 'lucide-react'
 import { useLibraryCache } from '@/store/libraryCache'
@@ -8,6 +8,7 @@ import { useAccountStore } from '@/store/accountStore'
 import { useUIStore } from '@/store/uiStore'
 import { maskedDisplayName } from '@/components/common/AccountSwitcher'
 import type { ReplayDataWithEstimate } from '@/lib/compute-replay-data'
+import { replayPeriodOptions } from '@/lib/compute-replay-data'
 import { cachedReplayData, replayItems, replayItemsForAccount, replayViewState } from '@/lib/replay-data-cache'
 import { replayAccountParams, resolveReplayAccountState } from '@/lib/replay-account-selection'
 import { canonicalStremioConnections } from '@/lib/activity-utils'
@@ -102,6 +103,7 @@ export function ReplayPage() {
         if (previousAccountRef.current === selectedAccountId) return
         previousAccountRef.current = selectedAccountId
         setUserSelectedYear(null)
+        setAllTimeRequested(false)
     }, [selectedAccountId])
 
     // Clean ?account= once resolved: unknown ids and ?account=all both collapse to a clean /replay.
@@ -111,19 +113,26 @@ export function ReplayPage() {
     }, [accountResolution.cleanUrl, selectedAccountId, setSearchParams])
 
     // Index, period and data together, so a switch never pairs new rows with old years.
+    // The period picker only needs a cheap scan; all-time is computed when shown.
+    const periodOptions = useMemo(() => replayPeriodOptions(filteredItems), [filteredItems])
+    const [allTimeRequested, setAllTimeRequested] = useState(false)
     const replayBundle = useMemo(() => {
         if (!filteredItems.length) {
-            return { allTime: null as ReplayDataWithEstimate | null, period: 'all-time' as number | string, data: null as ReplayDataWithEstimate | null }
+            return { period: 'all-time' as number | string, data: null as ReplayDataWithEstimate | null }
         }
-        const allTime = cachedReplayData(filteredItems, 'all-time', canonicalConnections)
-        const period = userSelectedYear ?? (allTime.availableYears?.[0] ?? 'all-time')
+        const period = userSelectedYear ?? (periodOptions.years[0] ?? 'all-time')
         const data = cachedReplayData(filteredItems, period, canonicalConnections)
-        return { allTime, period, data }
-    }, [filteredItems, userSelectedYear, canonicalConnections])
+        return { period, data }
+    }, [filteredItems, userSelectedYear, canonicalConnections, periodOptions])
 
-    const allTimeData = replayBundle.allTime
     const activeSelectedYear = replayBundle.period
     const replayData = replayBundle.data
+    const allTimeData = useMemo(() => {
+        if (!replayData) return null
+        if (activeSelectedYear === 'all-time') return replayData
+        if (!allTimeRequested) return null
+        return cachedReplayData(filteredItems, 'all-time', canonicalConnections)
+    }, [replayData, activeSelectedYear, allTimeRequested, filteredItems, canonicalConnections])
     const isSpecificMonth = typeof activeSelectedYear === 'string' && activeSelectedYear !== 'all-time' && activeSelectedYear.includes('-')
 
     const sections = useMemo(() => {
@@ -229,19 +238,19 @@ export function ReplayPage() {
     const accountSelectionPending = selectedAccountId !== 'all' && !accounts.some(account => account.id === selectedAccountId)
     const viewState = !historySettled && accountSelectionPending
         ? 'loading'
-        : replayViewState({ historySettled, itemCount: items.length, accountSelected: selectedAccountId !== 'all', selectedCount: filteredItems.length, hasResults: !!replayData && !!allTimeData })
+        : replayViewState({ historySettled, itemCount: items.length, accountSelected: selectedAccountId !== 'all', selectedCount: filteredItems.length, hasResults: !!replayData })
 
     if (viewState === 'loading') {
         return (
             <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', background: '#08080f', color: 'white', minHeight: '100dvh' } as React.CSSProperties}>
                 <div className="min-h-[100dvh] mesh-gradient flex flex-col items-center justify-center p-8 text-center pt-[var(--aiom-safe-top,env(safe-area-inset-top,0px))] pb-[var(--aiom-safe-bottom,env(safe-area-inset-bottom,0px))]">
-                    <motion.div
+                    <m.div
                         animate={reduceMotion ? undefined : { rotate: 360, scale: [1, 1.1, 1] }}
                         transition={{ duration: 2, repeat: Infinity }}
                         className="w-16 h-16 bg-white/10 rounded-full flex items-center justify-center border border-white/20 mb-8"
                     >
                         <Sparkles className="text-white w-8 h-8" />
-                    </motion.div>
+                    </m.div>
                     <h1 className="text-3xl font-bold text-white tracking-tighter uppercase">Curating the Reel</h1>
                     <p className="text-white/40 mt-2 font-bold max-w-xs">{loading ? "We're indexing your watch history..." : "Computing powerful analytics..."}</p>
                 </div>
@@ -287,7 +296,7 @@ export function ReplayPage() {
         )
     }
 
-    if (!replayData || !allTimeData) return null
+    if (!replayData) return null
 
     return (
         <div style={{ '--background': '0 0% 0%', '--foreground': '0 0% 98%', '--card': '0 0% 4%', '--card-foreground': '0 0% 98%', '--popover': '0 0% 4%', '--popover-foreground': '0 0% 98%', '--primary': '45 93% 47%', '--primary-foreground': '0 0% 0%', '--secondary': '0 0% 10%', '--secondary-foreground': '0 0% 98%', '--muted': '0 0% 10%', '--muted-foreground': '0 0% 64%', '--accent': '0 0% 10%', '--accent-foreground': '0 0% 98%', '--destructive': '0 63% 31%', '--destructive-foreground': '0 0% 98%', '--border': '0 0% 15%', '--input': '0 0% 15%', '--ring': '45 93% 47%', position: 'fixed', inset: 0, zIndex: 50, background: '#08080f', backgroundImage: 'none', color: 'white' } as React.CSSProperties}>
@@ -417,7 +426,7 @@ export function ReplayPage() {
 
                                                             return (
                                                                 <div key={monthStr} className="flex flex-col items-center gap-1 text-center">
-                                                                    <motion.button
+                                                                    <m.button
                                                                         initial={skipEntrance ? false : { opacity: 0, scale: 0.8 }}
                                                                         animate={{ opacity: 1, scale: 1 }}
                                                                         exit={{ opacity: 0, scale: 0.8 }}
@@ -453,7 +462,7 @@ export function ReplayPage() {
                                                                         }}
                                                                     >
                                                                         {label}
-                                                                    </motion.button>
+                                                                    </m.button>
                                                                     {index < arr.length - 1 && (
                                                                         <div style={{ width: '1px', height: '4px', background: 'rgba(255,255,255,0.1)' }} />
                                                                     )}
@@ -572,7 +581,7 @@ export function ReplayPage() {
                         year/month switches within an account keep the animated transition. */}
                     <div key={selectedAccountId}>
                         <AnimatePresence mode="wait">
-                            <motion.div
+                            <m.div
                                 key={activeSelectedYear}
                                 initial={skipEntrance ? false : { opacity: 0, scale: 0.98 }}
                                 animate={{ opacity: 1, scale: 1 }}
@@ -583,14 +592,14 @@ export function ReplayPage() {
                                 <div id="section-hero"><ReplayHero data={replayData} userName={userName} /></div>
                                 <div id="section-glance"><ReplayYearInNumbers data={replayData} /></div>
                                 <div id="section-stats"><ReplayStats data={replayData} estimatedHours={replayData.estimatedHours} /></div>
-                                <div id="section-titles"><ReplayTopTitles data={replayData} allTimeData={allTimeData} /></div>
+                                <div id="section-titles"><ReplayTopTitles data={replayData} allTimeData={allTimeData ?? undefined} onRequestAllTime={() => setAllTimeRequested(true)} /></div>
                                 {!isSpecificMonth && <div id="section-months"><ReplayMonths data={replayData} /></div>}
                                 <div id="section-milestones"><ReplayMilestones data={replayData} /></div>
                                 <div id="section-insights"><ReplayInsights data={replayData} /></div>
                                 <div id="section-share" className="py-32">
                                     <ReplayShareCard data={replayData} userName={userName} />
                                 </div>
-                            </motion.div>
+                            </m.div>
                         </AnimatePresence>
                     </div>
                 </div>

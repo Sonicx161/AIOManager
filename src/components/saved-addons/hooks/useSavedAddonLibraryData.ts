@@ -49,7 +49,9 @@ export function useSavedAddonLibraryData({
 }: UseSavedAddonLibraryDataOptions) {
   const savedAddons = useMemo(() => Object.values(library), [library])
   const sortedAddons = useMemo(() => sortSavedAddons(savedAddons, 'custom'), [savedAddons])
-  const allTags = getAllTags()
+  // getAllTags scans the library; re-run when it changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const allTags = useMemo(() => getAllTags(), [getAllTags, library])
 
   const filteredAddons = useMemo(() => {
     let filtered = sortedAddons

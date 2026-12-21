@@ -1,8 +1,8 @@
 import * as React from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { cn } from '@/lib/utils'
 
-export interface SwitchProps extends Omit<
+interface SwitchProps extends Omit<
   React.ButtonHTMLAttributes<HTMLButtonElement>,
   'onChange'
 > {
@@ -40,7 +40,7 @@ const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
         ref={ref}
         {...props}
       >
-        <motion.span
+        <m.span
           data-theme-part="switch-thumb"
           className={cn('pointer-events-none block h-5 rounded-full shadow-lg ring-0', checked ? 'bg-background' : 'bg-foreground/70')}
           animate={{

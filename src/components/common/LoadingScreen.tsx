@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from './BrandLogo'
-import { cn } from '@/lib/utils'
+import { cn } from '@/lib/cn'
 
 const BOOT_STEPS = [
   'Decrypting vault',

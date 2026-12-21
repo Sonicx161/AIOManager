@@ -1,5 +1,5 @@
 import { Suspense, useState, useEffect, useRef } from 'react'
-import { useSyncStore } from '@/store/syncStore'
+import { useSyncAuth } from '@/store/sync-auth-slice'
 import { captureSyncOwnership, syncRuntime, type SyncOwnership } from '@/store/sync-store-helpers'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,7 +14,7 @@ import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { guardedImport, lazyChunk } from '@/lib/lazy-chunk'
 import { useAuthStore } from '@/store/authStore'
-import { clearLocalAuthSecrets, restoreLocalAuthSecrets } from '@/lib/crypto'
+import { clearLocalAuthSecrets, restoreLocalAuthSecrets } from '@/lib/session-key'
 import { apiGet } from '@/lib/http-client'
 import { endSessionAuthKey } from '@/lib/session-sync-token'
 import { CREDENTIALS_INCORRECT, firstMissingSignInField, signInErrorMessage, type SignInField } from '@/lib/login-errors'
@@ -23,7 +23,6 @@ import type { RememberedGateInfo } from '@/lib/device-session'
 import { BorderBeam } from '@/components/ui/border-beam'
 import { TypingText } from '@/components/ui/typing-text'
 import { useDocumentTitle } from '@/hooks/use-document-title'
-import pkg from '../../package.json'
 
 interface LoginPageProps {
     initialMode?: 'login' | 'register'
@@ -55,10 +54,7 @@ const isSupersededAuthFailure = (e: unknown, attempt: number, latest: number, ow
 
 export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     useDocumentTitle('Login')
-    const auth = useSyncStore(s => s.auth)
-    const register = useSyncStore(s => s.register)
-    const login = useSyncStore(s => s.login)
-    const logout = useSyncStore(s => s.logout)
+    const auth = useSyncAuth(s => s.auth)
     const isLocked = useAuthStore(s => s.isLocked)
     const unlock = useAuthStore(s => s.unlock)
     const { logoUrl } = useTheme()
@@ -136,6 +132,13 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     }, [searchParams])
 
     useEffect(() => {
+        // A first-time visitor has no remembered sign-in to show: loading the
+        // device session here would drag the whole sync engine into the login
+        // boot for nothing. Returning identities (or a locked vault) still load it.
+        if (!auth.isAuthenticated && !isLocked) {
+            setGateInfo(null)
+            return
+        }
         let cancelled = false
         loadDeviceSession().then(m => m.getRememberedGateInfo()).then(info => {
             if (!cancelled) setGateInfo(info)
@@ -143,7 +146,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             if (!cancelled) setGateInfo(null)
         })
         return () => { cancelled = true }
-    }, [])
+    }, [auth.isAuthenticated, isLocked])
 
     const handleContinueWithDevice = async () => {
         const attempt = ++authAttemptSeq.current
@@ -190,7 +193,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
         setHasCopied(false)
         void RegisterSuccessDialog.preload()
         try {
-            await register(regPass)
+            const { useSyncStore } = await import('@/store/syncStore')
+            await useSyncStore.getState().register(regPass)
             const newId = useSyncStore.getState().auth.id
             setRegisteredId(newId)
             setShowRegSuccess(true)
@@ -253,6 +257,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             } else {
                 setUnlockFailures(0)
                 if (auth.id) {
+                    const { useSyncStore } = await import('@/store/syncStore')
                     useSyncStore.setState(s => ({ auth: { ...s.auth, password: loginPass, isAuthenticated: true } }))
                     // Local unlock restores IndexedDB only - deferred pull so the identity and avatar land like a normal login.
                     setTimeout(() => {
@@ -269,7 +274,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             if (msg.includes('not initialized')) {
                 if (import.meta.env.DEV) console.log('[Auth] Local DB empty. Attempting Cloud Restore...')
                 try {
-                    const pending = login(auth.id, loginPass, true)
+                    const { useSyncStore } = await import('@/store/syncStore')
+                    const pending = useSyncStore.getState().login(auth.id, loginPass, true)
                     ownership = captureSyncOwnership()
                     await pending
                     if (attempt !== authAttemptSeq.current || !ownership.current()) return
@@ -306,7 +312,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
         setLoading(true)
         setLoginError(null)
         try {
-            const pending = login(loginId, loginPass)
+            const { useSyncStore } = await import('@/store/syncStore')
+            const pending = useSyncStore.getState().login(loginId, loginPass)
             ownership = captureSyncOwnership()
             await pending
             if (attempt !== authAttemptSeq.current || !ownership.current()) return
@@ -336,7 +343,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
         setLoginError(null)
         const localAuthBackup = clearLocalAuthSecrets()
         try {
-            const pending = login(effectiveId, loginPass, false, true)
+            const { useSyncStore } = await import('@/store/syncStore')
+            const pending = useSyncStore.getState().login(effectiveId, loginPass, false, true)
             ownership = captureSyncOwnership()
             await pending
             if (attempt !== authAttemptSeq.current || !ownership.current()) return
@@ -739,7 +747,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                             cancelText="Cancel"
                             isDestructive={true}
                             onConfirm={async () => {
-                                await logout()
+                                const { useSyncStore } = await import('@/store/syncStore')
+                                await useSyncStore.getState().logout()
                                 window.location.reload()
                             }}
                         />
@@ -771,7 +780,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                 </div>
 
                 <p className="text-center text-xs text-muted-foreground font-mono">
-                    v{pkg.version}{(pkg as Record<string, unknown>).build ? ` · Build ${(pkg as Record<string, unknown>).build}` : ''}
+                    v{__BUILD_VERSION__}
                 </p>
             </div>
         </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { animate, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
+import { animate, m, useMotionValue, useTransform } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ArrowRight, Circle, Crown, Gem, Info, Loader2, Plus, RotateCcw, Send, Shield, Sparkles, Star, Undo2 } from 'lucide-react'
@@ -7,10 +7,23 @@ import { getAddonResources, RESOURCE_LABELS, type DiscoverAddon } from '@/api/di
 import { getRarity, getRarityConfig, countByRarity, type RarityTier } from './rarity'
 import { useConfetti } from '@/components/ui/confetti'
 import { AddonLogo } from './AddonLogo'
-import { isKeyboardSyntheticTap } from './deck-input'
 
 const SWIPE_THRESHOLD = 110
+const FLICK_VELOCITY = 500
+const VELOCITY_DECAY_MS = 120
+const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"], [data-no-swipe]'
 export const DECK_CARD_CLASS = 'relative aspect-[7/10] h-[clamp(15rem,calc(100dvh_-_26rem_-_env(safe-area-inset-bottom,0px)),32rem)] sm:h-[clamp(18rem,calc(100dvh_-_29rem),44rem)] max-w-full'
+
+interface DeckDrag {
+  pointerId: number
+  startX: number
+  startY: number
+  lastX: number
+  lastT: number
+  velocity: number
+  offset: number
+  horizontal: boolean | null
+}
 
 interface DiscoverDeckProps {
   pool: DiscoverAddon[]
@@ -146,7 +159,10 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
   const [history, setHistory] = useState<Array<{ index: number }>>([])
   const [revealed, setRevealed] = useState(false)
   const [flipFlash, setFlipFlash] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const draggedRef = useRef(false)
+  const dragRef = useRef<DeckDrag | null>(null)
+  const snapBackRef = useRef<{ stop: () => void } | null>(null)
   const x = useMotionValue(0)
   const rotate = useTransform(x, [-220, 0, 220], [-12, 0, 12])
   const confetti = useConfetti()
@@ -195,11 +211,94 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
     })
   }, [flinging, x, index])
 
-  const handleDragEnd = (_: unknown, info: PanInfo) => {
-    if (Math.abs(info.offset.x) > SWIPE_THRESHOLD || Math.abs(info.velocity.x) > 500) {
-      navigator.vibrate?.(10)
-      next((info.offset.x || info.velocity.x) > 0 ? 520 : -520)
+  const snapBack = useCallback(() => {
+    snapBackRef.current?.stop()
+    snapBackRef.current = animate(x, 0, prefersReducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 34 })
+  }, [x, prefersReducedMotion])
+
+  // The card is keyed by uuid, so an index change mid-drag remounts it and drops
+  // its pointer capture; drag state from the old card must not outlive it.
+  const cardKey = current?.uuid
+  useEffect(() => {
+    dragRef.current = null
+    draggedRef.current = false
+    setDragging(false)
+    snapBackRef.current?.stop()
+    snapBackRef.current = null
+    x.set(0)
+  }, [cardKey, x])
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (flinging || dragRef.current) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (e.target instanceof Element && e.target.closest(INTERACTIVE_SELECTOR)) return
+    // A fast re-grab must not fight the running snap-back spring.
+    snapBackRef.current?.stop()
+    snapBackRef.current = null
+    draggedRef.current = false
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastT: performance.now(),
+      velocity: 0,
+      offset: 0,
+      horizontal: null,
     }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (drag.horizontal === null) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
+      drag.horizontal = Math.abs(dx) > Math.abs(dy)
+      if (!drag.horizontal) {
+        // Vertical intent belongs to the page scroller; touch-action: pan-y keeps it native.
+        draggedRef.current = true
+        dragRef.current = null
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+        x.set(0)
+        return
+      }
+      setDragging(true)
+    }
+    draggedRef.current = true
+    const now = performance.now()
+    const dt = now - drag.lastT
+    if (dt > 0) drag.velocity = ((e.clientX - drag.lastX) / dt) * 1000
+    drag.lastX = e.clientX
+    drag.lastT = now
+    drag.offset = dx
+    x.set(dx)
+  }
+
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    dragRef.current = null
+    setDragging(false)
+    if (!drag.horizontal) { x.set(0); return }
+    // A pointer that paused before release carries no flick velocity.
+    const idle = performance.now() - drag.lastT
+    const velocity = idle > 0 ? drag.velocity * Math.max(0, 1 - idle / VELOCITY_DECAY_MS) : drag.velocity
+    if (Math.abs(drag.offset) > SWIPE_THRESHOLD || Math.abs(velocity) > FLICK_VELOCITY) {
+      navigator.vibrate?.(10)
+      next((drag.offset || velocity) > 0 ? 520 : -520)
+    } else {
+      snapBack()
+    }
+  }
+
+  const onPointerCancel = () => {
+    if (!dragRef.current) return
+    dragRef.current = null
+    setDragging(false)
+    snapBack()
   }
 
   const undo = useCallback(() => {
@@ -283,22 +382,26 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
       <div className={DECK_CARD_CLASS}>
         {afterNext && <DeckBackdrop offset={2} />}
         {upcoming && <DeckBackdrop offset={1} />}
-        <motion.div
+        <m.div
           key={current.uuid}
-          className="absolute inset-0 cursor-grab active:cursor-grabbing"
-          style={{ x, rotate, touchAction: 'none' }}
-          drag="x"
-          dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={0.7}
-          onDragEnd={handleDragEnd}
-          onPointerDownCapture={() => { draggedRef.current = false }}
-          onDragStart={() => { draggedRef.current = true }}
-          onTap={(e) => { if (draggedRef.current || isKeyboardSyntheticTap(e as PointerEvent)) return; if (!revealed) flip(); else onOpenDetail(current) }}
+          className={dragging ? 'absolute inset-0 cursor-grabbing' : 'absolute inset-0 cursor-grab'}
+          style={{ x, rotate, touchAction: 'pan-y' }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
+          onClick={(e) => {
+            if (draggedRef.current) return
+            if (e.target instanceof Element && e.target.closest(INTERACTIVE_SELECTOR)) return
+            if (!revealed) flip()
+            else onOpenDetail(current)
+          }}
           initial={{ scale: 0.95, y: 12 }}
           animate={{ scale: 1, y: 0 }}
           transition={prefersReducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 400, damping: 28 }}
         >
-          <motion.div
+          <m.div
             className="absolute inset-0"
             style={{ transformStyle: 'preserve-3d' }}
             initial={false}
@@ -311,9 +414,9 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
             <div className="absolute inset-0" style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}>
               <CardBack />
             </div>
-          </motion.div>
+          </m.div>
           {flipFlash && current && getRarityConfig(current.stars).shimmer && !prefersReducedMotion && (
-            <motion.div
+            <m.div
               className="pointer-events-none absolute inset-0 z-50 rounded-3xl"
               style={{ background: `radial-gradient(circle at center, ${getRarityConfig(current.stars).color}60, transparent 70%)` }}
               initial={{ opacity: 0.9 }}
@@ -322,7 +425,7 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
               onAnimationComplete={() => setFlipFlash(false)}
             />
           )}
-        </motion.div>
+        </m.div>
       </div>
 
       <div data-theme-part="toolbar" className="flex items-center gap-2.5 sm:gap-3 rounded-2xl border border-border/40 bg-card p-3 shadow-sm">

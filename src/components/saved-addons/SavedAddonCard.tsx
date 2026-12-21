@@ -16,12 +16,15 @@ import { extractAddonParams } from '@/lib/addon-params'
 import React from 'react'
 import type { SavedAddon, SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import type { Account } from '@/types/account'
-import { SavedAddonEditDialog, SavedAddonDeleteConfirm } from './SavedAddonEditDialog'
 import { useEverTrue } from '@/hooks/useEverTrue'
+import { lazyChunk } from '@/lib/lazy-chunk'
 import { getTagColor } from '@/lib/tag-utils'
 import { HighlightText } from '@/components/ui/highlight-text'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SavedAddonDeploymentBadge } from './SavedAddonDeploymentBadge'
+
+const SavedAddonEditDialog = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonEditDialog })))
+const SavedAddonDeleteConfirm = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonDeleteConfirm })))
 import { PlatformSourceChip } from '@/components/addons/PlatformSourceChip'
 import { SavedAddonIcon } from './SavedAddonIcon'
 import { StatusDot } from '@/components/common/StatusDot'
@@ -364,19 +367,27 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
         </div>
       </div>
 
-      {detailsMounted && <SavedAddonEditDialog
-        savedAddon={savedAddon}
-        deployedAccounts={deployedAccounts}
-        open={showDetails}
-        onOpenChange={setShowDetails}
-      />}
+      {detailsMounted && (
+        <React.Suspense fallback={null}>
+          <SavedAddonEditDialog
+            savedAddon={savedAddon}
+            deployedAccounts={deployedAccounts}
+            open={showDetails}
+            onOpenChange={setShowDetails}
+          />
+        </React.Suspense>
+      )}
 
-      {deleteMounted && <SavedAddonDeleteConfirm
-        savedAddon={savedAddon}
-        open={showDeleteDialog}
-        onOpenChange={setShowDeleteDialog}
-        onConfirm={handleConfirmDelete}
-      />}
+      {deleteMounted && (
+        <React.Suspense fallback={null}>
+          <SavedAddonDeleteConfirm
+            savedAddon={savedAddon}
+            open={showDeleteDialog}
+            onOpenChange={setShowDeleteDialog}
+            onConfirm={handleConfirmDelete}
+          />
+        </React.Suspense>
+      )}
     </>
   )
 })

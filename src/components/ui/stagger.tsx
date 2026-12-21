@@ -10,9 +10,12 @@ interface StaggerContainerProps {
   staggerDelay?: number
 }
 
-const StaggerContext = createContext<{ delay: number, nextIndex: () => number }>({
+type ObserveReveal = (element: Element, onReveal: (inViewport: boolean) => void) => () => void
+
+const StaggerContext = createContext<{ delay: number, nextIndex: () => number, observe: ObserveReveal }>({
   delay: 0.02,
   nextIndex: () => 0,
+  observe: (_element, onReveal) => { onReveal(true); return () => {} },
 })
 
 let appBootSettled = false
@@ -25,7 +28,38 @@ function StaggerContainer({
 }: StaggerContainerProps) {
   const counterRef = useRef(0)
   counterRef.current = 0
-  const value = useMemo(() => ({ delay: staggerDelay, nextIndex: () => counterRef.current++ }), [staggerDelay])
+  const observerRef = useRef<IntersectionObserver | null>(null)
+  const callbacksRef = useRef(new Map<Element, (inViewport: boolean) => void>())
+
+  // One shared observer for every row: deciding visibility never reads layout,
+  // so a 20-card grid no longer forces 20 synchronous reflows.
+  const value = useMemo(() => {
+    const observe: ObserveReveal = (element, onReveal) => {
+      if (typeof IntersectionObserver === 'undefined') { onReveal(true); return () => {} }
+      let observer = observerRef.current
+      if (!observer) {
+        observer = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            const callback = callbacksRef.current.get(entry.target)
+            if (!callback) continue
+            callbacksRef.current.delete(entry.target)
+            observerRef.current?.unobserve(entry.target)
+            callback(entry.isIntersecting)
+          }
+        }, { rootMargin: `${REVEAL_MARGIN_PX}px 0px` })
+        observerRef.current = observer
+      }
+      callbacksRef.current.set(element, onReveal)
+      observer.observe(element)
+      return () => { callbacksRef.current.delete(element); observerRef.current?.unobserve(element) }
+    }
+    return { delay: staggerDelay, nextIndex: () => counterRef.current++, observe }
+  }, [staggerDelay])
+
+  useEffect(() => () => {
+    observerRef.current?.disconnect()
+    observerRef.current = null
+  }, [])
 
   return (
     <StaggerContext.Provider value={value}>
@@ -51,7 +85,7 @@ function StaggerItem({
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(() => !animate || !appBootSettled)
   const [settled, setSettled] = useState(() => !animate || !appBootSettled)
-  const { delay, nextIndex } = useContext(StaggerContext)
+  const { delay, nextIndex, observe } = useContext(StaggerContext)
   const indexRef = useRef<number | null>(null)
   if (indexRef.current === null) {
     indexRef.current = nextIndex()
@@ -71,22 +105,20 @@ function StaggerItem({
 
     if (!appBootSettled) return
 
-    const rect = el.getBoundingClientRect()
-    const inViewport = rect.top < window.innerHeight + REVEAL_MARGIN_PX && rect.bottom > -REVEAL_MARGIN_PX
-
-    if (inViewport) {
-      cascadeRef.current = true
-      requestAnimationFrame(() => {
+    return observe(el, (inViewport) => {
+      if (inViewport) {
+        cascadeRef.current = true
         requestAnimationFrame(() => {
-          setVisible(true)
+          requestAnimationFrame(() => {
+            setVisible(true)
+          })
         })
-      })
-      return
-    }
-
-    cascadeRef.current = false
-    setVisible(true)
-  }, [animate])
+        return
+      }
+      cascadeRef.current = false
+      setVisible(true)
+    })
+  }, [animate, observe])
 
   useEffect(() => {
     if (visible) {

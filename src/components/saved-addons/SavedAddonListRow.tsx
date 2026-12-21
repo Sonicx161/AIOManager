@@ -12,8 +12,8 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useUIStore } from '@/store/uiStore'
-import { memo } from 'react'
-import { SavedAddonEditDialog, SavedAddonDeleteConfirm } from './SavedAddonEditDialog'
+import { memo, Suspense } from 'react'
+import { lazyChunk } from '@/lib/lazy-chunk'
 import { useEverTrue } from '@/hooks/useEverTrue'
 import { getTagColor } from '@/lib/tag-utils'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,9 @@ import { StatusDot } from '@/components/common/StatusDot'
 import { useSavedAddonActions } from './hooks/useSavedAddonActions'
 import { SourceUrlBox } from '@/components/addons/SourceUrlBox'
 import { extractAddonParams } from '@/lib/addon-params'
+
+const SavedAddonEditDialog = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonEditDialog })))
+const SavedAddonDeleteConfirm = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonDeleteConfirm })))
 
 interface SavedAddonListRowProps {
     savedAddon: SavedAddon
@@ -298,19 +301,27 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                 </div>
             </div>
 
-            {detailsMounted && <SavedAddonEditDialog
-                savedAddon={savedAddon}
-                deployedAccounts={deployedAccounts}
-                open={showDetails}
-                onOpenChange={setShowDetails}
-            />}
+            {detailsMounted && (
+                <Suspense fallback={null}>
+                    <SavedAddonEditDialog
+                        savedAddon={savedAddon}
+                        deployedAccounts={deployedAccounts}
+                        open={showDetails}
+                        onOpenChange={setShowDetails}
+                    />
+                </Suspense>
+            )}
 
-            {deleteMounted && <SavedAddonDeleteConfirm
-                savedAddon={savedAddon}
-                open={showDeleteDialog}
-                onOpenChange={setShowDeleteDialog}
-                onConfirm={handleConfirmDelete}
-            />}
+            {deleteMounted && (
+                <Suspense fallback={null}>
+                    <SavedAddonDeleteConfirm
+                        savedAddon={savedAddon}
+                        open={showDeleteDialog}
+                        onOpenChange={setShowDeleteDialog}
+                        onConfirm={handleConfirmDelete}
+                    />
+                </Suspense>
+            )}
         </>
     )
 })
