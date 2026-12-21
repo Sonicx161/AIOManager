@@ -20,6 +20,7 @@ import { ACCOUNT_DELETED_ERROR, deleteAccountActivity, isAccountTombstoned, lift
 import { invalidateAccountMetaState } from '../activity/engine.js'
 import { findNewRuleOverlap, RULE_OVERLAP_MESSAGE } from '../lib/rule-overlap.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
+import { stableStringify } from '../lib/stable-stringify.js'
 import { autopilotWorkerEnabled } from '../lib/autopilot-worker.js'
 import {
     PurgeStaleError,
@@ -39,6 +40,31 @@ import {
 } from '../lib/autopilot-rule-tombstones.js'
 
 const AUTOPILOT_BODY_LIMIT = 1024 * 1024 * 5
+// One statement stays well under SQLite's 32,766-variable limit.
+const RULE_ID_PARAM_CHUNK = 500
+
+// Deactivates the account's active rules that are absent from `ids`. The kept set is
+// never truncated: the active rows are read first and only the diff is updated, chunked.
+export async function deactivateRulesNotIn(conn, { accountId, owner, ids, now, chunkSize = RULE_ID_PARAM_CHUNK }) {
+    const keep = new Set(ids)
+    const rows = await conn.query(
+        'SELECT id FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 AND is_active = 1',
+        [accountId, owner]
+    )
+    const stale = rows.map(row => row.id).filter(ruleId => !keep.has(ruleId))
+    let changes = 0
+    for (let i = 0; i < stale.length; i += chunkSize) {
+        const chunk = stale.slice(i, i + chunkSize)
+        const placeholders = chunk.map((_, j) => `$${j + 4}`).join(',')
+        const res = await conn.run(
+            `UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')}
+             WHERE account_id = $2 AND owner_sync_user = $3 AND is_active = 1 AND id IN (${placeholders})`,
+            [now, accountId, owner, ...chunk]
+        )
+        changes += res?.changes ?? 0
+    }
+    return changes
+}
 
 // A replayed URL-less Nuvio bundle must not erase the sealed custom destination: with the
 // last baseUrl gone, every later server-side push targets the public api.nuvio.tv. Carry
@@ -47,7 +73,7 @@ const AUTOPILOT_BODY_LIMIT = 1024 * 1024 * 5
 // duplicates so a newer URL-less row cannot hide the last URL. Destination fields only:
 // an older duplicate's tokens are never revived, and a request URL is never evidence.
 // Same policy as preserveExistingNuvioBaseUrl in routes/providers.js.
-export async function preserveNuvioSealedDestination(conn, owner, accountId, connectionId, encryptedAuthKey) {
+async function preserveNuvioSealedDestination(conn, owner, accountId, connectionId, encryptedAuthKey) {
     if (!owner || !accountId) return encryptedAuthKey
     let incoming = null
     try { incoming = JSON.parse(decrypt(encryptedAuthKey, FALLBACK_KEYS)) } catch { return encryptedAuthKey }
@@ -68,6 +94,24 @@ export async function preserveNuvioSealedDestination(conn, owner, accountId, con
         }
     }
     return encryptedAuthKey
+}
+
+// 'owner' when the account has rules owned by authUser, 'forbidden' when rules exist
+// under another owner, 'none' when the account has no rules at all.
+async function accountRuleOwnership(accountId, authUser) {
+    const ownerCheck = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 LIMIT 1', [accountId, authUser])
+    if (ownerCheck) return 'owner'
+    const hasRules = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 LIMIT 1', [accountId])
+    return hasRules ? 'forbidden' : 'none'
+}
+
+async function deleteRuleDependents(tx, ruleIds) {
+    for (let offset = 0; offset < ruleIds.length; offset += 500) {
+        const ids = ruleIds.slice(offset, offset + 500)
+        const placeholders = ids.map((_, i) => `$${i + 1}`).join(',')
+        await tx.run(`DELETE FROM autopilot_rule_stats WHERE rule_id IN (${placeholders})`, ids)
+        await tx.run(`DELETE FROM failover_history WHERE rule_id IN (${placeholders})`, ids)
+    }
 }
 
 export function registerAutopilotRoutes(fastify, autopilotEngine) {
@@ -185,18 +229,6 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     const MAX_BATCH_STATE_ACCOUNTS = 500
     const enforcementDebounce = new Map()
     let lastDebouncePrune = 0
-
-    const stableStringify = (value) => {
-        if (value === undefined) return 'undefined'
-        if (value === null || typeof value !== 'object') return JSON.stringify(value)
-        if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-
-        return `{${Object.keys(value)
-            .filter(key => value[key] !== undefined)
-            .sort()
-            .map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
-            .join(',')}}`
-    }
 
     const plainJsonEqual = (left, right) =>
         stableStringify(left ?? null) === stableStringify(right ?? null)
@@ -966,11 +998,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
 
-        const ownerCheck = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 LIMIT 1', [accountId, authUser])
-        if (!ownerCheck) {
-            const hasRules = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 LIMIT 1', [accountId])
-            if (hasRules) { reply.status(403); return { error: 'Forbidden' } }
-        }
+        const ownership = await accountRuleOwnership(accountId, authUser)
+        if (ownership === 'forbidden') { reply.status(403); return { error: 'Forbidden' } }
 
         const readToken = beginRuleCacheRead?.()
         try {
@@ -1009,7 +1038,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const now = Date.now()
         try {
             let result
-            if (ids.length > 0) {
+            if (ids.length === 0) {
+                result = await db.run(
+                    `UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')}
+                     WHERE account_id = $2 AND owner_sync_user = $3 AND is_active = 1`,
+                    [now, accountId, authUser]
+                )
+            } else if (ids.length <= RULE_ID_PARAM_CHUNK) {
                 const placeholders = ids.map((_, i) => `$${i + 4}`).join(',')
                 result = await db.run(
                     `UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')}
@@ -1017,11 +1052,9 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                     [now, accountId, authUser, ...ids]
                 )
             } else {
-                result = await db.run(
-                    `UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')}
-                     WHERE account_id = $2 AND owner_sync_user = $3 AND is_active = 1`,
-                    [now, accountId, authUser]
-                )
+                // A big body list must never be truncated (that would deactivate rules it kept),
+                // so read the active set and deactivate only the diff, in chunks.
+                result = { changes: await db.tx(tx => deactivateRulesNotIn(tx, { accountId, owner: authUser, ids, now }), { immediate: true }) }
             }
             invalidateAccountCaches(accountId)
             return { ok: true, deactivated: result?.changes ?? 0 }
@@ -1036,11 +1069,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
 
-        const ownerCheck = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 LIMIT 1', [accountId, authUser])
-        if (!ownerCheck) {
-            const hasRules = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 LIMIT 1', [accountId])
-            if (hasRules) { reply.status(403); return { error: 'Forbidden' } }
-        }
+        const ownership = await accountRuleOwnership(accountId, authUser)
+        if (ownership === 'forbidden') { reply.status(403); return { error: 'Forbidden' } }
 
         const history = await db.query(`SELECT * FROM failover_history WHERE account_id = $1 AND type != 'contested' AND rule_id IN (SELECT id FROM autopilot_rules WHERE owner_sync_user = $2) ORDER BY timestamp DESC LIMIT 10`, [accountId, authUser])
 
@@ -1217,12 +1247,9 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
         assertWritablePrimary()
 
-        const ownerCheck = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 LIMIT 1', [accountId, authUser])
-        if (!ownerCheck) {
-            const hasRules = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 LIMIT 1', [accountId])
-            if (hasRules) { reply.status(403); return { error: 'Forbidden' } }
-            return { success: true, deleted: 0 }
-        }
+        const ownership = await accountRuleOwnership(accountId, authUser)
+        if (ownership === 'forbidden') { reply.status(403); return { error: 'Forbidden' } }
+        if (ownership === 'none') return { success: true, deleted: 0 }
 
         // Serialize with sync (which locks the same account/rule keys) so the
         // snapshot, the delete and its tombstones are one atomic step.
@@ -1376,12 +1403,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const counts = await withAccountWriteLock(authUser, [accountId], (conn) => conn.tx(async (tx) => {
             removedRuleIds = await tx.query('DELETE FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 RETURNING id, updated_at', [accountId, authUser])
             const ruleIds = removedRuleIds.map(r => r.id)
-            for (let offset = 0; offset < ruleIds.length; offset += 500) {
-                const ids = ruleIds.slice(offset, offset + 500)
-                const placeholders = ids.map((_, i) => `$${i + 1}`).join(',')
-                await tx.run(`DELETE FROM autopilot_rule_stats WHERE rule_id IN (${placeholders})`, ids)
-                await tx.run(`DELETE FROM failover_history WHERE rule_id IN (${placeholders})`, ids)
-            }
+            await deleteRuleDependents(tx, ruleIds)
             const rules = { changes: removedRuleIds.length }
             const credentials = await tx.run('DELETE FROM server_credentials WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
             const canonical = await tx.run('DELETE FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2', [accountId, authUser])
@@ -1491,12 +1513,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             const scopedParams = generation ? [accountId, authUser, connectionId, generation, claimLegacy] : [accountId, authUser, connectionId]
             removedRuleIds = await tx.query(`DELETE FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 AND connection_id = $3 ${generationFilter} RETURNING id, updated_at`, scopedParams)
             const ruleIds = removedRuleIds.map(r => r.id)
-            for (let offset = 0; offset < ruleIds.length; offset += 500) {
-                const ids = ruleIds.slice(offset, offset + 500)
-                const placeholders = ids.map((_, i) => `$${i + 1}`).join(',')
-                await tx.run(`DELETE FROM autopilot_rule_stats WHERE rule_id IN (${placeholders})`, ids)
-                await tx.run(`DELETE FROM failover_history WHERE rule_id IN (${placeholders})`, ids)
-            }
+            await deleteRuleDependents(tx, ruleIds)
             const rules = { changes: removedRuleIds.length }
             const credentials = await tx.run(`DELETE FROM server_credentials WHERE account_id = $1 AND sync_user = $2 AND connection_id = $3 ${generationFilter}`, scopedParams)
             return { rules: rules?.changes || 0, credentials: credentials?.changes || 0 }
@@ -1516,11 +1533,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
         assertWritablePrimary()
 
-        const ownerCheck = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2 LIMIT 1', [accountId, authUser])
-        if (!ownerCheck) {
-            const hasRules = await db.get('SELECT 1 FROM autopilot_rules WHERE account_id = $1 LIMIT 1', [accountId])
-            if (hasRules) { reply.status(403); return { error: 'Forbidden' } }
-        }
+        const ownership = await accountRuleOwnership(accountId, authUser)
+        if (ownership === 'forbidden') { reply.status(403); return { error: 'Forbidden' } }
 
         const result = await db.run('DELETE FROM failover_history WHERE account_id = $1 AND rule_id IN (SELECT id FROM autopilot_rules WHERE owner_sync_user = $2)', [accountId, authUser])
         fastify.log.info({ category: 'Autopilot' }, `Cleared autopilot history for account ${maskContext(accountId)}`)

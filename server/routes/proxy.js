@@ -18,6 +18,26 @@ import { clearAllLiveReads, invalidateAccountLiveRead } from '../autopilot/v1/cy
 import { PRIMARY_KEY } from '../keys.js'
 import { AVATAR_ALLOWED_TYPES, AVATAR_BUDGET_BYTES, AVATAR_CACHE_CONTROL, AVATAR_MAX_BYTES, AVATAR_SIGN_BATCH_MAX, POSTER_CACHE_CONTROL, clampImageWidth, createByteBudget, declaredTypeConflicts, detectImageType, ifNoneMatchSatisfies, keepCachedArtifact, metahubVariantUrl, signAvatarUrl, verifyAvatarSignature } from '../utils/image-variants.js'
 import { recordClientCollectionWrite } from '../lib/client-collection-writes.js'
+import { projectAIOStreamsStatus } from '../lib/aiostreams-status.js'
+import { createByteBoundedCache } from '../lib/byte-bounded-cache.js'
+
+// Byte caps for the in-memory proxy caches. 0 disables a cache; a missing or
+// invalid value keeps the default (IMAGE_CACHE_MAX_BYTES follows the same idea).
+const envByteCap = (name, fallback) => {
+    const raw = process.env[name]
+    if (raw === undefined || raw === '') return fallback
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 0 ? value : fallback
+}
+const jsonByteSize = (value) => {
+    if (value == null) return 0
+    if (typeof value === 'string') return Buffer.byteLength(value)
+    if (Buffer.isBuffer(value)) return value.length
+    try { return Buffer.byteLength(JSON.stringify(value)) } catch { return 0 }
+}
+const MANIFEST_CACHE_MAX_BYTES = envByteCap('MANIFEST_CACHE_MAX_BYTES', 64 * 1024 * 1024)
+const DISCOVER_CACHE_MAX_BYTES = envByteCap('DISCOVER_CACHE_MAX_BYTES', 32 * 1024 * 1024)
+const LAST_GOOD_COLLECTIONS_MAX_BYTES = envByteCap('LAST_GOOD_COLLECTIONS_MAX_BYTES', 32 * 1024 * 1024)
 
 export const briefAddons = (addons) => (Array.isArray(addons) ? addons.map(a => ({ id: a?.manifest?.id || a?.id || '?', host: a?.transportUrl ? hostOf(a.transportUrl) : '' })) : [])
 
@@ -27,7 +47,7 @@ const ACCOUNT_AGNOSTIC_CONTEXTS = new Set(['', 'Unknown', 'Profile Swap', 'Bulk 
 const isSuspiciousShrink = (previousCount, nextCount) => (
     previousCount > 0 && nextCount < Math.ceil(previousCount * SHRINK_GUARD_RATIO)
 )
-export { isSuspiciousShrink }
+
 
 // DatastoreMeta is used both by the normal proxy route and by the batch route.
 // Their shared permit pool lives in lib/meta-upstream.js.
@@ -46,7 +66,11 @@ const isValidMetaRows = (rows) => {
 }
 
 export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesVideosFetch }) {
-    const manifestCache = new Map()
+    const manifestCache = createByteBoundedCache({
+        maxBytes: MANIFEST_CACHE_MAX_BYTES,
+        maxEntries: 5000,
+        sizeOf: (entry) => (entry?.buffer?.length || 0) + (entry?.contentType?.length || 0),
+    })
     const MANIFEST_CACHE_TTL = 600000 // 10 minutes
     // stremio-addons.net serves Cache-Control: public, max-age=86400, so the directory proxy
     // may keep entries for a full day.
@@ -103,10 +127,14 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         }
     }
     registerCacheLayer('image', { label: 'Poster image cache', stats: () => ({ ...imageCacheStats, entries: imageCache.size, bytes: imageCacheBytes, maxBytes: IMAGE_CACHE_MAX_BYTES, inflight: imageInflight.size }) })
-    registerCacheLayer('manifest', { label: 'Addon manifest cache', stats: () => ({ entries: manifestCache.size }) })
-    const lastGoodAddonCollections = new Map()
+    registerCacheLayer('manifest', { label: 'Addon manifest cache', stats: () => ({ entries: manifestCache.size, bytes: manifestCache.bytes, maxBytes: manifestCache.maxBytes }) })
     const profileAuthAttempts = new Map()
     const MAX_TRACKED_COLLECTIONS = 2500
+    const lastGoodAddonCollections = createByteBoundedCache({
+        maxBytes: LAST_GOOD_COLLECTIONS_MAX_BYTES,
+        maxEntries: MAX_TRACKED_COLLECTIONS,
+        sizeOf: (entry) => jsonByteSize(entry?.addons),
+    })
     const STREMIO_PROXY_CLIENT_BUDGET_MS = 30000
     const STREMIO_PROXY_MIN_ATTEMPT_MS = 2000
     const MAX_ADDON_COLLECTION_SIZE = 250
@@ -249,12 +277,6 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
     const rememberGoodCollection = (authKey, addons, { allowEmpty = false } = {}) => {
         const key = getAuthCollectionKey(authKey)
         if (!key || !Array.isArray(addons) || (addons.length === 0 && !allowEmpty)) return
-        if (lastGoodAddonCollections.has(key)) {
-            lastGoodAddonCollections.delete(key)
-        } else if (lastGoodAddonCollections.size >= MAX_TRACKED_COLLECTIONS) {
-            const oldest = lastGoodAddonCollections.keys().next().value
-            if (oldest) lastGoodAddonCollections.delete(oldest)
-        }
         lastGoodAddonCollections.set(key, {
             addons: addons.map(sanitizeAddonForStremio),
             ts: Date.now(),
@@ -288,11 +310,20 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
     const manifestNegative = new Map()
     const manifestInflight = new Map()
     const discoverInflight = new Map()
-    const discoverCache = new Map()
+    const discoverCache = createByteBoundedCache({
+        maxBytes: DISCOVER_CACHE_MAX_BYTES,
+        maxEntries: 5000,
+        sizeOf: (entry) => jsonByteSize(entry?.data),
+    })
 
     const manifestCacheGet = (url) => {
         const cached = manifestCache.get(url)
-        return cached && Date.now() - cached.ts < MANIFEST_CACHE_TTL ? cached : null
+        if (!cached) return null
+        if (Date.now() - cached.ts >= MANIFEST_CACHE_TTL) {
+            manifestCache.delete(url)
+            return null
+        }
+        return cached
     }
 
     const manifestNegativeGet = (url) => {
@@ -392,17 +423,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 return { status: 413, body: { error: 'Payload Too Large (>5MB)' } }
             }
 
-            if (manifestCache.size > 5000) {
-                const now = Date.now()
-                for (const [k, v] of manifestCache) {
-                    if (now - v.ts > MANIFEST_CACHE_TTL) manifestCache.delete(k)
-                }
-                while (manifestCache.size > 4000) {
-                    const oldestKey = manifestCache.keys().next().value
-                    if (oldestKey === undefined) break
-                    manifestCache.delete(oldestKey)
-                }
-            }
+            manifestCache.evictWhile((entry) => Date.now() - entry.ts > MANIFEST_CACHE_TTL)
             if (shareable) {
                 manifestCache.set(url, { buffer, contentType: contentType || null, ts: Date.now() })
                 manifestNegative.delete(url)
@@ -1359,9 +1380,66 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         return { metas }
     }
 
-    fastify.post('/api/aiostreams-proxy/user', {
+    const aiometadataConfigUrl = (baseUrl, path) => `${baseUrl.replace(/\/+$/, '')}/api/config${path}`
+    const aioJsonHeaders = () => ({ 'Content-Type': 'application/json', 'Accept': 'application/json' })
+    const aioAuthHeaders = (uuid, password) => ({
+        'Accept': 'application/json',
+        'Authorization': getAIOStreamsAuthHeader(uuid, password),
+    })
+
+    // Every AIO proxy route shares one shell: auth 401, SSRF 403, upstream fetch,
+    // redirect 403, status passthrough, and a 502 with the addon-specific message.
+    const registerAioProxyRoute = ({ method, path, bodyLimit, max, schema, category, label, failureMessage, buildUrl, buildInit }) => {
+        fastify[method](path, {
+            bodyLimit,
+            config: { rateLimit: { max, timeWindow: '1 minute' } },
+            schema,
+        }, async (request, reply) => {
+            const authUser = await verifyAuth(request)
+            if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+            const url = buildUrl(request)
+            if (!(await isSafeUrlResolved(url))) {
+                reply.status(403); return { error: 'Access Denied: Unsafe URL' }
+            }
+            try {
+                const { response, json } = await fetchAIOStreamsJson(url, buildInit(request))
+                if (response.status >= 300 && response.status < 400) {
+                    reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
+                }
+                reply.status(response.status)
+                return json
+            } catch (e) {
+                fastify.log.error({ category }, `${label} failed: ${e.message}`)
+                reply.status(502); return { success: false, error: { message: failureMessage } }
+            }
+        })
+    }
+
+    // Follows redirects by hand so every hop is SSRF-checked. Returns the last
+    // response, or the blocked hop with the message the caller reports.
+    const fetchWithSafeRedirects = async (url, { method = 'GET', signal, maxRedirects = 3 }) => {
+        let currentUrl = url
+        let response
+        for (let hop = 0; hop <= maxRedirects; hop++) {
+            response = await guardedWebFetch(currentUrl, { method, signal, redirect: 'manual' })
+            if (response.status < 300 || response.status >= 400) break
+            const location = response.headers.get('location')
+            if (!location) return { response, error: 'Unsafe redirect' }
+            const resolvedUrl = new URL(location, currentUrl).href
+            if (!isSafeUrl(resolvedUrl)) return { response, error: 'Unsafe redirect target' }
+            currentUrl = resolvedUrl
+        }
+        return { response }
+    }
+
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiostreams-proxy/user',
         bodyLimit: 1024 * 1024,
-        config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
+        max: 120,
+        category: 'AIOStreamsProxy',
+        label: 'GET',
+        failureMessage: 'Failed to reach AIOStreams instance',
         schema: {
             body: {
                 type: 'object',
@@ -1370,46 +1448,23 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     baseUrl: { type: 'string' },
                     uuid: { type: 'string' },
                     password: { type: 'string' },
-                    // Raw view = the stored child config, so edits do not bake
-                    // inherited parent values into the child. Default stays the
-                    // merged (effective) view used for display.
-                    raw: { type: 'boolean' }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, uuid, password, raw } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = raw === true
-            ? `${baseUrl}/api/v1/user?raw=true`
-            : `${baseUrl}/api/v1/user`
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                headers: {
-                    'Accept': 'application/json',
-                    'Authorization': getAIOStreamsAuthHeader(uuid, password),
+                    // Raw view = the stored child config; the default is the merged view.
+                    raw: { type: 'boolean' },
                 },
-            })
-
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOStreamsProxy' }, `GET failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOStreams instance' } }
-        }
+            },
+        },
+        buildUrl: ({ body }) => body.raw === true ? `${body.baseUrl}/api/v1/user?raw=true` : `${body.baseUrl}/api/v1/user`,
+        buildInit: ({ body }) => ({ headers: aioAuthHeaders(body.uuid, body.password) }),
     })
 
-    fastify.put('/api/aiostreams-proxy', {
+    registerAioProxyRoute({
+        method: 'put',
+        path: '/api/aiostreams-proxy',
         bodyLimit: AIOSTREAMS_PROXY_BODY_LIMIT,
-        config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+        max: 60,
+        category: 'AIOStreamsProxy',
+        label: 'PUT',
+        failureMessage: 'Failed to reach AIOStreams instance',
         schema: {
             body: {
                 type: 'object',
@@ -1418,44 +1473,26 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     baseUrl: { type: 'string' },
                     uuid: { type: 'string' },
                     password: { type: 'string' },
-                    config: { type: 'object', additionalProperties: true }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, uuid, password, config } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = `${baseUrl}/api/v1/user`
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                    'Authorization': getAIOStreamsAuthHeader(uuid, password),
+                    config: { type: 'object', additionalProperties: true },
                 },
-                body: JSON.stringify({ config }),
-            })
-
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOStreamsProxy' }, `PUT failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOStreams instance' } }
-        }
+            },
+        },
+        buildUrl: ({ body }) => `${body.baseUrl}/api/v1/user`,
+        buildInit: ({ body }) => ({
+            method: 'PUT',
+            headers: { ...aioJsonHeaders(), 'Authorization': getAIOStreamsAuthHeader(body.uuid, body.password) },
+            body: JSON.stringify({ config: body.config }),
+        }),
     })
 
-    fastify.post('/api/aiostreams-proxy', {
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiostreams-proxy',
         bodyLimit: AIOSTREAMS_PROXY_BODY_LIMIT,
-        config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+        max: 30,
+        category: 'AIOStreamsProxy',
+        label: 'POST',
+        failureMessage: 'Failed to reach AIOStreams instance',
         schema: {
             body: {
                 type: 'object',
@@ -1463,40 +1500,27 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 properties: {
                     baseUrl: { type: 'string' },
                     password: { type: 'string' },
-                    config: { type: 'object', additionalProperties: true }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, password, config } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = `${baseUrl}/api/v1/user`
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'POST',
-                rateLimitRetries: 0,
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify({ password, config })
-            })
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOStreamsProxy' }, `POST failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOStreams instance' } }
-        }
+                    config: { type: 'object', additionalProperties: true },
+                },
+            },
+        },
+        buildUrl: ({ body }) => `${body.baseUrl}/api/v1/user`,
+        buildInit: ({ body }) => ({
+            method: 'POST',
+            rateLimitRetries: 0,
+            headers: aioJsonHeaders(),
+            body: JSON.stringify({ password: body.password, config: body.config }),
+        }),
     })
 
-    fastify.delete('/api/aiostreams-proxy', {
+    registerAioProxyRoute({
+        method: 'delete',
+        path: '/api/aiostreams-proxy',
         bodyLimit: 1024 * 16,
-        config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+        max: 30,
+        category: 'AIOStreamsProxy',
+        label: 'DELETE',
+        failureMessage: 'Failed to reach AIOStreams instance',
         schema: {
             body: {
                 type: 'object',
@@ -1504,37 +1528,15 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 properties: {
                     baseUrl: { type: 'string' },
                     uuid: { type: 'string' },
-                    password: { type: 'string' }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, uuid, password } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = `${baseUrl}/api/v1/user`
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'DELETE',
-                headers: {
-                    'Accept': 'application/json',
-                    'Authorization': getAIOStreamsAuthHeader(uuid, password),
+                    password: { type: 'string' },
                 },
-            })
-
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOStreamsProxy' }, `DELETE failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOStreams instance' } }
-        }
+            },
+        },
+        buildUrl: ({ body }) => `${body.baseUrl}/api/v1/user`,
+        buildInit: ({ body }) => ({
+            method: 'DELETE',
+            headers: aioAuthHeaders(body.uuid, body.password),
+        }),
     })
 
     fastify.get('/api/aiostreams-check', {
@@ -1563,28 +1565,9 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         try {
             const controller = new AbortController()
             const timeout = setTimeout(() => controller.abort(), 10000)
-            const MAX_REDIRECTS = 3
-            let currentUrl = url
-            let response
-            for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                response = await guardedWebFetch(currentUrl, { method: 'HEAD', signal: controller.signal, redirect: 'manual' })
-                if (response.status >= 300 && response.status < 400) {
-                    const location = response.headers.get('location')
-                    if (!location) {
-                        clearTimeout(timeout)
-                        reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
-                    }
-                    const resolvedUrl = new URL(location, currentUrl).href
-                    if (!isSafeUrl(resolvedUrl)) {
-                        clearTimeout(timeout)
-                        reply.status(403); return { success: false, error: { message: 'Unsafe redirect target' } }
-                    }
-                    currentUrl = resolvedUrl
-                    continue
-                }
-                break
-            }
+            const { response, error } = await fetchWithSafeRedirects(url, { method: 'HEAD', signal: controller.signal })
             clearTimeout(timeout)
+            if (error) { reply.status(403); return { success: false, error: { message: error } } }
             reply.status(200)
             return { success: true, exists: response.ok }
         } catch (e) {
@@ -1618,41 +1601,25 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         try {
             const controller = new AbortController()
             const timeout = setTimeout(() => controller.abort(), 10000)
-            const MAX_REDIRECTS = 3
-            let currentUrl = url
-            let response
-            for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                response = await guardedWebFetch(currentUrl, { signal: controller.signal, redirect: 'manual' })
-                if (response.status >= 300 && response.status < 400) {
-                    const location = response.headers.get('location')
-                    if (!location) {
-                        clearTimeout(timeout)
-                        reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
-                    }
-                    const resolvedUrl = new URL(location, currentUrl).href
-                    if (!isSafeUrl(resolvedUrl)) {
-                        clearTimeout(timeout)
-                        reply.status(403); return { success: false, error: { message: 'Unsafe redirect target' } }
-                    }
-                    currentUrl = resolvedUrl
-                    continue
-                }
-                break
-            }
+            const { response, error } = await fetchWithSafeRedirects(url, { signal: controller.signal })
             clearTimeout(timeout)
+            if (error) { reply.status(403); return { success: false, error: { message: error } } }
             if (!response.ok) { reply.status(502); return { success: false, error: { message: 'Instance returned an error' } } }
             const data = await response.json()
-            return { success: true, data: data.data || data }
+            return { success: true, data: projectAIOStreamsStatus(data.data || data) }
         } catch (e) {
             return { success: false, error: { message: e.message } }
         }
     })
 
-    const aiometadataConfigUrl = (baseUrl, path) => `${baseUrl.replace(/\/+$/, '')}/api/config${path}`
-
-    fastify.post('/api/aiometadata-proxy/load', {
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiometadata-proxy/load',
         bodyLimit: 1024 * 1024,
-        config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
+        max: 120,
+        category: 'AIOMetadataProxy',
+        label: 'LOAD',
+        failureMessage: 'Failed to reach AIOMetadata instance',
         schema: {
             body: {
                 type: 'object',
@@ -1661,39 +1628,26 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     baseUrl: { type: 'string' },
                     uuid: { type: 'string' },
                     password: { type: 'string' },
-                    addonPassword: { type: 'string' }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, uuid, password, addonPassword } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = aiometadataConfigUrl(baseUrl, `/load/${encodeURIComponent(uuid)}`)
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify({ password, addonPassword }),
-            })
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOMetadataProxy' }, `LOAD failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOMetadata instance' } }
-        }
+                    addonPassword: { type: 'string' },
+                },
+            },
+        },
+        buildUrl: ({ body }) => aiometadataConfigUrl(body.baseUrl, `/load/${encodeURIComponent(body.uuid)}`),
+        buildInit: ({ body }) => ({
+            method: 'POST',
+            headers: aioJsonHeaders(),
+            body: JSON.stringify({ password: body.password, addonPassword: body.addonPassword }),
+        }),
     })
 
-    fastify.post('/api/aiometadata-proxy/save', {
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiometadata-proxy/save',
         bodyLimit: 1024 * 1024,
-        config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+        max: 30,
+        category: 'AIOMetadataProxy',
+        label: 'SAVE',
+        failureMessage: 'Failed to reach AIOMetadata instance',
         schema: {
             body: {
                 type: 'object',
@@ -1702,40 +1656,27 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     baseUrl: { type: 'string' },
                     password: { type: 'string' },
                     config: { type: 'object', additionalProperties: true },
-                    addonPassword: { type: 'string' }
-                }
-            }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, password, config, addonPassword } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = aiometadataConfigUrl(baseUrl, '/save')
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'POST',
-                rateLimitRetries: 0,
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify({ config, password, addonPassword }),
-            })
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOMetadataProxy' }, `SAVE failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOMetadata instance' } }
-        }
+                    addonPassword: { type: 'string' },
+                },
+            },
+        },
+        buildUrl: ({ body }) => aiometadataConfigUrl(body.baseUrl, '/save'),
+        buildInit: ({ body }) => ({
+            method: 'POST',
+            rateLimitRetries: 0,
+            headers: aioJsonHeaders(),
+            body: JSON.stringify({ config: body.config, password: body.password, addonPassword: body.addonPassword }),
+        }),
     })
 
-    fastify.post('/api/aiometadata-proxy/update', {
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiometadata-proxy/update',
         bodyLimit: 1024 * 1024,
-        config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+        max: 60,
+        category: 'AIOMetadataProxy',
+        label: 'UPDATE',
+        failureMessage: 'Failed to reach AIOMetadata instance',
         schema: {
             body: {
                 type: 'object',
@@ -1746,42 +1687,20 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     password: { type: 'string' },
                     config: { type: 'object', additionalProperties: true },
                     addonPassword: { type: 'string' },
-                    // Loaded-config version: the instance replies 409
-                    // CONFIG_CHANGED when its stored config is newer. The 409
-                    // body passes through untouched so the client can surface
-                    // a typed conflict. `force` is deliberately not accepted.
-                    baseVersion: { type: 'number' }
-                }
+                    // Loaded-config version: the instance replies 409 CONFIG_CHANGED when
+                    // its stored config is newer, and the body passes through untouched.
+                    baseVersion: { type: 'number' },
+                },
+            },
+        },
+        buildUrl: ({ body }) => aiometadataConfigUrl(body.baseUrl, `/update/${encodeURIComponent(body.uuid)}`),
+        buildInit: ({ body }) => {
+            const upstreamBody = { config: body.config, password: body.password, addonPassword: body.addonPassword }
+            if (typeof body.baseVersion === 'number' && Number.isFinite(body.baseVersion)) {
+                upstreamBody.baseVersion = body.baseVersion
             }
-        }
-    }, async (request, reply) => {
-        const { baseUrl, uuid, password, config, addonPassword, baseVersion } = request.body
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
-
-        const url = aiometadataConfigUrl(baseUrl, `/update/${encodeURIComponent(uuid)}`)
-        if (!(await isSafeUrlResolved(url))) {
-            reply.status(403); return { error: 'Access Denied: Unsafe URL' }
-        }
-        const upstreamBody = { config, password, addonPassword }
-        if (typeof baseVersion === 'number' && Number.isFinite(baseVersion)) {
-            upstreamBody.baseVersion = baseVersion
-        }
-        try {
-            const { response, json } = await fetchAIOStreamsJson(url, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify(upstreamBody),
-            })
-            if (response.status >= 300 && response.status < 400) {
-                reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
-            }
-            reply.status(response.status)
-            return json
-        } catch (e) {
-            fastify.log.error({ category: 'AIOMetadataProxy' }, `UPDATE failed: ${e.message}`)
-            reply.status(502); return { success: false, error: { message: 'Failed to reach AIOMetadata instance' } }
-        }
+            return { method: 'PUT', headers: aioJsonHeaders(), body: JSON.stringify(upstreamBody) }
+        },
     })
 
     fastify.get('/api/aiometadata-status', {
@@ -1945,18 +1864,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 trace('discover-proxy', 'response', { url: targetUrl, cacheHit: false, error: true, timing: Date.now() - start })
                 return reply.send(data)
             } else {
+                discoverCache.evictWhile((entry) => Date.now() - entry.ts > entry.ttl)
                 discoverCache.set(cacheKey, { data, ts: Date.now(), ttl })
-                if (discoverCache.size > 5000) {
-                    const now = Date.now()
-                    for (const [k, v] of discoverCache) {
-                        if (now - v.ts > v.ttl) discoverCache.delete(k)
-                    }
-                    while (discoverCache.size > 4000) {
-                        const oldestKey = discoverCache.keys().next().value
-                        if (oldestKey === undefined) break
-                        discoverCache.delete(oldestKey)
-                    }
-                }
                 if (isRefresh) {
                     // A refresh answer must not sit in the browser cache under its URL, or the
                     // next manual refresh would replay it instead of reaching upstream.

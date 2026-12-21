@@ -40,6 +40,41 @@ const entries = new Map()
 let totalBytes = 0
 const stats = { hits: 0, misses: 0, stores: 0, evictions: 0, itemSkips: 0, invalidations: 0, variantHits: 0, variantSkips: 0 }
 
+// Admission control (frequency sketch, TinyLFU-shaped): a sequential sweep over more
+// workspaces than the cap used to evict exactly the entry needed next (~1% hits).
+const SKETCH_WIDTH = 2048
+const SKETCH_DEPTH = 4
+const sketch = Array.from({ length: SKETCH_DEPTH }, () => new Uint16Array(SKETCH_WIDTH))
+let sketchAdds = 0
+const hashes = (id) => {
+    const out = []
+    for (let seed = 0; seed < SKETCH_DEPTH; seed++) {
+        let h = 2166136261 ^ (seed * 0x9e3779b9)
+        for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
+        out.push(h >>> 0)
+    }
+    return out
+}
+const frequency = (id) => {
+    const hs = hashes(id)
+    let min = Infinity
+    for (let i = 0; i < SKETCH_DEPTH; i++) min = Math.min(min, sketch[i][hs[i] % SKETCH_WIDTH])
+    return min
+}
+const noteAccess = (id) => {
+    if (!id) return
+    const hs = hashes(id)
+    for (let i = 0; i < SKETCH_DEPTH; i++) {
+        const idx = hs[i] % SKETCH_WIDTH
+        if (sketch[i][idx] < 0xffff) sketch[i][idx]++
+    }
+    // Age the sketch so old sweeps cannot keep an entry admitted forever.
+    if (++sketchAdds >= 1 << 20) {
+        sketchAdds = 0
+        for (const row of sketch) for (let i = 0; i < row.length; i++) row[i] >>= 1
+    }
+}
+
 function entryBytes(entry) {
     let n = entry.bytes
     for (const v of entry.variants.values()) n += v.bytes
@@ -92,6 +127,7 @@ export function negotiateSyncResponseEncoding(request) {
 
 export function getSyncResponseCache(accountId, contentHash) {
     if (!syncResponseCacheEnabled() || !accountId || !contentHash) return null
+    noteAccess(accountId)
     const entry = entries.get(accountId)
     if (!entry || entry.contentHash !== contentHash) {
         stats.misses++
@@ -149,6 +185,13 @@ export function setSyncResponseCache(accountId, contentHash, serialized) {
     if (bytes > MAX_ITEM_BYTES || bytes > MAX_TOTAL_BYTES) {
         stats.itemSkips++
         return
+    }
+    if (!entries.has(accountId) && entries.size > 0 && totalBytes + bytes > MAX_TOTAL_BYTES) {
+        const victimKey = entries.keys().next().value
+        if (frequency(accountId) <= frequency(victimKey)) {
+            stats.itemSkips++
+            return
+        }
     }
     const previous = entries.get(accountId)
     if (previous) {

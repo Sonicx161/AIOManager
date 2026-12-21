@@ -1,7 +1,7 @@
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { createRequire } from 'module'
 import fs from 'fs'
-import pinoPretty from 'pino-pretty'
 import { env } from './lib/env.js'
 import { teeLogStream } from './admin/log-ring.js'
 
@@ -18,7 +18,15 @@ export const DATA_DIR = env.DATA_DIR
 export const PROXY_CONCURRENCY_LIMIT = env.PROXY_CONCURRENCY_LIMIT
 export const MAX_QUEUE_SIZE = 500
 export const MAX_QUEUE_PER_KEY = 30
-export const DOMAIN_THROTTLE_MS = 200
+const numericEnv = (name, fallback) => {
+    const value = Number(process.env[name])
+    return Number.isFinite(value) && value >= 0 ? value : fallback
+}
+// Healthy origins are unspaced (the concurrency cap bounds load); 429/503/Retry-After engages
+// a per-origin backoff, and PROXY_DOMAIN_THROTTLE_MS still requests a fixed spacing.
+export const DOMAIN_THROTTLE_MS = numericEnv('PROXY_DOMAIN_THROTTLE_MS', 0)
+export const ORIGIN_RATE_LIMIT_BACKOFF_MS = numericEnv('PROXY_RATE_LIMIT_BACKOFF_MS', 1000)
+export const ORIGIN_RATE_LIMIT_MAX_BACKOFF_MS = numericEnv('PROXY_RATE_LIMIT_MAX_BACKOFF_MS', 60000)
 export const IMAGE_PROXY_TIMEOUT_MS = env.IMAGE_PROXY_TIMEOUT_MS
 // Posters never take more than 60% of the shared proxy queue.
 export const IMAGE_PROXY_QUEUE_LIMIT = Math.min(env.IMAGE_PROXY_QUEUE_LIMIT, Math.floor(MAX_QUEUE_SIZE * 0.6))
@@ -45,44 +53,51 @@ export const SECRET_FILE = path.join(DATA_DIR, 'server_secret.key')
 export const distPath = path.join(__dirname, '../dist')
 export const corsOrigins = env.CORS_ORIGINS
 
-const prettyStream = pinoPretty({
-    colorize: true,
-    translateTime: 'HH:MM:ss',
-    ignore: 'pid,hostname,level,category',
-    singleLine: true,
-    messageFormat: (log, messageKey) => {
-        const levelEmoji = log.level === 30 ? '🔵' : log.level === 40 ? '⚠️' : log.level >= 50 ? '❌' : '📝'
-        const levelText = log.level === 30 ? 'INFO ' : log.level === 40 ? 'WARN ' : log.level >= 50 ? 'ERROR' : 'LOG  '
-        const categoryMap = {
-            'Database': '🗄️ DB   ',
-            'Server': '💻 SRV  ',
-            'Sync': '🔄 SYNC ',
-            'MetaProxy': '🌐 PROXY',
-            'Proxy': '🌐 PROXY',
-            'Security': '🛡️ SEC  ',
-            'Addon Health': '🩺 HLTH '
+// pino-pretty costs ~30-70 ms of startup and ~3 MB RSS, so it is required only when pretty
+// logging is actually on. createRequire keeps that lazy without a top-level await here.
+const nodeRequire = createRequire(import.meta.url)
+const buildPrettyStream = () => {
+    const pinoPretty = nodeRequire('pino-pretty')
+    const prettyStream = pinoPretty({
+        colorize: true,
+        translateTime: 'HH:MM:ss',
+        ignore: 'pid,hostname,level,category',
+        singleLine: true,
+        messageFormat: (log, messageKey) => {
+            const levelEmoji = log.level === 30 ? '🔵' : log.level === 40 ? '⚠️' : log.level >= 50 ? '❌' : '📝'
+            const levelText = log.level === 30 ? 'INFO ' : log.level === 40 ? 'WARN ' : log.level >= 50 ? 'ERROR' : 'LOG  '
+            const categoryMap = {
+                'Database': '🗄️ DB   ',
+                'Server': '💻 SRV  ',
+                'Sync': '🔄 SYNC ',
+                'MetaProxy': '🌐 PROXY',
+                'Proxy': '🌐 PROXY',
+                'Security': '🛡️ SEC  ',
+                'Addon Health': '🩺 HLTH '
+            }
+            const category = categoryMap[log.category] || (log.category ? `📦 ${log.category.padEnd(6)}` : '🚀 MAIN ')
+
+            return `${levelEmoji} ${levelText} | ${category} | ${log[messageKey]}`
         }
-        const category = categoryMap[log.category] || (log.category ? `📦 ${log.category.padEnd(6)}` : '🚀 MAIN ')
-
-        return `${levelEmoji} ${levelText} | ${category} | ${log[messageKey]}`
-    }
-})
-
-const filteredStream = {
-    write: (chunk) => {
-        if (typeof chunk === 'string' && chunk.includes('premature close')) return true
-        return prettyStream.write(chunk)
+    })
+    return {
+        write: (chunk) => {
+            if (typeof chunk === 'string' && chunk.includes('premature close')) return true
+            return prettyStream.write(chunk)
+        }
     }
 }
 
 // With the Dashboard on, lines are also offered to its redacted in-memory tail.
 const dashboardLogs = ['1', 'true', 'yes', 'on'].includes(String(process.env.ADMIN_ENABLED || '').toLowerCase())
 const plainStdout = { write: (chunk) => process.stdout.write(chunk) }
+const logStream = env.LOG_PRETTY_PRINT
+    ? (dashboardLogs ? teeLogStream(buildPrettyStream()) : buildPrettyStream())
+    : (dashboardLogs ? teeLogStream(plainStdout) : null)
 
-export const loggerConfig = env.LOG_PRETTY_PRINT ? {
-    level: env.LOG_LEVEL,
-    stream: dashboardLogs ? teeLogStream(filteredStream) : filteredStream
-} : dashboardLogs ? { level: env.LOG_LEVEL, stream: teeLogStream(plainStdout) } : { level: env.LOG_LEVEL }
+export const loggerConfig = logStream
+    ? { level: env.LOG_LEVEL, stream: logStream }
+    : { level: env.LOG_LEVEL }
 
 export function ensureDataDirectory(fastify) {
     if (!fs.existsSync(DATA_DIR)) {

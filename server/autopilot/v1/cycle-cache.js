@@ -162,6 +162,13 @@ export function createCycleCache({ maxManifestBytes = MAX_MANIFEST_BYTES, maxPla
             return pending
         },
 
+        // Cycle-scoped synchronous memo for pure per-row derivations. Entries are dropped
+        // with the cycle, and callers key them by the row version they were derived from.
+        memo: {
+            get(key) { return active && inCurrentGen() ? existing('memo')?.get(key) : undefined },
+            set(key, value) { if (active && inCurrentGen()) bucket('memo').set(key, value) },
+        },
+
         sibling: {
             get(key) { return active ? existing('siblings')?.get(key) : undefined },
             set(key, rows) {

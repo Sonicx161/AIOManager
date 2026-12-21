@@ -28,6 +28,23 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
         return Array.isArray(parsed) ? parsed : []
     }
 
+    // Chain parse and URL normalization are pure per row version, and every rule of an
+    // account plans the same rows again: memoize per cycle, keyed by row id + version + raw.
+    const memoizedRow = (prefix, row, raw, compute) => {
+        const key = `${prefix}\0${row.id}\0${row.updated_at}`
+        const held = cycleCache?.memo?.get(key)
+        if (held && held.raw === raw) return held.value
+        const value = compute()
+        cycleCache?.memo?.set(key, { raw, value })
+        return value
+    }
+    const chainUrls = (row) => memoizedRow('chain', row, row.priority_chain,
+        () => [...new Set(parseChainValue(row.priority_chain, row).map(normalizeAddonUrl).filter(Boolean))])
+    const activeUrl = (row) => {
+        const raw = decryptRuleField(row, 'active_url') || row.active_url || ''
+        return memoizedRow('active', row, raw, () => normalizeAddonUrl(raw).toLowerCase())
+    }
+
     // One plan per sibling rule: the chain members another rule owns, plus that chain's target.
     const siblingKey = (owner, accountId) => `${owner || ''}\0${accountId ?? ''}`
 
@@ -93,7 +110,6 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
     // an empty array means "no siblings" and a missing key means "not prefetched".
     // Owner-less legacy rows are never siblings (they match only by their own rule id), so a
     // legacy rule's pair stays empty instead of pooling every owner-less rule of the account.
-    // The unary plus keeps SQLite on the account index for the sibling probe; Postgres keeps its active-rule index.
     const prefetchSiblingRows = async (rules) => {
         const pairs = new Map()
         // Keys served from the cycle cache. Their arrays are copied into pairs and never
@@ -118,10 +134,13 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
         const accountPh = accountIds.map((_, i) => `$${i + 1}`).join(',')
         const ownerPh = owners.map((_, i) => `$${accountIds.length + i + 1}`).join(',')
         const activeProbe = db.type === 'postgres' ? 'o.is_active = 1' : '+o.is_active = 1'
+        // The unary plus keeps SQLite on the account index for the outer scan too; without it the
+        // planner walks every active rule per chunk. Postgres keeps its active-rule index.
+        const outerActive = db.type === 'postgres' ? 'r.is_active = 1' : '+r.is_active = 1'
         const scopedRead = (columns) => db.query(
             `SELECT ${columns}
              FROM autopilot_rules r
-             WHERE r.account_id IN (${accountPh}) AND COALESCE(r.owner_sync_user, '') IN (${ownerPh}) AND COALESCE(r.owner_sync_user, '') <> '' AND r.is_active = 1
+             WHERE r.account_id IN (${accountPh}) AND COALESCE(r.owner_sync_user, '') IN (${ownerPh}) AND COALESCE(r.owner_sync_user, '') <> '' AND ${outerActive}
              AND EXISTS (
                 SELECT 1 FROM autopilot_rules o
                 WHERE o.account_id = r.account_id AND COALESCE(o.owner_sync_user, '') = COALESCE(r.owner_sync_user, '')
@@ -189,14 +208,14 @@ export function createSiblings({ fastify, decryptRuleField, cycleTargets, confli
             return Object.defineProperty([], 'readFailed', { value: true })
         }
         const plans = []
-        const chains = (rows || []).map(row => ({ row, urls: [...new Set(parseChainValue(row.priority_chain, row).map(normalizeAddonUrl).filter(Boolean))] }))
+        const chains = (rows || []).map(row => ({ row, urls: chainUrls(row) }))
         if (chains.some(({ row, urls }) => row.priority_chain && urls.length === 0)) return Object.defineProperty([], 'readFailed', { value: true })
         const counts = new Map([...own].map(url => [url, 1]))
         for (const { urls } of chains) for (const url of urls) counts.set(url, (counts.get(url) || 0) + 1)
         const contested = new Set([...counts].filter(([, count]) => count > 1).map(([url]) => url))
         const protectedUrls = new Set([...contested, ...(conflicts?.getAccountProtectedUrls(accountId, resolvedOwner) || []), ...(conflicts?.getHold(ownRuleId)?.urls || [])])
         const candidates = chains.map(({ row, urls: fullChain }) => {
-            const persisted = normalizeAddonUrl(decryptRuleField(row, 'active_url') || row.active_url || '').toLowerCase()
+            const persisted = activeUrl(row)
             // An uncommitted in-cycle decision outranks the row, but only while the row is
             // still untouched since that decision was recorded (same persisted value, same
             // updated_at). Our own batch commit and any manual writer both bump updated_at,

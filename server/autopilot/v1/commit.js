@@ -67,19 +67,12 @@ export async function runFullRuleUpdateBatch(conn, updates) {
 export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, onTransitionError, RULE_HEARTBEAT_MS }) {
     // Publishes the runtime state and returns the pending write (or null when nothing is due).
     const planCommit = ({ rule, stabilization, needsSync, syncSucceeded, hasChanged, decryptedActiveUrl, targetActiveUrl, reconciledList, updatedAddonList, storedAddonListKey, shouldUpdateNotificationTime }) => {
-        const stabilizationJson = JSON.stringify(stabilization)
         const previous = getRuleRuntimeState(rule.id)
         const now = nowMs()
         // Counters live per target in memory; the stored snapshot is written only with a decision.
         const needsStatsUpdate = hasChanged && syncSucceeded
         const needsColdUpdate = needsSync && syncSucceeded
         const lastNotificationToSave = shouldUpdateNotificationTime ? now : (rule.last_notification || 0)
-
-        // Re-encrypt the TOAST stabilization blob only when the value is known to be
-        // persisted; a planned but uncommitted value must never suppress the retry.
-        const stabilizationToSave = previous && JSON.stringify(previous.persistedStabilization) === stabilizationJson
-            ? null
-            : encrypt(stabilizationJson, PRIMARY_KEY)
 
         setRuleRuntimeState(rule.id, {
             accountId: rule.account_id,
@@ -96,6 +89,12 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
         }
 
         if (needsColdUpdate) {
+            // Re-encrypt the TOAST stabilization blob only when the value is known to be
+            // persisted; a planned but uncommitted value must never suppress the retry.
+            const stabilizationJson = JSON.stringify(stabilization)
+            const stabilizationToSave = previous && JSON.stringify(previous.persistedStabilization) === stabilizationJson
+                ? null
+                : encrypt(stabilizationJson, PRIMARY_KEY)
             const activeUrlToSave = (hasChanged || !decryptedActiveUrl) ? encrypt(targetActiveUrl, PRIMARY_KEY) : null
             const nextAddonList = reconciledList ?? updatedAddonList
             const addonListToSave = addonListChanged(storedAddonListKey, nextAddonList)
@@ -123,6 +122,8 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
     }
 
     const RULE_UPDATE_CHUNK_SIZE = 100
+    // Yield only outside transactions: yielding inside a SQLite db.tx lets reads see uncommitted rows.
+    const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
     const flushUpdates = async (dirtyUpdates) => {
         if (dirtyUpdates.length === 0) return
         const fullUpdates = dirtyUpdates.filter(u => u.type === 'full')
@@ -146,6 +147,7 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
             }
             return committedRows
         }) : []
+        if (fullUpdates.length > 0) await yieldToLoop()
         await Promise.all(committed.map(async (update) => {
             if (!update.transitionEffect) return
             try {
@@ -161,9 +163,9 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
         }))
         const allStats = [...committed, ...heartbeatUpdates]
         if (allStats.length > 0) {
-            await db.tx(async (conn) => {
-                for (let si = 0; si < allStats.length; si += 100) {
-                    const statChunk = allStats.slice(si, si + 100)
+            for (let si = 0; si < allStats.length; si += 100) {
+                const statChunk = allStats.slice(si, si + 100)
+                await db.tx(async (conn) => {
                     const statRows = statChunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
                     const statParams = statChunk.flatMap(u => u.statsParams)
                     await conn.run(`
@@ -175,15 +177,15 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
                             last_notification = EXCLUDED.last_notification,
                             updated_at = EXCLUDED.updated_at
                     `, statParams)
+                })
+                // Mark this chunk's persisted stabilization right after its transaction commits.
+                for (const update of statChunk) {
+                    if (!update.stabilizationToPersist) continue
+                    const ruleId = update.statsParams[0]
+                    const runtime = getRuleRuntimeState?.(ruleId)
+                    if (runtime) setRuleRuntimeState(ruleId, { ...runtime, persistedStabilization: update.stabilizationToPersist })
                 }
-            })
-            // The stats write committed: the planned stabilization is now persisted and may be
-            // skipped next cycle. A failed or abandoned flush leaves it unmarked, so it retries.
-            for (const update of allStats) {
-                if (!update.stabilizationToPersist) continue
-                const ruleId = update.statsParams[0]
-                const runtime = getRuleRuntimeState?.(ruleId)
-                if (runtime) setRuleRuntimeState(ruleId, { ...runtime, persistedStabilization: update.stabilizationToPersist })
+                if (si + 100 < allStats.length) await yieldToLoop()
             }
         }
         return committed

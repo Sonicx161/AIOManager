@@ -264,6 +264,10 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                     }
                 }
 
+                // Hand the loop back between chunks: prefetch, rule work and flush are long
+                // synchronous stretches on SQLite.
+                await yieldIfDue()
+
                 if (totalProcessed >= AUTOPILOT_MAX_RULES_PER_CYCLE || nowMs() >= scanDeadline) break
             }
 

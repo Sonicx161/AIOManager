@@ -227,16 +227,31 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
     // Sized for public instances: about four small fields per rule, so 65,536 entries hold ~16,000 rules.
     const RULE_DECRYPT_CACHE_MAX_ENTRIES = 65536
     const RULE_DECRYPT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+    // Random replacement, not LRU: a sequential sweep over more rules than the cap made LRU
+    // evict exactly the entry needed next (0% hits, 5.5x slower than no cache).
     const ruleDecryptCache = new Map()
+    const ruleDecryptRing = []
     let ruleDecryptCacheBytes = 0
     const ruleDecryptCacheStats = { hits: 0, misses: 0, bytesSaved: 0, evictions: 0, windowStart: nowMs() }
 
-    const evictOldestRuleDecryptEntry = () => {
-        const oldest = ruleDecryptCache.keys().next().value
-        if (oldest === undefined) return
-        ruleDecryptCacheBytes -= ruleDecryptCache.get(oldest).bytes
-        ruleDecryptCache.delete(oldest)
+    const detachRuleDecryptEntry = (key) => {
+        const entry = ruleDecryptCache.get(key)
+        if (!entry) return null
+        ruleDecryptCache.delete(key)
+        ruleDecryptCacheBytes -= entry.bytes
+        const last = ruleDecryptRing.pop()
+        if (last !== key) {
+            ruleDecryptRing[entry.slot] = last
+            ruleDecryptCache.get(last).slot = entry.slot
+        }
+        return entry
+    }
+
+    const evictRandomRuleDecryptEntry = () => {
+        if (ruleDecryptRing.length === 0) return false
+        detachRuleDecryptEntry(ruleDecryptRing[Math.floor(Math.random() * ruleDecryptRing.length)])
         ruleDecryptCacheStats.evictions++
+        return true
     }
 
     function decryptRuleField(row, field, token) {
@@ -249,16 +264,13 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
         if (hit) {
             if (hit.cipher === ciphertext && nowMs() - hit.at <= RULE_CACHE_TTL_MS) {
                 hit.at = nowMs()
-                ruleDecryptCache.delete(key)
-                ruleDecryptCache.set(key, hit)
                 ruleDecryptCacheStats.hits++
                 ruleDecryptCacheStats.bytesSaved += hit.plainBytes
                 return hit.plaintext
             }
             // Expired (hygiene) or the ciphertext drifted under the same version
             // key: drop the entry and re-decrypt from the row's current value.
-            ruleDecryptCache.delete(key)
-            ruleDecryptCacheBytes -= hit.bytes
+            detachRuleDecryptEntry(key)
         }
         const plaintext = decrypt(ciphertext, FALLBACK_KEYS)
         ruleDecryptCacheStats.misses++
@@ -275,12 +287,13 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
         // A single entry larger than the whole budget is never stored (storing
         // it would either breach the cap or thrash insert/evict every call).
         if (bytes > RULE_DECRYPT_CACHE_MAX_BYTES) return plaintext
-        ruleDecryptCache.set(key, { cipher: ciphertext, plaintext, plainBytes, bytes, at: nowMs() })
+        ruleDecryptCache.set(key, { cipher: ciphertext, plaintext, plainBytes, bytes, at: nowMs(), slot: ruleDecryptRing.length })
+        ruleDecryptRing.push(key)
         ruleDecryptCacheBytes += bytes
-        // Strict cumulative bound: evict oldest until within budget (size > 0
+        // Strict cumulative bound: evict random victims until within budget (ring length > 0
         // so the loop can never strand a lone entry above the cap).
-        while (ruleDecryptCacheBytes > RULE_DECRYPT_CACHE_MAX_BYTES && ruleDecryptCache.size > 0) evictOldestRuleDecryptEntry()
-        while (ruleDecryptCache.size > RULE_DECRYPT_CACHE_MAX_ENTRIES) evictOldestRuleDecryptEntry()
+        while (ruleDecryptCacheBytes > RULE_DECRYPT_CACHE_MAX_BYTES && ruleDecryptRing.length > 0) evictRandomRuleDecryptEntry()
+        while (ruleDecryptRing.length > RULE_DECRYPT_CACHE_MAX_ENTRIES) evictRandomRuleDecryptEntry()
         return plaintext
     }
 
@@ -309,20 +322,15 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
             const id = key.split('\u0000')[0]
             if (!ids.has(id)) continue
             ruleDecrypt++
-            if (!dry) {
-                ruleDecryptCacheBytes -= ruleDecryptCache.get(key).bytes
-                ruleDecryptCache.delete(key)
-            }
+            if (!dry) detachRuleDecryptEntry(key)
         }
         return { rules, ruleDecrypt }
     }
 
     const dropRuleSecrets = (id) => {
         const prefix = `${id}\u0000`
-        for (const [key, entry] of ruleDecryptCache) {
-            if (!key.startsWith(prefix)) continue
-            ruleDecryptCacheBytes -= entry.bytes
-            ruleDecryptCache.delete(key)
+        for (const key of [...ruleDecryptCache.keys()]) {
+            if (key.startsWith(prefix)) detachRuleDecryptEntry(key)
         }
     }
 
@@ -350,10 +358,10 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
             ruleFetchCache.delete(id)
             ruleFetchCacheBytes -= hit.bytes
         }
-        for (const [key, entry] of ruleDecryptCache) {
-            if (now - entry.at <= RULE_CACHE_TTL_MS) continue
-            ruleDecryptCacheBytes -= entry.bytes
-            ruleDecryptCache.delete(key)
+        for (const key of [...ruleDecryptCache.keys()]) {
+            const entry = ruleDecryptCache.get(key)
+            if (!entry || now - entry.at <= RULE_CACHE_TTL_MS) continue
+            detachRuleDecryptEntry(key)
         }
     }
 
@@ -406,7 +414,7 @@ export function createRuleCache({ fastify, nowMs, RULE_CACHE_MAX_BYTES, RULE_CAC
         getRuleCacheStats: () => ({ ...ruleCacheStats, entries: ruleFetchCache.size, bytes: ruleFetchCacheBytes, floors: floors.size, readers: readers.size, heldLists: heldLists.size, heldListBytes }),
         getRuleDecryptCacheStats: () => ({
             ...ruleDecryptCacheStats,
-            entries: ruleDecryptCache.size,
+            entries: ruleDecryptRing.length,
             bytes: ruleDecryptCacheBytes,
         }),
     }

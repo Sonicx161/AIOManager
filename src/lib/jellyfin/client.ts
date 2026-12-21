@@ -1412,10 +1412,14 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     }
 
     async function buildItemsQuery(query: JellyfinItemQuery): Promise<URLSearchParams> {
+        // UserData is ~36% of a library page. Matching-only callers opt out; everyone else
+        // keeps it, since watch state and favourites are read from these rows.
+        const wantsUserData = query.enableUserData !== false
         const params = new URLSearchParams({
-            Fields: 'UserData,ProviderIds',
+            Fields: wantsUserData ? 'UserData,ProviderIds' : 'ProviderIds',
             EnableImages: 'false',
         })
+        if (!wantsUserData) params.set('EnableUserData', 'false')
         if (query.ids?.length) params.set('Ids', query.ids.join(','))
         if (query.parentId !== undefined) params.set('ParentId', query.parentId)
         if (query.includeItemTypes !== undefined) params.set('IncludeItemTypes', query.includeItemTypes)
@@ -1462,8 +1466,31 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return (await queryUserItemsPage(accessToken, userId, query, signal)).items
     }
 
+    // One scoped /Sessions read for both callers: ControllableByUserId keeps the payload flat
+    // (4,939 B -> 2 B measured), and a facade rejecting the filter falls back once.
+    async function readSessionsScoped(accessToken: string, userId: string, signal?: AbortSignal): Promise<{ res: unknown; scoped: boolean }> {
+        const trimmedUser = userId.trim()
+        if (trimmedUser === '') return { res: await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal }), scoped: false }
+        try {
+            return {
+                res: await request({
+                    label: 'Sessions',
+                    path: `/Sessions?ControllableByUserId=${encodeURIComponent(trimmedUser)}`,
+                    token: accessToken,
+                    signal,
+                }),
+                scoped: true,
+            }
+        } catch (err) {
+            const legacy = err instanceof JellyfinError
+                && (err.status === 400 || err.status === 404 || err.status === 405 || err.status === 501)
+            if (!legacy) throw err
+            return { res: await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal }), scoped: false }
+        }
+    }
+
     async function readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]> {
-        const res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        const { res } = await readSessionsScoped(accessToken, userId, signal)
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
         const now = Date.now()
         const live: JellyfinSession[] = []
@@ -1497,24 +1524,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         if (trimmedUser === '') return { devices: [], silentClients: 0 }
         // ControllableByUserId scopes to sessions this user may remote-control,
         // including facade child profiles whose UserId differs from userId.
-        let scoped = true
-        let res: unknown
-        try {
-            res = await request({
-                label: 'Sessions',
-                path: `/Sessions?ControllableByUserId=${encodeURIComponent(trimmedUser)}`,
-                token: accessToken,
-                signal,
-            })
-        } catch (err) {
-            // Legacy or custom facades may not know the filter at all. Only those
-            // endpoint-level rejections fall back, once, to the unscoped listing.
-            const legacy = err instanceof JellyfinError
-                && (err.status === 400 || err.status === 404 || err.status === 405 || err.status === 501)
-            if (!legacy) throw err
-            scoped = false
-            res = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
-        }
+        const { res, scoped } = await readSessionsScoped(accessToken, trimmedUser, signal)
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
         return parseRemoteDevices(res, trimmedUser, { ownDeviceId: deviceId, scoped })
     }
@@ -1527,7 +1537,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             const result = await queryUserItemsPage(
                 accessToken,
                 userId,
-                { parentId: seriesId, includeItemTypes: 'Episode', recursive: true, limit: 200, startIndex },
+                { parentId: seriesId, includeItemTypes: 'Episode', recursive: true, limit: 200, startIndex, enableUserData: false },
                 signal,
             )
             let fresh = 0

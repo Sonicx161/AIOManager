@@ -33,10 +33,28 @@ import { parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope
 import { createSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
 
 // Ciphertext-hash-keyed plaintext cache: unchanged hubs skip decrypt+parse on re-push.
-const sealedCache = createSealedPlaintextCache({ decrypt, fallbackKeys: FALLBACK_KEYS })
+const sealedCache = createSealedPlaintextCache({ decrypt, fallbackKeys: () => FALLBACK_KEYS })
 const cachedDecryptSealed = sealedCache.cachedDecryptSealed
 const peekCachedSealed = sealedCache.peekCachedSealed
 const evictSealedCacheForUser = sealedCache.evictSealedCacheForUser
+
+// A retained watch pull re-hashes a multi-MB blob per request; the verified
+// section revision keys a digest-only cache (never the plaintext).
+const WATCH_DIGEST_CACHE_MAX = 512
+const watchDigestCache = new Map()
+function watchBlobDigest(workspace, revision, blob) {
+    if (!revision) return crypto.createHash('sha256').update(blob).digest('hex')
+    const key = `${workspace}\u0000${revision}`
+    const hit = watchDigestCache.get(key)
+    if (hit !== undefined) return hit
+    const digest = crypto.createHash('sha256').update(blob).digest('hex')
+    watchDigestCache.set(key, digest)
+    if (watchDigestCache.size > WATCH_DIGEST_CACHE_MAX) {
+        const oldest = watchDigestCache.keys().next().value
+        if (oldest !== undefined) watchDigestCache.delete(oldest)
+    }
+    return digest
+}
 
 // {} is stored so an explicit clear overwrites an older exclusion instead of looking omitted.
 // Like the canonical store: claim blank-owner legacy rows, never overwrite a row held by
@@ -200,7 +218,34 @@ function readApiKeys(db, id) {
     return db.query('SELECT account_id, api_key_hash FROM account_api_keys WHERE sync_user = $1', [id])
 }
 
+// Keeps every API key row whose account is retained. A large retained set is never
+// truncated: the complement is computed and deleted by id in chunks instead.
+export async function pruneUnretainedApiKeys(tx, id, retained, chunkSize = 500) {
+    if (retained.length === 0) {
+        await tx.run('DELETE FROM account_api_keys WHERE sync_user = $1', [id])
+        return
+    }
+    if (retained.length <= chunkSize) {
+        await tx.run(
+            `DELETE FROM account_api_keys WHERE sync_user = $1 AND account_id NOT IN (${retained.map((_, i) => `$${i + 2}`).join(',')})`,
+            [id, ...retained],
+        )
+        return
+    }
+    const keep = new Set(retained)
+    const existing = await tx.query('SELECT DISTINCT account_id FROM account_api_keys WHERE sync_user = $1', [id])
+    const toDelete = existing.map(row => row.account_id).filter(accId => !keep.has(accId))
+    for (let i = 0; i < toDelete.length; i += chunkSize) {
+        const chunk = toDelete.slice(i, i + chunkSize)
+        await tx.run(
+            `DELETE FROM account_api_keys WHERE sync_user = $1 AND account_id IN (${chunk.map((_, j) => `$${j + 2}`).join(',')})`,
+            [id, ...chunk],
+        )
+    }
+}
+
 async function registerApiKeys(tx, id, apiKeys, pushedAccounts, existingRows) {
+    const API_KEY_CHUNK = 100
     const existingKeyAccounts = new Set(existingRows.map(r => r.account_id))
     const apiKeyRows = []
     const seenHashes = new Map()
@@ -221,18 +266,13 @@ async function registerApiKeys(tx, id, apiKeys, pushedAccounts, existingRows) {
         const presentIds = new Set(pushedAccounts.map(a => a && a.id).filter(Boolean))
         const retained = [...existingKeyAccounts].filter(accId => presentIds.has(accId) && !(accId in apiKeys))
         if (retained.length > 0) {
-            const retainedParams = [id, ...retained]
-            await tx.run(
-                `DELETE FROM account_api_keys WHERE sync_user = $1 AND account_id NOT IN (${retained.map((_, i) => `$${i + 2}`).join(',')})`,
-                retainedParams,
-            )
+            await pruneUnretainedApiKeys(tx, id, retained)
         } else {
             await tx.run('DELETE FROM account_api_keys WHERE sync_user = $1', [id])
         }
     } else {
         await tx.run('DELETE FROM account_api_keys WHERE sync_user = $1', [id])
     }
-    const API_KEY_CHUNK = 100
     for (let i = 0; i < dedupedRows.length; i += API_KEY_CHUNK) {
         const chunk = dedupedRows.slice(i, i + API_KEY_CHUNK)
         if (chunk.length === 0) continue
@@ -387,7 +427,34 @@ function rememberLivePull(key, bytes) {
     livePullRegistry.register(bytes, key)
 }
 
+// Shared password gate for pull and delete: a warm cache hit or a matching device
+// credential passes without touching the stored hash; a mismatch returns the 401 body.
+async function authorizeSyncPassword(request, reply, id, password, row, onMismatch) {
+    const cachedPw = request.deviceAuth?.accountUuid === id ? null : getCachedAuth(passwordCacheKey(id))
+    if (cachedPw && timingSafeEqual(cachedPw, hashAuthPassword(password))) return null
+    if (request.deviceAuth?.accountUuid === id) return null
+    const verified = await verifySyncPassword(password, row.password)
+    let authorized = verified === true
+    if (verified === null) {
+        const decryptedPassword = decrypt(row.password, FALLBACK_KEYS)
+        authorized = !!decryptedPassword && timingSafeEqual(decryptedPassword, password)
+    }
+    if (!authorized) {
+        onMismatch()
+        reply.status(401)
+        return { error: 'Unauthorized: Invalid credentials' }
+    }
+    setCachedAuth(passwordCacheKey(id), password, row.password)
+    return null
+}
+
 export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSections = null, changeWaiters = null } = {}) {
+    // Sync payloads and errors are per-workspace: a shared cache must never keep them.
+    fastify.addHook('onSend', async (request, reply) => {
+        if (request.url === '/api/sync' || request.url.startsWith('/api/sync/')) {
+            reply.header('Cache-Control', 'private, no-store')
+        }
+    })
     const changeMaxWaiters = Number.parseInt(process.env.HILLCLIMB_CHANGE_MAX_WAITERS ?? '', 10)
     const changes = disabled('HILLCLIMB_AUTO_SYNC')
         ? null
@@ -454,6 +521,12 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         const password = request.headers['x-sync-password']
         const start = Date.now()
         trace('syncRoute', 'pull.start', { accountId: id })
+        const sendNotModified = (row) => {
+            trace('syncRoute', 'pull.not_modified', { accountId: id, timing: Date.now() - start })
+            reply.status(304)
+            reply.header('ETag', row.content_hash)
+            return reply.send()
+        }
 
         if (!id || !password) {
             trace('syncRoute', 'pull.error', { accountId: id, error: 'missing-credentials' })
@@ -490,30 +563,13 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 return { error: 'Unauthorized: Invalid credentials' }
             }
 
-            const cachedPw = request.deviceAuth?.accountUuid === id ? null : getCachedAuth(passwordCacheKey(id))
-            if (cachedPw && timingSafeEqual(cachedPw, hashAuthPassword(password))) {
-            } else if (request.deviceAuth?.accountUuid !== id) {
-                const verified = await verifySyncPassword(password, row.password)
-                let authorized = verified === true
-                if (verified === null) {
-                    const decryptedPassword = decrypt(row.password, FALLBACK_KEYS)
-                    authorized = !!decryptedPassword && timingSafeEqual(decryptedPassword, password)
-                }
-                if (!authorized) {
-                    fastify.log.warn({ category: 'Sync', fmt: 'sync.auth_rejected', acct: id }, `[${maskContext(id)}] Unauthorized: Password mismatch.`)
-                    trace('syncRoute', 'pull.error', { accountId: id, error: 'password-mismatch' })
-                    reply.status(401);
-                    return { error: 'Unauthorized: Invalid credentials' }
-                }
-                setCachedAuth(passwordCacheKey(id), password, row.password)
-            }
+            const denied = await authorizeSyncPassword(request, reply, id, password, row, () => {
+                fastify.log.warn({ category: 'Sync', fmt: 'sync.auth_rejected', acct: id }, `[${maskContext(id)}] Unauthorized: Password mismatch.`)
+                trace('syncRoute', 'pull.error', { accountId: id, error: 'password-mismatch' })
+            })
+            if (denied) return denied
 
-            if (row.content_hash && ifNoneMatch === row.content_hash) {
-                trace('syncRoute', 'pull.not_modified', { accountId: id, timing: Date.now() - start })
-                reply.status(304)
-                reply.header('ETag', row.content_hash)
-                return reply.send()
-            }
+            if (row.content_hash && ifNoneMatch === row.content_hash) return sendNotModified(row)
 
             let cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             if (!cachedResponse && row.value == null) {
@@ -526,12 +582,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     return { error: 'Unauthorized: Invalid credentials' }
                 }
                 row = fresh
-                if (row.content_hash && ifNoneMatch === row.content_hash) {
-                    trace('syncRoute', 'pull.not_modified', { accountId: id, timing: Date.now() - start })
-                    reply.status(304)
-                    reply.header('ETag', row.content_hash)
-                    return reply.send()
-                }
+                if (row.content_hash && ifNoneMatch === row.content_hash) return sendNotModified(row)
                 cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             }
             if (cachedResponse) {
@@ -592,6 +643,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             if (syncData && typeof syncData === 'object' && !Array.isArray(syncData)) {
                 delete syncData.canonicalAddons
                 delete syncData.retainedWatchBlob
+                let watchRevision = null
                 if (typeof syncData.watchSectionRef === 'string') {
                     const revision = syncData.watchSectionRef
                     delete syncData.watchSectionRef
@@ -605,10 +657,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         return syncData
                     }
                     syncData.watchBlob = await watchSections.load(id, revision)
+                    watchRevision = revision
                 }
                 if (knownWatch && row.content_hash && syncData.isEncrypted === true
                     && typeof syncData.syncSalt === 'string' && typeof syncData.watchBlob === 'string'
-                    && crypto.createHash('sha256').update(syncData.watchBlob).digest('hex') === knownWatch) {
+                    && watchBlobDigest(id, watchRevision, syncData.watchBlob) === knownWatch) {
                     delete syncData.watchBlob
                     syncData.retainedWatchBlob = knownWatch
                     reply.header('ETag', row.content_hash)
@@ -1250,35 +1303,48 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 const emptiedHubs = Array.isArray(data.emptiedHubs)
                     ? new Set(data.emptiedHubs.filter(h => typeof h === 'string'))
                     : new Set()
-                if (emptyCanonicalIds.size > 0) {
-                    for (const accountId of emptyCanonicalIds) {
-                        if (emptiedHubs.has(accountId)) continue
-                        // Prefer this owner's row, but also guard an unadopted legacy
-                        // blank row: an empty push must never destroy its addon_list.
-                        const row = await tx.get(
-                            `SELECT addon_list FROM account_canonical_addons
-                             WHERE account_id = $1 AND sync_user IN ($2, '') AND addon_list IS NOT NULL
-                             ORDER BY (sync_user = $3) DESC LIMIT 1`,
-                            [accountId, id, id],
+                const CANONICAL_CHUNK = 100
+                const shrinkCandidates = [...emptyCanonicalIds].filter(accountId => !emptiedHubs.has(accountId))
+                if (shrinkCandidates.length > 0) {
+                    // One chunked read instead of a SELECT per empty hub; each candidate is
+                    // still decided on its own stored list below. Prefer this owner's row,
+                    // but also guard an unadopted legacy blank row: an empty push must never
+                    // destroy its addon_list.
+                    const storedEmpty = new Map()
+                    for (let i = 0; i < shrinkCandidates.length; i += CANONICAL_CHUNK) {
+                        const ids = shrinkCandidates.slice(i, i + CANONICAL_CHUNK)
+                        // The SQLite layer expands each $n to its own bind in text order, so
+                        // placeholders are numbered as they appear: $1 filters owner-or-blank,
+                        // the IN list follows, and the owner id is bound once more at the end
+                        // for owner-first ordering.
+                        const inList = ids.map((_, j) => `$${j + 2}`).join(', ')
+                        const ownerOrder = ids.length + 2
+                        const rows = await tx.query(
+                            `SELECT account_id, addon_list FROM account_canonical_addons
+                             WHERE sync_user IN ($1, '') AND account_id IN (${inList}) AND addon_list IS NOT NULL
+                             ORDER BY account_id, (sync_user = $${ownerOrder}) DESC`,
+                            [id, ...ids, id],
                         )
-                        if (row?.addon_list) {
-                            const decrypted = decrypt(row.addon_list, FALLBACK_KEYS)
-                            if (decrypted) {
-                                try {
-                                    const parsed = JSON.parse(decrypted)
-                                    if (Array.isArray(parsed) && parsed.length > 0) {
-                                        const idx = canonicalWrites.findIndex(([aid]) => aid === accountId)
-                                        if (idx >= 0) canonicalWrites.splice(idx, 1)
-                                        canonicalReceipts[accountId] = 'rejected'
-                                        canonicalReasons[accountId] = 'not-applied'
-                                        fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'empty-push' }, `Canonical shrink guard: kept ${parsed.length} stored addon(s) for account ${accountId} (push carried an empty list — likely unfolded external write).`)
-                                    }
-                                } catch {}
+                        // Owner rows sort first; keep the first non-null list per account.
+                        for (const row of rows) if (row.addon_list && !storedEmpty.has(row.account_id)) storedEmpty.set(row.account_id, row.addon_list)
+                    }
+                    for (const accountId of shrinkCandidates) {
+                        const addonList = storedEmpty.get(accountId)
+                        if (!addonList) continue
+                        const decrypted = decrypt(addonList, FALLBACK_KEYS)
+                        if (!decrypted) continue
+                        try {
+                            const parsed = JSON.parse(decrypted)
+                            if (Array.isArray(parsed) && parsed.length > 0) {
+                                const idx = canonicalWrites.findIndex(([aid]) => aid === accountId)
+                                if (idx >= 0) canonicalWrites.splice(idx, 1)
+                                canonicalReceipts[accountId] = 'rejected'
+                                canonicalReasons[accountId] = 'not-applied'
+                                fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'empty-push' }, `Canonical shrink guard: kept ${parsed.length} stored addon(s) for account ${accountId} (push carried an empty list — likely unfolded external write).`)
                             }
-                        }
+                        } catch {}
                     }
                 }
-                const CANONICAL_CHUNK = 100
                 // A deleted account is tombstoned for this owner: a stale device must
                 // not recreate its canonical row. Filter before the INSERT below.
                 if (canonicalRows.length > 0) {
@@ -1342,6 +1408,41 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     for (const row of rows) storedCanonical.set(row.account_id, row)
                 }
                 let canonicalGateSkips = 0
+                // Postgres: canonical row updates are queued and written as multi-row
+                // statements; RETURNING settles each receipt like the per-row update did.
+                const pendingCanonicalUpdates = []
+                const flushCanonicalUpdates = async () => {
+                    if (pendingCanonicalUpdates.length === 0) return
+                    const rows = pendingCanonicalUpdates.splice(0, pendingCanonicalUpdates.length)
+                    for (let i = 0; i < rows.length; i += CANONICAL_CHUNK) {
+                        const chunk = rows.slice(i, i + CANONICAL_CHUNK)
+                        const tuples = chunk.map((_, j) => {
+                            const base = j * 5
+                            return `(CAST($${base + 1} AS TEXT), CAST($${base + 2} AS TEXT), CAST($${base + 3} AS TEXT), CAST($${base + 4} AS BIGINT), CAST($${base + 5} AS BOOLEAN))`
+                        }).join(', ')
+                        const params = chunk.flatMap(row => [row.accountId, row.addonList, id, row.updatedAt, row.clearHold])
+                        const written = new Set((await tx.query(
+                            `UPDATE account_canonical_addons AS c
+                             SET addon_list = v.addon_list, sync_user = v.sync_user, updated_at = v.updated_at,
+                                 review_hold = CASE WHEN v.clear_hold THEN NULL ELSE c.review_hold END
+                             FROM (VALUES ${tuples}) AS v(account_id, addon_list, sync_user, updated_at, clear_hold)
+                             WHERE c.account_id = v.account_id AND c.sync_user = v.sync_user
+                             RETURNING c.account_id`,
+                            params,
+                        ) || []).map(row => row.account_id))
+                        for (const row of chunk) {
+                            if (written.has(row.accountId)) {
+                                canonicalReceipts[row.accountId] = 'applied'
+                                canonicalVersions[row.accountId] = row.storedHash
+                                if (row.reviewId) canonicalReviewResolved = row.reviewId
+                            } else {
+                                canonicalReceipts[row.accountId] = 'rejected'
+                                canonicalReasons[row.accountId] = 'not-applied'
+                                fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: row.accountId, reason: 'not-matched' }, `Canonical write matched no row for ${maskContext(row.accountId)}; the hub changed ownership during this push.`)
+                            }
+                        }
+                    }
+                }
                 for (const [accountId, addons] of canonicalWrites) {
                     const stored = JSON.stringify(addons)
                     const currentRow = storedCanonical.get(accountId)
@@ -1405,21 +1506,34 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         if (resolving) canonicalReviewResolved = held.id
                         continue
                     }
-                    const clearStaleHold = !held && currentRow?.review_hold != null ? ', review_hold = NULL' : ''
-                    const result = await tx.run(
-                        `UPDATE account_canonical_addons SET addon_list = $1, sync_user = $2, updated_at = $3${clearStaleHold} WHERE account_id = $4 AND sync_user = $5`,
-                        [encrypt(stored, PRIMARY_KEY), id, now, accountId, id],
-                    )
-                    if ((result?.changes || 0) > 0) {
-                        canonicalReceipts[accountId] = 'applied'
-                        canonicalVersions[accountId] = crypto.createHash('sha256').update(stored).digest('hex')
-                        if (resolving) canonicalReviewResolved = held.id
+                    const clearStaleHold = !held && currentRow?.review_hold != null
+                    if (db.type === 'postgres') {
+                        pendingCanonicalUpdates.push({
+                            accountId,
+                            addonList: encrypt(stored, PRIMARY_KEY),
+                            updatedAt: now,
+                            clearHold: clearStaleHold,
+                            storedHash: crypto.createHash('sha256').update(stored).digest('hex'),
+                            reviewId: resolving ? held.id : null,
+                        })
                     } else {
-                        canonicalReceipts[accountId] = 'rejected'
-                        canonicalReasons[accountId] = 'not-applied'
-                        fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'not-matched' }, `Canonical write matched no row for ${maskContext(accountId)}; the hub changed ownership during this push.`)
+                        const clearSql = clearStaleHold ? ', review_hold = NULL' : ''
+                        const result = await tx.run(
+                            `UPDATE account_canonical_addons SET addon_list = $1, sync_user = $2, updated_at = $3${clearSql} WHERE account_id = $4 AND sync_user = $5`,
+                            [encrypt(stored, PRIMARY_KEY), id, now, accountId, id],
+                        )
+                        if ((result?.changes || 0) > 0) {
+                            canonicalReceipts[accountId] = 'applied'
+                            canonicalVersions[accountId] = crypto.createHash('sha256').update(stored).digest('hex')
+                            if (resolving) canonicalReviewResolved = held.id
+                        } else {
+                            canonicalReceipts[accountId] = 'rejected'
+                            canonicalReasons[accountId] = 'not-applied'
+                            fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'not-matched' }, `Canonical write matched no row for ${maskContext(accountId)}; the hub changed ownership during this push.`)
+                        }
                     }
                 }
+                await flushCanonicalUpdates()
                 if (canonicalGateSkips > 0) trace('syncRoute', 'canonical.hash_gate', { accountId: id, skipped: canonicalGateSkips })
             }
 
@@ -1610,23 +1724,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             return { error: 'Unauthorized: Invalid credentials' }
         }
 
-        const cachedPw = request.deviceAuth?.accountUuid === id ? null : getCachedAuth(passwordCacheKey(id))
-        if (cachedPw && timingSafeEqual(cachedPw, hashAuthPassword(password))) {
-        } else if (request.deviceAuth?.accountUuid !== id) {
-            const verified = await verifySyncPassword(password, row.password)
-            let authorized = verified === true
-            if (verified === null) {
-                const decryptedPassword = decrypt(row.password, FALLBACK_KEYS)
-                authorized = !!decryptedPassword && timingSafeEqual(decryptedPassword, password)
-            }
-            if (!authorized) {
-                fastify.log.warn({ category: 'Server' }, `DELETE failed: Password mismatch for ID ${maskContext(id)}`)
-                trace('syncRoute', 'delete.error', { accountId: id, error: 'password-mismatch' })
-                reply.status(401);
-                return { error: 'Unauthorized: Invalid credentials' }
-            }
-            setCachedAuth(passwordCacheKey(id), password, row.password)
-        }
+        const denied = await authorizeSyncPassword(request, reply, id, password, row, () => {
+            fastify.log.warn({ category: 'Server' }, `DELETE failed: Password mismatch for ID ${maskContext(id)}`)
+            trace('syncRoute', 'delete.error', { accountId: id, error: 'password-mismatch' })
+        })
+        if (denied) return denied
 
         fastify.log.info({ category: 'Server' }, `Deleting all data for sync user: ${maskContext(id)}`)
         const privateCachePrefixes = metadataCache.invalidateOwner(id)

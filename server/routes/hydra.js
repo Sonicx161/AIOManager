@@ -477,10 +477,11 @@ function propagationFields(value, failedPlatforms = []) {
     return { propagatedTo }
 }
 
-async function migrateRuleUrls(conn, account, oldUrl, newUrl, manifest, write) {
+export async function migrateRuleUrls(conn, account, oldUrl, newUrl, manifest, write) {
     const rules = await conn.query('SELECT id, priority_chain, active_url, addon_list FROM autopilot_rules WHERE account_id = $1 AND owner_sync_user = $2', [account.account_id, account.sync_user || ''])
     const oldKey = normalizeAddonUrl(oldUrl)
     const same = value => typeof value === 'string' && normalizeAddonUrl(value) === oldKey
+    const updates = []
     for (const rule of rules) {
         const chain = rule.priority_chain ? JSON.parse(decrypt(rule.priority_chain, FALLBACK_KEYS) || 'null') : []
         const active = rule.active_url ? decrypt(rule.active_url, FALLBACK_KEYS) : null
@@ -495,10 +496,41 @@ async function migrateRuleUrls(conn, account, oldUrl, newUrl, manifest, write) {
         const nextChain = chain.map(url => same(url) ? newUrl : url)
         const nextActive = same(active) ? newUrl : active
         const nextList = list?.map(addon => same(addon?.transportUrl || addon?.url) ? { ...addon, transportUrl: newUrl, manifest } : addon)
-        await ownerSaveDb(account.sync_user || '', conn).run(`UPDATE autopilot_rules SET priority_chain = $1, active_url = $2, addon_list = $3, updated_at = ${nextRuleVersion('$4')} WHERE id = $5 AND account_id = $6 AND owner_sync_user = $7`, [
-            chainChanged ? encrypt(JSON.stringify(nextChain), PRIMARY_KEY) : rule.priority_chain, activeChanged ? encrypt(nextActive, PRIMARY_KEY) : rule.active_url,
-            listChanged ? encrypt(JSON.stringify(nextList), PRIMARY_KEY) : rule.addon_list, Date.now(), rule.id, account.account_id, account.sync_user || ''
+        updates.push([
+            chainChanged ? encrypt(JSON.stringify(nextChain), PRIMARY_KEY) : rule.priority_chain,
+            activeChanged ? encrypt(nextActive, PRIMARY_KEY) : rule.active_url,
+            listChanged ? encrypt(JSON.stringify(nextList), PRIMARY_KEY) : rule.addon_list,
+            Date.now(), rule.id,
         ])
+    }
+    if (updates.length === 0) return
+    const runner = ownerSaveDb(account.sync_user || '', conn)
+    // SQLite keeps the local per-row writes; Postgres writes one multi-row
+    // statement per chunk, with the same owner guard and version bump per row.
+    if (db.type !== 'postgres') {
+        for (const [priorityChain, activeUrl, addonList, at, ruleId] of updates) {
+            await runner.run(`UPDATE autopilot_rules SET priority_chain = $1, active_url = $2, addon_list = $3, updated_at = ${nextRuleVersion('$4')} WHERE id = $5 AND account_id = $6 AND owner_sync_user = $7`, [
+                priorityChain, activeUrl, addonList, at, ruleId, account.account_id, account.sync_user || ''
+            ])
+        }
+        return
+    }
+    for (let i = 0; i < updates.length; i += 100) {
+        const chunk = updates.slice(i, i + 100)
+        const tuples = chunk.map((_, j) => {
+            const base = j * 5
+            return `(CAST($${base + 1} AS TEXT), CAST($${base + 2} AS TEXT), CAST($${base + 3} AS TEXT), CAST($${base + 4} AS BIGINT), CAST($${base + 5} AS TEXT))`
+        }).join(', ')
+        const params = chunk.flat()
+        params.push(account.account_id, account.sync_user || '')
+        const accountIdx = chunk.length * 5 + 1
+        await runner.run(
+            `UPDATE autopilot_rules AS r SET priority_chain = v.priority_chain, active_url = v.active_url, addon_list = v.addon_list,
+                 updated_at = ${nextRuleVersion(`v.updated_at`, 'r.updated_at')}
+             FROM (VALUES ${tuples}) AS v(priority_chain, active_url, addon_list, updated_at, id)
+             WHERE r.id = v.id AND r.account_id = $${accountIdx} AND r.owner_sync_user = $${accountIdx + 1}`,
+            params
+        )
     }
 }
 

@@ -5,7 +5,9 @@ const MAX_RULE_CHECK_ERRORS = 10000
 const MAX_ERROR_MESSAGE_LENGTH = 120
 const ERROR_CODE_RE = /^[a-z0-9_-]{1,40}$/i
 
-export function createRuntimeState({ nowMs, RULE_RUNTIME_TTL_MS, MAX_RULE_RUNTIME_ENTRIES }) {
+// TTL is subsumed by the insertion-order bound: entries are re-set on every check, so the
+// oldest FIFO entry is also the oldest lastCheck. A periodic sweep owns idle expiry.
+export function createRuntimeState({ nowMs, MAX_RULE_RUNTIME_ENTRIES }) {
     const ruleRuntimeState = new Map()
     const conflicts = createConflictState({ nowMs, maxEntries: MAX_RULE_RUNTIME_ENTRIES })
     // Last check error per rule, memory only: { code, message, at }. Messages are URL-scrubbed and short.
@@ -26,18 +28,33 @@ export function createRuntimeState({ nowMs, RULE_RUNTIME_TTL_MS, MAX_RULE_RUNTIM
     }
     const visibleRuntime = (state) => state ? JSON.stringify([state.activeUrl ?? null, state.stabilization ?? null, state.skipReason ?? null]) : null
 
+    // FIFO eviction order. Reading the Map's own head walks the tombstones left by every
+    // re-insert, so an index array tracks it: runtimeLatestIndex[id] is the id's newest entry.
+    let runtimeOrder = []
+    let runtimeHead = 0
+    const runtimeLatestIndex = new Map()
+    const rebuildRuntimeOrder = () => {
+        runtimeOrder = [...ruleRuntimeState.keys()]
+        runtimeHead = 0
+        runtimeLatestIndex.clear()
+        runtimeOrder.forEach((ruleId, index) => runtimeLatestIndex.set(ruleId, index))
+    }
+
     const pruneRuleRuntimeState = () => {
-        if (ruleRuntimeState.size <= MAX_RULE_RUNTIME_ENTRIES) return
-        const cutoff = nowMs() - RULE_RUNTIME_TTL_MS
-        for (const [ruleId, state] of ruleRuntimeState.entries()) {
-            if (ruleRuntimeState.size <= MAX_RULE_RUNTIME_ENTRIES) break
-            if ((state.lastCheck || 0) < cutoff) ruleRuntimeState.delete(ruleId)
+        if (ruleRuntimeState.size <= MAX_RULE_RUNTIME_ENTRIES) {
+            if (runtimeOrder.length > MAX_RULE_RUNTIME_ENTRIES * 2) rebuildRuntimeOrder()
+            return
         }
         while (ruleRuntimeState.size > MAX_RULE_RUNTIME_ENTRIES) {
-            const oldestRuleId = ruleRuntimeState.keys().next().value
-            if (oldestRuleId === undefined) break
-            ruleRuntimeState.delete(oldestRuleId)
+            const index = runtimeHead++
+            const ruleId = runtimeOrder[index]
+            if (ruleId === undefined) { rebuildRuntimeOrder(); continue }
+            // A stale occurrence (the rule was re-set or cleared since) is skipped.
+            if (runtimeLatestIndex.get(ruleId) !== index) continue
+            runtimeLatestIndex.delete(ruleId)
+            ruleRuntimeState.delete(ruleId)
         }
+        if (runtimeHead > 1e6 || runtimeHead > runtimeOrder.length / 2) rebuildRuntimeOrder()
     }
 
     const setRuleRuntimeState = (ruleId, state) => {
@@ -45,6 +62,8 @@ export function createRuntimeState({ nowMs, RULE_RUNTIME_TTL_MS, MAX_RULE_RUNTIM
         if (visibleRuntime(ruleRuntimeState.get(ruleId)) !== visibleRuntime(state)) bumpRevision(ruleId)
         if (ruleRuntimeState.has(ruleId)) ruleRuntimeState.delete(ruleId)
         ruleRuntimeState.set(ruleId, state)
+        runtimeLatestIndex.set(ruleId, runtimeOrder.length)
+        runtimeOrder.push(ruleId)
         pruneRuleRuntimeState()
     }
 

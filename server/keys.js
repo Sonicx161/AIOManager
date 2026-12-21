@@ -10,12 +10,12 @@ export function initializeEncryptionKeys(fastify) {
     if (!PRIMARY_KEY) {
         if (fs.existsSync(SECRET_FILE)) {
             PRIMARY_KEY = fs.readFileSync(SECRET_FILE, 'utf8').trim()
-            FALLBACK_KEYS = [PRIMARY_KEY]
+            FALLBACK_KEYS.splice(0, FALLBACK_KEYS.length, PRIMARY_KEY)
             fastify.log.info({ category: 'Security' }, 'Loaded persistent encryption key from data directory.')
         } else {
             PRIMARY_KEY = generateRandomKey()
             fs.writeFileSync(SECRET_FILE, PRIMARY_KEY, { encoding: 'utf8', mode: 0o600 })
-            FALLBACK_KEYS = [PRIMARY_KEY]
+            FALLBACK_KEYS.splice(0, FALLBACK_KEYS.length, PRIMARY_KEY)
             if (isReadOnlyReplica()) {
                 fastify.log.warn({ category: 'Security' }, 'READ_ONLY_REPLICA generated a NEW encryption key because none was found. Replicated data was encrypted with the PRIMARY key and will NOT decrypt with this one, so configs and addons will be empty. Set ENCRYPTION_KEY to the primary value (or copy the primary server_secret.key into this data dir) and restart.')
             } else {

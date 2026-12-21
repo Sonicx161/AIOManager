@@ -92,7 +92,7 @@ const STATUS_MEMO_TTL_MS = 5000
 const STATUS_MEMO_MAX_ENTRIES = 500
 const statusMemo = new Map()
 
-function buildEventsQuery({ syncUser, accountIdFilter, since, eventType, fetchLimit, fetchOffset, before }) {
+function buildEventsQuery({ syncUser, accountIdFilter, indexHint = '', since, eventType, fetchLimit, fetchOffset, before }) {
     const params = [syncUser]
     const predicates = []
     if (accountIdFilter) predicates.push(accountIdFilter(params))
@@ -115,7 +115,7 @@ function buildEventsQuery({ syncUser, accountIdFilter, since, eventType, fetchLi
     params.push(fetchLimit, fetchOffset)
     const where = predicates.length > 0 ? `WHERE sync_user = $1 AND ${predicates.join(' AND ')}` : 'WHERE sync_user = $1'
     return {
-        sql: `SELECT ${EVENT_COLUMNS} FROM activity_events ${where} ORDER BY event_ts DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        sql: `SELECT ${EVENT_COLUMNS} FROM activity_events ${indexHint} ${where} ORDER BY event_ts DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params,
     }
 }
@@ -168,6 +168,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 const fetchLimit = limit + fetchOffset
                 const exact = buildEventsQuery({
                     syncUser, since, eventType, fetchLimit, fetchOffset: 0, before,
+                    indexHint: 'INDEXED BY idx_activity_events_user_account_ts',
                     accountIdFilter: params => {
                         params.push(accountId)
                         return `account_id = $${params.length}`
@@ -175,6 +176,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 })
                 const scoped = buildEventsQuery({
                     syncUser, since, eventType, fetchLimit, fetchOffset: 0, before,
+                    indexHint: 'INDEXED BY idx_activity_events_user_account_ts',
                     accountIdFilter: params => {
                         params.push(`${accountId}::`)
                         const low = params.length
@@ -374,8 +376,11 @@ export function registerActivityRoutes(fastify, activityEngine) {
         const unique = [...new Set(ids)]
         try {
             const deleted = await db.tx(async (tx) => {
+                // Drive the delete from the primary key; the owner predicate stays an exact
+                // filter. Without the unary plus SQLite walks every event of the owner.
+                const ownerPredicate = db.type === 'postgres' ? 'sync_user = $1' : '+sync_user = $1'
                 const result = await tx.run(
-                    `DELETE FROM activity_events WHERE sync_user = $1 AND id IN (${unique.map((_, i) => `$${i + 2}`).join(',')})`,
+                    `DELETE FROM activity_events WHERE ${ownerPredicate} AND id IN (${unique.map((_, i) => `$${i + 2}`).join(',')})`,
                     [syncUser, ...unique]
                 )
                 const changes = Math.max(0, Number(result?.changes ?? 0))
@@ -473,6 +478,105 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 const BATCH_ROWS = 100
                 const pending = []
                 const pendingIds = new Set()
+                // Pure credential deletes are queued for owner-scoped chunks: one round trip
+                // per chunk on Postgres, same final state as the per-row deletes (ids are unique).
+                const pendingDeleteIds = []
+                const pendingDeleteSet = new Set()
+                const queueCredentialDelete = (credId, countPruned) => {
+                    pendingDeleteIds.push(credId)
+                    pendingDeleteSet.add(credId)
+                    if (countPruned) pruned++
+                }
+                // Deferred history deletes and count deltas: scopes are removed in
+                // owner-scoped chunks and each per-kind total is adjusted once.
+                const pendingHistoryScopes = []
+                const pendingCounts = new Map()
+                const addCountDelta = (kind, delta) => {
+                    if (delta) pendingCounts.set(kind, (pendingCounts.get(kind) || 0) + delta)
+                }
+                const flushHistoryDeletes = async () => {
+                    if (pendingHistoryScopes.length === 0) return
+                    const scopes = [...new Set(pendingHistoryScopes.splice(0, pendingHistoryScopes.length))]
+                    for (const [table, kind] of [['activity_events', ACTIVITY_COUNT_EVENTS], ['activity_snapshots', ACTIVITY_COUNT_SNAPSHOTS]]) {
+                        let removed = 0
+                        for (const chunk of chunkList(scopes, BATCH_ROWS)) {
+                            const inList = chunk.map((_, j) => `$${j + 2}`).join(', ')
+                            const result = await tx.run(`DELETE FROM ${table} WHERE sync_user = $1 AND account_id IN (${inList})`, [syncUser, ...chunk])
+                            removed += Math.max(0, Number(result?.changes ?? 0))
+                        }
+                        addCountDelta(kind, -removed)
+                    }
+                }
+                const flushCountDeltas = async () => {
+                    if (pendingCounts.size === 0) return
+                    const entries = [...pendingCounts]
+                    pendingCounts.clear()
+                    for (const [kind, delta] of entries) await adjustActivityCount(tx, syncUser, kind, delta)
+                }
+                // Per-id generation updates are queued and written as one multi-row
+                // statement per chunk; the owner and connection-id guard stay per row.
+                const pendingGenerations = []
+                const pendingGenerationIds = new Set()
+                const flushGenerations = async () => {
+                    if (pendingGenerations.length === 0) return
+                    const rows = pendingGenerations.splice(0, pendingGenerations.length)
+                    pendingGenerationIds.clear()
+                    // SQLite has no round trip to save and the multi-row CTE costs more
+                    // than the plain per-row update, so it keeps the original statement.
+                    if (db.type !== 'postgres') {
+                        for (const row of rows) {
+                            await tx.run(
+                                'UPDATE server_credentials SET connection_generation = $1 WHERE id = $2 AND sync_user = $3 AND connection_id = $4',
+                                [row.generation, row.credId, syncUser, row.connectionId]
+                            )
+                        }
+                        return
+                    }
+                    for (const chunk of chunkList(rows, BATCH_ROWS)) {
+                        const tuples = chunk.map((_, j) => `(CAST($${j * 3 + 1} AS TEXT), CAST($${j * 3 + 2} AS TEXT), CAST($${j * 3 + 3} AS TEXT))`).join(', ')
+                        // One statement per chunk, every placeholder once and in text order
+                        // (SQLite binds positionally); the owner and connection-id guard stay per row.
+                        await tx.run(
+                            `WITH v(id, connection_id, generation) AS (VALUES ${tuples})
+                             UPDATE server_credentials
+                             SET connection_generation = COALESCE((SELECT v.generation FROM v WHERE v.id = server_credentials.id AND v.connection_id = server_credentials.connection_id), connection_generation)
+                             WHERE sync_user = $${chunk.length * 3 + 1} AND id IN (SELECT id FROM v)`,
+                            [...chunk.flatMap(row => [row.credId, row.connectionId, row.generation]), syncUser]
+                        )
+                    }
+                }
+                const queueGeneration = async (credId, connectionId, generation) => {
+                    if (pendingIds.has(credId)) await flushUpserts()
+                    if (pendingDeleteSet.has(credId)) await flushCredentialDeletes()
+                    if (pendingGenerationIds.has(credId)) await flushGenerations()
+                    pendingGenerations.push({ credId, connectionId, generation })
+                    pendingGenerationIds.add(credId)
+                }
+                const flushCredentialDeletes = async () => {
+                    if (pendingDeleteIds.length === 0) return
+                    const ids = pendingDeleteIds.splice(0, pendingDeleteIds.length)
+                    pendingDeleteSet.clear()
+                    for (let i = 0; i < ids.length; i += BATCH_ROWS) {
+                        const chunk = ids.slice(i, i + BATCH_ROWS)
+                        const inList = chunk.map((_, j) => `$${j + 2}`).join(', ')
+                        await tx.run(`DELETE FROM server_credentials WHERE sync_user = $1 AND id IN (${inList})`, [syncUser, ...chunk])
+                    }
+                }
+                // Everything deferred must land before a step that reads these tables
+                // (account tombstones) and at the end, in the original per-row order.
+                const flushDeferred = async () => {
+                    await flushHistoryDeletes()
+                    await flushCountDeltas()
+                    await flushGenerations()
+                    await flushCredentialDeletes()
+                }
+                // The tombstone scope scan reads server_credentials to protect other
+                // accounts' history, so queued credential deletes wait for the end.
+                const flushBeforeActivityRead = async () => {
+                    await flushHistoryDeletes()
+                    await flushCountDeltas()
+                    await flushGenerations()
+                }
                 const upsertSql = (kind, values) => {
                     if (kind === 'account') {
                         return db.type === 'postgres'
@@ -539,6 +643,10 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     // A repeated id inside one statement is a Postgres error and would reorder
                     // side effects, so the earlier pending row is flushed first.
                     if (pendingIds.has(credId)) await flushUpserts()
+                    // A deferred delete for this id would otherwise run after the upsert and
+                    // the row would end up deleted, not re-created as in the per-row order.
+                    if (pendingDeleteSet.has(credId)) await flushCredentialDeletes()
+                    if (pendingGenerationIds.has(credId)) await flushGenerations()
                     pending.push({ kind, id: credId, params, rejection })
                     pendingIds.add(credId)
                 }
@@ -554,8 +662,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         const existing = existingById.get(credId)
                         if (existing) {
                             if (pendingIds.has(credId)) await flushUpserts()
-                            await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [credId, syncUser])
-                            pruned++
+                            queueCredentialDelete(credId, true)
                         }
                         continue
                     }
@@ -615,32 +722,54 @@ export function registerActivityRoutes(fastify, activityEngine) {
                             const deliberateRepoint = acc.connectionId ? prevOwner !== acc.connectionId : !!acc.supersededConnectionId
                             if (prevOwner && deliberateRepoint) {
                                 const demotedScope = `${acc.accountId}::${prevOwner}`
-                                await tx.run(
-                                    'UPDATE activity_events SET account_id = $1 WHERE sync_user = $2 AND account_id = $3',
-                                    [demotedScope, syncUser, acc.accountId]
-                                )
-                                await tx.run(
-                                    'UPDATE activity_snapshots SET account_id = $1 WHERE sync_user = $2 AND account_id = $3',
-                                    [demotedScope, syncUser, acc.accountId]
-                                )
                                 // Promoted-login adoption: the new canonical's existing secondary
                                 // scope becomes the bare canonical scope (stable-origin move ;
                                 // every historical event id is preserved, only the scope changes).
-                                if (acc.connectionId && acc.connectionId !== prevOwner) {
-                                    const promotedScope = `${acc.accountId}::${acc.connectionId}`
-                                    await tx.run(
-                                        'UPDATE activity_events SET account_id = $1 WHERE sync_user = $2 AND account_id = $3',
-                                        [acc.accountId, syncUser, promotedScope]
-                                    )
-                                    await tx.run(
-                                        'UPDATE activity_snapshots SET account_id = $1 WHERE sync_user = $2 AND account_id = $3',
-                                        [acc.accountId, syncUser, promotedScope]
-                                    )
+                                const promotedScope = acc.connectionId && acc.connectionId !== prevOwner
+                                    ? `${acc.accountId}::${acc.connectionId}`
+                                    : null
+                                // One statement per table: demotion moves the bare scope out
+                                // and adoption moves the promoted scope in, in the original order.
+                                for (const table of ['activity_events', 'activity_snapshots']) {
+                                    // SQLite keeps the two plain updates: the CTE is only a
+                                    // round-trip saving on Postgres and costs more locally.
+                                    if (db.type !== 'postgres') {
+                                        await tx.run(
+                                            `UPDATE ${table} SET account_id = $1 WHERE sync_user = $2 AND account_id = $3`,
+                                            [demotedScope, syncUser, acc.accountId]
+                                        )
+                                        if (promotedScope) {
+                                            await tx.run(
+                                                `UPDATE ${table} SET account_id = $1 WHERE sync_user = $2 AND account_id = $3`,
+                                                [acc.accountId, syncUser, promotedScope]
+                                            )
+                                        }
+                                        continue
+                                    }
+                                    if (promotedScope) {
+                                        // Every placeholder once (SQLite binds positionally):
+                                        // the CTE row is read by correlated subqueries.
+                                        await tx.run(
+                                            `WITH v(bare, demoted, promoted) AS (VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT)))
+                                             UPDATE ${table} SET account_id = CASE
+                                                 WHEN account_id = (SELECT bare FROM v) THEN (SELECT demoted FROM v)
+                                                 WHEN account_id = (SELECT promoted FROM v) THEN (SELECT bare FROM v)
+                                                 ELSE account_id END
+                                             WHERE sync_user = $4 AND account_id IN (SELECT bare FROM v UNION ALL SELECT promoted FROM v)`,
+                                            [acc.accountId, demotedScope, promotedScope, syncUser]
+                                        )
+                                    } else {
+                                        await tx.run(
+                                            `UPDATE ${table} SET account_id = $1 WHERE sync_user = $2 AND account_id = $3`,
+                                            [demotedScope, syncUser, acc.accountId]
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                     const encryptedAuthKey = encrypt(acc.authKey, PRIMARY_KEY)
+                    if (pendingDeleteSet.has(credId)) await flushCredentialDeletes()
                     await queueUpsert(
                         'account',
                         credId,
@@ -681,11 +810,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                             // that incarnation's generation; a stale cleanup must not
                             // later claim the row the live login uses.
                             if (generationToken && existing.connection_generation !== generationToken) {
-                                if (pendingIds.has(credId)) await flushUpserts()
-                                await tx.run(
-                                    'UPDATE server_credentials SET connection_generation = $1 WHERE id = $2 AND sync_user = $3 AND connection_id = $4',
-                                    [generationToken, credId, syncUser, conn.connectionId]
-                                )
+                                await queueGeneration(credId, conn.connectionId, generationToken)
                             }
                             skipped++
                             continue
@@ -746,10 +871,14 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         // scope it owns (bare + `accountId::connectionId`), exactly like the
                         // legacy contract. Absent-but-live accounts keep everything.
                         if (!absentTombstoned.has(accountId)) continue
-                        for (const row of rows) {
-                            await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
-                            pruned++
+                        // One owner-scoped chunked delete for the whole account instead of
+                        // a round trip per row; the row set is exactly `rows`.
+                        for (const chunk of chunkList(rows.map(row => row.id), BATCH_ROWS)) {
+                            const inList = chunk.map((_, j) => `$${j + 2}`).join(', ')
+                            await tx.run(`DELETE FROM server_credentials WHERE sync_user = $1 AND id IN (${inList})`, [syncUser, ...chunk])
                         }
+                        pruned += rows.length
+                        await flushBeforeActivityRead()
                         await deleteAccountActivity(tx, syncUser, accountId, knownIds)
                         continue
                     }
@@ -758,10 +887,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     // failure or a disabled login, which cannot produce it.
                     if (removedAccounts.has(accountId) && !reportedStremioAccounts.has(accountId)) {
                         await tx.run('DELETE FROM server_credentials WHERE sync_user = $1 AND account_id = $2 AND connection_id IS NULL', [syncUser, accountId])
-                        const ev = await tx.run('DELETE FROM activity_events WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
-                        const sn = await tx.run('DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2', [syncUser, accountId])
-                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -Math.max(0, Number(ev?.changes ?? 0)))
-                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_SNAPSHOTS, -Math.max(0, Number(sn?.changes ?? 0)))
+                        pendingHistoryScopes.push(accountId)
                         pruned++
                         continue
                     }
@@ -787,39 +913,30 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         const memberKey = `${accountId}\u0000${row.connection_id}`
                         // Stale duplicate rows of a live connection: superseded by the newest.
                         if (row !== stremioRowsByConnection.get(row.connection_id)) {
-                            await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
-                            pruned++
+                            queueCredentialDelete(row.id, true)
                             continue
                         }
                         // The promoted canonical's old per-connection row is superseded by the
                         // account-level row: drop the duplicate credential, keep the (already
                         // adopted) scope history.
                         if (row.connection_id === canonicalId) {
-                            await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
+                            queueCredentialDelete(row.id, false)
                             continue
                         }
                         // Deliberately disabled member: credential row only, history retained.
                         if (disabledConnections.has(memberKey)) {
-                            await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
+                            queueCredentialDelete(row.id, false)
                             continue
                         }
                         if (liveConnections.has(memberKey)) continue
                         // Genuine unlink: prune exactly this login's row and its scoped history ;
                         // siblings and the canonical account-level row are untouched.
-                        await tx.run('DELETE FROM server_credentials WHERE id = $1 AND sync_user = $2', [row.id, syncUser])
-                        const ev = await tx.run(
-                            'DELETE FROM activity_events WHERE sync_user = $1 AND account_id = $2',
-                            [syncUser, `${accountId}::${row.connection_id}`]
-                        )
-                        const sn = await tx.run(
-                            'DELETE FROM activity_snapshots WHERE sync_user = $1 AND account_id = $2',
-                            [syncUser, `${accountId}::${row.connection_id}`]
-                        )
-                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_EVENTS, -Math.max(0, Number(ev?.changes ?? 0)))
-                        await adjustActivityCount(tx, syncUser, ACTIVITY_COUNT_SNAPSHOTS, -Math.max(0, Number(sn?.changes ?? 0)))
+                        queueCredentialDelete(row.id, false)
+                        pendingHistoryScopes.push(`${accountId}::${row.connection_id}`)
                         pruned++
                     }
                 }
+                await flushDeferred()
             })
 
             const { invalidateConnectionCache } = await import('../providers/reconciler.js')

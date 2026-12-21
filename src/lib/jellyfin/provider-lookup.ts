@@ -57,7 +57,7 @@ export function createProviderIdLookup(client: ProviderLookupClient, auth: { acc
             const result = await client.queryUserItemsPage(
                 auth.accessToken,
                 auth.userId,
-                { anyProviderIdEquals: values, includeItemTypes: kind, recursive: true, limit: PROVIDER_LOOKUP_PAGE, startIndex: offset },
+                { anyProviderIdEquals: values, includeItemTypes: kind, recursive: true, limit: PROVIDER_LOOKUP_PAGE, startIndex: offset, enableUserData: false },
                 signal
             )
             if (result.total !== null) total = Math.max(total ?? 0, result.total)

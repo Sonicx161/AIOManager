@@ -1,10 +1,16 @@
 // Bounded plaintext cache for sealed rows: entry + byte caps, true LRU, TTL.
 import crypto from 'crypto'
 
-export function createSealedPlaintextCache({ decrypt, fallbackKeys, maxEntries = 2048,
+export function createSealedPlaintextCache({ decrypt, fallbackKeys, getFallbackKeys, maxEntries = 2048,
     maxBytes = 16 * 1024 * 1024, ttlMs = 15 * 60 * 1000, now = Date.now } = {}) {
     const cache = new Map()
     let bytes = 0
+    // Keys can be loaded after this cache is created, so resolve them per decrypt.
+    // Accepts a live getter, a function, or a plain array for older callers/tests.
+    const resolveFallbackKeys = () => {
+        const source = getFallbackKeys ?? fallbackKeys
+        return typeof source === 'function' ? source() : source
+    }
     const keyOf = encrypted => crypto.createHash('sha256').update(encrypted).digest('hex')
     const evictEntry = (key, entry) => {
         if (cache.delete(key)) bytes = Math.max(0, bytes - (entry?.bytes ?? 0))
@@ -27,7 +33,7 @@ export function createSealedPlaintextCache({ decrypt, fallbackKeys, maxEntries =
             }
         }
         let plaintext = null
-        try { plaintext = decrypt(encrypted, fallbackKeys) } catch {}
+        try { plaintext = decrypt(encrypted, resolveFallbackKeys()) } catch {}
         if (plaintext == null) return null
         let parsed = null
         try { parsed = JSON.parse(plaintext) } catch {}

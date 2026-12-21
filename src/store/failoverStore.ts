@@ -14,7 +14,7 @@ import { useAccountStore, getCachedAuthKey, getStremioAuthKey } from '@/store/ac
 import { decrypt, encrypt, loadSessionKey } from '@/lib/crypto'
 import { normalizeAddonUrl } from '@/lib/utils'
 import { findScopedChecksAtRisk } from '@/lib/failover-scope'
-import { resilientFetch } from '@/lib/api-resilience'
+import { resilientFetch, syncUploadTimeoutMs } from '@/lib/api-resilience'
 import { useAuthStore } from '@/store/authStore'
 import { toast } from '@/hooks/use-toast'
 import { resolveImportedRuleBinding, resolveMirrorRuleBinding, resolveRuleSyncTarget, resolveRuleSyncTargetForDecryptedKey, serverRuleBinding, type RuleSyncTarget } from '@/lib/autopilot-binding'
@@ -745,15 +745,19 @@ const syncRulesToServerBatch = async (rules: FailoverRule[]): Promise<RuleBatchO
         const unsent = Object.fromEntries(rules.filter(r => !sentIds.includes(r.id)).map(r => [r.id, awaitingRestore.has(r.accountId) ? RESTORE_PENDING : NO_SERVER_SIGN_IN]))
         if (payload.length === 0) return { ...outcome, failed: unsent }
 
+        // One batch of up to 100 rules shares one request timeout now that the per-rule loop is
+        // gone, so scale the budget with the payload instead of the 10 s default.
+        const requestBody = JSON.stringify(payload)
         const resp = await resilientFetch(`${apiPath}/autopilot/sync-batch`, {
             method: 'POST',
             retries: 0,
+            timeout: syncUploadTimeoutMs(requestBody.length),
             headers: {
                 'Content-Type': 'application/json',
                 'x-sync-password': syncToken,
                 'x-sync-user': auth.id
             },
-            body: JSON.stringify(payload)
+            body: requestBody
         })
         const body = await resp.json().catch(() => null)
         await receive(resp.status, body, sentIds)

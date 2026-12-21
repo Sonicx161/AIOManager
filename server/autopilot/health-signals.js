@@ -15,16 +15,19 @@ const MAX_KEY_LENGTH = 256
 // A path segment that may carry per-user config or a secret: it never becomes part of a target key.
 const CONFIG_CHARS = /[|=%,{}~.:;@!$&'()*+]/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// Short mixed alphanumeric tokens like abc123 are per-user config, not mount segments.
 export const isConfigSegment = (segment) => segment.length >= 16
     || CONFIG_CHARS.test(segment)
     || UUID.test(segment)
-    || (segment.length >= 8 && /[0-9]/.test(segment) && /[a-z]/i.test(segment))
+    || (segment.length >= 6 && /[0-9]/.test(segment) && /[a-z]/i.test(segment))
 
 // Known app shapes and the config-free route each one answers. 'manifest' means <prefix>/manifest.json.
 export const APP_ROWS = Object.freeze([
     { id: 'stremthru', host: /(^|[.-])stremthru([.-]|$)/i, path: /^((?:\/[^/]+)*?)\/stremio\/(store|wrap|torz|list|sidekick|newz)\//i, probe: '/v0/health' },
-    { id: 'aiostreams', host: /aiostreams/i, path: /^((?:\/[^/]+)*?)\/stremio\/[0-9a-f-]{36}\/[^/]+\/manifest\.json$/i, probe: '/api/v1/status' },
-    { id: 'aiometadata', host: /aiometadata/i, path: /^((?:\/[^/]+)*?)\/stremio\/[0-9a-f-]{36}\/manifest\.json$/i, probe: '/health' },
+    // The manifest is the liveness signal: /api/v1/status builds the whole settings document (305 KB
+    // measured) for a probe that only peeks 512 bytes, while /manifest.json answers in 725 B.
+    { id: 'aiostreams', host: /aiostreams/i, path: /^((?:\/[^/]+)*?)\/stremio\/[0-9a-f-]{36}\/(?:[^/]+\/)+manifest\.json$/i, probe: '/manifest.json' },
+    { id: 'aiometadata', host: /aiometadata/i, path: /^((?:\/[^/]+)*?)\/stremio\/[0-9a-f-]{36}\/(?:[^/]+\/)*manifest\.json$/i, probe: '/health' },
     { id: 'comet', host: /(^|[.-])comet([.-]|$)/i, probe: '/health' },
     { id: 'mediafusion', host: /mediafusion/i, probe: '/health' },
     { id: 'torrentio', host: /torrentio/i, probe: 'manifest' },
@@ -70,7 +73,8 @@ export function targetFor(url) {
         const root = row.probe === '/'
         return withinKeyCap({ key: probeUrl, probeUrl, origin, prefix: root ? mount : prefix, app: row.id, kind: root ? 'root' : 'route', learned: !root, appNotFound: row.appNotFound ?? null })
     }
-    return withinKeyCap({ key: `${origin}${prefix}`, probeUrl: prefix ? `${origin}${prefix}/` : origin, origin, prefix, app: null, kind: 'root', learned: false, appNotFound: null })
+    // An unknown addon's path carries per-user config, not a mount: one origin probe per host.
+    return withinKeyCap({ key: origin, probeUrl: origin, origin, prefix: '', app: null, kind: 'root', learned: false, appNotFound: null })
 }
 
 // Registrable domain from the Public Suffix List (tldts, ICANN section). Hosting providers' private

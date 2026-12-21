@@ -1,7 +1,48 @@
-import { DOMAIN_THROTTLE_MS, MAX_QUEUE_PER_KEY, MAX_QUEUE_SIZE, PROXY_CONCURRENCY_LIMIT } from './config.js'
+import { DOMAIN_THROTTLE_MS, MAX_QUEUE_PER_KEY, MAX_QUEUE_SIZE, ORIGIN_RATE_LIMIT_BACKOFF_MS, ORIGIN_RATE_LIMIT_MAX_BACKOFF_MS, PROXY_CONCURRENCY_LIMIT } from './config.js'
 import { domainLastRequestTime, proxyQueue, proxyQueueKeyCounts, serverState } from './state.js'
 
 const MAX_SCAN = 200
+
+// Adaptive per-origin pacing: healthy origins are unspaced, while a 429/503 or Retry-After
+// parks that origin until the backoff expires so the queue cannot hammer it.
+const originPacing = new Map()
+
+const retryAfterMs = (value) => {
+    if (value === null || value === undefined || value === '') return null
+    const seconds = Number(value)
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
+    const at = Date.parse(String(value))
+    return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null
+}
+
+const noteOriginOutcome = (origin, result, error = null) => {
+    if (!origin) return
+    const source = error ?? result
+    const status = typeof source?.status === 'number' ? source.status
+        : typeof source?.statusCode === 'number' ? source.statusCode : 0
+    let retryAfter = source?.retryAfter ?? source?.headers?.get?.('retry-after') ?? null
+    if (retryAfter === null && typeof source?.headers === 'object' && source.headers) retryAfter = source.headers['retry-after'] ?? null
+    if (status !== 429 && status !== 503 && !retryAfter) {
+        // A clean answer retires the origin's strikes so one bad minute does not escalate forever.
+        if (!error && status >= 200 && status < 400) originPacing.delete(origin)
+        return
+    }
+    const prev = originPacing.get(origin)
+    const strikes = (prev?.strikes ?? 0) + 1
+    const requested = retryAfterMs(retryAfter)
+    const backoff = requested ?? Math.min(ORIGIN_RATE_LIMIT_BACKOFF_MS * (2 ** (strikes - 1)), ORIGIN_RATE_LIMIT_MAX_BACKOFF_MS)
+    originPacing.set(origin, {
+        strikes,
+        penaltyUntil: Date.now() + Math.min(Math.max(backoff, ORIGIN_RATE_LIMIT_BACKOFF_MS), ORIGIN_RATE_LIMIT_MAX_BACKOFF_MS),
+    })
+}
+
+const originWaitMs = (origin, explicitThrottle, lastRequest) => {
+    const now = Date.now()
+    const spacing = explicitThrottle ?? DOMAIN_THROTTLE_MS
+    const penaltyUntil = originPacing.get(origin)?.penaltyUntil ?? 0
+    return Math.max(0, spacing - (now - lastRequest), penaltyUntil - now)
+}
 
 const releaseKey = (request) => {
     if (!request.queueKey) return
@@ -13,8 +54,10 @@ const releaseKey = (request) => {
 const runQueuedTask = async (request) => {
     try {
         const result = await request.task()
+        noteOriginOutcome(request.origin, result)
         request.resolve(result)
     } catch (err) {
+        noteOriginOutcome(request.origin, null, err)
         request.reject(err)
     } finally {
         releaseKey(request)
@@ -38,6 +81,9 @@ export const processQueue = async () => {
             const keys = Array.from(domainLastRequestTime.keys()).slice(0, 200)
             keys.forEach(k => domainLastRequestTime.delete(k))
         }
+        for (const [origin, pacing] of originPacing) {
+            if (pacing.penaltyUntil < pruneThreshold) originPacing.delete(origin)
+        }
     }
 
     let minThrottleWait = Infinity
@@ -48,7 +94,7 @@ export const processQueue = async () => {
         const origin = request.origin
 
         const lastRequest = domainLastRequestTime.get(origin) || 0
-        const waitTime = Math.max(0, (request.throttleMs ?? DOMAIN_THROTTLE_MS) - (Date.now() - lastRequest))
+        const waitTime = originWaitMs(origin, request.throttleMs, lastRequest)
         if (waitTime > 0) {
             if (waitTime < minThrottleWait) minThrottleWait = waitTime
             i++
@@ -90,8 +136,10 @@ const lanes = new Map()
 const runLaneTask = async (lane, request) => {
     try {
         const result = await request.task()
+        noteOriginOutcome(request.origin, result)
         request.resolve(result)
     } catch (err) {
+        noteOriginOutcome(request.origin, null, err)
         request.reject(err)
     } finally {
         releaseKey(request)
@@ -107,7 +155,7 @@ const pumpLane = (lane) => {
     for (let i = 0; i < lane.entries.length && lane.active < lane.concurrency && serverState.activeProxyRequests < PROXY_CONCURRENCY_LIMIT;) {
         const request = lane.entries[i]
         const lastRequest = domainLastRequestTime.get(request.origin) || 0
-        const waitTime = Math.max(0, (request.throttleMs ?? DOMAIN_THROTTLE_MS) - (Date.now() - lastRequest))
+        const waitTime = originWaitMs(request.origin, request.throttleMs, lastRequest)
         if (waitTime > 0) {
             if (waitTime < minThrottleWait) minThrottleWait = waitTime
             i++

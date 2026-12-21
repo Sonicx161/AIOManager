@@ -177,6 +177,8 @@ export interface JellyfinItemQuery {
     recursive?: boolean
     startIndex?: number
     limit?: number
+    /** Opt out of per-item UserData for read-only matching paths; defaults to true. */
+    enableUserData?: boolean
 }
 
 export interface JellyfinUserDataUpdate {
