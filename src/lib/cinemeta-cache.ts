@@ -97,6 +97,15 @@ const CINEMETA_NULL_TTL = 5 * 60 * 1000
 const CINEMETA_TRANSIENT_BACKOFF_MS = 15_000
 
 interface CinemetaLookup { meta: CinemetaMeta | null; transient: boolean; skipped?: boolean }
+
+/** The detail lookup plus why it came back empty, so a caller can retry a failure but not an absence. */
+export interface CinemetaDetailResult {
+    meta: CinemetaMeta | null
+    transient: boolean
+    skipped?: boolean
+    /** How long the shared backoff still blocks network work for this id; 0 when nothing waits. */
+    retryAfterMs: number
+}
 // A large feed (tens of thousands of events, mostly distinct ids) walks far more
 // metas than a few hundred; the fat cache holds the ones the session actually
 // revisits while the slim persisted store carries the long tail.
@@ -237,9 +246,13 @@ const CINEMETA_META_ID_RE = /^tt\d{5,10}$/
 const directCinemetaMeta = async (imdbId: string, mediaType: string): Promise<{ status: number; meta: Record<string, unknown> | null }> => {
     const res = await fetch(`${CINEMETA_DIRECT_BASE}/meta/${mediaType}/${imdbId}.json`, { signal: AbortSignal.timeout(8000) })
     if (!res.ok) return { status: res.status, meta: null }
-    const data = await res.json()
+    const data = await res.json().catch(() => null)
     const raw = data?.meta ?? null
-    return raw && typeof raw === 'object' ? { status: 200, meta: raw as Record<string, unknown> } : { status: 404, meta: null }
+    const name = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).name : null
+    // An ok response without a usable document is an upstream blip, not an absence:
+    // calling it 404 would record a five minute miss and a persisted absence.
+    if (typeof name === 'string' && name.trim()) return { status: 200, meta: raw as Record<string, unknown> }
+    return { status: 502, meta: null }
 }
 
 // Direct fetches run through a small pool. When every request of a full round fails the
@@ -464,25 +477,42 @@ async function fetchCinemetaUncached(imdbId: string, mediaType: string): Promise
 }
 
 export async function fetchCinemetaDetail(imdbId: string, type?: string): Promise<CinemetaMeta | null> {
-    return (await lookupCinemetaDetail(imdbId, type)).meta
+    return (await fetchCinemetaDetailResult(imdbId, type)).meta
 }
 
-async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<CinemetaLookup> {
-    if (!imdbId || !imdbId.startsWith('tt')) return { meta: null, transient: false }
+export async function fetchCinemetaDetailResult(imdbId: string, type?: string): Promise<CinemetaDetailResult> {
+    return lookupCinemetaDetail(imdbId, type)
+}
+
+/** Drops this title's local transient backoff so an interactive modal retry can re-check promptly. */
+export function clearCinemetaTransientBackoff(imdbId: string, type?: string): void {
+    if (!imdbId) return
+    for (const mediaType of cinemetaMediaTypes(type)) {
+        cinemetaTransient.delete(`${mediaType}:${imdbId}`)
+    }
+}
+
+async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<CinemetaDetailResult> {
+    if (!imdbId || !imdbId.startsWith('tt')) return { meta: null, transient: false, retryAfterMs: 0 }
     const cached = cinemetaCache.get(imdbId)
     if (cached && Date.now() - cached.fetchedAt < CINEMETA_TTL) {
         setBounded(cinemetaCache, imdbId, cached, CINEMETA_CACHE_MAX)
-        return { meta: cached.meta, transient: false }
+        return { meta: cached.meta, transient: false, retryAfterMs: 0 }
     }
     let transient = false
     let skipped = false
+    let retryAfterMs = 0
     for (const mediaType of cinemetaMediaTypes(type)) {
         const missedAt = cinemetaMisses.get(`${mediaType}:${imdbId}`)
         if (missedAt !== undefined && Date.now() - missedAt < CINEMETA_NULL_TTL) continue
         const failedAt = cinemetaTransient.get(`${mediaType}:${imdbId}`)
-        if (failedAt !== undefined && Date.now() - failedAt < CINEMETA_TRANSIENT_BACKOFF_MS) {
-            transient = true
-            continue
+        if (failedAt !== undefined) {
+            const backoffLeft = CINEMETA_TRANSIENT_BACKOFF_MS - (Date.now() - failedAt)
+            if (backoffLeft > 0) {
+                transient = true
+                retryAfterMs = Math.max(retryAfterMs, backoffLeft)
+                continue
+            }
         }
         const flightKey = `${mediaType}:${imdbId}`
         let flight = cinemetaInFlight.get(flightKey)
@@ -493,11 +523,18 @@ async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<Cine
             cinemetaInFlight.set(flightKey, flight)
         }
         const result = await flight
-        if (result.meta) return result
+        if (result.meta) return { meta: result.meta, transient: false, retryAfterMs: 0 }
         if (result.skipped) skipped = true
         if (result.transient && !result.skipped) transient = true
     }
-    return { meta: null, transient, skipped: skipped && !transient }
+    if (transient) {
+        for (const mediaType of cinemetaMediaTypes(type)) {
+            const failedAt = cinemetaTransient.get(`${mediaType}:${imdbId}`)
+            if (failedAt !== undefined) retryAfterMs = Math.max(retryAfterMs, CINEMETA_TRANSIENT_BACKOFF_MS - (Date.now() - failedAt))
+        }
+    }
+    if (skipped) retryAfterMs = Math.max(retryAfterMs, cinemetaFallbackPausedUntil - Date.now())
+    return { meta: null, transient, skipped: skipped && !transient, retryAfterMs: Math.max(0, retryAfterMs) }
 }
 
 /** Name, poster and genres only: memory, then the encrypted persisted record, then the network. */

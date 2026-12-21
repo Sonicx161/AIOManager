@@ -9,9 +9,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Poster, fetchTmdbArtworkByTitle } from '@/components/common/Poster'
 import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
+import { fetchCinemetaDetailResult, clearCinemetaTransientBackoff } from '@/lib/cinemeta-cache'
+import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, resolveDetailMetadata } from '@/lib/activity-detail-metadata'
 import { buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
-import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta } from '@/api/metadata/adapters/tmdb'
+import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbDetailsAsMetaResult } from '@/api/metadata/adapters/tmdb'
 import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
 import { addToWatchlist, removeFromWatchlist, getWatchlist, getWatchlistTargets } from '@/lib/watchlist'
 import { getPmdbRating } from '@/api/metadata/adapters/pmdb'
@@ -1194,8 +1196,13 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     useEffect(() => {
         if (!open || !renderItem) return
         let active = true
+        const cleanupAbort = new AbortController()
+        const cinemetaAbort = new AbortController()
         performance.mark('detail:metadata:start')
+        let metaEnded = false
         const markMetaEnd = () => {
+            if (metaEnded) return
+            metaEnded = true
             performance.mark('detail:metadata:end')
             performance.measure('detail:metadata', 'detail:metadata:start', 'detail:metadata:end')
         }
@@ -1208,204 +1215,194 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         setProviderRatings([])
         setSeriesTmdbId(null)
 
-        const ratings: ProviderRating[] = []
         const isImdbId = renderItem.itemId.startsWith('tt')
         const tmdbMatch = renderItem.itemId.match(/^tmdb:(\d+)$/i)
+        const preferTv = renderItem.type === 'series' || renderItem.type === 'anime'
+        const mediaType = preferTv ? 'tv' as const : 'movie' as const
+        const finishLoading = () => { if (active) { markMetaEnd(); setLoading(false) } }
 
-        // Helper: fetch TMDB enrichment (ratings + rich cast with photos)
-        const enrichFromTmdb = async (tmdbNumericId: number, mediaType: 'movie' | 'tv') => {
-            const result = await traceAsync('tmdb-enrich', () => fetchTmdbDetailsAsMeta(tmdbNumericId, mediaType))
-            const m = result.meta
-            if (!active || !m) return
+        // Shared by every path: apply a TMDB answer without dropping what is shown.
+        const applyTmdbMeta = (result: TmdbDetailsAsMetaResult, fetchExtras = true): boolean => {
+            if (!active || !hasUsableDetailMeta(result.meta)) return false
+            setMeta(prev => mergeDetailMetaFromTmdb(prev, {
+                id: renderItem.itemId,
+                ...result.meta,
+            }))
+            setFailed(false)
             if (result.imdbId) setResolvedImdbId(previous => previous ?? result.imdbId)
-            if (m.imdbRating) {
-                const tmdbScore = parseFloat(m.imdbRating)
-                if (!isNaN(tmdbScore) && tmdbScore > 0 && !ratings.some(r => r.source === 'tmdb')) {
-                    ratings.push({ source: 'tmdb', value: tmdbScore.toFixed(1) })
-                    setProviderRatings([...ratings])
+            if (result.meta.imdbRating) {
+                const tmdbScore = parseFloat(result.meta.imdbRating)
+                if (!isNaN(tmdbScore) && tmdbScore > 0) {
+                    setProviderRatings(prev => mergeRatingsKeepExisting(prev, [{ source: 'tmdb', value: tmdbScore.toFixed(1) }]))
                 }
             }
-            setMeta(prev => {
-                const merged: CinemetaMeta = prev ? { ...prev } : {} as CinemetaMeta
-                if (m.cast && m.cast.length > 0) merged.cast = m.cast
-                if (m.crew && m.crew.length > 0) merged.crew = m.crew
-                if (m.background && !merged.background) merged.background = m.background
-                if (m.poster && !merged.poster) merged.poster = m.poster
-                if (m.name && !merged.name) merged.name = m.name
-                if (m.description && !merged.description) merged.description = m.description
-                if (m.genre && !merged.genre) merged.genre = m.genre
-                if (m.runtime && !merged.runtime) merged.runtime = m.runtime
-                if (m.released && !merged.released) merged.released = m.released
-                if (m.year && !merged.year) merged.year = m.year
-                if (m.director && !merged.director) merged.director = m.director
-                if (m.certification) merged.certification = m.certification
-                if (m.videoList) merged.videoList = m.videoList
-                if (m.relatedList) merged.relatedList = m.relatedList
-                if (m.reviewsList) merged.reviewsList = m.reviewsList
-                if (m.status) merged.status = m.status
-                if (m.originalLanguage) merged.originalLanguage = m.originalLanguage
-                if (m.productionCompanies) merged.productionCompanies = m.productionCompanies
-                if (m.networks) merged.networks = m.networks
-                if (m.galleryBackdrops) merged.galleryBackdrops = m.galleryBackdrops
-                if (m.watchProviders) merged.watchProviders = m.watchProviders
-                return merged
-            })
-            // Trailer: prefer TMDB key if available
-            if (result.trailerYouTubeId && active) {
+            if (result.trailerYouTubeId) {
                 setTrailer({ youTubeId: result.trailerYouTubeId, source: 'tmdb' })
+            } else if (fetchExtras && result.imdbId) {
+                resolveTrailerAsync({ imdbId: result.imdbId, type: renderItem.type })
+                    .then(res => { if (active) setTrailer(prev => prev ?? res) })
+                    .catch(() => { })
+            }
+            if (fetchExtras && result.imdbId) {
+                fetchAdditionalRatings(result.imdbId)
+                    .then(extra => {
+                        if (active && extra.length > 0) setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
+                    })
+                    .catch(() => { })
+            }
+            return true
+        }
+
+        // Last resort for a TMDB-only id: resolve an IMDb id, or search Cinemeta by name.
+        const recoverViaCinemeta = async (preferredImdbId: string | null, fallbackName?: string): Promise<boolean> => {
+            try {
+                if (preferredImdbId?.startsWith('tt')) {
+                    setResolvedImdbId(preferredImdbId)
+                    const result = await traceAsync('cinemeta-fallback', () => resolveDetailMetadata(
+                        () => fetchCinemetaDetailResult(preferredImdbId, renderItem.type),
+                        {
+                            signal: cleanupAbort.signal,
+                            onBeforeRetry: () => clearCinemetaTransientBackoff(preferredImdbId, renderItem.type),
+                        },
+                    ))
+                    if (!active) return false
+                    if (!result) { setFailed(true); return false }
+                    setMeta(prev => mergeDetailMetaFromCinemeta(prev, result))
+                    setFailed(false)
+                    resolveTrailerAsync({ imdbId: preferredImdbId, type: renderItem.type, cinemetaMeta: result })
+                        .then(res => { if (active) setTrailer(prev => prev ?? res) })
+                        .catch(() => { })
+                    fetchAdditionalRatings(preferredImdbId)
+                        .then(extra => {
+                            if (active && extra.length > 0) setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
+                        })
+                        .catch(() => { })
+                    return true
+                }
+                if (!fallbackName) { if (active) setFailed(true); return false }
+                const searchType = mediaType === 'tv' ? 'series' : 'movie'
+                const metas = await searchCinemeta(fallbackName, cleanupAbort.signal, searchType)
+                if (!active) return false
+                const normalizedName = fallbackName.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+                const matches = metas.filter(m => m.type === searchType
+                    && m.name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === normalizedName)
+                const uniqueMatches = [...new Map(matches.map(match => [match.id, match])).values()]
+                const match = uniqueMatches.length === 1 ? uniqueMatches[0] : undefined
+                if (!match?.id || !String(match.id).startsWith('tt')) { if (active) setFailed(true); return false }
+                setResolvedImdbId(String(match.id))
+                const cinemetaResult = await traceAsync('cinemeta-search', () => resolveDetailMetadata(
+                    () => fetchCinemetaDetailResult(String(match.id), renderItem.type),
+                    {
+                        signal: cleanupAbort.signal,
+                        onBeforeRetry: () => clearCinemetaTransientBackoff(String(match.id), renderItem.type),
+                    },
+                ))
+                if (!active) return false
+                if (!cinemetaResult) { setFailed(true); return false }
+                setMeta(prev => mergeDetailMetaFromCinemeta(prev, cinemetaResult))
+                setFailed(false)
+                resolveTrailerAsync({ imdbId: String(match.id), type: renderItem.type, cinemetaMeta: cinemetaResult })
+                    .then(res => { if (active) setTrailer(prev => prev ?? res) })
+                    .catch(() => { })
+                fetchAdditionalRatings(String(match.id))
+                    .then(extra => {
+                        if (active && extra.length > 0) setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
+                    })
+                    .catch(() => { })
+                return true
+            } catch {
+                if (active) setFailed(true)
+                return false
             }
         }
 
         if (tmdbMatch) {
-            // Path A: tmdb:ID — fetch directly from TMDB
+            // Path A: tmdb:ID - render TMDB immediately, Cinemeta only as fallback.
             const tmdbId = Number(tmdbMatch[1])
-            const mediaType = renderItem.type === 'series' || renderItem.type === 'anime' ? 'tv' : 'movie'
             if (mediaType === 'tv') setSeriesTmdbId(tmdbId)
-            traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(tmdbId, mediaType))
+            traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(tmdbId, mediaType, cleanupAbort.signal))
                 .then(result => {
                     if (!active) return
-                    if (result.meta && Object.keys(result.meta).length > 0) {
-                        const fullMeta: CinemetaMeta = {
-                            id: renderItem.itemId,
-                            type: mediaType === 'tv' ? 'series' : 'movie',
-                            ...result.meta,
-                        } as CinemetaMeta
-                        setMeta(fullMeta)
-                        setFailed(false)
-                        if (result.trailerYouTubeId) {
-                            setTrailer({ youTubeId: result.trailerYouTubeId, source: 'tmdb' })
-                        }
-                        if (result.imdbId) {
-                            setResolvedImdbId(result.imdbId)
-                            if (!result.trailerYouTubeId) {
-                                resolveTrailerAsync({ imdbId: result.imdbId, type: renderItem.type })
-                                    .then(res => { if (active) setTrailer(res) })
-                                    .catch(() => { })
-                            }
-                            fetchAdditionalRatings(result.imdbId)
-                                .then(extra => {
-                                    if (active && extra.length > 0) {
-                                        setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
-                                    }
-                                })
-                                .catch(() => { })
-                        }
-                    } else {
-                        throw new Error('TMDB returned empty')
-                    }
+                    if (!applyTmdbMeta(result)) throw new Error('TMDB returned empty')
+                    finishLoading()
                 })
                 .catch(async (err) => {
                     if (!active) return
                     if (import.meta.env.DEV) console.warn('[ActivityDetail] TMDB path failed, trying Cinemeta fallback:', err)
-
-                    try {
-                        const fallbackImdb = await fetchTmdbImdbId(tmdbId, mediaType).catch(() => null)
-                        const cinemetaId = fallbackImdb || null
-
-                        if (cinemetaId && cinemetaId.startsWith('tt')) {
-                            setResolvedImdbId(cinemetaId)
-                            const cinemetaResult = await traceAsync('cinemeta-fallback', () => fetchCinemetaDetail(cinemetaId, renderItem.type))
-                            if (active && cinemetaResult) {
-                                setMeta(cinemetaResult)
-                                setFailed(false)
-                                resolveTrailerAsync({ imdbId: cinemetaId, type: renderItem.type, cinemetaMeta: cinemetaResult })
-                                    .then(res => { if (active) setTrailer(res) })
-                                    .catch(() => { })
-                                fetchAdditionalRatings(cinemetaId)
-                                    .then(extra => {
-                                        if (active && extra.length > 0) {
-                                            setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
-                                        }
-                                    })
-                                    .catch(() => { })
-                            } else {
-                                if (active) setFailed(true)
-                            }
-                        } else if (renderItem.name) {
-                            const searchType = mediaType === 'tv' ? 'series' : 'movie'
-                            const metas = await searchCinemeta(renderItem.name, undefined, searchType)
-                            if (!active) return
-                            const normalizedName = renderItem.name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
-                            const matches = metas.filter(m => m.type === searchType
-                                && m.name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === normalizedName)
-                            const uniqueMatches = [...new Map(matches.map(match => [match.id, match])).values()]
-                            const match = uniqueMatches.length === 1 ? uniqueMatches[0] : undefined
-                            if (!active) return
-                            if (match?.id && String(match.id).startsWith('tt')) {
-                                setResolvedImdbId(String(match.id))
-                                const cinemetaResult = await traceAsync('cinemeta-search', () =>
-                                    fetchCinemetaDetail(String(match.id), renderItem.type)
-                                )
-                                if (!active) return
-                                if (cinemetaResult) {
-                                    setMeta(cinemetaResult)
-                                    setFailed(false)
-                                    resolveTrailerAsync({ imdbId: String(match.id), type: renderItem.type, cinemetaMeta: cinemetaResult })
-                                        .then(res => { if (active) setTrailer(res) })
-                                        .catch(() => { })
-                                    fetchAdditionalRatings(String(match.id))
-                                        .then(extra => {
-                                            if (active && extra.length > 0) {
-                                                setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
-                                            }
-                                        })
-                                        .catch(() => { })
-                                } else {
-                                    setFailed(true)
-                                }
-                            } else {
-                                setFailed(true)
-                            }
-                        } else {
-                            if (active) setFailed(true)
-                        }
-                    } catch {
-                        if (active) setFailed(true)
-                    }
+                    const fallbackImdb = await fetchTmdbImdbId(tmdbId, mediaType, cleanupAbort.signal).catch(() => null)
+                    await recoverViaCinemeta(fallbackImdb, renderItem.name)
                 })
-                .finally(() => { if (active) { markMetaEnd(); setLoading(false) } })
+                .finally(finishLoading)
 
         } else if (isImdbId) {
-            // Path B: tt* — Cinemeta baseline + TMDB enrichment in parallel
-            const cinemetaPromise = traceAsync('cinemeta', () => fetchCinemetaDetail(renderItem.itemId, renderItem.type))
+            // Path B: tt* - Cinemeta and TMDB are independent; the first usable answer renders.
+            let settled = 0
+            let delivered = false
+            const markDelivered = () => {
+                if (!active || delivered) return false
+                delivered = true
+                setFailed(false)
+                finishLoading()
+                return true
+            }
+            const deliver = (candidate: CinemetaMeta | null | undefined) => hasUsableDetailMeta(candidate) && markDelivered()
+            const settle = () => {
+                settled++
+                if (!active || delivered || settled < 2) return
+                setFailed(true)
+                finishLoading()
+            }
 
-            // Start TMDB lookup in parallel (with auth headers). The row's own TMDB id
-            // wins over find-by-IMDb: a stub IMDb id must not pin the artwork to nothing.
-            const preferTv = renderItem.type === 'series' || renderItem.type === 'anime'
+            const cinemetaPromise = traceAsync('cinemeta', () => resolveDetailMetadata(
+                () => fetchCinemetaDetailResult(renderItem.itemId, renderItem.type),
+                {
+                    signal: cinemetaAbort.signal,
+                    onBeforeRetry: () => clearCinemetaTransientBackoff(renderItem.itemId, renderItem.type),
+                },
+            ))
+
+            // The row's own TMDB id wins over find-by-IMDb: a stub IMDb id must not pin the artwork to nothing.
             const rowTmdbId = typeof renderItem.tmdbId === 'number' && renderItem.tmdbId > 0 ? renderItem.tmdbId : undefined
-            const tmdbEnrichPromise = rowTmdbId
+            const enrichFromTmdb = async (tmdbNumericId: number, type: 'movie' | 'tv'): Promise<boolean> => {
+                const result = await traceAsync('tmdb-enrich', () => fetchTmdbDetailsAsMeta(tmdbNumericId, type, cleanupAbort.signal))
+                if (!active) return false
+                const applied = applyTmdbMeta(result, false)
+                if (applied) cinemetaAbort.abort()
+                return applied
+            }
+            void (rowTmdbId
                 ? (async () => {
-                    const mediaType = preferTv ? 'tv' as const : 'movie' as const
                     if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
                     return enrichFromTmdb(rowTmdbId, mediaType)
-                })().catch(() => { })
-                : findTmdbByImdb(renderItem.itemId).then(data => {
-                    if (!data || !active) return
+                })()
+                : findTmdbByImdb(renderItem.itemId, cleanupAbort.signal).then(data => {
+                    if (!data || !active) return false
                     const picked = pickTmdbIdFromFind(data, preferTv)
-                    if (!picked) return
+                    if (!picked) return false
                     if (picked.via !== 'movie') setSeriesTmdbId(picked.tmdbId)
                     return enrichFromTmdb(picked.tmdbId, picked.mediaType)
+                }))
+                .catch(() => false)
+                .then(applied => {
+                    if (applied) markDelivered()
+                    return applied
                 })
-                    .catch(() => { })
+                .finally(settle)
 
             // Kick off PMDB and additional ratings (MDBList / RT / Metacritic) in parallel
             traceAsync('pmdb', () => getPmdbRatingFromImdb(renderItem.itemId, renderItem.type))
                 .then(r => {
                     if (import.meta.env?.DEV) console.log('[trace] pmdb result:', r ? `score=${r.score}` : 'null')
                     if (!active || !r || r.score === null) return
-                    ratings.push({
-                        source: 'pmdb',
-                        value: r.score.toFixed(1),
-                    })
-                    setProviderRatings([...ratings])
+                    const score = r.score.toFixed(1)
+                    setProviderRatings(prev => mergeRatingsKeepExisting(prev, [{ source: 'pmdb', value: score }]))
                 })
                 .catch(() => { })
 
             traceAsync('ratings', () => fetchAdditionalRatings(renderItem.itemId))
                 .then(extra => {
                     if (!active || extra.length === 0) return
-                    ratings.push(...extra)
-                    setProviderRatings([...ratings])
+                    setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
                 })
                 .catch(() => { })
 
@@ -1429,52 +1426,38 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             cinemetaPromise
                 .then(result => {
                     if (!active) return
-                    if (result?.tmdbId && (renderItem.type === 'series' || renderItem.type === 'anime' || renderItem.type === 'episode')) {
-                        setSeriesTmdbId(result.tmdbId!)
-                    }
-                    setMeta(prev => {
-                        if (!prev) return result
-                        return {
-                            ...result,
-                            cast: prev.cast && prev.cast.length > 3 ? prev.cast : (result?.cast || prev.cast),
-                            crew: prev.crew && prev.crew.length > 0 ? prev.crew : (result?.crew || prev.crew),
-                            director: prev.director && prev.director.length > 0 ? prev.director : (result?.director || prev.director),
-                            videoList: prev.videoList || result?.videoList,
-                            relatedList: prev.relatedList || result?.relatedList,
-                            reviewsList: prev.reviewsList || result?.reviewsList,
-                            status: prev.status || result?.status,
-                            originalLanguage: prev.originalLanguage || result?.originalLanguage,
-                            productionCompanies: prev.productionCompanies || result?.productionCompanies,
-                            networks: prev.networks || result?.networks,
+                    if (result) {
+                        setMeta(prev => mergeDetailMetaFromCinemeta(prev, result))
+                        if (result.tmdbId && (renderItem.type === 'series' || renderItem.type === 'anime' || renderItem.type === 'episode')) {
+                            setSeriesTmdbId(result.tmdbId)
                         }
-                    })
-                    setFailed(result === null)
+                    }
                     resolveTrailerAsync({ imdbId: renderItem.itemId, type: renderItem.type, cinemetaMeta: result })
-                        .then(res => { if (!active) return; setTrailer(prev => prev ?? res) })
+                        .then(res => { if (active) setTrailer(prev => prev ?? res) })
                         .catch(() => { })
+                    if (deliver(result)) cinemetaAbort.abort()
                 })
-                .catch(() => { if (!active) return; setFailed(true) })
-                .finally(() => {
-                    if (active) { markMetaEnd(); setLoading(false) }
-                    return tmdbEnrichPromise
-                })
+                .catch(() => { })
+                .finally(settle)
 
         } else {
-            // Path C: unknown ID format — try Cinemeta fallback
-            fetchCinemetaDetail(renderItem.itemId, renderItem.type)
-                .then(result => {
-                    if (!active) return
-                    setMeta(result)
-                    setFailed(result === null)
-                    resolveTrailerAsync({ imdbId: renderItem.itemId, type: renderItem.type, cinemetaMeta: result })
-                        .then(res => { if (!active) return; setTrailer(res) })
-                        .catch(() => { })
-                })
-                .catch(() => { if (!active) return; setFailed(true) })
-                .finally(() => { if (active) { markMetaEnd(); setLoading(false) } })
+            // Path C: unknown ID - use the row TMDB id, then Cinemeta by name.
+            const rowTmdbId = typeof renderItem.tmdbId === 'number' && renderItem.tmdbId > 0 ? renderItem.tmdbId : undefined
+            if (rowTmdbId && mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
+            const fallback = rowTmdbId
+                ? traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(rowTmdbId, mediaType, cleanupAbort.signal))
+                    .then(result => {
+                        if (!active) return
+                        if (!applyTmdbMeta(result)) throw new Error('TMDB returned empty')
+                        finishLoading()
+                    })
+                    .catch(async () => { await recoverViaCinemeta(null, renderItem.name) })
+                    .finally(finishLoading)
+                : recoverViaCinemeta(null, renderItem.name).finally(finishLoading)
+            void fallback
         }
 
-        return () => { active = false }
+        return () => { active = false; cleanupAbort.abort(); cinemetaAbort.abort() }
     }, [open, renderItem])
 
     const cast = useMemo(() => getCast(meta), [meta])
@@ -2422,7 +2405,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 )}
 
                                 {/* Metadata unavailable notice */}
-                                {failed && !loading && !meta && (
+                                {failed && !loading && !hasUsableDetailMeta(meta) && (
                                     <div data-theme-part="panel" data-theme-tone="status" className="rounded-xl border border-warning/25 bg-warning/10 px-3 py-2.5 text-xs text-warning">
                                         Detailed metadata unavailable. Showing basic info.
                                     </div>

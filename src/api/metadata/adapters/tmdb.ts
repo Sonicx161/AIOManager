@@ -10,6 +10,7 @@ import type {
 import type { CinemetaMeta } from '@/lib/activity-utils'
 import { TMDB_IMAGE_BASE_URL, tmdbBackdropUrl, tmdbCastPhotoUrl, tmdbEpisodeStillUrl, tmdbGalleryThumbUrl, tmdbImageUrl, tmdbPosterUrl } from '@/lib/tmdb-image'
 import { getTmdbIdb, putTmdbIdb } from '@/lib/tmdb-idb-cache'
+import { fetchWithTmdbRetry, isAbortError } from './tmdb-retry.ts'
 
 const TMDB_PROVIDER_ID = 'tmdb'
 
@@ -375,24 +376,22 @@ function releaseTmdb() {
 
 export async function proxyFetch<T>(path: string, signal?: AbortSignal): Promise<T | null> {
     if (signal?.aborted) return null
-    await acquireTmdb()
-    if (signal?.aborted) { releaseTmdb(); return null }
-    let response: Response
-    try {
-        const fetchPromise = fetch(`/api/metadata/tmdb/${path}`, {
-            headers: await getAuthHeaders(),
-            signal,
-        })
-        fetchPromise.catch(() => {})
-        response = await fetchPromise
-    } catch (err) {
-        if (!(err instanceof DOMException && err.name === 'AbortError') && import.meta.env?.DEV) {
-            console.error('[TMDB proxyFetch] network error:', path, err)
+    const headers = await getAuthHeaders()
+    const response = await fetchWithTmdbRetry(async () => {
+        await acquireTmdb()
+        try {
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+            return await fetch(`/api/metadata/tmdb/${path}`, { headers, signal })
+        } catch (err) {
+            if (!isAbortError(err) && import.meta.env?.DEV) {
+                console.error('[TMDB proxyFetch] network error:', path, err)
+            }
+            throw err
+        } finally {
+            releaseTmdb()
         }
-        releaseTmdb()
-        return null
-    }
-    releaseTmdb()
+    }, { signal })
+    if (!response) return null
     if (!response.ok) {
         if (import.meta.env?.DEV) console.warn(`[TMDB proxyFetch] ${response.status} for ${path}`)
         return null
