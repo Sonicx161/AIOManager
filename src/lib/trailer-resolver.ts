@@ -5,14 +5,14 @@ export interface TrailerResult {
     source: 'cinemeta' | 'tmdb'
 }
 
-export interface TrailerResolverInput {
+interface TrailerResolverInput {
     cinemetaTrailers?: Array<{ source?: string }> | null
     imdbId?: string
     type?: string
     tmdbDetails?: { trailerYouTubeId?: string | null } | null
 }
 
-export function resolveTrailer(input: TrailerResolverInput): TrailerResult | null {
+function resolveTrailer(input: TrailerResolverInput): TrailerResult | null {
     const trailers = Array.isArray(input?.cinemetaTrailers) ? input.cinemetaTrailers : null
     if (trailers && trailers.length > 0) {
         const source = trailers[0]?.source

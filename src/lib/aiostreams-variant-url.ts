@@ -14,7 +14,7 @@ import { normalizeAddonUrlForMatch } from './addon-url.ts'
 
 export type AIOStreamsVariantSelectorLocation = 'path' | 'query'
 
-export interface AIOStreamsVariantUrlOptions {
+interface AIOStreamsVariantUrlOptions {
     /**
      * Where the selector goes. Defaults to `path` (`/v/<ids>`), which stays
      * distinct in AIOManager's query-stripped addon identity. Only use `query`

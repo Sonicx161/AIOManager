@@ -2,7 +2,7 @@
 // model in useDrillHistory): no imports, so it stays testable under node:test.
 export const DRILL_HISTORY_LIMIT = 12
 
-export interface DrillHistoryState<Page> {
+interface DrillHistoryState<Page> {
     stack: Page[]
     forward: Page[]
 }

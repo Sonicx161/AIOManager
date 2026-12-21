@@ -2,7 +2,7 @@ import { vaultKeyLabel } from './vault-key-label.ts'
 
 export type VaultKeyFieldId = 'value' | 'serverUrl' | 'addonUuid'
 
-export interface ActionableKey {
+interface ActionableKey {
   id: string
   name?: string
   customProviderName?: string
@@ -13,7 +13,7 @@ export interface ActionableKey {
   customDashboardUrl?: string
 }
 
-export interface ToastLike {
+interface ToastLike {
   title: string
   description?: string
   variant?: 'default' | 'destructive' | 'warning'
@@ -44,7 +44,7 @@ export function copyableFields(key: ActionableKey): { id: VaultKeyFieldId; label
   return ids.filter(id => !!key[id]).map(id => ({ id, label: FIELD_LABELS[id] }))
 }
 
-export function primaryField(key: ActionableKey): VaultKeyFieldId | null {
+function primaryField(key: ActionableKey): VaultKeyFieldId | null {
   return copyableFields(key)[0]?.id ?? null
 }
 

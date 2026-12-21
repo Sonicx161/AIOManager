@@ -14,11 +14,11 @@
  *   update still emits at fixed spacing, never drifting later under sustained load.
  */
 
-export interface PaceClock {
+interface PaceClock {
     now(): number
 }
 
-export interface LoadPacer {
+interface LoadPacer {
     /** True when an emission is allowed right now under the pace interval. */
     canEmit(): boolean
     /** Record that an emission happened at the clock's current time. */

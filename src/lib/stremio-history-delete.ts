@@ -2,7 +2,7 @@ import type { LibraryItem } from '../types/activity.ts'
 
 // Stremio's datastorePut replaces the whole row, so a history delete sends the row back
 // with only its watch state reset; name, type, poster and the library flags are kept.
-export function historyClearedRow(row: LibraryItem, now: Date = new Date()): LibraryItem {
+function historyClearedRow(row: LibraryItem, now: Date = new Date()): LibraryItem {
     return {
         ...row,
         state: {

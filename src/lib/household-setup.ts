@@ -4,7 +4,7 @@ import { addProfile, alignProfilesForReadback, assertProfilesKept, listProfiles,
 export type HouseholdConfig = Record<string, unknown>
 type RecordValue = Record<string, unknown>
 
-export interface HouseholdSetupInput {
+interface HouseholdSetupInput {
     destination: HouseholdConfig
     effectiveDestination?: HouseholdConfig
     metadata?: HouseholdConfig
@@ -79,7 +79,7 @@ export function readHouseholdCapabilities(status: HouseholdConfig | null, destin
     return { ...result, variantsAvailable: true, maxVariants: variants.max, ...(usable(variants.maxScriptLength) ? { maxScriptLength: variants.maxScriptLength } : {}) }
 }
 
-export function householdVariantInstallUrl(installUrl: string, variantIds: string | string[] | null): string {
+function householdVariantInstallUrl(installUrl: string, variantIds: string | string[] | null): string {
     const url = new URL(installUrl.replace(/^stremio:\/\//i, 'https://'))
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !/\/manifest\.json$/i.test(url.pathname)) {
         throw new Error('Choose a valid AIOStreams addon installation.')
@@ -200,7 +200,7 @@ function readbackPair(actual: HouseholdConfig, expected: HouseholdConfig): [Hous
     return [aligned.readback, aligned.planned]
 }
 
-export interface HouseholdServiceAdapter {
+interface HouseholdServiceAdapter {
     load: () => Promise<HouseholdConfig>
     loadEffective?: () => Promise<HouseholdConfig>
     save: (next: HouseholdConfig, base: HouseholdConfig) => Promise<void>

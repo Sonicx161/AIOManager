@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -16,9 +16,11 @@ import {
     Table, Minus, Download, HelpCircle, ListChecks, PanelLeftClose, PanelLeftOpen, Upload, Link, Link2
 } from 'lucide-react'
 import { cn, inlineFormat, escapeHtml } from '@/lib/utils'
+import { localDayToken, localTimeZoneKey } from '@/lib/local-time-token'
 import { useUIStore } from '@/store/uiStore'
 import { toast } from '@/hooks/use-toast'
 import { useDocumentTitle } from '@/hooks/use-document-title'
+import { toggleSetValue } from '@/lib/set-utils'
 import { formatDistanceToNow, format } from 'date-fns'
 import { zipSync, strToU8, unzipSync } from 'fflate'
 const SLASH_COMMANDS = [
@@ -84,23 +86,74 @@ async function importMarkdownFile(
     return true
 }
 
-function noteDay(iso: string): string {
-    const d = new Date(iso)
-    const now = new Date()
-    if (d.toDateString() === now.toDateString()) return 'Today'
-    const yest = new Date(now)
-    yest.setDate(now.getDate() - 1)
-    if (d.toDateString() === yest.toDateString()) return 'Yesterday'
-    if ((now.getTime() - d.getTime()) < 7 * 24 * 60 * 60 * 1000) return d.toLocaleDateString(undefined, { weekday: 'long' })
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+const DAY_CACHE_MAX = 8192
+const parsedDayCache = new Map<string, { t: number; dayKey: string }>()
+const weekdayLabels = new Map<string, string>()
+const shortDateLabels = new Map<string, string>()
+let parsedDayZone = ''
+let dayLabelToken = ''
+
+function boundedSet<T>(cache: Map<string, T>, key: string, value: T): T {
+    if (cache.size >= DAY_CACHE_MAX) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(key, value)
+    return value
 }
 
-function groupNotesByDate(notes: NoteMeta[]): { label: string; notes: NoteMeta[] }[] {
+function cachedDayLabel(token: string, mode: 'w' | 's', dayKey: string, format: () => string): string {
+    if (token !== dayLabelToken) {
+        dayLabelToken = token
+        weekdayLabels.clear()
+        shortDateLabels.clear()
+    }
+    const cache = mode === 'w' ? weekdayLabels : shortDateLabels
+    const cached = cache.get(dayKey)
+    return cached !== undefined ? cached : boundedSet(cache, dayKey, format())
+}
+
+function localDayKey(d: Date): string {
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+}
+
+function parsedNoteDay(iso: string, zone: string): { t: number; dayKey: string } {
+    if (zone !== parsedDayZone) {
+        parsedDayCache.clear()
+        parsedDayZone = zone
+    }
+    const cached = parsedDayCache.get(iso)
+    if (cached) return cached
+    const d = new Date(iso)
+    const t = d.getTime()
+    return boundedSet(parsedDayCache, iso, { t, dayKey: Number.isNaN(t) ? '' : localDayKey(d) })
+}
+
+function noteDay(iso: string, now: number, zone: string, dayToken: string, todayKey: string, yesterdayKey: string): string {
+    const { t, dayKey } = parsedNoteDay(iso, zone)
+    if (Number.isNaN(t)) return 'Invalid Date'
+    if (dayKey === todayKey) return 'Today'
+    if (dayKey === yesterdayKey) return 'Yesterday'
+    if (now - t < 7 * 24 * 60 * 60 * 1000) {
+        return cachedDayLabel(dayToken, 'w', dayKey, () => new Date(t).toLocaleDateString(undefined, { weekday: 'long' }))
+    }
+    return cachedDayLabel(dayToken, 's', dayKey, () => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))
+}
+
+function groupNotesByDate(notes: NoteMeta[], now = Date.now()): { label: string; notes: NoteMeta[] }[] {
+    const nowDate = new Date(now)
+    const zone = localTimeZoneKey()
+    const dayToken = localDayToken(now)
+    const todayKey = localDayKey(nowDate)
+    const yesterday = new Date(now)
+    yesterday.setDate(nowDate.getDate() - 1)
+    const yesterdayKey = localDayKey(yesterday)
     const groups: Map<string, NoteMeta[]> = new Map()
     for (const n of notes) {
-        const day = noteDay(n.updatedAt)
-        if (!groups.has(day)) groups.set(day, [])
-        groups.get(day)!.push(n)
+        const day = noteDay(n.updatedAt, now, zone, dayToken, todayKey, yesterdayKey)
+        const group = groups.get(day)
+        if (group) group.push(n)
+        else groups.set(day, [n])
     }
     return [...groups.entries()].map(([label, notes]) => ({ label, notes }))
 }
@@ -303,6 +356,33 @@ function renderMarkdown(text: string, onToggleTask?: (lineIndex: number) => void
         codeLang = ''
     }
 
+    const collectTableRows = (start: number) => {
+        const rows: string[][] = []
+        let ri = start
+        while (ri < lines.length) {
+            const rowMatch = lines[ri]?.match(/^\|(.+)\|$/)
+            const rowSep = lines[ri]?.match(/^\|[\s\-:]+\|$/)
+            if (!rowMatch || rowSep) break
+            rows.push(splitTableCells(rowMatch[1]))
+            ri++
+        }
+        return { rows, end: ri }
+    }
+
+    const renderTableRows = (rows: string[][]) => rows.map((rowCells, rowIdx) => (
+        <tr key={rowIdx} className="border-b border-border/20 last:border-0 hover:bg-muted/10">
+            {rowCells.map((cell, ci) => (
+                <td key={ci} data-row={rowIdx} data-col={ci} data-cell-raw={encodeURIComponent(cell)} className="px-3 py-2" dangerouslySetInnerHTML={{ __html: inlineFormat(cell) }} />
+            ))}
+        </tr>
+    ))
+
+    const renderTable = (start: number, end: number, body: ReactNode) => (
+        <div key={`table-${elements.length}`} data-table-start={start} data-table-end={end} className="my-3 overflow-x-auto rounded-xl border border-border/40">
+            <table className="w-full text-sm">{body}</table>
+        </div>
+    )
+
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
 
@@ -368,65 +448,23 @@ function renderMarkdown(text: string, onToggleTask?: (lineIndex: number) => void
             const isHeader = !!peekNext
 
             if (isHeader) {
-                const bodyRows: string[][] = []
-                let ri = i + 2
-                while (ri < lines.length) {
-                    const rowMatch = lines[ri]?.match(/^\|(.+)\|$/)
-                    const rowSep = lines[ri]?.match(/^\|[\s\-:]+\|$/)
-                    if (!rowMatch || rowSep) break
-                    bodyRows.push(splitTableCells(rowMatch[1]))
-                    ri++
-                }
-                const key = `table-${elements.length}`
-                elements.push(
-                    <div key={key} data-table-start={i} data-table-end={ri} className="my-3 overflow-x-auto rounded-xl border border-border/40">
-                        <table className="w-full text-sm">
-                            <thead>
-                                <tr className="bg-muted/30 border-b border-border/30">
-                                    {cells.map((cell, ci) => (
-                                        <th key={ci} data-row="-1" data-col={ci} data-cell-raw={encodeURIComponent(cell)} className="px-3 py-2 text-left font-semibold">{cell}</th>
-                                    ))}
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {bodyRows.map((rowCells, rowIdx) => (
-                                    <tr key={rowIdx} className="border-b border-border/20 last:border-0 hover:bg-muted/10">
-                                        {rowCells.map((cell, ci) => (
-                                            <td key={ci} data-row={rowIdx} data-col={ci} data-cell-raw={encodeURIComponent(cell)} className="px-3 py-2" dangerouslySetInnerHTML={{ __html: inlineFormat(cell) }} />
-                                        ))}
-                                    </tr>
+                const { rows: bodyRows, end: ri } = collectTableRows(i + 2)
+                elements.push(renderTable(i, ri, (
+                    <>
+                        <thead>
+                            <tr className="bg-muted/30 border-b border-border/30">
+                                {cells.map((cell, ci) => (
+                                    <th key={ci} data-row="-1" data-col={ci} data-cell-raw={encodeURIComponent(cell)} className="px-3 py-2 text-left font-semibold">{cell}</th>
                                 ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )
+                            </tr>
+                        </thead>
+                        <tbody>{renderTableRows(bodyRows)}</tbody>
+                    </>
+                )))
                 i = ri - 1
             } else {
-                const rows = [cells]
-                let ri = i + 1
-                while (ri < lines.length) {
-                    const rowMatch = lines[ri]?.match(/^\|(.+)\|$/)
-                    const rowSep = lines[ri]?.match(/^\|[\s\-:]+\|$/)
-                    if (!rowMatch || rowSep) break
-                    rows.push(splitTableCells(rowMatch[1]))
-                    ri++
-                }
-                const key = `table-${elements.length}`
-                elements.push(
-                    <div key={key} data-table-start={i} data-table-end={ri} className="my-3 overflow-x-auto rounded-xl border border-border/40">
-                        <table className="w-full text-sm">
-                            <tbody>
-                                {rows.map((rowCells, rowIdx) => (
-                                    <tr key={rowIdx} className="border-b border-border/20 last:border-0 hover:bg-muted/10">
-                                        {rowCells.map((cell, ci) => (
-                                            <td key={ci} data-row={rowIdx} data-col={ci} data-cell-raw={encodeURIComponent(cell)} className="px-3 py-2" dangerouslySetInnerHTML={{ __html: inlineFormat(cell) }} />
-                                        ))}
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )
+                const { rows: tailRows, end: ri } = collectTableRows(i + 1)
+                elements.push(renderTable(i, ri, <tbody>{renderTableRows([cells, ...tailRows])}</tbody>))
                 i = ri - 1
             }
             continue
@@ -1615,11 +1653,15 @@ export function NotesPage() {
     const sidebarCollapsed = useUIStore(s => s.notesSidebarCollapsed)
     const setSidebarCollapsed = useUIStore(s => s.setNotesSidebarCollapsed)
 
-    const sorted = useMemo(() => [...notes].sort((a, b) => {
-        if (a.pinned && !b.pinned) return -1
-        if (!a.pinned && b.pinned) return 1
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    }), [notes])
+    const sorted = useMemo(() => {
+        const times = new Map<NoteMeta, number>()
+        for (const n of notes) times.set(n, new Date(n.updatedAt).getTime())
+        return [...notes].sort((a, b) => {
+            if (a.pinned && !b.pinned) return -1
+            if (!a.pinned && b.pinned) return 1
+            return times.get(b)! - times.get(a)!
+        })
+    }, [notes])
 
     const allTags = useMemo(() => {
         const tagMap = new Map<string, number>()
@@ -1647,11 +1689,14 @@ export function NotesPage() {
         return result
     }, [sorted, search, activeTag])
 
-    const filteredTrash = useMemo(() => search.trim()
-        ? [...trash].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-            .filter(n => n.title.toLowerCase().includes(search.toLowerCase()))
-        : [...trash].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    , [trash, search])
+    const filteredTrash = useMemo(() => {
+        const times = new Map<Note, number>()
+        for (const n of trash) times.set(n, new Date(n.updatedAt).getTime())
+        const byUpdated = [...trash].sort((a, b) => times.get(b)! - times.get(a)!)
+        return search.trim()
+            ? byUpdated.filter(n => n.title.toLowerCase().includes(search.toLowerCase()))
+            : byUpdated
+    }, [trash, search])
 
     const filtered = view === 'trash' ? filteredTrash : filteredNotes
 
@@ -1814,12 +1859,7 @@ export function NotesPage() {
     }, [])
 
     const toggleSelection = useCallback((id: string) => {
-        setSelectedIds(prev => {
-            const next = new Set(prev)
-            if (next.has(id)) next.delete(id)
-            else next.add(id)
-            return next
-        })
+        setSelectedIds(prev => toggleSetValue(prev, id))
     }, [])
 
     const handleBulkDelete = useCallback(async () => {

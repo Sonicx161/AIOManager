@@ -1,6 +1,6 @@
 import type { WatchStateDestinationCapabilities, WatchStatePatch, WatchStateRecord } from './types.ts'
 
-export interface DateRiskInput {
+interface DateRiskInput {
     record: WatchStateRecord
     patch: WatchStatePatch
     target?: WatchStateRecord

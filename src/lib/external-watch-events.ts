@@ -5,7 +5,7 @@
 // duplicate. The same-day requirement keeps history: a prior-day event for the same video is a
 // legitimate earlier watch (rewatches), not a duplicate.
 
-export interface ExternalEventLike {
+interface ExternalEventLike {
     id: string
     accountId: string
     source?: string
@@ -14,7 +14,7 @@ export interface ExternalEventLike {
     itemId: string
 }
 
-export interface EvictionContext {
+interface EvictionContext {
     platform: string
     accountId: string
     /** When the incoming feed belongs to one connection, sibling connections' events are NOT duplicates. */
@@ -23,7 +23,7 @@ export interface EvictionContext {
     incomingDayVideoKeys: Set<string>
 }
 
-export function isLegacyExternalDuplicate(event: ExternalEventLike, dayKey: string, ctx: EvictionContext): boolean {
+function isLegacyExternalDuplicate(event: ExternalEventLike, dayKey: string, ctx: EvictionContext): boolean {
     if (event.accountId !== ctx.accountId) return false
     if (event.source !== ctx.platform) return false
     // Per-connection feeds: an event recorded under a DIFFERENT connection of the same

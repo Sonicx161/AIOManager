@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 
-export interface BulkAccountPickerProps {
+interface BulkAccountPickerProps {
     label: string
     accounts: { id: string; name?: string; email?: string; emoji?: string }[]
     expanded: boolean

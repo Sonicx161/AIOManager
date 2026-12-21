@@ -3,8 +3,7 @@
  * The server returns raw values (numbers, enums, ISO times); the mappers below
  * build every display label client-side so labels follow the viewer's time zone
  * and never go stale inside the 30-60 s server caches. Cookie session,
- * X-Admin-CSRF on non-GET, credentials included. A dev-only mock transport can
- * be installed from admin-mock.ts; it never ships.
+ * X-Admin-CSRF on non-GET, credentials included.
  */
 
 export const ADMIN_API_BASE = '/api/admin'
@@ -61,7 +60,7 @@ export interface AdminSessionsRaw {
     }[]
 }
 
-export interface AuditRowRaw {
+interface AuditRowRaw {
     seq: number
     at: string
     event: string
@@ -117,7 +116,7 @@ export interface OverviewRaw {
  * locally by the server, cached for the process lifetime; the data folder path
  * carries a ~ in place of any home-directory segment. Absent on older servers.
  */
-export interface EnvironmentRaw {
+interface EnvironmentRaw {
     os: string | null
     cpuModel: string | null
     cpuCores: number | null
@@ -148,7 +147,7 @@ export interface SystemRaw {
 }
 
 /** One ring sample from the in-memory host metrics sampler (server/lib/host-metrics.js). */
-export interface MetricsSampleRaw {
+interface MetricsSampleRaw {
     t: number
     cpuPct: number | null
     memUsedPct: number | null
@@ -229,7 +228,7 @@ export interface MetricsInfo {
     computedAt: number
 }
 
-export interface UserRowRaw {
+interface UserRowRaw {
     /** Stable, non-reversible label and the only lookup key. */
     handle: string
     firstSeenMonth: string | null
@@ -308,7 +307,7 @@ export interface ActivityEngineRaw {
     computedAt: number
 }
 
-export interface TaskItemRaw {
+interface TaskItemRaw {
     id: string
     label: string
     intervalMs: number | null
@@ -325,7 +324,7 @@ export interface TasksRaw {
     computedAt: number
 }
 
-export interface CacheLayerRaw {
+interface CacheLayerRaw {
     id: string
     label: string
     error?: string
@@ -412,7 +411,7 @@ export interface SettingsRaw {
     computedAt: number
 }
 
-export interface SettingsSaveRaw {
+interface SettingsSaveRaw {
     ok: true
     saved?: number
     copied?: number
@@ -420,7 +419,7 @@ export interface SettingsSaveRaw {
     settings: SettingsRaw
 }
 
-export interface SettingsExportRaw {
+interface SettingsExportRaw {
     format: 'aiomanager-settings'
     version: number
     exportedAt: string
@@ -473,7 +472,7 @@ export interface AdminStatus {
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'info'
 
-export interface KpiEntry {
+interface KpiEntry {
     id: string
     label: string
     value: string
@@ -481,7 +480,7 @@ export interface KpiEntry {
     tone?: Tone
 }
 
-export interface SignalEntry {
+interface SignalEntry {
     id: string
     tone: Tone
     title: string
@@ -494,7 +493,7 @@ export interface GuaranteeEntry {
     detail: string
 }
 
-export interface VerdictView {
+interface VerdictView {
     state: 'healthy' | 'watch' | 'down'
     title: string
     detail: string
@@ -511,7 +510,7 @@ export interface OverviewInfo {
     guarantees: GuaranteeEntry[]
 }
 
-export interface RingSeries {
+interface RingSeries {
     label: string
     unit: string
     values: number[]
@@ -561,7 +560,7 @@ export interface UsersPage {
     bulkCap: number
 }
 
-export interface UserFilters {
+interface UserFilters {
     accounts: number
     syncedToday: number
     active7d: number
@@ -585,13 +584,13 @@ export interface RepairHistoryRowRaw {
     counts: Record<string, number> | null
 }
 
-export interface RepairsFeedRaw {
+interface RepairsFeedRaw {
     repairs: UserDetailRaw['repairs']
     history: RepairHistoryRowRaw[]
 }
 
 /** The dry-run plan: what a repair would touch, and the notice the user would see. */
-export interface RepairPreviewRaw {
+interface RepairPreviewRaw {
     scope: string
     matchCount: number
     summary: string
@@ -599,13 +598,13 @@ export interface RepairPreviewRaw {
     userNotice: string
 }
 
-export interface BulkPreviewRaw {
+interface BulkPreviewRaw {
     expected: number
     setHash: string
     cap: number
 }
 
-export interface UserDetail {
+interface UserDetail {
     handle: string
     createdLabel: string
     lastSeenLabel: string
@@ -629,12 +628,12 @@ export interface RepairHistoryRow {
     outcomeLabel: string
 }
 
-export interface RepairsFeed {
+interface RepairsFeed {
     repairs: RepairSpec[]
     history: RepairHistoryRow[]
 }
 
-export interface RepairPreview {
+interface RepairPreview {
     scope: string
     matchCount: number
     summary: string
@@ -642,7 +641,7 @@ export interface RepairPreview {
     userNotice: string
 }
 
-export interface RepairResult {
+interface RepairResult {
     ok: true
     counts: Record<string, number>
     message: string
@@ -699,7 +698,7 @@ export interface TaskJob {
     note: string
 }
 
-export interface TasksInfo {
+interface TasksInfo {
     jobs: TaskJob[]
     runNote: string
     runNowAvailable: boolean
@@ -720,7 +719,7 @@ export interface CacheLayer {
     note: string
 }
 
-export interface CacheInfo {
+interface CacheInfo {
     layers: CacheLayer[]
     proxyQueue: { label: string; pct: number; value: string; tone?: Tone }
     clearAvailable: boolean
@@ -737,7 +736,7 @@ export interface LogLine {
     message: string
 }
 
-export interface LogsPage {
+interface LogsPage {
     lines: LogLine[]
     levels: { all: number; info: number; warn: number; error: number }
     modules: string[]
@@ -773,7 +772,7 @@ export interface SettingRow {
     bootSkipped: string | null
 }
 
-export interface SettingsGroup {
+interface SettingsGroup {
     id: string
     title: string
     chipLabel: string
@@ -789,7 +788,7 @@ export interface SettingsInfo {
     bootLiveReapplied: boolean
 }
 
-export interface AuditRow {
+interface AuditRow {
     seq: number
     at: string
     timeLabel: string
@@ -809,7 +808,7 @@ export interface AuditPage {
     retentionNote: string
 }
 
-export interface AuditVerify {
+interface AuditVerify {
     ok: boolean
     rows: number
     verifiedAt: string
@@ -819,7 +818,7 @@ export interface AuditVerify {
     reason: 'hash' | 'link' | 'gap' | null
 }
 
-export interface AdminSessionRow {
+interface AdminSessionRow {
     id: string
     uaFamily: string
     createdLabel: string
@@ -829,7 +828,7 @@ export interface AdminSessionRow {
     current: boolean
 }
 
-export interface AdminSessionsInfo {
+interface AdminSessionsInfo {
     rows: AdminSessionRow[]
     idleTimeoutLabel: string
     absoluteTimeoutLabel: string
@@ -1477,13 +1476,13 @@ async function getCsrf(force = false): Promise<string | null> {
     return getAdminCsrf()
 }
 
-export interface UserActionBody {
+interface UserActionBody {
     reason: string
     /** The typed word the dialog showed, e.g. DISABLE. */
     confirm: string
 }
 
-export interface ConfirmBody {
+interface ConfirmBody {
     confirm: string
 }
 

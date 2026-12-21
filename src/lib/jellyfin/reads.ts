@@ -10,7 +10,7 @@ export interface MediaReadCause {
     httpStatus?: number
 }
 
-export interface MediaFailureContext {
+interface MediaFailureContext {
     baseUrl?: string
     pageProtocol?: string
 }
@@ -33,7 +33,7 @@ function isMixedContent(context?: MediaFailureContext): boolean {
 }
 
 /** Classifies a failed read from what the client actually saw; never guesses at CORS. */
-export function classifyMediaFailure(error: unknown, context?: MediaFailureContext): MediaReadCause {
+function classifyMediaFailure(error: unknown, context?: MediaFailureContext): MediaReadCause {
     if (!(error instanceof JellyfinError)) return { code: 'unknown' }
     const httpStatus = error.status
     const withStatus = (code: MediaReadCauseCode): MediaReadCause => ({ code, ...(httpStatus !== undefined ? { httpStatus } : {}) })

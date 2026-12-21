@@ -28,7 +28,7 @@ export function isScryptHash(stored) {
 const SESSION_KEY_HASH_RE = /^s256:[0-9a-f]{64}$/
 const SESSION_KEY_RE = /^[A-Za-z0-9_-]{43}$/
 
-export function isSessionKeyHash(stored) {
+function isSessionKeyHash(stored) {
     return typeof stored === 'string' && SESSION_KEY_HASH_RE.test(stored)
 }
 

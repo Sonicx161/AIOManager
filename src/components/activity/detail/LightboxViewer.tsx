@@ -7,7 +7,7 @@ import { useDialogEscapeLayer } from '@/components/ui/dialog'
 import { lightboxFocusAfterStep, lightboxStrayKey } from './lightbox-focus'
 import { tmdbGalleryFullUrl } from '@/lib/tmdb-image'
 
-export interface LightboxViewerProps {
+interface LightboxViewerProps {
     images: string[]
     index: number | null
     zoom: boolean

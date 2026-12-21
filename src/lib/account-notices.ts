@@ -1,7 +1,7 @@
 import { format, isSameYear } from 'date-fns'
 import { sessionKeyCoversUrl } from './session-sync-token.ts'
 
-export interface NoticeAccount {
+interface NoticeAccount {
     id: string
     name?: string | null
     email?: string | null
@@ -9,7 +9,7 @@ export interface NoticeAccount {
     avatar?: string | null
 }
 
-export interface AcceptedNotice {
+interface AcceptedNotice {
     id: string
     text: string
     createdAt: number
@@ -17,7 +17,7 @@ export interface AcceptedNotice {
     accountId: string | null
 }
 
-export interface NoticeRow<A extends NoticeAccount = NoticeAccount> {
+interface NoticeRow<A extends NoticeAccount = NoticeAccount> {
     id: string
     text: string
     dateText: string
@@ -32,13 +32,13 @@ const NOTICE_KEY_RE = /^[a-z]+\.[a-z0-9-]+$/
 const REQUEST_TIMEOUT_MS = 10000
 const SESSION_KEY_MARGIN_MS = 30_000
 
-export function noticeText(message: unknown, noticeKey: unknown): string {
+function noticeText(message: unknown, noticeKey: unknown): string {
     const text = typeof message === 'string' ? message.trim() : ''
     if (!text || text === noticeKey || NOTICE_KEY_RE.test(text)) return NOTICE_FALLBACK_TEXT
     return text.length > NOTICE_TEXT_MAX ? `${text.slice(0, NOTICE_TEXT_MAX)}...` : text
 }
 
-export function noticeDateText(createdAt: number, now: Date = new Date()): string {
+function noticeDateText(createdAt: number, now: Date = new Date()): string {
     const date = new Date(createdAt)
     if (Number.isNaN(date.getTime())) return ''
     if (date.toDateString() === now.toDateString()) return `Today, ${format(date, 'HH:mm')}`
@@ -63,7 +63,7 @@ function acceptOne(raw: unknown): AcceptedNotice | null {
 }
 
 // Every surface (badge, visibility, list) reads only this validated list.
-export function acceptNotices(raw: unknown): AcceptedNotice[] {
+function acceptNotices(raw: unknown): AcceptedNotice[] {
     if (!Array.isArray(raw)) return []
     const out: AcceptedNotice[] = []
     const seen = new Set<string>()
@@ -103,7 +103,7 @@ export interface NoticesIdentity {
     apiBase: string
 }
 
-export interface IdentityInputs {
+interface IdentityInputs {
     authId: string
     isAuthenticated: boolean
     isLocked: boolean
@@ -123,7 +123,7 @@ export function noticesUrl(identity: NoticesIdentity): string {
     return `${identity.apiBase}/account/notices`
 }
 
-export interface NoticesCredentialInputs {
+interface NoticesCredentialInputs {
     identity: NoticesIdentity
     device: Record<string, string> | null
     sessionKey: { deviceId: string; token: string; expiresAt: number; base: string } | null
@@ -164,7 +164,7 @@ export async function requestNotices(fetchImpl: typeof fetch, url: string, heade
 
 export type NoticesStatus = 'idle' | 'loading' | 'ready' | 'failed'
 
-export interface NoticesState {
+interface NoticesState {
     key: string | null
     status: NoticesStatus
     notices: readonly AcceptedNotice[]
@@ -174,7 +174,7 @@ export interface NoticesState {
 
 const EMPTY_STATE: NoticesState = { key: null, status: 'idle', notices: [], newIds: new Set(), newShown: false }
 
-export interface NoticesSessionDeps {
+interface NoticesSessionDeps {
     getIdentity: () => NoticesIdentity | null
     fetchNotices: (identity: NoticesIdentity, isCurrent: () => boolean) => Promise<NoticesFetchResult>
     canRequest?: (identity: NoticesIdentity) => boolean

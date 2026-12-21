@@ -86,7 +86,7 @@ export function mergeAddonDeletionState(localDeleted: Tombstones | undefined, re
 }
 
 // Latest-delete-wins union across two devices' blobs; expired entries dropped.
-export function mergeTombstones(a: Tombstones | undefined, b: Tombstones | undefined, now = Date.now(), ttl = DEFAULT_TTL_MS): Tombstones {
+function mergeTombstones(a: Tombstones | undefined, b: Tombstones | undefined, now = Date.now(), ttl = DEFAULT_TTL_MS): Tombstones {
     const out: Tombstones = {}
     for (const src of [a, b]) {
         for (const [k, ts] of Object.entries(src || {})) {
@@ -111,29 +111,5 @@ export function filterResurrected<T extends AddonLike>(remote: T[], local: Addon
         return !(ts !== undefined && now - ts < ttl)
     })
 }
-
-// After a merge, drop tombstones for any url now present (re-added/kept) and any expired ones, so
-// the stored set self-heals and can never contradict the live addon list. This is the structural
-// clear-on-re-add: no per-call-site checklist needed.
-export function reconcileTombstones(tombstones: Tombstones | undefined, mergedAddons: AddonLike[], now = Date.now(), ttl = DEFAULT_TTL_MS): Tombstones {
-    if (!tombstones) return {}
-    const present = new Set(mergedAddons.map(a => key(a.transportUrl)).filter(Boolean))
-    const out: Tombstones = {}
-    for (const [k, ts] of Object.entries(tombstones)) {
-        if (present.has(k) || now - ts >= ttl) continue
-        out[k] = ts
-    }
-    return out
-}
-
-export type ResurrectionSightings = Record<string, number>
-
-export interface ResurrectionFilterResult<T> {
-    kept: T[]
-    adopted: T[]
-    suppressedCount: number
-    nextSightings: ResurrectionSightings
-}
-
 
 

@@ -4,14 +4,14 @@
 // maps to a rendered row (a deleted profile, a tag with no addons left)
 // highlights nothing instead of dangling.
 
-export interface SidebarHighlight {
+interface SidebarHighlight {
   /** 'unassigned' or a profile id when that row is the pick, else null */
   highlightedProfileKey: string | null
   /** the picked tag when its row renders, else null */
   highlightedTag: string | null
 }
 
-export interface SidebarHighlightInput {
+interface SidebarHighlightInput {
   selectedProfileId: string | null
   selectedTag: string | null
   /** ids of the rendered profile rows */

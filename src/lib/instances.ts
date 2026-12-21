@@ -1,4 +1,4 @@
-export interface Instance {
+interface Instance {
   id: string;
   name: string;
   hostedBy?: string;

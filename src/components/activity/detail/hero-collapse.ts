@@ -28,12 +28,12 @@ export interface HeroCollapseGeometry {
     actionsBottom: number
 }
 
-export interface HeroCollapseOptions {
+interface HeroCollapseOptions {
     /** Scroll px over which the bar background fades from 0 to 1 (24..40). */
     bgFadeRange?: number
 }
 
-export interface HeroCollapseFrame {
+interface HeroCollapseFrame {
     /** Solid bar background opacity. */
     bg: number
     /** Title handoff progress 0..1. */
@@ -54,7 +54,7 @@ const BAR_FADE_START = 0.8
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 
 /** Scroll positions where the title handoff starts and completes. */
-export function heroCollapseWindow(g: HeroCollapseGeometry): { start: number; end: number } {
+function heroCollapseWindow(g: HeroCollapseGeometry): { start: number; end: number } {
     const end = g.heroTitleTop - g.barTitleTop
     const span = g.heroTitleHeight + g.barHeight
     const start = end - span

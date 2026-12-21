@@ -1,41 +1,17 @@
 import { autopilotDb as db } from '../write-tripwire.js'
 import { encrypt } from '../../crypto.js'
 import { PRIMARY_KEY } from '../../keys.js'
-import { nextRuleVersion } from './rule-version.js'
+import { stableStringify } from '../../lib/stable-stringify.js'
 
-export const stableStringify = (value) => {
-    if (value === undefined) return 'undefined'
-    if (value === null || typeof value !== 'object') return JSON.stringify(value)
-    if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-    return `{${Object.keys(value)
-        .filter(key => value[key] !== undefined)
-        .sort()
-        .map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
-        .join(',')}}`
-}
+export { stableStringify }
 
 // Compares plaintext (never encrypted blobs: the random IV makes those always differ).
 // A null key has nothing to compare against, so the next list is not stringified.
 export const addonListChanged = (storedKey, nextList) => storedKey == null || storedKey !== stableStringify(nextList ?? null)
 
-export async function runFullRuleUpdate(conn, [activeUrlToSave, addonListToSave, now, ruleId, readVersion]) {
-    if (addonListToSave == null) {
-        return conn.run(`
-            UPDATE autopilot_rules
-            SET active_url = COALESCE($1, active_url), updated_at = ${nextRuleVersion('$2')}
-            WHERE id = $3 AND COALESCE(updated_at, 0) = $4
-        `, [activeUrlToSave, now, ruleId, readVersion ?? 0])
-    }
-    return conn.run(`
-        UPDATE autopilot_rules
-        SET active_url = COALESCE($1, active_url), addon_list = $2, updated_at = ${nextRuleVersion('$3')}
-        WHERE id = $4 AND COALESCE(updated_at, 0) = $5
-    `, [activeUrlToSave, addonListToSave, now, ruleId, readVersion ?? 0])
-}
-
 // One statement per chunk instead of one per rule; the per-row optimistic guard and
 // version bump still decide each row, exactly like the old zero-changes result.
-export async function runFullRuleUpdateBatch(conn, updates) {
+async function runFullRuleUpdateBatch(conn, updates) {
     if (!updates || updates.length === 0) return []
     // The tripwire's guarded transaction connection exposes only query/get/run, so the
     // engine's database type (not the connection's) selects the dialect.

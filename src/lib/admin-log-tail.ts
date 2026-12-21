@@ -7,7 +7,7 @@ import { streamLogs, type LogLine } from '../api/admin.ts'
 
 export type TailState = 'connecting' | 'live' | 'reconnecting' | 'stopped'
 
-export interface LogTailOptions {
+interface LogTailOptions {
     afterSeq: number
     onLine: (line: LogLine) => void
     onState: (state: TailState) => void

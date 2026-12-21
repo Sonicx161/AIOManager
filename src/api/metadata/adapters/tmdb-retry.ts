@@ -1,3 +1,5 @@
+import { waitFor } from '../../../lib/abortable-wait.ts'
+
 // Bounded retry for transient TMDB upstream failures (never definitive answers).
 export const TMDB_RETRY_MAX_DELAY_MS = 2_000
 export const TMDB_RETRY_BASE_DELAY_MS = 400
@@ -25,18 +27,7 @@ export function isAbortError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError'
 }
 
-const waitFor = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-    if (signal?.aborted) return resolve()
-    const done = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', done)
-        resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-})
-
-export interface TmdbRetryOptions {
+interface TmdbRetryOptions {
     signal?: AbortSignal
     /** Test seam: defaults to a real timer. */
     wait?: (ms: number, signal?: AbortSignal) => Promise<void>

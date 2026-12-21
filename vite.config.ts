@@ -227,6 +227,9 @@ export default defineConfig(({ mode }) => {
             alias: {
                 '@': path.resolve(__dirname, './src'),
             },
+            // Stale nested copies of these radix packages otherwise get bundled
+            // several times into the boot chunks; the lockfile already pins one.
+            dedupe: ['@radix-ui/react-slot', '@radix-ui/react-context'],
         },
         // Local mockups and validation pages are not application entry points.
         optimizeDeps: {
@@ -294,8 +297,6 @@ export default defineConfig(({ mode }) => {
                                 return 'vendor-dnd'
                             case 'date-fns':
                                 return 'vendor-date'
-                            case 'recharts':
-                                return 'vendor-charts'
                             case 'lucide-react':
                                 bootIcons ??= collectBootIcons(meta)
                                 return bootIcons.has(id) ? 'vendor-icons-boot' : 'vendor-icons'

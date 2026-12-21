@@ -5,7 +5,7 @@ export const GENERIC_SERVER_ERROR = 'Internal Server Error'
 
 const isMarkedPublicError = (error) => error?.isPublicError === true
 
-export function publicErrorMessage(error) {
+function publicErrorMessage(error) {
     const explicit = error?.statusCode ?? error?.status
     const status = Number(explicit) || 500
     // 4xx contracts (validation, auth, deliberate rejections) keep their text.

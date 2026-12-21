@@ -45,7 +45,7 @@ function keepMergedDestinations(row: CanonicalAddon, other: CanonicalAddon | und
     return rest
 }
 
-export interface ThreeWayMergeOptions {
+interface ThreeWayMergeOptions {
     /**
      * How to treat an addon present in `base` but absent from `remote`.
      * - `false` (default): inbound writers add/update only; keep the local row.
@@ -59,7 +59,7 @@ export interface ThreeWayMergeOptions {
     tombstones?: Record<string, number> | undefined
 }
 
-export interface ThreeWayMergeResult {
+interface ThreeWayMergeResult {
     /** The merged addon list, ordered local-first then inbound-added. */
     addons: CanonicalAddon[]
     /** True when `addons` differs from `local`; the client must adopt and re-push. */

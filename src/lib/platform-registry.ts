@@ -1,14 +1,14 @@
 import type { ConnectionType } from '@/types/connection'
 import stremioLogo from '@/assets/platforms/stremio.png'
-import nuvioLogo from '@/assets/platforms/nuvio.png'
-import hydraLogo from '@/assets/platforms/hydra.png'
+import nuvioLogo from '@/assets/platforms/nuvio.webp'
+import hydraLogo from '@/assets/platforms/hydra.webp'
 // Official icon: https://github.com/jellyfin/jellyfin-ux/blob/master/branding/SVG/icon-transparent.svg
 import jellyfinLogo from '@/assets/platforms/jellyfin.svg'
 
 // Capabilities a platform CAN expose, declared statically. This is the catalog-level answer to
 // "what does this platform support" (used to surface platform-exclusive sections), distinct from
 // a live connection's runtime capabilities[] which only carries the v2.0 sync scope.
-export type PlatformFeature =
+type PlatformFeature =
     | 'addons'
     | 'plugins'
     | 'profiles'
@@ -18,7 +18,7 @@ export type PlatformFeature =
     | 'watchHistory'
     | 'watchProgress'
 
-export interface PlatformRegistryEntry {
+interface PlatformRegistryEntry {
     id: string
     name: string
     logo: string
@@ -79,10 +79,6 @@ export const PLATFORM_REGISTRY: PlatformRegistryEntry[] = [
 
 export function getPlatformEntry(platformId: string): PlatformRegistryEntry | undefined {
     return PLATFORM_REGISTRY.find(p => p.id === platformId)
-}
-
-export function platformSupports(platformId: string, feature: PlatformFeature): boolean {
-    return getPlatformEntry(platformId)?.features.includes(feature) ?? false
 }
 
 

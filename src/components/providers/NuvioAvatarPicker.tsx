@@ -61,7 +61,7 @@ export function NuvioAvatarImage({ avatar, baseUrl, className, fallback, style, 
     )
 }
 
-export interface NuvioAvatarPickerProps {
+interface NuvioAvatarPickerProps {
     avatars: readonly NuvioAvatar[]
     value: string
     onChange: (avatarId: string) => void

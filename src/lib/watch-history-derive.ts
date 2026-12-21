@@ -58,7 +58,7 @@ export const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t 
 const railMs = (value: number | Date): number => (value instanceof Date ? value.getTime() : value)
 
 // One scope-local row before the global chronological merge.
-export interface ScopeRow {
+interface ScopeRow {
     entry: HistoryEntry
     time: number
     kind: 0 | 1
@@ -74,7 +74,7 @@ export interface ScopeRow {
     liveIndex: number
 }
 
-export interface UnknownEventRank {
+interface UnknownEventRank {
     accountId: string
     rankId: string
     series: boolean
@@ -209,7 +209,7 @@ export function applyLiveWatchItems(
 }
 
 // Split the log into per-account scopes exactly as the cold pipeline sees it.
-export function planWatchScopes(
+function planWatchScopes(
     events: WatchEvents,
     liveItems: ActivityItem[],
     accountId: string | undefined,
@@ -222,7 +222,7 @@ export function planWatchScopes(
 // Stremio's playback completion threshold is 70% of a known runtime. An explicit
 // provider verdict is trusted for every platform; the threshold heuristic is
 // Stremio's, applied only to Stremio and legacy rows that predate the source field.
-export function isMarkedFilm(e: HistoryEntry): boolean {
+function isMarkedFilm(e: HistoryEntry): boolean {
     if (e.type !== 'movie') return false
     if (e.marked !== undefined) return e.marked
     if (!isStremioSource(e.source)) return false

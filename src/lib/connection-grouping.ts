@@ -4,30 +4,23 @@ export type ConnectionGroupKey = 'connected' | 'attention' | 'disabled'
 
 export const CONNECTION_GROUP_ORDER: readonly ConnectionGroupKey[] = ['connected', 'attention', 'disabled']
 
-export const CONNECTION_GROUP_LABELS: Record<ConnectionGroupKey, string> = {
+const CONNECTION_GROUP_LABELS: Record<ConnectionGroupKey, string> = {
     connected: 'Connected',
     attention: 'Needs attention',
     disabled: 'Disabled',
 }
 
-export interface ConnectionGroupInput {
+interface ConnectionGroupInput {
     enabled?: boolean
     status?: ConnectionStatus | null
     needsSignIn?: boolean
     lastError?: string | null
 }
 
-export interface ConnectionGroup<T> {
+interface ConnectionGroup<T> {
     key: ConnectionGroupKey
     label: string
     items: T[]
-}
-
-export interface ConnectionGroupSummary {
-    total: number
-    connected: number
-    attention: number
-    disabled: number
 }
 
 const STATUS_PRIORITY: Record<ConnectionStatus, number> = {
@@ -46,7 +39,7 @@ export function connectionGroupKey(input: ConnectionGroupInput): ConnectionGroup
     return 'attention'
 }
 
-export function connectionStatusPriority(input: ConnectionGroupInput): number {
+function connectionStatusPriority(input: ConnectionGroupInput): number {
     if (input.enabled === false) return 10
     if (input.lastError) return 0
     if (input.needsSignIn) return 1
@@ -110,15 +103,6 @@ export function groupConnections<T>(
         })
         return [{ key, label: CONNECTION_GROUP_LABELS[key], items: sorted }]
     })
-}
-
-export function summarizeConnectionGroups<T>(groups: readonly ConnectionGroup<T>[]): ConnectionGroupSummary {
-    const summary: ConnectionGroupSummary = { total: 0, connected: 0, attention: 0, disabled: 0 }
-    for (const group of groups) {
-        summary.total += group.items.length
-        summary[group.key] += group.items.length
-    }
-    return summary
 }
 
 // One notice for a whole group instead of a warning on every row. A lone

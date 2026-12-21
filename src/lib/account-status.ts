@@ -13,7 +13,7 @@ import {
 
 export type AccountStatusTone = 'success' | 'warning' | 'destructive'
 
-export interface AccountStatusModel {
+interface AccountStatusModel {
     status: AccountStatus
     /** Higher needs attention sooner: active < refreshing < expired < error. */
     rank: number
@@ -35,11 +35,7 @@ const STATUS_MODEL: Record<AccountStatus, Omit<AccountStatusModel, 'status' | 'i
     error: { rank: 3, tone: 'destructive', label: 'Sync failed', needsAttention: true },
 }
 
-export function accountStatusRank(status: AccountStatus | null | undefined): number {
-    return (status && STATUS_MODEL[status]?.rank) || 0
-}
-
-export interface AccountStatusInput {
+interface AccountStatusInput {
     status: AccountStatus
     /**
      * Per-account sync evidence (the account id is in loadingAccounts), never
@@ -68,7 +64,7 @@ export function accountStatusModel({ status, refreshing = false }: AccountStatus
     return { status, ...base, isError, isExpired, refreshing: false }
 }
 
-export interface StatusConnection {
+interface StatusConnection {
     id: string
     platform: string
     enabled?: boolean
@@ -81,7 +77,7 @@ export function accountExpiredConnection(connections: readonly StatusConnection[
     return connections?.find(connection => connection.enabled !== false && connection.status === 'expired') ?? null
 }
 
-export interface AccountErrorFacts {
+interface AccountErrorFacts {
     kind: SyncErrorKind | null
     attribution: AccountErrorAttribution
     /** Platform id the error should be named after, or null when attribution is uncertain. */

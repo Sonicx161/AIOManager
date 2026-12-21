@@ -6,7 +6,7 @@ import { usesMainProfileAddons } from './nuvio-profile-flags.ts'
 
 type Credentials = Record<string, string | undefined> | undefined
 
-export interface NuvioRosterProfile {
+interface NuvioRosterProfile {
     id?: unknown
     profile_index?: unknown
     profileIndex?: unknown
@@ -18,7 +18,7 @@ export interface NuvioRoster {
     profiles: readonly NuvioRosterProfile[]
 }
 
-export interface NuvioProfileTarget {
+interface NuvioProfileTarget {
     accountId?: string | null
     connectionId?: string | null
     credentials: Credentials
@@ -26,7 +26,7 @@ export interface NuvioProfileTarget {
     activeProfileId?: string | null
 }
 
-export interface NuvioProfileSharer {
+interface NuvioProfileSharer {
     id: string
     name: string
     email?: string
@@ -38,7 +38,7 @@ interface NuvioLogin {
     email: string
 }
 
-export function nuvioTokenSubject(accessToken: string | undefined): string {
+function nuvioTokenSubject(accessToken: string | undefined): string {
     const part = (accessToken || '').split('.')[1]
     if (!part) return ''
     try {

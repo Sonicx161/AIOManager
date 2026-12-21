@@ -85,7 +85,3 @@ export async function waitForOrigin(origin: string, signal?: AbortSignal): Promi
         await sleep(Math.min(remaining, WAIT_SLICE_MS), signal)
     }
 }
-
-export function resetNuvioRateLimits(): void {
-    origins.clear()
-}

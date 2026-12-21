@@ -88,7 +88,7 @@ export type MediaCacheObservationSections = Partial<Pick<MediaCacheObservation, 
 // Item projection: seal only the fields every restored consumer reads, keeping live reads full-fidelity.
 
 /** The exact persisted shape of one library row (see activity.ts/media-delta.ts). */
-export function projectMediaItem(item: JellyfinItem): JellyfinItem {
+function projectMediaItem(item: JellyfinItem): JellyfinItem {
     const projected: JellyfinItem = { Id: item.Id }
     if (item.Name !== undefined) projected.Name = item.Name
     if (item.Type !== undefined) projected.Type = item.Type
@@ -118,7 +118,7 @@ function projectReadObservation(observation: MediaCacheReadObservation): MediaCa
 }
 
 /** Injectable cipher bound to the active vault key. */
-export interface MediaCacheCrypto {
+interface MediaCacheCrypto {
     encrypt(plain: string): Promise<string>
     decrypt(sealed: string): Promise<string>
 }
@@ -178,11 +178,11 @@ function parseReadObservation(value: unknown): MediaCacheReadObservation | undef
     }
 }
 
-export function encodeMediaObservation(scope: MediaCacheScope, observation: MediaCacheObservation): string {
+function encodeMediaObservation(scope: MediaCacheScope, observation: MediaCacheObservation): string {
     return JSON.stringify({ v: MEDIA_CACHE_VERSION, scope, observation })
 }
 
-export function decodeMediaObservation(payload: string, scope: MediaCacheScope): MediaCacheObservation | null {
+function decodeMediaObservation(payload: string, scope: MediaCacheScope): MediaCacheObservation | null {
     let parsed: unknown
     try {
         parsed = JSON.parse(payload)
@@ -267,7 +267,7 @@ export function observedArchiveRead(read: MediaRead<JellyfinItemResult>): MediaC
 export const MEDIA_CACHE_WRITE_DELAY_MS = 300
 
 /** Merges a queued section update into a not-yet-flushed one; later sections win. */
-export function mergePendingMediaSections(current: MediaCacheObservationSections, next: MediaCacheObservationSections): MediaCacheObservationSections {
+function mergePendingMediaSections(current: MediaCacheObservationSections, next: MediaCacheObservationSections): MediaCacheObservationSections {
     const merged: MediaCacheObservationSections = {}
     const resume = next.resume ?? current.resume
     const played = next.played ?? current.played
@@ -280,7 +280,7 @@ export function mergePendingMediaSections(current: MediaCacheObservationSections
     return merged
 }
 
-export interface MediaCacheWriteCoalescerOptions<Job> {
+interface MediaCacheWriteCoalescerOptions<Job> {
     /** Serialized read-modify-write that lands one merged batch. */
     write(job: Job, scope: MediaCacheScope, sections: MediaCacheObservationSections): Promise<void>
     /** Trailing-edge quiet window. Defaults to MEDIA_CACHE_WRITE_DELAY_MS. */
@@ -404,7 +404,7 @@ export const ARCHIVE_BREAKER_CAP_MS = 60 * 60_000
 export interface ArchiveFailureState { failures: number; trippedAt: number | null }
 
 /** `ms` spread by up to +/- `spread`, so connections that started together drift apart. */
-export function jittered(ms: number, random: () => number = Math.random, spread = 0.2): number {
+function jittered(ms: number, random: () => number = Math.random, spread = 0.2): number {
     return Math.round(ms * (1 + (random() * 2 - 1) * spread))
 }
 
@@ -504,7 +504,7 @@ export function dedupeTrace(last: Map<string, string>, entry: PlayedComposeTrace
 export interface ArchiveRewalkState { at: number; signature: string; archiveCheckedAt: number }
 
 /** Cheap identity of the fresh head listing: size and edge ids, never the drifting total. */
-export function headListingSignature(head: JellyfinItemResult): string {
+function headListingSignature(head: JellyfinItemResult): string {
     const ids = head.items
     return [ids.length, ids[0]?.Id, ids[1]?.Id, ids[ids.length - 1]?.Id].join('|')
 }
@@ -548,7 +548,7 @@ export function playedReadsReconcile(head: JellyfinItemResult, archive: Jellyfin
 }
 
 /** The head's ids are exactly the archive's first head.length ids, as sets. */
-export function headPrefixMatches(head: JellyfinItemResult, archive: JellyfinItemResult): boolean {
+function headPrefixMatches(head: JellyfinItemResult, archive: JellyfinItemResult): boolean {
     const headIds = new Set(head.items.map(item => item.Id))
     if (headIds.size !== head.items.length) return false
     const archiveHeadIds = new Set(archive.items.slice(0, head.items.length).map(item => item.Id))
@@ -565,7 +565,7 @@ export function headPrefixMatches(head: JellyfinItemResult, archive: JellyfinIte
  * complete archive (in-memory settled, else the persisted restore) keeps
  * serving, so a warm session never shows less history than it already had.
  */
-export function selectArchiveRead(
+function selectArchiveRead(
     live: MediaRead<JellyfinItemResult> | undefined,
     settled: MediaRead<JellyfinItemResult> | undefined,
     restored: MediaRead<JellyfinItemResult> | undefined,
@@ -580,7 +580,7 @@ export function selectArchiveRead(
  * successful listing keeps feeding history while the live error is still
  * reported through the connection's own reads.
  */
-export function historyPlayedRead(
+function historyPlayedRead(
     live: MediaRead<JellyfinItemResult>,
     lastGood: Extract<MediaRead<JellyfinItemResult>, { status: 'success' }> | undefined,
 ): MediaRead<JellyfinItemResult> {
@@ -614,7 +614,7 @@ export function reusableStoredArchive(input: {
  *     incomplete; items shown are the freshest verifiable rows
  *   - head rows win over archive rows on id collisions (fresher UserData)
  */
-export function mergePlayedReads(
+function mergePlayedReads(
     head: MediaRead<JellyfinItemResult> | undefined,
     archive: MediaRead<JellyfinItemResult> | undefined
 ): MediaRead<JellyfinItemResult> | undefined {
@@ -814,13 +814,13 @@ export function preferHydratedArchive(hydrated: MediaCacheReadObservation | unde
     return hydrated.checkedAt >= lastPersistedCheckedAt
 }
 
-export interface ComposedPlayed {
+interface ComposedPlayed {
     played: MediaRead<JellyfinItemResult>
     historyPlayed: MediaRead<JellyfinItemResult>
 }
 
 /** Reference equality over a memo input tuple. */
-export function sameMemoInputs(a: unknown[], b: unknown[]): boolean {
+function sameMemoInputs(a: unknown[], b: unknown[]): boolean {
     if (a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
     return true

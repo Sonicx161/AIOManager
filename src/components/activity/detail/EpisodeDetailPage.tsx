@@ -22,7 +22,7 @@ import { UniversalPlayButton } from '@/components/activity/UniversalPlayButton'
 import { buildEpisodePlayItem } from '@/components/activity/detail/episode-play'
 import { formatAirDate } from '@/components/activity/detail/air-date'
 
-export interface EpisodeDetailPageProps {
+interface EpisodeDetailPageProps {
     seriesName: string
     /** Base show id for starting this exact episode; never an episode's native target. */
     seriesItemId?: string

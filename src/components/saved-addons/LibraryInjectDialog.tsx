@@ -8,12 +8,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Tooltip } from '@/components/ui/tooltip'
 import { OperationProgress } from '@/components/ui/operation-progress'
 import { AddonLogo } from '@/components/discover/AddonLogo'
+import { hostOf, instanceKey } from '@/components/addons/aiostreams/InstancePickerList'
+import { InstancePickerSection } from '@/components/addons/aiostreams/InstancePickerSection'
 import { useToast } from '@/hooks/use-toast'
 import { getStoredAIOStreamsPassword } from '@/lib/aiostreams-utils'
 import { performInjection } from '@/lib/aiostreams-inject'
@@ -23,15 +23,14 @@ import { maskNameLevel } from '@/lib/utils'
 import { mapConcurrent } from '@/lib/concurrency'
 import type { AIOStreamsInstance } from '@/hooks/useAIOStreamsInstances'
 import type { SavedAddon } from '@/types/saved-addon'
+import { toggleSetValue } from '@/lib/set-utils'
 import {
   AlertCircle,
   CheckCircle2,
   Clock,
   Layers,
   Loader2,
-  Lock,
   RefreshCw,
-  ServerCog,
 } from 'lucide-react'
 
 type Phase = 'select' | 'injecting' | 'results'
@@ -53,18 +52,6 @@ interface LibraryInjectDialogProps {
   onOpenChange: (open: boolean) => void
   addons: SavedAddon[]
   instances: AIOStreamsInstance[]
-}
-
-function hostOf(baseUrl: string): string {
-  try {
-    return baseUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '')
-  } catch {
-    return baseUrl
-  }
-}
-
-function instanceKey(inst: AIOStreamsInstance): string {
-  return `${inst.baseUrl}|${inst.uuid}`
 }
 
 export function LibraryInjectDialog({
@@ -99,12 +86,7 @@ export function LibraryInjectDialog({
   )
 
   const toggleInstance = (key: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
+    setSelected((prev) => toggleSetValue(prev, key))
   }
 
   const handleSelectAll = () => {
@@ -116,9 +98,6 @@ export function LibraryInjectDialog({
   }
 
   const totalOps = addons.length * selected.size
-  const allSelected =
-    selectableInstances.length > 0 && selected.size === selectableInstances.length
-  const lockedCount = instances.length - selectableInstances.length
 
   const handleConfirm = async () => {
     if (selected.size === 0 || addons.length === 0) return
@@ -259,96 +238,14 @@ export function LibraryInjectDialog({
               </div>
             )}
 
-            {instances.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-                <div className="rounded-full bg-muted/50 p-3 text-muted-foreground">
-                  <ServerCog className="h-6 w-6" />
-                </div>
-                <p className="text-sm font-medium">No AIOStreams instances found</p>
-                <p className="text-xs text-muted-foreground">
-                  Install the AIOStreams addon on an account to use this feature.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center justify-between px-2">
-                  <Label className="text-xs font-medium text-muted-foreground">
-                    {selected.size} of {selectableInstances.length} instance
-                    {selectableInstances.length !== 1 ? 's' : ''} selected
-                  </Label>
-                  {selectableInstances.length > 0 && (
-                    <Button
-                      variant="link"
-                      size="sm"
-                      onClick={handleSelectAll}
-                      className="h-auto p-0 text-xs"
-                    >
-                      {allSelected ? 'Deselect All' : 'Select All'}
-                    </Button>
-                  )}
-                </div>
-
-                <ScrollArea className="h-56 rounded-md border p-2">
-                  <div className="space-y-1">
-                    {instances.map((inst) => {
-                      const key = instanceKey(inst)
-                      const locked = !inst.hasCredentials
-                      const checked = selected.has(key)
-                      const host = hostOf(inst.baseUrl)
-                      const isDefault = !inst.addonName || inst.addonName === 'AIOStreams'
-                      const accountNames = inst.accounts.map(a => maskNameLevel(a.accountName, namePrivacy)).join(', ')
-                      const primaryLabel = isDefault ? accountNames : inst.addonName
-                      const secondaryLabel = isDefault ? host : `${accountNames} · ${host}`
-                      return (
-                        <Tooltip
-                          key={key}
-                          content={locked ? 'No stored credentials for this instance' : undefined}
-                          disabled={!locked}
-                        >
-                          <label
-                            data-theme-part="menu-item"
-                            className={`flex items-center gap-3 rounded-md p-2 transition-colors ${
-                              locked
-                                ? 'cursor-not-allowed opacity-60'
-                                : 'cursor-pointer hover:bg-muted/50'
-                            }`}
-                          >
-                            <Checkbox
-                              checked={checked}
-                              disabled={locked}
-                              onCheckedChange={() => toggleInstance(key)}
-                            />
-                            <AddonLogo
-                              src={inst.logo}
-                              name={primaryLabel}
-                              className="h-8 w-8"
-                              letterClassName="text-xs"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <p className="truncate text-sm font-medium">{primaryLabel}</p>
-                                {locked && (
-                                  <Lock className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                )}
-                              </div>
-                              <p className="truncate text-xs text-muted-foreground">
-                                {secondaryLabel}
-                              </p>
-                            </div>
-                          </label>
-                        </Tooltip>
-                      )
-                    })}
-                  </div>
-                </ScrollArea>
-
-                {lockedCount > 0 && (
-                  <p className="px-2 text-xs text-muted-foreground">
-                    {lockedCount} instance{lockedCount !== 1 ? 's' : ''} without stored credentials. Open each instance's addon page in AIOManager and enter its AIOS password to enable.
-                  </p>
-                )}
-              </>
-            )}
+            <InstancePickerSection
+              instances={instances}
+              selected={selected}
+              toggleInstance={toggleInstance}
+              namePrivacy={namePrivacy}
+              onSelectAll={handleSelectAll}
+              scrollAreaClassName="h-56 rounded-md border p-2"
+            />
           </div>
         )}
 

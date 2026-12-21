@@ -41,7 +41,7 @@ export function buildCustomPreset(name: string, manifestUrl: string, instanceId:
     }
 }
 
-export function presetManifestExists(config: Record<string, unknown>, manifestUrl: string): boolean {
+function presetManifestExists(config: Record<string, unknown>, manifestUrl: string): boolean {
     const presets = config.presets
     if (!Array.isArray(presets)) {
         return false
@@ -64,7 +64,7 @@ export function presetManifestExists(config: Record<string, unknown>, manifestUr
     return false
 }
 
-export function injectAddonIntoAIOStreams(config: Record<string, unknown>, preset: object): Record<string, unknown> {
+function injectAddonIntoAIOStreams(config: Record<string, unknown>, preset: object): Record<string, unknown> {
     const cloned = JSON.parse(JSON.stringify(config)) as Record<string, unknown>
     
     if (!Array.isArray(cloned.presets)) {

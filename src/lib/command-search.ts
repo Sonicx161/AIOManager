@@ -11,7 +11,7 @@
 
 import { normalizeAddonUrl } from './addon-url.ts'
 
-export interface CommandSearchFields {
+interface CommandSearchFields {
     /** Primary display label. Matched raw, even when the UI renders it masked. */
     label: string
     /** Optional secondary line shown under the label. */
@@ -38,14 +38,14 @@ export function normalizeCommandText(value: string): string {
 }
 
 /** Split a query into normalized tokens, dropping empty fragments. */
-export function tokenizeCommandQuery(query: string): string[] {
+function tokenizeCommandQuery(query: string): string[] {
     return normalizeCommandText(query)
         .split(' ')
         .filter(Boolean)
 }
 
 /** Build the combined normalized haystack for one item's matchable fields. */
-export function commandHaystack(fields: CommandSearchFields): string {
+function commandHaystack(fields: CommandSearchFields): string {
     const parts = [
         fields.label,
         fields.sublabel ?? '',
@@ -85,7 +85,7 @@ export function filterCommandsByQuery<T extends CommandSearchFields>(items: T[],
     })
 }
 
-export interface CommandGroup<T> {
+interface CommandGroup<T> {
     category: string
     items: T[]
 }

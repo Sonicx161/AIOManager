@@ -19,7 +19,7 @@ import { chunkList } from '../lib/sql-batch.js'
 const DAY = 24 * 60 * 60 * 1000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export const GUARANTEES = [
+const GUARANTEES = [
     'The Dashboard manages this instance, never the people on it.',
     'It cannot read addon lists, watch history, vault entries, credentials, rules or synced data.',
     'It cannot sign in as a user, export user data or show unredacted logs.',
@@ -183,7 +183,7 @@ async function computeDbVersion() {
     } catch { return null }
 }
 
-export function readEnvironment() {
+function readEnvironment() {
     if (!environmentStatic) {
         const cpus = os.cpus()
         const containerRuntime = detectContainerRuntime()

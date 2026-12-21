@@ -3,7 +3,7 @@ import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { addonActionUrlKey } from './addon-actions.js'
 
-export class CanonicalHoldError extends Error {
+class CanonicalHoldError extends Error {
     constructor(reason) {
         super(`Canonical review hold is unreadable (${reason})`)
         this.name = 'CanonicalHoldError'

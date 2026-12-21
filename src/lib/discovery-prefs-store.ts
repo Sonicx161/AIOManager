@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from 'react'
 
-export interface CatalogConfig {
+interface CatalogConfig {
     id: string
     enabled: boolean
     locked: boolean
 }
 
-export interface DiscoveryPrefs {
+interface DiscoveryPrefs {
     railSize: number
     accountOverrides: Record<string, number>
     catalogs: CatalogConfig[]
@@ -17,14 +17,14 @@ const MIN_RAIL_SIZE = 10
 const MAX_RAIL_SIZE = 100
 const DEFAULT_RAIL_SIZE = 20
 
-export const DEFAULT_CATALOGS: CatalogConfig[] = [
+const DEFAULT_CATALOGS: CatalogConfig[] = [
     { id: 'recommended_movies', enabled: true, locked: true },
     { id: 'recommended_series', enabled: true, locked: true },
     { id: 'recommended_anime', enabled: true, locked: true },
     { id: 'watchlist', enabled: true, locked: true },
 ]
 
-export const CATALOG_LABELS: Record<string, string> = {
+const CATALOG_LABELS: Record<string, string> = {
     recommended_movies: 'Recommended Movies',
     recommended_series: 'Recommended Series',
     recommended_anime: 'Recommended Anime',
@@ -119,7 +119,7 @@ function notify() {
     for (const fn of listeners) fn()
 }
 
-export function subscribe(callback: () => void): () => void {
+function subscribe(callback: () => void): () => void {
     listeners.add(callback)
     return () => listeners.delete(callback)
 }

@@ -7,7 +7,8 @@ import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
 import { AlertCircle, Search, Trash2, RefreshCw, RefreshCcw, Users, GripHorizontal, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
 import { Input } from '@/components/ui/input'
-import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
 import { defaultRangeExtractor, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
 import { useSearchParams } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
@@ -93,32 +94,7 @@ function WindowedAccountGrid<T extends { id: string }>({
     rangeExtractor,
   })
 
-  // scrollMargin follows every layout shift above the grid (progress bars,
-  // toolbars, error panels), not just viewport resizes, or rows drift.
-  useLayoutEffect(() => {
-    const grid = gridRef.current
-    if (!grid) return
-    let raf = 0
-    const measureOffset = () => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        const element = gridRef.current
-        if (!element) return
-        const next = element.getBoundingClientRect().top + window.scrollY
-        setScrollMargin(current => Math.abs(current - next) < 1 ? current : next)
-      })
-    }
-    measureOffset()
-    window.addEventListener('resize', measureOffset)
-    const observer = new ResizeObserver(measureOffset)
-    observer.observe(document.documentElement)
-    if (grid.parentElement) observer.observe(grid.parentElement)
-    return () => {
-      window.removeEventListener('resize', measureOffset)
-      observer.disconnect()
-      cancelAnimationFrame(raf)
-    }
-  }, [])
+  useGridScrollMargin(gridRef, setScrollMargin)
 
   return (
     <div ref={gridRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>

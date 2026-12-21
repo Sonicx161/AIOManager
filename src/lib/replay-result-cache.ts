@@ -1,4 +1,4 @@
-export function currentTimeZone(): string {
+function currentTimeZone(): string {
     try {
         return Intl.DateTimeFormat().resolvedOptions().timeZone || ''
     } catch {

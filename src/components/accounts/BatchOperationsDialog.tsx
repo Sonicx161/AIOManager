@@ -39,10 +39,11 @@ import { AccountAvatar } from './AccountAvatar'
 import { AddonTag } from '@/components/addons/AddonTag'
 import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { AlertTriangle, CheckCircle2, ChevronDown, Copy, Info, LayoutGrid, Library, Loader2, PlusCircle, ShieldCheck, Trash2, Search, Tags, X } from 'lucide-react'
-import { useState, useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useState, useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
 import { OperationProgress } from '@/components/ui/operation-progress'
+import { toggleSetValue } from '@/lib/set-utils'
 
 
 interface BatchOperationsDialogProps {
@@ -300,6 +301,122 @@ function ResultReceipt({ result, accounts, action }: { result: BulkResult; accou
   )
 }
 
+type AddonPickerItem = { addon: AddonDescriptor; accounts: Account[] }
+
+/** Toggle + filter bar shared by the remove and update add-on pickers. */
+function AddonPickerHeader({ label, switchId, showProtected, onShowProtectedChange, filterQuery, onFilterChange, onSelectAll, onSelectNone }: {
+  label: string
+  switchId: string
+  showProtected: boolean
+  onShowProtectedChange: (checked: boolean) => void
+  filterQuery: string
+  onFilterChange: (value: string) => void
+  onSelectAll: () => void
+  onSelectNone: () => void
+}) {
+  return (
+    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-card p-1 gap-3">
+      <div className="space-y-0.5">
+        <Label>{label}</Label>
+        <div className="flex items-center gap-2">
+          <Switch
+            id={switchId}
+            checked={showProtected}
+            onCheckedChange={onShowProtectedChange}
+          />
+          <span className="text-xs text-muted-foreground">Show Protected</span>
+        </div>
+      </div>
+      <div className="flex gap-2 items-center w-full sm:w-auto">
+        <div className="relative flex-1 sm:w-32">
+          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
+          <Input
+            placeholder="Filter..."
+            className="h-7 text-xs pl-7"
+            value={filterQuery}
+            onChange={e => onFilterChange(e.target.value)}
+          />
+        </div>
+        <div className="flex gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 text-xs text-primary px-2"
+            onClick={onSelectAll}
+          >
+            All
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 text-xs text-muted-foreground px-2"
+            onClick={onSelectNone}
+          >
+            None
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One selectable add-on row; the remove and update pickers differ only in tone, toggle and trailing detail. */
+function AddonSelectRow({ item, allAddons, selectedAccounts, checked, onToggle, checkboxClassName, detail, maskedAccountLabel }: {
+  item: AddonPickerItem
+  allAddons: AddonPickerItem[]
+  selectedAccounts: Account[]
+  checked: boolean
+  onToggle: () => void
+  checkboxClassName: string
+  detail: ReactNode
+  maskedAccountLabel: (account: Account) => string
+}) {
+  return (
+    <label className="flex items-center gap-3 p-3 hover:bg-muted/50 cursor-pointer transition-colors">
+      <input
+        type="checkbox"
+        data-theme-part="checkbox"
+        className={`rounded border-border/40 ${checkboxClassName}`}
+        checked={checked}
+        onChange={onToggle}
+      />
+      <AddonIcon
+        name={item.addon.metadata?.customName || item.addon.manifest.name || 'Addon'}
+        logo={item.addon.metadata?.customLogo || item.addon.manifest.logo}
+        alt={item.addon.manifest.name}
+        className="h-8 w-8"
+        textClassName="text-xs"
+      />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2">
+          <p className="text-sm font-medium truncate">
+            {item.addon.manifest.name}
+            {allAddons.filter(a => a.addon.manifest.name === item.addon.manifest.name).length > 1 && (
+              <span className="text-xs text-muted-foreground ml-1 font-normal opacity-70">
+                ({item.addon.transportUrl.slice(-6)})
+              </span>
+            )}
+          </p>
+          {(item.addon.flags?.protected || item.addon.flags?.official) && (
+            <span data-theme-part="badge" className={`text-xs px-1.5 py-0.5 rounded-full whitespace-nowrap ${item.addon.flags?.protected
+              ? 'bg-warning/10 text-warning'
+              : 'bg-primary/12 text-primary'
+              }`}>
+              {item.addon.flags?.protected ? 'Protected' : 'Official'}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          {detail}
+          <span data-theme-part="badge" className="text-xs text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded truncate max-w-[120px]">
+            {item.accounts.length === selectedAccounts.length ? 'All selected' : item.accounts.map(a => maskedAccountLabel(a)).join(', ')}
+          </span>
+        </div>
+      </div>
+    </label>
+  )
+}
+
 export function BatchOperationsDialog({
   selectedAccounts,
   allAccounts = [],
@@ -476,7 +593,9 @@ export function BatchOperationsDialog({
         a.manifest.name.toLowerCase().includes(debouncedFilterQuery.toLowerCase())
     })
 
-  const allTags = getAllTags()
+  // getAllTags scans the library; re-run when it changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const allTags = useMemo(() => getAllTags(), [getAllTags, library])
 
   const currentTagAddonsCount = selectedInstallTagName
     ? libraryArray.filter((addon) => addon.tags.includes(selectedInstallTagName)).length
@@ -599,15 +718,7 @@ export function BatchOperationsDialog({
   ])
 
   const toggleSavedAddon = (savedAddonId: string) => {
-    setSelectedSavedAddonIds((prev) => {
-      const newSet = new Set(prev)
-      if (newSet.has(savedAddonId)) {
-        newSet.delete(savedAddonId)
-      } else {
-        newSet.add(savedAddonId)
-      }
-      return newSet
-    })
+    setSelectedSavedAddonIds((prev) => toggleSetValue(prev, savedAddonId))
   }
 
   const toggleAddon = (addonId: string) => {
@@ -1386,99 +1497,33 @@ export function BatchOperationsDialog({
 
             {action === 'remove-addons' && (
               <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-card p-1 gap-3">
-                  <div className="space-y-0.5">
-                    <Label>Select Addons to Remove</Label>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        id="show-prot-remove"
-                        checked={showProtected}
-                        onCheckedChange={setShowProtected}
-                      />
-                      <span className="text-xs text-muted-foreground">Show Protected</span>
-                    </div>
-                  </div>
-                  <div className="flex gap-2 items-center w-full sm:w-auto">
-                    <div className="relative flex-1 sm:w-32">
-                      <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-                      <Input
-                        placeholder="Filter..."
-                        className="h-7 text-xs pl-7"
-                        value={filterQuery}
-                        onChange={e => handleFilterChange(e.target.value)}
-                      />
-                    </div>
-                    <div className="flex gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 text-xs text-primary px-2"
-                        onClick={() => setSelectedAddonIds(new Set(allAddons.map(i => i.addon.transportUrl)))}
-                      >
-                        All
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 text-xs text-muted-foreground px-2"
-                        onClick={() => setSelectedAddonIds(new Set())}
-                      >
-                        None
-                      </Button>
-                    </div>
-                  </div>
-                </div>
+                <AddonPickerHeader
+                  label="Select Addons to Remove"
+                  switchId="show-prot-remove"
+                  showProtected={showProtected}
+                  onShowProtectedChange={setShowProtected}
+                  filterQuery={filterQuery}
+                  onFilterChange={handleFilterChange}
+                  onSelectAll={() => setSelectedAddonIds(new Set(allAddons.map(i => i.addon.transportUrl)))}
+                  onSelectNone={() => setSelectedAddonIds(new Set())}
+                />
                 <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto bg-background">
                   {allAddons.length === 0 ? (
                     <p className="text-sm text-muted-foreground p-8 text-center italic">No add-ons found on selected accounts.</p>
                   ) : (
                     <div className="divide-y">
                       {allAddons.map((item) => (
-                        <label
+                        <AddonSelectRow
                           key={item.addon.transportUrl}
-                          className="flex items-center gap-3 p-3 hover:bg-muted/50 cursor-pointer transition-colors"
-                        >
-                          <input
-                            type="checkbox"
-                            data-theme-part="checkbox"
-                            className="rounded border-border/40 text-destructive focus:ring-destructive"
-                            checked={selectedAddonIds.has(item.addon.transportUrl)}
-                            onChange={() => toggleAddon(item.addon.transportUrl)}
-                          />
-                          <AddonIcon
-                            name={item.addon.metadata?.customName || item.addon.manifest.name || 'Addon'}
-                            logo={item.addon.metadata?.customLogo || item.addon.manifest.logo}
-                            alt={item.addon.manifest.name}
-                            className="h-8 w-8"
-                            textClassName="text-xs"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <p className="text-sm font-medium truncate">
-                                {item.addon.manifest.name}
-                                {allAddons.filter(a => a.addon.manifest.name === item.addon.manifest.name).length > 1 && (
-                                  <span className="text-xs text-muted-foreground ml-1 font-normal opacity-70">
-                                    ({item.addon.transportUrl.slice(-6)})
-                                  </span>
-                                )}
-                              </p>
-                              {(item.addon.flags?.protected || item.addon.flags?.official) && (
-                                <span data-theme-part="badge" className={`text-xs px-1.5 py-0.5 rounded-full whitespace-nowrap ${item.addon.flags?.protected
-                                  ? 'bg-warning/10 text-warning'
-                                  : 'bg-primary/12 text-primary'
-                                  }`}>
-                                  {item.addon.flags?.protected ? 'Protected' : 'Official'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="text-xs text-muted-foreground truncate font-mono">{item.addon.manifest.id}</p>
-                              <span data-theme-part="badge" className="text-xs text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded truncate max-w-[120px]">
-                                {item.accounts.length === selectedAccounts.length ? 'All selected' : item.accounts.map(a => maskedAccountLabel(a)).join(', ')}
-                              </span>
-                            </div>
-                          </div>
-                        </label>
+                          item={item}
+                          allAddons={allAddons}
+                          selectedAccounts={selectedAccounts}
+                          checked={selectedAddonIds.has(item.addon.transportUrl)}
+                          onToggle={() => toggleAddon(item.addon.transportUrl)}
+                          checkboxClassName="text-destructive focus:ring-destructive"
+                          detail={<p className="text-xs text-muted-foreground truncate font-mono">{item.addon.manifest.id}</p>}
+                          maskedAccountLabel={maskedAccountLabel}
+                        />
                       ))}
                     </div>
                   )}
@@ -1489,48 +1534,16 @@ export function BatchOperationsDialog({
 
             {action === 'update-addons' && (
               <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-card p-1 gap-3">
-                  <div className="space-y-0.5">
-                    <Label>Select Addons to Update</Label>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        id="show-prot-update"
-                        checked={showProtected}
-                        onCheckedChange={setShowProtected}
-                      />
-                      <span className="text-xs text-muted-foreground">Show Protected</span>
-                    </div>
-                  </div>
-                  <div className="flex gap-2 items-center w-full sm:w-auto">
-                    <div className="relative flex-1 sm:w-32">
-                      <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-                      <Input
-                        placeholder="Filter..."
-                        className="h-7 text-xs pl-7"
-                        value={filterQuery}
-                        onChange={e => handleFilterChange(e.target.value)}
-                      />
-                    </div>
-                    <div className="flex gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 text-xs text-primary px-2"
-                        onClick={() => setSelectedUpdateAddonIds(new Set(allAddons.map(i => i.addon.transportUrl)))}
-                      >
-                        All
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 text-xs text-muted-foreground px-2"
-                        onClick={() => setSelectedUpdateAddonIds(new Set())}
-                      >
-                        None
-                      </Button>
-                    </div>
-                  </div>
-                </div>
+                <AddonPickerHeader
+                  label="Select Addons to Update"
+                  switchId="show-prot-update"
+                  showProtected={showProtected}
+                  onShowProtectedChange={setShowProtected}
+                  filterQuery={filterQuery}
+                  onFilterChange={handleFilterChange}
+                  onSelectAll={() => setSelectedUpdateAddonIds(new Set(allAddons.map(i => i.addon.transportUrl)))}
+                  onSelectNone={() => setSelectedUpdateAddonIds(new Set())}
+                />
                 <p className="text-xs text-muted-foreground mb-2">
                   Checks selected add-ons again and uses the newest copy available.
                 </p>
@@ -1540,61 +1553,27 @@ export function BatchOperationsDialog({
                   ) : (
                     <div className="divide-y">
                       {allAddons.map((item) => (
-                        <label
+                        <AddonSelectRow
                           key={item.addon.transportUrl}
-                          className="flex items-center gap-3 p-3 hover:bg-muted/50 cursor-pointer transition-colors"
-                        >
-                          <input
-                            type="checkbox"
-                            data-theme-part="checkbox"
-                            className="rounded border-border/40 text-primary focus:ring-primary"
-                            checked={selectedUpdateAddonIds.has(item.addon.transportUrl)}
-                            onChange={() => {
-                              setSelectedUpdateAddonIds((prev) => {
-                                const newSet = new Set(prev)
-                                if (newSet.has(item.addon.transportUrl)) {
-                                  newSet.delete(item.addon.transportUrl)
-                                } else {
-                                  newSet.add(item.addon.transportUrl)
-                                }
-                                return newSet
-                              })
-                            }}
-                          />
-                          <AddonIcon
-                            name={item.addon.metadata?.customName || item.addon.manifest.name || 'Addon'}
-                            logo={item.addon.metadata?.customLogo || item.addon.manifest.logo}
-                            alt={item.addon.manifest.name}
-                            className="h-8 w-8"
-                            textClassName="text-xs"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <p className="text-sm font-medium truncate">
-                                {item.addon.manifest.name}
-                                {allAddons.filter(a => a.addon.manifest.name === item.addon.manifest.name).length > 1 && (
-                                  <span className="text-xs text-muted-foreground ml-1 font-normal opacity-70">
-                                    ({item.addon.transportUrl.slice(-6)})
-                                  </span>
-                                )}
-                              </p>
-                              {(item.addon.flags?.protected || item.addon.flags?.official) && (
-                                <span data-theme-part="badge" className={`text-xs px-1.5 py-0.5 rounded-full whitespace-nowrap ${item.addon.flags?.protected
-                                  ? 'bg-warning/10 text-warning'
-                                  : 'bg-primary/12 text-primary'
-                                  }`}>
-                                  {item.addon.flags?.protected ? 'Protected' : 'Official'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="text-xs text-muted-foreground truncate">v{item.addon.manifest.version}</p>
-                              <span data-theme-part="badge" className="text-xs text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded truncate max-w-[120px]">
-                                {item.accounts.length === selectedAccounts.length ? 'All selected' : item.accounts.map(a => maskedAccountLabel(a)).join(', ')}
-                              </span>
-                            </div>
-                          </div>
-                        </label>
+                          item={item}
+                          allAddons={allAddons}
+                          selectedAccounts={selectedAccounts}
+                          checked={selectedUpdateAddonIds.has(item.addon.transportUrl)}
+                          onToggle={() => {
+                            setSelectedUpdateAddonIds((prev) => {
+                              const newSet = new Set(prev)
+                              if (newSet.has(item.addon.transportUrl)) {
+                                newSet.delete(item.addon.transportUrl)
+                              } else {
+                                newSet.add(item.addon.transportUrl)
+                              }
+                              return newSet
+                            })
+                          }}
+                          checkboxClassName="text-primary focus:ring-primary"
+                          detail={<p className="text-xs text-muted-foreground truncate">v{item.addon.manifest.version}</p>}
+                          maskedAccountLabel={maskedAccountLabel}
+                        />
                       ))}
                     </div>
                   )}

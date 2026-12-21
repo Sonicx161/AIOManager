@@ -1,20 +1,12 @@
 import { create } from 'zustand'
 import {
-  deriveKeyAndHash,
-  deriveVerifiedKey,
-  deriveSyncKeyRaw,
-  cachePreparedSyncKey,
-  generateSalt,
-  hashPassword,
-  loadSalt,
-  saveSalt,
-  loadPasswordHash,
-  savePasswordHash,
   saveSessionKey,
   loadSessionKey,
   clearSessionKey,
   clearSyncKeyCache,
-} from '@/lib/crypto'
+  loadSalt,
+  loadPasswordHash,
+} from '@/lib/session-key'
 import { findVaultRestorableDeviceRecord } from '@/lib/boot-session-restore'
 import { saveSessionCredentialForPassword } from '@/lib/session-credential'
 import { wipeAllData } from '@/lib/storage-reset'
@@ -95,6 +87,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       throw new Error('Password must be at least 8 characters')
     }
 
+    const { generateSalt, deriveKeyAndHash, saveSalt, savePasswordHash } = await import('@/lib/crypto')
     const salt = saltOverride ?? generateSalt()
     const { hash, key } = await deriveKeyAndHash(String(password), salt)
 
@@ -126,6 +119,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   },
 
   unlock: async (password: string) => {
+    const { deriveVerifiedKey, deriveSyncKeyRaw, cachePreparedSyncKey } = await import('@/lib/crypto')
     const salt = loadSalt()
     const storedHash = loadPasswordHash()
 
@@ -208,6 +202,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
    */
 
   unlockFromSync: async (password: string, saltBase64?: string, options?: SyncUnlockOptions) => {
+    const { generateSalt, deriveKeyAndHash, hashPassword, saveSalt, savePasswordHash } = await import('@/lib/crypto')
     let salt: Uint8Array | null = null
 
     if (saltBase64) {

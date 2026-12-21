@@ -1,7 +1,7 @@
 import { isUnresolvedActivityName } from './activity-metadata-overlay.ts'
 import { buildRuntimeIndex, computeWatchHours, hoursRowFromItem } from './watch-hours.ts'
 
-export interface LibraryStatsEntry {
+interface LibraryStatsEntry {
     itemId: string
     name: string
     type: string
@@ -19,7 +19,7 @@ export interface LibraryStatsEntry {
     savedEpisodes?: { episodeCount: number }
 }
 
-export interface LibraryStats {
+interface LibraryStats {
     movies: number
     episodes: number
     watchMs: number

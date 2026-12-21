@@ -1,10 +1,9 @@
 /**
- * Transport seam for the Dashboard API client: swap the network layer in tests
- * and in the dev mock. Kept dependency-free so admin.ts and admin-mock.ts can
- * both import it under node:test.
+ * Transport seam for the Dashboard API client: swap the network layer in tests.
+ * Kept dependency-free so admin.ts and tests can import it under node:test.
  */
 
-export interface AdminTransportFetch {
+interface AdminTransportFetch {
     /** Mirrors fetch for a request that already carries method, headers and body. */
     (path: string, init: RequestInit): Promise<{ status: number; body: string; headers?: Record<string, string> }>
 }
@@ -13,12 +12,6 @@ export interface AdminTransport {
     fetch: AdminTransportFetch
     /** SSE stand-in so the mock can drive the live tail. */
     streamLogs?: (handlers: { onLine: (line: never) => void; onOpen?: () => void; onError?: (error: Event, closed: boolean) => void }) => () => void
-}
-
-export interface LogsStreamHandlers {
-    onLine: (line: { seq: number; at: string; level: 'info' | 'warn' | 'error'; module: string; message: string }) => void
-    onOpen?: () => void
-    onError?: (error: Event, closed: boolean) => void
 }
 
 let transport: AdminTransport | null = null
@@ -50,7 +43,7 @@ export function currentTransport(): AdminTransport {
     return transport ?? { fetch: realFetch }
 }
 
-export async function realFetch(path: string, init: RequestInit): Promise<{ status: number; body: string; headers: Record<string, string> }> {
+async function realFetch(path: string, init: RequestInit): Promise<{ status: number; body: string; headers: Record<string, string> }> {
     const res = await fetch(path, { ...init, credentials: 'include' })
     const body = await res.text().catch(() => '')
     const headers: Record<string, string> = {}

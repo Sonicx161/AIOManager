@@ -10,10 +10,9 @@ import type { ActivityItem } from '../types/activity.ts'
 import { isImdbId, metahubPosterUrl } from './activity-artwork.ts'
 import { parseKitsuId } from './kitsu-meta.ts'
 import { normalizeWatcherTitle, watcherIdentityKeys } from './watcher-identity.ts'
-
 // Same shape as the inline regex kept in useWatchHistory.ts / ActivityPage.tsx:
 // an anchored, full-match raw provider id is a placeholder, not a title.
-const RAW_IDENTIFIER_NAME_RE = /^(tt\d{7,}|kitsu:\d+(?::\d+){0,2}|mv:\d+|show:\d+|tmdb:\d+|mal:\d+|anilist:\d+|anidb:\d+|tvdb:\d+)$/i
+import { RAW_IDENTIFIER_NAME_RE } from './raw-identifier.ts'
 
 export interface ResolvedMetadata {
     name: string
@@ -51,7 +50,7 @@ export function metadataTargetKey(target: PendingMetadataTarget): string {
  */
 const unresolvedCandidatesCache = new WeakMap<object, PendingMetadataTarget[]>()
 
-export function collectUnresolvedMetadataTargets(
+function collectUnresolvedMetadataTargets(
     history: Array<Pick<ActivityItem, 'itemId' | 'uniqueItemId' | 'name' | 'poster' | 'type'>>,
     resolved: { has(itemId: string): boolean },
 ): PendingMetadataTarget[] {
@@ -116,7 +115,7 @@ export function selectMetadataBatch(
         .slice(0, limit)
 }
 
-export interface TitleSearchCandidate {
+interface TitleSearchCandidate {
     id: string
     type: string
     name: string

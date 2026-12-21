@@ -150,7 +150,7 @@ export function encodeWatchDelta(base: WatchSyncPayload, target: WatchSyncPayloa
     return patch
 }
 
-function applyPatchToEvents(events: WatchEvent[], patch: WatchDeltaEventPatch): WatchEvent[] {
+export function applyEventPatch(events: WatchEvent[], patch: WatchDeltaEventPatch): WatchEvent[] {
     const remove = patch.remove.length > 0 ? new Set(patch.remove) : null
     const kept = remove ? events.filter(event => !remove.has(event.id)) : events.slice()
     const positions = new Map<string, number>()
@@ -198,7 +198,7 @@ export function applyWatchDeltaChain(baseJson: string, deltas: WatchDelta[]): st
     let deleted = base.deletedWatchEvents ?? {}
     for (const delta of deltas) {
         if (!delta || delta.v !== 1) return null
-        if (delta.events) events = applyPatchToEvents(events, delta.events)
+        if (delta.events) events = applyEventPatch(events, delta.events)
         if (delta.snapshot) snapshot = applyPatchToSnapshot(snapshot, delta.snapshot)
         if (delta.rollups !== undefined) rollups = delta.rollups
         if (delta.deleted) {

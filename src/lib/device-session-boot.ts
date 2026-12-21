@@ -13,17 +13,17 @@ import { unwrapBlob, type DeviceSecretBundle } from './device-credential.ts'
  * remembered session until the next manual login.
  */
 
-export interface StoreHydrationApi {
+interface StoreHydrationApi {
     hasHydrated(): boolean
     onFinishHydration(cb: () => void): () => void
 }
 
-export interface SyncStoreLike {
+interface SyncStoreLike {
     getState(): { auth: { id: string; password: string; isAuthenticated: boolean } }
     persist: StoreHydrationApi
 }
 
-export interface AuthStoreLike {
+interface AuthStoreLike {
     getState(): { isLocked: boolean; encryptionKey: CryptoKey | null; initialize(): Promise<void> }
 }
 
@@ -43,7 +43,7 @@ export type BootReactivationOutcome =
               | 'corrupt'
       }
 
-export interface ReactivationOptions {
+interface ReactivationOptions {
     /** How long to wait for persist hydration before proceeding with the current snapshot. */
     hydrationTimeoutMs?: number
     hasSessionCredential?: (accountId: string) => boolean
@@ -54,7 +54,7 @@ export interface ReactivationOptions {
  * `timeoutMs`, so a broken storage layer can never wedge boot - the state guards in
  * resolveBootReactivation still apply to whatever snapshot exists by then).
  */
-export async function waitForStoreHydration(store: SyncStoreLike, timeoutMs = 2000): Promise<void> {
+async function waitForStoreHydration(store: SyncStoreLike, timeoutMs = 2000): Promise<void> {
     if (store.persist.hasHydrated()) return
     await new Promise<void>((resolve) => {
         let settled = false
@@ -80,7 +80,7 @@ export async function waitForStoreHydration(store: SyncStoreLike, timeoutMs = 20
     })
 }
 
-async function loadCurrentRecord(): Promise<DeviceRecord | null> {
+export async function loadCurrentRecord(): Promise<DeviceRecord | null> {
     const record = await getAnyRecord()
     if (!record) return null
     if (isRecordExpired(record)) {

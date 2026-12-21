@@ -26,7 +26,6 @@ interface VaultStore extends VaultState {
     addKey: (key: Omit<VaultKey, 'id' | 'updatedAt'>) => Promise<void>
     removeKey: (id: string) => Promise<void>
     updateKey: (id: string, key: Partial<VaultKey>) => Promise<void>
-    moveKey: (id: string, direction: 'up' | 'down') => Promise<void>
     clearVault: () => Promise<void>
     resetRuntime: () => void
     importVault: (keys: VaultKey[], tombstones?: VaultTombstone[], ownership?: SyncOwnership) => Promise<void>
@@ -213,41 +212,6 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
             if (generation === _vaultRuntimeGeneration) set({ saveFailed: true })
         })
         return op
-    },
-
-    moveKey: (id, direction) => {
-        const generation = _vaultRuntimeGeneration
-        _vaultQueue = _vaultQueue.then(async () => {
-            if (generation !== _vaultRuntimeGeneration) return
-            const { encryptionKey } = useAuthStore.getState()
-            if (!encryptionKey) throw new Error('Session expired. Sign in again to continue.')
-
-            const keys = [...get().keys]
-            const index = keys.findIndex((k) => k.id === id)
-            if (index === -1) return
-
-            const newIndex = direction === 'up' ? index - 1 : index + 1
-            if (newIndex < 0 || newIndex >= keys.length) return
-
-            const [removed] = keys.splice(index, 1)
-            keys.splice(newIndex, 0, removed)
-
-            try {
-                const encryptedData = await encrypt(JSON.stringify(keys), encryptionKey)
-                if (generation !== _vaultRuntimeGeneration) return
-                await localforage.setItem(STORAGE_KEY, encryptedData)
-            } catch (err) {
-                if (import.meta.env.DEV) console.error('[VaultStore] Failed to persist moveKey:', err)
-                throw new Error('Failed to reorder keys in vault. Please try again.')
-            }
-
-            if (generation !== _vaultRuntimeGeneration) return
-            set({ keys, saveFailed: false })
-            triggerSync()
-        }).catch(() => {
-            if (generation === _vaultRuntimeGeneration) set({ saveFailed: true })
-        })
-        return _vaultQueue
     },
 
     clearVault: async () => {

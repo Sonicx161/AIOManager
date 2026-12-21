@@ -5,15 +5,15 @@
 // Scope: the Jellyfin family only. Native Jellyfin users (facades excluded,
 // they have their own rows) plus one link-only row per AIOStreams and
 // AIOMetadata instance the account is signed into through a Jellyfin
-// connection (a plain Stremio addon alone has no Jellyfin login picture). Stremio, Nuvio and
-// RealStream rows were removed with their write paths; pull apps (Hydra,
+// connection (a plain Stremio addon alone has no Jellyfin login picture). Stremio and
+// Nuvio rows were removed with their write paths; pull apps (Hydra,
 // Fusion) never appear because they have no picture surface.
 
 import type { Account } from '../../types/account.ts'
 import type { Connection } from '../../types/connection.ts'
 import type { PictureRow } from './types.ts'
 
-export interface FacadeInstanceHint {
+interface FacadeInstanceHint {
     baseUrl: string
     uuid: string
     /** Config password resolvable (vault unlocked); without it the row stays but cannot write. */
@@ -64,7 +64,7 @@ export function facadeInstanceHasLogin(
     return matches.some(l => l.userKeys.includes(instance.uuid))
 }
 
-export interface PictureTargetsInput {
+interface PictureTargetsInput {
     account: Pick<Account, 'connections' | 'addons'>
     /** AIOStreams instances parsed from this account's addons, passwords pre-resolved. */
     aiostreamsInstances?: FacadeInstanceHint[]

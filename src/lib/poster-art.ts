@@ -31,7 +31,7 @@ export function artIdentity(input: { imdbId?: string; tmdbId?: number; itemType?
     return null
 }
 
-export function isArtFailed(base: string, now = Date.now()): boolean {
+function isArtFailed(base: string, now = Date.now()): boolean {
     const entry = failedAt.get(base)
     if (!entry) return false
     const age = now - entry.at

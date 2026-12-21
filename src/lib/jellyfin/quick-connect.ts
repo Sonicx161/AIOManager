@@ -10,12 +10,12 @@ export const QUICK_CONNECT_TTL_MS = 5 * 60_000
 /** Spec: poll every 2 to 3 seconds. */
 export const QUICK_CONNECT_POLL_MS = 2500
 
-export type QuickConnectOutcome =
+type QuickConnectOutcome =
     | { kind: 'approved'; secret: string }
     | { kind: 'expired' }
     | { kind: 'unavailable' }
 
-export interface QuickConnectRunnerOptions {
+interface QuickConnectRunnerOptions {
     signal: AbortSignal
     onCode: (code: string, expiresAt: number) => void
     ttlMs?: number
@@ -76,7 +76,7 @@ export async function runQuickConnect(client: QuickConnectProbe, options: QuickC
     }
 }
 
-export interface QuickConnectAttempt {
+interface QuickConnectAttempt {
     /** Attempt id captured at initiate; any restart or cancel invalidates it. */
     generation: number
     /** Normalized server identity captured at initiate. */

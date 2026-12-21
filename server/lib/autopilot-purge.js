@@ -67,7 +67,7 @@ export function normalizePurgeReview(reviewed) {
     return out
 }
 
-export function buildPurgePreview(rows, { selection, localRuleIds, now = Date.now() } = {}) {
+function buildPurgePreview(rows, { selection, localRuleIds, now = Date.now() } = {}) {
     const local = Array.isArray(localRuleIds) ? new Set(localRuleIds.filter(id => typeof id === 'string')) : null
     const normalizedSelection = normalizePurgeSelection(selection)
     const rules = (rows || [])
@@ -186,7 +186,7 @@ export function comparePurgeReview({ reviewed, currentRows, revision, expectAll 
 
 // Matching stats and history go with the exact rules, before the rules are gone
 // (a history delete that joins autopilot_rules afterwards would match nothing).
-export async function cleanupRuleAuxiliary(tx, ruleIds) {
+async function cleanupRuleAuxiliary(tx, ruleIds) {
     let stats = 0
     let history = 0
     for (const ids of chunksOf([...new Set(ruleIds)])) {

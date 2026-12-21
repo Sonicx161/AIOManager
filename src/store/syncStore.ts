@@ -93,7 +93,7 @@ import { exportAvatarValue } from '@/lib/avatar-export'
 import type { useWatchEventStore } from '@/store/watchEventStore'
 import { createSyncChangeListener } from './sync-change-listener'
 import { accountNoteProjection, singleAccountNoteChange } from './sync-account-note'
-import { parseSectionedEnvelope, decryptSectionedEnvelope, sealSections, sectionPlaintexts, sha256Hex, changedSections, SECTION_NAMES, type SectionName } from '@/lib/sync-sections'
+import { parseSectionedEnvelope, decryptSectionedEnvelope, sealSections, sectionPlaintexts, sectionPlaintextsFromParts, sha256Hex, changedSections, SECTION_NAMES, type SectionName } from '@/lib/sync-sections'
 import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY_CACHE_LIMIT, publishEditedPrimary, type AccountNoteEdit, type SavedPrimary } from './sync-primary-publish'
 import { readCommittedNote, readNoteNotice } from './sync-direct-note'
 import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
@@ -2284,7 +2284,7 @@ export const useSyncStore = create<SyncState>()(
                         const { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents, ...primary } = state
                         return { primary, watch: { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents } }
                     })() : null
-                    const { full: serializedPrimary, skipInput } = serializeStateForPush(splitInput?.primary ?? state)
+                    const { full: serializedPrimary, skipInput, parts: primaryParts, skipParts } = serializeStateForPush(splitInput?.primary ?? state)
                     const limit = 100 * 1024 * 1024
                     const scope = JSON.stringify([apiPath, auth.id, ownership.workspace])
                     const credentialProof = splitSalt && (auth.password || sessionCred)
@@ -2361,8 +2361,8 @@ export const useSyncStore = create<SyncState>()(
                         return getActiveDeviceSyncKey()
                     }
                     if (sectionedEnabled && !splitInput) {
-                        sectionPlaintextsNow = sectionPlaintexts(state)
-                        const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
+                        sectionPlaintextsNow = sectionPlaintextsFromParts(primaryParts)
+                        const skipPlaintexts = sectionPlaintextsFromParts(skipParts)
                         const hashEntries = await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))
                         sectionSkipHashesNow = Object.fromEntries(hashEntries) as Record<SectionName, string>
                         sectionChangedNow = changedSections(sectionSkipHashesNow, syncRuntime.lastSyncedSectionSkipHashes)
@@ -2472,7 +2472,7 @@ export const useSyncStore = create<SyncState>()(
                             && previous.scope === scope && previous.salt === splitSalt
                             && previous.revision === get().lastSyncedCloudEtag
                         const reuse = baseUsable && previous.digest === watchDigest
-                        encrypted = await seal(JSON.stringify({ ...splitInput.primary, syncedAt }))
+                        encrypted = await seal(stampFullState(serializedPrimary))
                         if (reuse) {
                             splitWatch = { digest: watchDigest, body: { retainWatchBlob: true } }
                         } else {

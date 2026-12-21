@@ -7,7 +7,7 @@ export const PROVIDER_LOOKUP_CHUNK = 25
 const PROVIDER_LOOKUP_PAGE = 200
 const PROVIDER_LOOKUP_MAX_PAGES = 5
 
-export interface ProviderLookupClient {
+interface ProviderLookupClient {
     queryUserItemsPage(accessToken: string, userId: string, query: JellyfinItemQuery, signal?: AbortSignal): Promise<{ items: JellyfinItem[]; total: number | null }>
 }
 
@@ -18,7 +18,7 @@ export class ProviderFilterIgnoredError extends Error {
     }
 }
 
-export interface ProviderIdLookup {
+interface ProviderIdLookup {
     prime(kind: ProviderLookupKind, values: string[], signal: AbortSignal): Promise<void>
     find(kind: ProviderLookupKind, values: string[], signal: AbortSignal): Promise<JellyfinItem[] | null>
     clear(): void

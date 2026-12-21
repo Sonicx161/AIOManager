@@ -46,7 +46,7 @@ export type StremioSyncRepairResult =
 /** Ownership fingerprint of the world the repair asserts about, captured twice:
  *  once before the upload await and once after. Reference equality on vaultKeyRef
  *  mirrors the activity-server guard: a rotation swaps the key object. */
-export interface StremioSyncRepairSession {
+interface StremioSyncRepairSession {
     workspaceId: string
     authId: string
     isAuthenticated: boolean
@@ -56,7 +56,7 @@ export interface StremioSyncRepairSession {
 
 /** One native Stremio login as stored: identity + enabled + SEALED credential values.
  *  Comparing sealed bytes is credential identity without ever decrypting. */
-export interface StremioSyncLoginFacts {
+interface StremioSyncLoginFacts {
     connectionId: string
     enabled: boolean
     authKey: string
@@ -64,7 +64,7 @@ export interface StremioSyncLoginFacts {
 }
 
 /** Exact per-platform credential identity for a native connection. */
-export interface NativeSyncLoginFacts {
+interface NativeSyncLoginFacts {
     connectionId: string
     platform: string
     enabled: boolean
@@ -74,7 +74,7 @@ export interface NativeSyncLoginFacts {
 }
 
 /** Exact per-account Stremio credential identity; any byte change withholds success. */
-export interface StremioCredentialFacts {
+interface StremioCredentialFacts {
     /** Raw primary connection pointer; null when unset. */
     primaryConnectionId: string | null
     /** Effective canonical login id (the primary when it is Stremio, else the first
@@ -90,7 +90,7 @@ export interface StremioCredentialFacts {
 }
 
 /** Preconditions that made the warning render: account, API key, uploadable credential. */
-export interface StremioSyncRepairAccountState {
+interface StremioSyncRepairAccountState {
     exists: boolean
     apiKey: string
     /** null = no client-side Stremio credential at all. */
@@ -100,7 +100,7 @@ export interface StremioSyncRepairAccountState {
     heldPlatforms?: string[]
 }
 
-export interface StremioSyncRepairDeps {
+interface StremioSyncRepairDeps {
     accountId: string
     getSession: () => StremioSyncRepairSession
     getAccountState: (accountId: string) => StremioSyncRepairAccountState

@@ -1,7 +1,7 @@
 import { getEpisodeIdentity } from '@/lib/activity-utils'
 import { canonicalEpisodeIdentity } from '@/lib/activity-id-alias'
 
-export interface LiveOverlayEvent {
+interface LiveOverlayEvent {
     id: string
     accountId: string
     sourceConnectionId?: string
@@ -14,7 +14,7 @@ export interface LiveOverlayEvent {
     detected_ts: number
 }
 
-export interface LiveOverlayMatch {
+interface LiveOverlayMatch {
     itemId: string
     uniqueItemId?: string
     season?: number

@@ -1,5 +1,5 @@
 // Known public instances, curated; extend as the ecosystem changes
-export interface KnownInstance {
+interface KnownInstance {
     name: string
     baseUrl: string
 }
@@ -31,7 +31,7 @@ export const KNOWN_AIOMETADATA_INSTANCES: KnownInstance[] = [
     { name: 'Wizaardd', baseUrl: 'https://aiometadata.forthewizards.uk' },
 ]
 
-export interface InstanceSelectOption {
+interface InstanceSelectOption {
     value: string
     label: string
 }

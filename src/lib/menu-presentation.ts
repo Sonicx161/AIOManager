@@ -1,5 +1,4 @@
 export const PHONE_QUERY = '(max-width: 639px)'
-export const PHONE_MAX_WIDTH = 639
 
 export type MenuPresentation = 'popover' | 'sheet'
 

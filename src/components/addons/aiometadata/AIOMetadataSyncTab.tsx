@@ -11,9 +11,11 @@ import { AddonIcon } from '@/components/ui/addon-icon'
 import { Tooltip, TooltipTrigger } from '@/components/ui/tooltip'
 import { EmptyState } from '@/components/common/EmptyState'
 import { SectionPreview } from '@/components/addons/aiostreams/SectionPreview'
+import { SyncResultStat } from '@/components/addons/shared/addon-workspace-ui'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { mapConcurrent } from '@/lib/concurrency'
+import { useAddonTargetSelection } from '@/hooks/useAddonTargetSelection'
 import { useAccountStore } from '@/store/accountStore'
 import { useNavigate } from 'react-router-dom'
 import { useCredentialSaveQueue } from '@/components/addons/credential-save'
@@ -40,6 +42,17 @@ import {
     stripAIOMetadataTrackerCredentials,
     AIOMetadataConfigConflictError,
 } from '@/lib/aiometadata-utils'
+import {
+    configsDiffer,
+    withoutKeys,
+    preserveFields,
+    getGroupData,
+    selectSyncConfig,
+    selectNewSyncConfig,
+    formatHost,
+    makeTargetDomId,
+    toggleSetValue,
+} from '@/lib/addon-sync-workspace'
 import {
     Loader2, ArrowRightLeft, Eye, EyeOff, ListChecks, ClipboardCheck,
     CheckCircle2, XCircle, AlertTriangle, RotateCw, Search, UserPlus,
@@ -141,44 +154,8 @@ const GROUP_LABEL: Record<string, string> = {
     [BRANDING_KEY]: 'Addon name',
 }
 
-function stableStringify(value: unknown): string {
-    const normalize = (input: unknown): unknown => {
-        if (input === undefined) return undefined
-        if (input === null || typeof input !== 'object') return input
-        if (Array.isArray(input)) return input.map(normalize)
-        return Object.keys(input as Record<string, unknown>).sort().reduce<Record<string, unknown>>((acc, key) => {
-            const next = normalize((input as Record<string, unknown>)[key])
-            if (next !== undefined) acc[key] = next
-            return acc
-        }, {})
-    }
-    return JSON.stringify(normalize(value))
-}
-
-function changed(a: unknown, b: unknown): boolean {
-    return stableStringify(a) !== stableStringify(b)
-}
-
-function copyFields(next: Record<string, unknown>, source: Record<string, unknown>, fields: readonly string[]) {
-    for (const key of fields) {
-        if (source[key] !== undefined) next[key] = cloneAIOMetadataConfig({ v: source[key] }).v
-        else delete next[key]
-    }
-}
-
-function preserveFields(next: Record<string, unknown>, target: Record<string, unknown>, fields: readonly string[]) {
-    for (const key of fields) {
-        if (target[key] !== undefined) next[key] = target[key]
-        else delete next[key]
-    }
-}
-
-function groupData(config: Record<string, unknown>, key: string): unknown {
-    const fields = key === BRANDING_KEY ? AIOMETADATA_BRANDING_KEYS : getSyncGroupFields(key)
-    if (fields.length === 1) return config[fields[0]]
-    const data: Record<string, unknown> = {}
-    for (const field of fields) if (config[field] !== undefined) data[field] = config[field]
-    return Object.keys(data).length > 0 ? data : undefined
+function groupFields(key: string): readonly string[] {
+    return key === BRANDING_KEY ? AIOMETADATA_BRANDING_KEYS : getSyncGroupFields(key)
 }
 
 // Every config key surfaced by a group/branding row, plus the keys the sync always preserves.
@@ -189,12 +166,6 @@ const SHOWN_FIELDS = [
     ...AIOMETADATA_SESSION_KEYS,
     ...AIOMETADATA_TARGET_LOCAL_KEYS,
 ]
-
-function withoutKeys(config: Record<string, unknown>, keys: string[]): Record<string, unknown> {
-    const next = { ...config }
-    for (const key of keys) delete next[key]
-    return next
-}
 
 function groupSummary(config: Record<string, unknown>, key: string): string {
     if (key === BRANDING_KEY) {
@@ -211,12 +182,15 @@ function buildPlannedConfig(
     selectedGroups: Set<string>,
     copyBranding: boolean
 ): Record<string, unknown> {
-    const next = mode === 'full' ? cloneAIOMetadataConfig(source) : cloneAIOMetadataConfig(target)
-    if (mode === 'sections') {
-        for (const key of selectedGroups) copyFields(next, source, getSyncGroupFields(key))
-    }
-    if (copyBranding) copyFields(next, source, AIOMETADATA_BRANDING_KEYS)
-    else preserveFields(next, target, AIOMETADATA_BRANDING_KEYS)
+    const next = selectSyncConfig({
+        source,
+        target,
+        mode,
+        selectedGroups,
+        copyBranding,
+        getFields: groupFields,
+        brandingKeys: AIOMETADATA_BRANDING_KEYS,
+    })
     // The update API replaces the record verbatim, so always keep the target's own
     // session/setup state rather than the source's (or none at all).
     preserveFields(next, target, AIOMETADATA_SESSION_KEYS)
@@ -232,12 +206,14 @@ function buildNewConfig(
     selectedGroups: Set<string>,
     copyBranding: boolean
 ): Record<string, unknown> {
-    const next: Record<string, unknown> = mode === 'full' ? cloneAIOMetadataConfig(source) : {}
-    if (mode === 'sections') {
-        for (const key of selectedGroups) copyFields(next, source, getSyncGroupFields(key))
-    }
-    if (copyBranding) copyFields(next, source, AIOMETADATA_BRANDING_KEYS)
-    else for (const key of AIOMETADATA_BRANDING_KEYS) delete next[key]
+    const next = selectNewSyncConfig({
+        source,
+        mode,
+        selectedGroups,
+        copyBranding,
+        getFields: groupFields,
+        brandingKeys: AIOMETADATA_BRANDING_KEYS,
+    })
     // A new user has no rows behind the source's token ids either.
     stripAIOMetadataTrackerCredentials(next)
     return sanitizeAIOMetadataConfigForCreate(next)
@@ -248,14 +224,6 @@ function getPreservedLabels(mode: SyncMode, copyBranding: boolean): string[] {
     if (mode === 'sections') labels.push('unselected settings groups')
     if (!copyBranding) labels.push('target addon name')
     return labels
-}
-
-function formatHost(url: string): string {
-    try { return new URL(url).host } catch { return url.replace(/^https?:\/\//, '').replace(/\/$/, '') }
-}
-
-function getTargetDomId(target: TargetOption): string {
-    return `aiometadata-target-${target.accountId}-${target.uuid}`.replace(/[^a-zA-Z0-9_-]/g, '-')
 }
 
 export function AIOMetadataSyncTab({
@@ -275,10 +243,21 @@ export function AIOMetadataSyncTab({
     const [syncMode, setSyncMode] = useState<SyncMode>('full')
     const [selectedGroups, setSelectedGroups] = useState<Set<string>>(new Set())
     const [copyBranding, setCopyBranding] = useState(false)
-    const [selectedTargets, setSelectedTargets] = useState<Map<string, string>>(new Map())
-    const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({})
+    const {
+        selectedTargets,
+        setSelectedTargets,
+        showPasswords,
+        togglePasswordVisibility,
+        targetQuery,
+        setTargetQuery,
+        filteredTargets,
+        groupedTargets,
+        allVisibleSelected,
+        toggleTarget,
+        setTargetPassword,
+        toggleVisibleTargets,
+    } = useAddonTargetSelection({ targetOptions, getStoredPassword: getStoredAIOMetadataPassword })
     const [addonPassword, setAddonPassword] = useState('')
-    const [targetQuery, setTargetQuery] = useState('')
     const [phase, setPhase] = useState<Phase>('select')
     const [previews, setPreviews] = useState<Map<string, TargetPreview>>(new Map())
     const [previewAt, setPreviewAt] = useState<number | null>(null)
@@ -314,14 +293,6 @@ export function AIOMetadataSyncTab({
     }, [retryCredentialSave, toast])
 
     useEffect(() => {
-        const valid = new Set(targetOptions.map(t => t.transportUrl))
-        setSelectedTargets(prev => {
-            const next = new Map(Array.from(prev.entries()).filter(([url]) => valid.has(url)))
-            return next.size === prev.size ? prev : next
-        })
-    }, [targetOptions])
-
-    useEffect(() => {
         const valid = new Set(missingAccounts.map(a => a.accountId))
         setCreateIds(prev => {
             const next = new Set(Array.from(prev).filter(id => valid.has(id)))
@@ -332,22 +303,9 @@ export function AIOMetadataSyncTab({
     const selectableGroupKeys = useMemo(() => AIOMETADATA_SYNC_GROUPS.map(g => g.key), [])
     const editingLocked = phase !== 'select'
 
-    const filteredTargets = useMemo(() => {
-        const query = targetQuery.trim().toLowerCase()
-        if (!query) return targetOptions
-        return targetOptions.filter(t => [t.addonName, t.accountName, t.baseUrl, t.uuid, formatHost(t.baseUrl)].join(' ').toLowerCase().includes(query))
-    }, [targetOptions, targetQuery])
-
-    const groupedTargets = useMemo(() => {
-        const groups = new Map<string, TargetOption[]>()
-        filteredTargets.forEach(t => groups.set(t.baseUrl, [...(groups.get(t.baseUrl) ?? []), t]))
-        return Array.from(groups.entries()).map(([baseUrl, targets]) => ({ baseUrl, targets }))
-    }, [filteredTargets])
-
     const savedPasswordCount = useMemo(() => targetOptions.filter(t => getStoredAIOMetadataPassword(t.baseUrl, t.uuid)).length, [targetOptions])
 
     const allGroupsSelected = selectableGroupKeys.length > 0 && selectableGroupKeys.every(k => selectedGroups.has(k))
-    const allVisibleSelected = filteredTargets.length > 0 && filteredTargets.every(t => selectedTargets.has(t.transportUrl))
     const allCreateSelected = missingAccounts.length > 0 && missingAccounts.every(a => createIds.has(a.accountId))
     const allPasswordsFilled = Array.from(selectedTargets.values()).every(p => p.trim().length > 0)
     const selectedMissingPasswordCount = Array.from(selectedTargets.values()).filter(p => !p.trim()).length
@@ -368,39 +326,9 @@ export function AIOMetadataSyncTab({
         return copyBranding ? [...keys, BRANDING_KEY] : keys
     }, [syncMode, selectedGroups, selectableGroupKeys, copyBranding])
 
-    const toggleGroup = (key: string) => setSelectedGroups(prev => {
-        const next = new Set(prev)
-        if (next.has(key)) next.delete(key); else next.add(key)
-        return next
-    })
+    const toggleGroup = (key: string) => setSelectedGroups(prev => toggleSetValue(prev, key))
 
-    const toggleTarget = (target: TargetOption) => setSelectedTargets(prev => {
-        const next = new Map(prev)
-        if (next.has(target.transportUrl)) next.delete(target.transportUrl)
-        else next.set(target.transportUrl, getStoredAIOMetadataPassword(target.baseUrl, target.uuid) || '')
-        return next
-    })
-
-    const setTargetPassword = (url: string, password: string) => setSelectedTargets(prev => {
-        const next = new Map(prev)
-        next.set(url, password)
-        return next
-    })
-
-    const toggleVisibleTargets = () => setSelectedTargets(prev => {
-        const next = new Map(prev)
-        filteredTargets.forEach(t => {
-            if (allVisibleSelected) next.delete(t.transportUrl)
-            else next.set(t.transportUrl, getStoredAIOMetadataPassword(t.baseUrl, t.uuid) || '')
-        })
-        return next
-    })
-
-    const toggleCreate = (accountId: string) => setCreateIds(prev => {
-        const next = new Set(prev)
-        if (next.has(accountId)) next.delete(accountId); else next.add(accountId)
-        return next
-    })
+    const toggleCreate = (accountId: string) => setCreateIds(prev => toggleSetValue(prev, accountId))
 
     const resetToSelect = useCallback(() => {
         setPhase('select')
@@ -427,11 +355,11 @@ export function AIOMetadataSyncTab({
                     label: GROUP_LABEL[key] ?? key,
                     sourceSummary: groupSummary(planned, key),
                     targetSummary: groupSummary(targetConfig, key),
-                    changed: changed(groupData(targetConfig, key), groupData(planned, key)),
+                    changed: configsDiffer(getGroupData(targetConfig, groupFields(key)), getGroupData(planned, groupFields(key))),
                 }))
                 // Full mode copies the whole source config, so surface any change to keys that
                 // have no dedicated group row (otherwise the preview under-reports the write).
-                if (syncMode === 'full' && changed(withoutKeys(targetConfig, SHOWN_FIELDS), withoutKeys(planned, SHOWN_FIELDS))) {
+                if (syncMode === 'full' && configsDiffer(withoutKeys(targetConfig, SHOWN_FIELDS), withoutKeys(planned, SHOWN_FIELDS))) {
                     diffEntries.push({ section: 'otherSettings', label: 'Other settings', sourceSummary: 'Will update', targetSummary: 'Different', changed: true })
                 }
                 return {
@@ -646,7 +574,7 @@ export function AIOMetadataSyncTab({
         setResults([])
         setPreviews(new Map())
         setPhase('select')
-    }, [results])
+    }, [results, setSelectedTargets])
 
     const handleCreate = useCallback(async () => {
         if (!canCreate) return
@@ -742,7 +670,7 @@ export function AIOMetadataSyncTab({
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                 {AIOMETADATA_SYNC_GROUPS.map(group => {
                                     const active = selectedGroups.has(group.key)
-                                    const data = groupData(sourceConfig, group.key)
+                                    const data = getGroupData(sourceConfig, groupFields(group.key))
                                     const hasData = hasSyncGroupData(sourceConfig, group.key)
                                     const id = `amd-group-${group.key}`
                                     return (
@@ -923,7 +851,7 @@ export function AIOMetadataSyncTab({
                                         const showPwd = showPasswords[target.transportUrl] ?? false
                                         const stored = getStoredAIOMetadataPassword(target.baseUrl, target.uuid)
                                         const preview = previews.get(target.transportUrl)
-                                        const targetId = getTargetDomId(target)
+                                        const targetId = makeTargetDomId('aiometadata-target', target)
                                         return (
                                             <article key={target.transportUrl} data-theme-part="addon-card" className={cn('rounded-2xl border p-3 transition-colors',
                                                 isSelected ? 'border-primary/30 bg-primary/[0.04]' : 'border-border/30 bg-muted/[0.08] hover:bg-muted/15')}>
@@ -952,7 +880,7 @@ export function AIOMetadataSyncTab({
                                                                 className="h-10 pr-11 font-mono text-sm" aria-invalid={!password.trim()} />
                                                             <Button type="button" variant="ghost" size="icon" tabIndex={-1}
                                                                 className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                                                onClick={() => setShowPasswords(v => ({ ...v, [target.transportUrl]: !v[target.transportUrl] }))}
+                                                                onClick={() => togglePasswordVisibility(target.transportUrl)}
                                                                 aria-label={showPwd ? 'Hide password' : 'Show password'}>
                                                                 {showPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                                                             </Button>
@@ -1062,9 +990,9 @@ export function AIOMetadataSyncTab({
                         </div>
                         {receipt && (
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                <ReceiptStat label="Updated" value={receipt.updatedCount} tone="success" />
-                                <ReceiptStat label="Matched" value={receipt.skippedCount} tone="success" />
-                                <ReceiptStat label="Failed" value={receipt.failedCount} tone="destructive" />
+                                <SyncResultStat label="Updated" value={receipt.updatedCount} tone="success" />
+                                <SyncResultStat label="Matched" value={receipt.skippedCount} tone="success" />
+                                <SyncResultStat label="Failed" value={receipt.failedCount} tone="destructive" />
                             </div>
                         )}
                     </CardHeader>
@@ -1155,16 +1083,6 @@ export function AIOMetadataSyncTab({
                     </div>
                 </CardContent>
             </Card>
-        </div>
-    )
-}
-
-function ReceiptStat({ label, value, tone }: { label: string; value: number; tone: 'success' | 'destructive' }) {
-    const toneClass = tone === 'success' ? 'border-success/20 bg-success/5 text-success' : 'border-destructive/20 bg-destructive/5 text-destructive'
-    return (
-        <div data-theme-part="panel" className={cn('rounded-xl border px-3 py-2 text-center', toneClass)}>
-            <p className="text-sm font-semibold">{value}</p>
-            <p className="text-xs uppercase tracking-wide opacity-75">{label}</p>
         </div>
     )
 }

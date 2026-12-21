@@ -8,7 +8,7 @@ export const PIN_OR_PASSWORD_REJECTED_MESSAGE = 'Sign-in was rejected. Check the
 const PASSWORD_REJECTED_MESSAGE = 'Sign-in was rejected. Check the server username, password and any required user PIN.'
 export const PROFILE_MISMATCH_MESSAGE = 'This sign-in belongs to a different profile than the one shown. Reconnect it to import into the right profile.'
 
-export interface JellyfinLogin {
+interface JellyfinLogin {
     baseUrl: string
     method: 'password' | 'token' | 'quickconnect'
     username?: string

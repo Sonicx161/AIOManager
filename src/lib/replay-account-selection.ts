@@ -1,12 +1,12 @@
 export const REPLAY_ALL_ACCOUNTS = 'all'
 
 /** An account URL param is only meaningful when it names a specific account. */
-export function replayAccountSelection(param: string | null | undefined): string {
+function replayAccountSelection(param: string | null | undefined): string {
     return param && param !== REPLAY_ALL_ACCOUNTS ? param : REPLAY_ALL_ACCOUNTS
 }
 
 /** Keep a known ?account= id, otherwise fall back to All Accounts. */
-export function resolveReplayAccount(param: string | null | undefined, availableIds: Iterable<string>): string {
+function resolveReplayAccount(param: string | null | undefined, availableIds: Iterable<string>): string {
     const id = replayAccountSelection(param)
     if (id === REPLAY_ALL_ACCOUNTS) return REPLAY_ALL_ACCOUNTS
     for (const available of availableIds) {
@@ -23,7 +23,7 @@ export function replayAccountParams(current: URLSearchParams, id: string): URLSe
     return next
 }
 
-export interface ReplayAccountState {
+interface ReplayAccountState {
     /** The account the page should show right now. */
     accountId: string
     /** Whether the ?account= value should be removed from the URL. */

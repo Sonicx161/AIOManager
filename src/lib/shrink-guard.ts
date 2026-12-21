@@ -2,7 +2,7 @@ export const SHRINK_GUARD_RATIO = 0.25
 
 export type ShrinkGuardReason = 'empty' | 'shrink'
 
-export interface ShrinkGuardDecision {
+interface ShrinkGuardDecision {
     blocked: boolean
     reason?: ShrinkGuardReason
 }

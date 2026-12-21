@@ -9,18 +9,18 @@ export interface SlimCinemeta {
     type?: string
 }
 
-export interface SlimCipher {
+interface SlimCipher {
     encrypt(plain: string): Promise<string>
     decrypt(sealed: string): Promise<string>
 }
 
-export interface SlimBackend {
+interface SlimBackend {
     getItem(key: string): Promise<unknown>
     setItem(key: string, value: string): Promise<unknown>
     removeItem(key: string): Promise<unknown>
 }
 
-export interface SlimContext {
+interface SlimContext {
     scope: string
     keyRef: object
     cipher: SlimCipher
@@ -29,7 +29,7 @@ export interface SlimContext {
 
 export type SlimLookup = { kind: 'hit'; value: SlimCinemeta } | { kind: 'absent' } | null
 
-export interface SlimStoreOptions {
+interface SlimStoreOptions {
     context: () => SlimContext | null
     storageKey?: string
     maxEntries?: number
@@ -38,7 +38,7 @@ export interface SlimStoreOptions {
     flushDelayMs?: number
 }
 
-export interface SlimStore {
+interface SlimStore {
     get(imdbId: string, mediaType: string): Promise<SlimLookup>
     put(imdbId: string, value: SlimCinemeta): Promise<void>
     putAbsent(imdbId: string, mediaType: string): Promise<void>

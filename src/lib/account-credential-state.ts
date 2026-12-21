@@ -7,7 +7,7 @@ import type { NativeCredentialUpload } from './credential-heal.ts'
 
 // Platform a connection's server credential is stored under. A Hydra outbound
 // connection is registered as 'hydra' whichever provider platform it writes to.
-export function credentialPlatformOf(connection: Pick<Connection, 'platform' | 'connectionType'>): string {
+function credentialPlatformOf(connection: Pick<Connection, 'platform' | 'connectionType'>): string {
     return connection.connectionType === 'hydra-outbound' ? 'hydra' : connection.platform
 }
 

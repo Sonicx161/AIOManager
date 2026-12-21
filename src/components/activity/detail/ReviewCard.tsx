@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 
-export interface ReviewData {
+interface ReviewData {
     author: string
     content: string
     rating?: number

@@ -43,7 +43,7 @@ function decodeSegment(segment) {
     }
 }
 
-export function aiostreamsIdentity(raw) {
+function aiostreamsIdentity(raw) {
     try {
         const url = new URL(raw)
         const match = url.pathname.match(/^(.*)\/stremio\/(?:u\/([^/]+)|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[^/]+)(?:\/v\/([^/]+))?\/manifest\.json\/?$/i)
@@ -62,7 +62,7 @@ const AIOM_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
 // AIOMetadata shares one manifest.id across every config and profile, so identity is the
 // UUID plus its /t/<tag> profile path and any selector query.
-export function aiometadataIdentity(raw) {
+function aiometadataIdentity(raw) {
     try {
         const url = new URL(raw)
         const match = url.pathname.match(new RegExp(`^(.*)\\/stremio\\/(${AIOM_UUID})(?:\\/t\\/([^/]+))?\\/manifest\\.json\\/?$`, 'i'))
@@ -74,7 +74,7 @@ export function aiometadataIdentity(raw) {
     }
 }
 
-export function addonInstanceIdentity(raw) {
+function addonInstanceIdentity(raw) {
     const aios = aiostreamsIdentity(raw)
     if (aios) return { family: aios.startsWith('uuid:') ? 'aios-uuid' : 'aios-alias', key: aios }
     const aiom = aiometadataIdentity(raw)
@@ -93,7 +93,7 @@ const urlSelector = (normalized) => {
 // Matches an incoming /hydra/reinstall URL against installed addons without collapsing
 // distinct variants, UUIDs, profiles or selector queries, while still refusing ambiguous
 // legacy/alias swaps and never overwriting a different instance by manifest.id alone.
-export function resolveReinstallTarget(current, fetchUrl, manifest) {
+function resolveReinstallTarget(current, fetchUrl, manifest) {
     const rows = Array.isArray(current) ? current : []
     const rowUrl = (a) => typeof a?.transportUrl === 'string' ? a.transportUrl : typeof a?.url === 'string' ? a.url : ''
     const target = normalizeAddonUrl(typeof fetchUrl === 'string' ? fetchUrl : '')
@@ -688,7 +688,7 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
     return { propagatedTo, failedPlatforms }
 }
 
-export async function validateManifest(manifestUrl) {
+async function validateManifest(manifestUrl) {
     if (!isSafeUrl(manifestUrl)) {
         return { valid: false, errors: ['Unsafe or private manifest URL'] }
     }

@@ -2,7 +2,7 @@ import { getLocalDayKey } from '@/lib/activity-utils'
 import { canonicalEpisodeIdentity } from '@/lib/activity-id-alias'
 import { isExternalRow } from '@/lib/watch-state/source-identity'
 
-export interface CollapsibleEvent {
+interface CollapsibleEvent {
     id?: string
     source?: string
     overall_time_watched?: number

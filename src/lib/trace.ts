@@ -59,8 +59,6 @@ const flush = () => {
   send(entries.map(entry => redactEntry(entry)))
 }
 
-export const traceEnabled = isOn
-
 const URL_IN_TEXT = /\b(?:https?|stremio):\/\/[^\s"'<>]+/gi
 
 const hostOf = (url: string): string => {
@@ -74,7 +72,7 @@ const hostOf = (url: string): string => {
 // Addon URLs carry config and keys in their path and query: traces keep the host only.
 // Keys are redacted like values; anything deeper than the limit or not plain data
 // becomes a marker rather than passing through unredacted.
-export function redactTraceValue(value: unknown, depth = 0): unknown {
+function redactTraceValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return value.replace(URL_IN_TEXT, hostOf)
   if (value === null || typeof value !== 'object') return typeof value === 'function' || typeof value === 'symbol' ? '[unsupported]' : value
   if (depth > 8) return '[truncated]'
@@ -125,7 +123,7 @@ const formatEntry = (e: TraceEntry): string => {
   return `${time} ${scope}/${event} ${body}`
 }
 
-export const dumpTrace = (): string => {
+const dumpTrace = (): string => {
   const entries: string[] = []
   for (let i = 0; i < size; i++) {
     entries.push(formatEntry(ring[(head + i) % RING_MAX]))

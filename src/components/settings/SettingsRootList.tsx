@@ -25,7 +25,7 @@ const ROW_ICONS: Record<SettingsPageId, LucideIcon> = {
     'danger-zone': AlertTriangle,
 }
 
-export { ROW_ICONS }
+
 
 interface SettingsRootListProps {
     activePage: SettingsPageSelection

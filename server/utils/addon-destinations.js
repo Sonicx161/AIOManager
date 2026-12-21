@@ -11,22 +11,6 @@
 // provider wire (drivers receive the already-projected list).
 import { normalizeAddonUrl } from './addon-url.js'
 
-export function normalizeDestinations(destinations) {
-    if (!destinations || typeof destinations !== 'object') return undefined
-    const cleanList = (values) => {
-        if (!Array.isArray(values)) return undefined
-        const cleaned = [...new Set(values.filter((v) => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()))].sort()
-        return cleaned.length > 0 ? cleaned : undefined
-    }
-    const excludedPlatforms = cleanList(destinations.excludedPlatforms)
-    const excludedConnections = cleanList(destinations.excludedConnections)
-    if (!excludedPlatforms && !excludedConnections) return undefined
-    return {
-        ...(excludedPlatforms ? { excludedPlatforms } : {}),
-        ...(excludedConnections ? { excludedConnections } : {}),
-    }
-}
-
 export function isExcludedFromDestinations(destinations, target) {
     if (!destinations || typeof destinations !== 'object') return false
     const platform = String(target?.platform || '').toLowerCase()
@@ -38,7 +22,7 @@ export function isExcludedFromDestinations(destinations, target) {
 
 // Connection-shaped projection: a resolved server connection carries its stable id
 // and platform. Policy attaches to the login identity, never its live state.
-export function isAddonExcludedFrom(addon, connection) {
+function isAddonExcludedFrom(addon, connection) {
     return isExcludedFromDestinations(addon?.destinations, { platform: connection?.platform, connectionId: connection?.id })
 }
 

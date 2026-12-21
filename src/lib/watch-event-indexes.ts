@@ -43,7 +43,7 @@ import { getEpisodeIdentity, getLocalDayKey, watchContextKey, parseStremioDate }
  * and the shared day-key memo wholesale (rebuild is always correct; the waste
  * is bounded to once per zone change).
  */
-export interface WatchEventScopePartition {
+interface WatchEventScopePartition {
     /** This scope's session winners: `${scope}:${identity}:${localDay}` -> latest event. */
     sessions: Map<string, WatchEvent>
     /** Episode identities present under this scope. */
@@ -51,7 +51,7 @@ export interface WatchEventScopePartition {
 }
 
 /** Private mutable seed copies for one diff/backfill pass (global ids + this scope's indexes). */
-export interface WatchEventSeedIndexes {
+interface WatchEventSeedIndexes {
     /**
      * Baseline-exact global id index: O(1) lookups over every event id in the
      * array plus whatever this pass adds. Implemented as an overlay so a seed
@@ -286,7 +286,7 @@ export function reuseScopePartitionedIndexes(previous: WatchEvent[], events: Wat
 }
 
 /** Rebuild and cache the indexes for exactly this array, under the CURRENT timezone. */
-export function buildScopePartitionedIndexes(events: WatchEvent[]): ScopeIndexEntry {
+function buildScopePartitionedIndexes(events: WatchEvent[]): ScopeIndexEntry {
     const tz = timezoneStamp()
     if (dayMemoTz !== tz) {
         dayKeyByTs.clear()

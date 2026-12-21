@@ -7,7 +7,7 @@ export function seriesBaseItemId(itemId: string | null | undefined): string | un
     return splitEpisodeId(value).showId || undefined
 }
 
-export interface EpisodePlayContext {
+interface EpisodePlayContext {
     /** The series row's id (may itself be an episode id). */
     seriesItemId?: string | null
     /** The series' IMDb id, when known. */

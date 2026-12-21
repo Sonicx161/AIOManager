@@ -255,7 +255,7 @@ export type AutopilotRuleFix = 'restore' | 'remove' | 'grant-access' | 'reconnec
 
 const AUTH_EXPIRED_TEXT = /\b(401|403)\b|unauthori[sz]ed|session does not exist|session expired|auth key expired|invalid or expired auth key|invalid (auth|token|session)/i
 
-export function isAuthExpiredError(error: AutopilotRuleError | null | undefined): boolean {
+function isAuthExpiredError(error: AutopilotRuleError | null | undefined): boolean {
   if (!error) return false
   return error.code === 'auth_expired' || AUTH_EXPIRED_TEXT.test(`${error.code} ${error.message}`)
 }
@@ -327,7 +327,7 @@ export function autopilotAttention(
   return out
 }
 
-export interface RestoreSession {
+interface RestoreSession {
   attempted: Set<string>
   failures: number
   blockedUntil: number

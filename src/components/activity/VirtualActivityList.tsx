@@ -30,7 +30,7 @@ function resolveFeedScroller(): HTMLElement | null {
     return (overflowY === 'auto' || overflowY === 'scroll') && main.scrollHeight > main.clientHeight + 1 ? main : null
 }
 
-export interface ActivityCardSlotProps {
+interface ActivityCardSlotProps {
     nowStatuses: Map<string, ActivityNowStatus>
     liveById?: ReadonlyMap<string, ActivityItem>
     viewMode: FeedViewMode

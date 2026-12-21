@@ -3,7 +3,7 @@ import { useSettledSignal, useSettledOnce } from './useSettledSignal.ts'
 import { metricsCommitGate } from './metrics-gates.ts'
 import type { MetricsResult } from './useMetricsWorker.ts'
 
-export interface MetricsFirstRevealInput {
+interface MetricsFirstRevealInput {
     history: unknown
     cacheLoading: boolean
     /** Jellyfin media reads or identity enrichment still in flight. */

@@ -1,6 +1,4 @@
 import { AddonDescriptor } from './addon'
-import { SavedAddon } from './saved-addon'
-import { Profile } from './profile'
 import { FailoverRule } from '@/store/failoverStore'
 import { Connection } from './connection'
 import type { PictureRowState } from '@/lib/connection-pictures/types'
@@ -68,23 +66,4 @@ export interface AddonChangelogEntry {
   action: 'installed' | 'updated' | 'removed' | 'replaced'
   timestamp: string
 }
-
-
-export interface SavedAddonExport extends Omit<SavedAddon, 'createdAt' | 'updatedAt' | 'lastUsed'> {
-  createdAt: string
-  updatedAt: string
-  lastUsed?: string
-}
-
-export interface ProfileExport extends Omit<Profile, 'createdAt' | 'updatedAt'> {
-  createdAt: string
-  updatedAt: string
-}
-
-
-export interface FailoverRuleExport extends Omit<FailoverRule, 'lastCheck' | 'lastFailover'> {
-  lastCheck?: string
-  lastFailover?: string
-}
-
 

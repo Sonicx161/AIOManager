@@ -79,7 +79,7 @@ export function parseScopedAccountId(scopedAccountId: string): { accountId: stri
 }
 
 /** Cache/feed identity of a Stremio item: canonical keeps the legacy key, secondaries carry their connection. */
-export function stremioActivityItemKey(accountId: string, uniqueItemId: string, sourceConnectionId?: string): string {
+function stremioActivityItemKey(accountId: string, uniqueItemId: string, sourceConnectionId?: string): string {
     return sourceConnectionId
         ? `${accountId}:stremio:${sourceConnectionId}:${uniqueItemId}`
         : `${accountId}:${uniqueItemId}`
@@ -119,7 +119,7 @@ export function isActuallyWatched(item: LibraryItem): boolean {
     return isActuallyWatchedRow(item)
 }
 
-export function getUniqueItemId(item: LibraryItem): string {
+function getUniqueItemId(item: LibraryItem): string {
     const baseId = item._id
     if ((item.type === 'series' || item.type === 'anime' || item.type === 'episode') && item.state?.video_id) {
         const videoId = item.state.video_id
@@ -325,7 +325,7 @@ interface NuvioProgressItem {
     last_watched?: number | string
 }
 
-export interface CinemetaResolution {
+interface CinemetaResolution {
     name: string
     poster: string
     genres: string[]

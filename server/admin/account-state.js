@@ -122,7 +122,7 @@ function normalizeRows(rows) {
 
 // An isolated snapshot view over the same database; the default gate is one
 // instance, tests may create peers that share the database.
-export function createAccountStateView({ now = () => Date.now(), reader = null } = {}) {
+function createAccountStateView({ now = () => Date.now(), reader = null } = {}) {
     let snapshot = new Map()
     let lastSuccessAt = 0
     let refreshInFlight = null

@@ -29,7 +29,7 @@ export interface WatchStateRecord {
     fingerprint: string
 }
 
-export interface WatchStateEndpoint {
+interface WatchStateEndpoint {
     connectionId: string
     label: string
     subject: string
@@ -82,7 +82,7 @@ export interface MigrationWriteResult {
     favoriteNotStored?: true
 }
 
-export interface WatchStateBatchItem {
+interface WatchStateBatchItem {
     expected: WatchStateRecord
     patch: WatchStatePatch
 }

@@ -1,6 +1,6 @@
 const NON_TEXT_INPUT_TYPES = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']
 
-export function textEntryFocused(): boolean {
+function textEntryFocused(): boolean {
     const el = document.activeElement as HTMLElement | null
     if (!el) return false
     if (el.isContentEditable) return true

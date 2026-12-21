@@ -12,13 +12,13 @@
 //
 // Pure and dependency-free so the branches can be unit-tested directly.
 
-export interface RestoreSaltInput {
+interface RestoreSaltInput {
     cloudSalt?: string
     localSalt?: string
     hasEncryptedData: boolean
 }
 
-export interface RestoreSaltPolicy {
+interface RestoreSaltPolicy {
     saltToUse?: string
     /** Whether unlockFromSync may generate a fresh salt (only safe with no existing data). */
     allowGenerate: boolean

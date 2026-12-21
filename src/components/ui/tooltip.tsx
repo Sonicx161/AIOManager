@@ -120,11 +120,4 @@ function Tooltip({
     )
 }
 
-export {
-    Tooltip,
-    TooltipRoot,
-    TooltipTrigger,
-    TooltipContent,
-    TooltipProvider,
-    TooltipPortal,
-}
+export { Tooltip, TooltipRoot, TooltipTrigger, TooltipProvider, TooltipPortal }

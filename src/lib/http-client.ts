@@ -5,7 +5,7 @@ function parseErrorBody(text: string): { error?: unknown } | null {
     try { return JSON.parse(text) as { error?: unknown } | null } catch { return null }
 }
 
-export interface HttpResult<T> {
+interface HttpResult<T> {
     ok: boolean
     status: number
     data: T | null

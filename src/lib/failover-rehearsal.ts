@@ -41,7 +41,7 @@ export function agoLabel(ms: number): string {
     return ms < 45_000 ? 'just now' : `${spanLabel(ms)} ago`
 }
 
-export interface SwitchLogLike {
+interface SwitchLogLike {
     type: string
     ruleId: string
     timestamp: Date
@@ -96,7 +96,7 @@ export function rehearseFailover({ tiers, activeIndex, pretendIndex }: { tiers: 
     }
 }
 
-export interface RehearsalPlatform {
+interface RehearsalPlatform {
     platformId: string
     logins: number
     needsLogin: boolean
@@ -105,7 +105,7 @@ export interface RehearsalPlatform {
 
 const BAD_STATUS = new Set(['expired', 'error'])
 
-export interface RehearsalRuleScope {
+interface RehearsalRuleScope {
     connectionId?: string
     platform?: string
 }
@@ -114,7 +114,7 @@ export interface RehearsalRuleScope {
 // synthetic stremio write, never the account's other native Stremio logins), plus the account's enabled
 // non-Stremio addon connections, narrowed to one when the rule is bound to a non-Stremio connection
 // (the engine's hasConnectionTarget).
-export function rehearsalConnections(account: Account, rule: RehearsalRuleScope): Connection[] {
+function rehearsalConnections(account: Account, rule: RehearsalRuleScope): Connection[] {
     const others = (account.connections || []).filter(c => c.enabled && c.connectionType !== 'hydra-inbound' && isAddonConnection(c) && c.platform !== 'stremio')
     const stremio = getStremioConnection(account)
     const all: Connection[] = stremio ? [stremio as Connection, ...others] : others
@@ -139,7 +139,7 @@ export function rehearsalPlatforms(account: Account, rule: RehearsalRuleScope, t
         }))
 }
 
-export interface RehearsalNotification {
+interface RehearsalNotification {
     title: string
     message: string
 }

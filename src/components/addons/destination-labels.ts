@@ -1,12 +1,12 @@
 export type DestinationState = 'removed' | 'paused' | 'partial' | 'sync'
 
-export interface DestinationConnectionLike {
+interface DestinationConnectionLike {
     id: string
     platform: string
     enabled?: boolean
 }
 
-export interface DestinationRow {
+interface DestinationRow {
     draft: DestinationState
     saved: DestinationState
     policyChanged?: boolean
@@ -47,7 +47,7 @@ export function destinationRowLabel(row: DestinationRow): string {
     }
 }
 
-export interface DestinationSummary {
+interface DestinationSummary {
     main: string
     paused: string | null
     removed: string | null

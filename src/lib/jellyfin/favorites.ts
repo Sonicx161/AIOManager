@@ -11,14 +11,14 @@ import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-l
 
 type Cipher = (value: string) => Promise<string>
 
-export interface JellyfinFavoriteLookup {
+interface JellyfinFavoriteLookup {
     canonicalIds: string[]
     series: boolean
 }
 
 export type JellyfinFavoriteLookupMode = 'native' | 'provider-ids' | 'aiostreams'
 
-export type JellyfinFavoriteStatus =
+type JellyfinFavoriteStatus =
     | { state: 'found'; itemId: string; favorite: boolean }
     | { state: 'absent' }
 
@@ -35,13 +35,13 @@ function isTargetType(item: JellyfinItem, series: boolean): boolean {
     return series ? item.Type === 'Series' : item.Type === 'Movie'
 }
 
-export interface JellyfinProviderIds {
+interface JellyfinProviderIds {
     imdb?: string
     tmdb?: string
     tvdb?: string
 }
 
-export function wantedProviderIds(canonicalIds: string[]): JellyfinProviderIds {
+function wantedProviderIds(canonicalIds: string[]): JellyfinProviderIds {
     const out: JellyfinProviderIds = {}
     for (const canonical of canonicalIds) {
         const imdb = /^(tt\d{5,})$/i.exec(canonical)
@@ -52,7 +52,7 @@ export function wantedProviderIds(canonicalIds: string[]): JellyfinProviderIds {
     return out
 }
 
-export function providerIdEqualsValues(ids: JellyfinProviderIds): string[] {
+function providerIdEqualsValues(ids: JellyfinProviderIds): string[] {
     const values: string[] = []
     if (ids.imdb) values.push(`imdb.${ids.imdb}`)
     if (ids.tmdb) values.push(`tmdb.${ids.tmdb}`)
@@ -60,7 +60,7 @@ export function providerIdEqualsValues(ids: JellyfinProviderIds): string[] {
     return values
 }
 
-export function providerIdsOverlap(item: Pick<JellyfinItem, 'ProviderIds'>, wanted: JellyfinProviderIds): boolean {
+function providerIdsOverlap(item: Pick<JellyfinItem, 'ProviderIds'>, wanted: JellyfinProviderIds): boolean {
     const itemIds = providerIdsOf(item.ProviderIds)
     return (['imdb', 'tmdb', 'tvdb'] as const).some(key => {
         const itemValue = itemIds[key]
@@ -75,7 +75,7 @@ const FAVORITE_CACHE_LIMIT = 256
 const FAVORITE_CACHE_TTL_MS = 30_000
 
 /** A reused connection id must never read another subject's cached answer. */
-export interface FavoriteCacheScope {
+interface FavoriteCacheScope {
     connectionId: string
     workspaceId?: string
     credential?: string
@@ -83,7 +83,7 @@ export interface FavoriteCacheScope {
     userId?: string
 }
 
-export function favoriteCacheScope(
+function favoriteCacheScope(
     connection: Pick<Connection, 'id' | 'credentials' | 'mediaServer'>,
     workspaceId?: string,
 ): FavoriteCacheScope {
@@ -96,7 +96,7 @@ export function favoriteCacheScope(
     }
 }
 
-export function favoriteCacheKey(scope: FavoriteCacheScope, wanted: JellyfinFavoriteLookup): string {
+function favoriteCacheKey(scope: FavoriteCacheScope, wanted: JellyfinFavoriteLookup): string {
     return `${scope.connectionId}|${scope.workspaceId ?? ''}|${scope.credential ?? ''}|${scope.serverId ?? ''}|${scope.userId ?? ''}|${wanted.series ? 's' : 'm'}|${[...wanted.canonicalIds].sort().join('|')}`
 }
 
@@ -109,7 +109,7 @@ export function favoriteLookupSignature(
     return `${prefix.join('|')}|${subjects.join(',')}|${wanted.series ? 's' : 'm'}|${[...wanted.canonicalIds].sort().join('|')}`
 }
 
-export function favoriteCacheGet(key: string, now: number = Date.now()): JellyfinFavoriteStatus | undefined {
+function favoriteCacheGet(key: string, now: number = Date.now()): JellyfinFavoriteStatus | undefined {
     const hit = favoriteCache.get(key)
     if (hit === undefined) return undefined
     if (now - hit.at > FAVORITE_CACHE_TTL_MS) {
@@ -121,7 +121,7 @@ export function favoriteCacheGet(key: string, now: number = Date.now()): Jellyfi
     return hit.status
 }
 
-export function favoriteCachePut(key: string, status: JellyfinFavoriteStatus): void {
+function favoriteCachePut(key: string, status: JellyfinFavoriteStatus): void {
     favoriteCache.delete(key)
     favoriteCache.set(key, { at: Date.now(), status })
     while (favoriteCache.size > FAVORITE_CACHE_LIMIT) {
@@ -131,7 +131,7 @@ export function favoriteCachePut(key: string, status: JellyfinFavoriteStatus): v
     }
 }
 
-export function favoriteCacheInvalidateConnection(connectionId: string): void {
+function favoriteCacheInvalidateConnection(connectionId: string): void {
     for (const key of [...favoriteCache.keys()]) {
         if (key.startsWith(`${connectionId}|`)) favoriteCache.delete(key)
     }
@@ -168,7 +168,7 @@ function aiostreamsItemIdentities(wanted: JellyfinFavoriteLookup): Array<{ id: s
     return packed
 }
 
-export interface JellyfinLookupClient {
+interface JellyfinLookupClient {
     queryUserItems(accessToken: string, userId: string, query: JellyfinItemQuery, signal?: AbortSignal): Promise<JellyfinItem[]>
     queryUserItemsPage(accessToken: string, userId: string, query: JellyfinItemQuery, signal?: AbortSignal): Promise<{ items: JellyfinItem[]; total: number | null }>
     readWatchItem(accessToken: string, userId: string, itemId: string, signal?: AbortSignal): Promise<JellyfinItem>
@@ -309,7 +309,7 @@ async function nativeLookup(
     return { state: 'absent' }
 }
 
-export async function lookupFavoriteWithClient(
+async function lookupFavoriteWithClient(
     client: JellyfinLookupClient,
     auth: { accessToken: string; userId: string },
     wanted: JellyfinFavoriteLookup,
@@ -330,7 +330,7 @@ export async function lookupFavoriteWithClient(
     return status
 }
 
-export async function writeFavoriteWithClient(
+async function writeFavoriteWithClient(
     client: JellyfinLookupClient,
     auth: { accessToken: string; userId: string },
     itemId: string,

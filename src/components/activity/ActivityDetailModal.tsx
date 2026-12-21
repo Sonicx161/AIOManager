@@ -1,5 +1,5 @@
 import { continueWatchingPosterFor } from '@/lib/activity-cw-poster'
-import { useEffect, useState, useRef, useMemo, useCallback, type CSSProperties } from 'react'
+import { useEffect, useState, useRef, useMemo, useCallback, Suspense, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/hooks/use-toast'
@@ -10,10 +10,10 @@ import { Poster, fetchTmdbArtworkByTitle } from '@/components/common/Poster'
 import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
 import { fetchCinemetaDetailResult, clearCinemetaTransientBackoff } from '@/lib/cinemeta-cache'
-import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, resolveDetailMetadata } from '@/lib/activity-detail-metadata'
-import { buildActivityDetailIndex } from '@/lib/activity-detail-index'
+import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata } from '@/lib/activity-detail-metadata'
+import { buildActivityDetailBase, buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
-import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbDetailsAsMetaResult } from '@/api/metadata/adapters/tmdb'
+import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, findTmdbByExternalId, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbDetailsAsMetaResult } from '@/api/metadata/adapters/tmdb'
 import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
 import { addToWatchlist, removeFromWatchlist, getWatchlist, getWatchlistTargets } from '@/lib/watchlist'
 import { getPmdbRating } from '@/api/metadata/adapters/pmdb'
@@ -35,17 +35,20 @@ import { Star, Clock, Calendar, Play, ExternalLink, ChevronDown, ChevronUp, Film
 import { RatingBadge, type ProviderRating } from '@/components/activity/detail/RatingBadge'
 import { fetchAdditionalRatings, mergeRatingsKeepExisting } from '@/lib/ratings'
 import { CastInitials } from '@/components/activity/detail/CastInitials'
-import { LightboxViewer } from '@/components/activity/detail/LightboxViewer'
-import { ReviewsSection } from '@/components/activity/detail/ReviewsSection'
-import { WatchlistPicker } from '@/components/activity/detail/WatchlistPicker'
 import { JellyfinFavoriteControl, type JellyfinFavoritePerson } from '@/components/activity/detail/JellyfinFavoriteControl'
 import { jellyfinFavoritesCapable } from '@/lib/jellyfin/favorites'
 import { FilmPosterCard } from '@/components/activity/detail/FilmPosterCard'
-import { CastSection } from '@/components/activity/detail/CastSection'
-import { SeasonBrowser } from '@/components/activity/detail/SeasonBrowser'
-import { EpisodeDetailPage } from '@/components/activity/detail/EpisodeDetailPage'
 import { seriesBaseItemId } from '@/components/activity/detail/episode-play'
 import { heroCollapseState, type HeroCollapseGeometry } from '@/components/activity/detail/hero-collapse'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+// Detail-only panes: movies and closed series never load them.
+const SeasonBrowser = lazyChunk(() => import('@/components/activity/detail/SeasonBrowser').then(m => ({ default: m.SeasonBrowser })))
+const EpisodeDetailPage = lazyChunk(() => import('@/components/activity/detail/EpisodeDetailPage').then(m => ({ default: m.EpisodeDetailPage })))
+const CastSection = lazyChunk(() => import('@/components/activity/detail/CastSection').then(m => ({ default: m.CastSection })))
+const ReviewsSection = lazyChunk(() => import('@/components/activity/detail/ReviewsSection').then(m => ({ default: m.ReviewsSection })))
+const WatchlistPicker = lazyChunk(() => import('@/components/activity/detail/WatchlistPicker').then(m => ({ default: m.WatchlistPicker })))
+const LightboxViewer = lazyChunk(() => import('@/components/activity/detail/LightboxViewer').then(m => ({ default: m.LightboxViewer })))
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -499,6 +502,9 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     const [providerRatings, setProviderRatings] = useState<ProviderRating[]>([])
     const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
     const [lightboxZoom, setLightboxZoom] = useState(false)
+    // Load the viewer on first open; it stays out of the modal chunk until then.
+    const [lightboxSeen, setLightboxSeen] = useState(false)
+    useEffect(() => { if (lightboxIndex !== null) setLightboxSeen(true) }, [lightboxIndex])
     const [barShown, setBarShown] = useState({ title: false, play: false, pinned: false })
     // True while a sticky section header sits flush under the pinned bar: the two
     // read as one joined block.
@@ -966,13 +972,20 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         }
     }, [open, currentEntry?.kind, detailContentKey, detailScrollEl, loading])
 
+    // The history-wide half does not change while stepping through items/accounts: build it
+    // once, then derive only the target-dependent pieces per navigation step.
+    const activityDetailBase = useMemo(
+        () => buildActivityDetailBase({ history: allWatchHistory, accounts }),
+        [allWatchHistory, accounts],
+    )
     const activityDetailIndex = useMemo(() => buildActivityDetailIndex({
         history: allWatchHistory,
         accounts,
         item: renderItem,
         accountEntryId: currentEntry?.kind === 'account' ? currentEntry.accountId : null,
         privacyLevelNames: isPrivacyModeEnabled ? privacyLevelNames : 0,
-    }), [allWatchHistory, accounts, renderItem, currentEntry, isPrivacyModeEnabled, privacyLevelNames])
+        base: activityDetailBase,
+    }), [allWatchHistory, accounts, activityDetailBase, renderItem, currentEntry, isPrivacyModeEnabled, privacyLevelNames])
     const { otherWatchers, watchersByItemId, seriesWatchedEpisodes, seriesEpisodeWatchers } = activityDetailIndex
 
     const savedEpisodeRanges = useMemo(
@@ -1072,6 +1085,19 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         return ids
     }, [renderItem?.itemId, renderItem?.tmdbId, resolvedImdbId, seriesTmdbId])
     const jfFavoriteSeries = renderItem?.type !== 'movie'
+
+    // Activity rows may carry a native Jellyfin id; the app picker needs the
+    // resolved provider id, with the episode suffix for an episode row.
+    const appExternalId = useMemo(() => {
+        const base = resolvedImdbId
+            ?? (typeof renderItem?.tmdbId === 'number' && renderItem.tmdbId > 0 ? `tmdb:${renderItem.tmdbId}` : undefined)
+            ?? (seriesTmdbId ? `tmdb:${seriesTmdbId}` : undefined)
+        if (!base) return undefined
+        const { season, episode } = renderItem ?? {}
+        return renderItem?.type === 'episode' && typeof season === 'number' && typeof episode === 'number'
+            ? `${base}:${season}:${episode}`
+            : base
+    }, [resolvedImdbId, renderItem, seriesTmdbId])
 
     // ── Back/forward history ─────────────────────────────────────────────────
     // The stack is bounded (12 like the sheet-history mockup); a back moves the
@@ -1179,6 +1205,25 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         })
     }
 
+    const renderFilmographyTab = (tab: 'all' | 'movies' | 'series' | 'anime', label: string, count: number) => {
+        if (currentEntry.kind !== 'person') return null
+        const active = currentEntry.activeTab === tab
+        return (
+            <button
+                type="button"
+                data-theme-part="tab"
+                data-state={active ? 'active' : 'inactive'}
+                onClick={() => handleSetFilmographyTab(tab)}
+                className={cn(
+                    'flex min-h-[40px] flex-none items-center whitespace-nowrap rounded-full px-4 text-xs font-bold transition-all',
+                    active ? heroTabActive : heroTabInactive
+                )}
+            >
+                {label} ({count})
+            </button>
+        )
+    }
+
     const handleNextTrailer = () => {
         if (!meta?.videoList || meta.videoList.length === 0) return
         const currentIndex = meta.videoList.findIndex(v => v.key === trailer?.youTubeId)
@@ -1215,9 +1260,11 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         setProviderRatings([])
         setSeriesTmdbId(null)
 
-        const isImdbId = renderItem.itemId.startsWith('tt')
-        const tmdbMatch = renderItem.itemId.match(/^tmdb:(\d+)$/i)
-        const preferTv = renderItem.type === 'series' || renderItem.type === 'anime'
+        const parsedItemId = parseDetailItemId(renderItem.itemId)
+        const cleanImdbId = parsedItemId.kind === 'imdb' ? parsedItemId.imdbId : null
+        const cleanTmdbId = parsedItemId.kind === 'tmdb' ? parsedItemId.tmdbId : null
+        const cleanTvdbId = parsedItemId.kind === 'tvdb' ? parsedItemId.tvdbId : null
+        const preferTv = renderItem.type === 'series' || renderItem.type === 'anime' || renderItem.type === 'episode' || renderItem.type === 'tv'
         const mediaType = preferTv ? 'tv' as const : 'movie' as const
         const finishLoading = () => { if (active) { markMetaEnd(); setLoading(false) } }
 
@@ -1259,7 +1306,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 if (preferredImdbId?.startsWith('tt')) {
                     setResolvedImdbId(preferredImdbId)
                     const result = await traceAsync('cinemeta-fallback', () => resolveDetailMetadata(
-                        () => fetchCinemetaDetailResult(preferredImdbId, renderItem.type),
+                        () => fetchCinemetaDetailResult(preferredImdbId, renderItem.type, { interactive: true }),
                         {
                             signal: cleanupAbort.signal,
                             onBeforeRetry: () => clearCinemetaTransientBackoff(preferredImdbId, renderItem.type),
@@ -1283,15 +1330,11 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 const searchType = mediaType === 'tv' ? 'series' : 'movie'
                 const metas = await searchCinemeta(fallbackName, cleanupAbort.signal, searchType)
                 if (!active) return false
-                const normalizedName = fallbackName.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
-                const matches = metas.filter(m => m.type === searchType
-                    && m.name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === normalizedName)
-                const uniqueMatches = [...new Map(matches.map(match => [match.id, match])).values()]
-                const match = uniqueMatches.length === 1 ? uniqueMatches[0] : undefined
+                const match = pickCinemetaSearchMatch(metas, fallbackName, searchType, renderItem.year)
                 if (!match?.id || !String(match.id).startsWith('tt')) { if (active) setFailed(true); return false }
                 setResolvedImdbId(String(match.id))
                 const cinemetaResult = await traceAsync('cinemeta-search', () => resolveDetailMetadata(
-                    () => fetchCinemetaDetailResult(String(match.id), renderItem.type),
+                    () => fetchCinemetaDetailResult(String(match.id), renderItem.type, { interactive: true }),
                     {
                         signal: cleanupAbort.signal,
                         onBeforeRetry: () => clearCinemetaTransientBackoff(String(match.id), renderItem.type),
@@ -1316,9 +1359,57 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             }
         }
 
-        if (tmdbMatch) {
+        // A keyed title search can turn a name-only failure into full TMDB detail.
+        const recoverByTitle = async (): Promise<boolean> => {
+            const title = renderItem.name?.trim()
+            if (!title || !active) return false
+            const year = typeof renderItem.year === 'number' && renderItem.year > 0 ? renderItem.year : undefined
+            const match = await fetchTmdbArtworkByTitle(title, year, renderItem.type).catch(() => undefined)
+            if (!active || !match?.tmdbId) return false
+            const result = await traceAsync('tmdb-title', () => fetchTmdbDetailsAsMeta(match.tmdbId, mediaType, cleanupAbort.signal))
+                .catch(() => null)
+            if (!active || !result) return false
+            if (mediaType === 'tv') setSeriesTmdbId(match.tmdbId)
+            return applyTmdbMeta(result)
+        }
+
+        const tvdbRemoteIds = async (tvdbId: number): Promise<{ imdbId?: string; tmdbId?: number }> => {
+            const payload = await apiGet<{ data?: { remoteIds?: Array<{ id?: string; type?: number; sourceName?: string }> } }>(
+                `/metadata/tvdb/series/${tvdbId}/extended`, cleanupAbort.signal,
+            ).catch(() => null)
+            const remoteIds = Array.isArray(payload?.data?.remoteIds) ? payload.data.remoteIds : []
+            let imdbId: string | undefined
+            let tmdbId: number | undefined
+            for (const remote of remoteIds) {
+                const value = typeof remote?.id === 'string' ? remote.id.trim() : ''
+                if (!value) continue
+                const source = (remote.sourceName ?? '').toLowerCase()
+                const type = typeof remote.type === 'number' ? remote.type : undefined
+                if (!imdbId && /^tt\d+$/i.test(value) && (source === 'imdb' || type === 2)) imdbId = value.toLowerCase()
+                if (!tmdbId && /^\d+$/.test(value) && (source.includes('themoviedb') || source === 'tmdb' || type === 10 || type === 12)) tmdbId = Number(value)
+            }
+            return { imdbId, tmdbId }
+        }
+
+        // A tvdb id is a native id: resolve its remote ids before falling back to a name.
+        const recoverFromTvdb = async (tvdbId: number): Promise<boolean> => {
+            const remote = await tvdbRemoteIds(tvdbId)
+            if (!active) return false
+            if (remote.tmdbId) {
+                const result = await fetchTmdbDetailsAsMeta(remote.tmdbId, mediaType, cleanupAbort.signal).catch(() => null)
+                if (!active) return false
+                if (result && applyTmdbMeta(result)) {
+                    if (mediaType === 'tv') setSeriesTmdbId(remote.tmdbId)
+                    return true
+                }
+            }
+            if (remote.imdbId) return recoverViaCinemeta(remote.imdbId, renderItem.name)
+            return false
+        }
+
+        if (cleanTmdbId !== null) {
             // Path A: tmdb:ID - render TMDB immediately, Cinemeta only as fallback.
-            const tmdbId = Number(tmdbMatch[1])
+            const tmdbId = cleanTmdbId
             if (mediaType === 'tv') setSeriesTmdbId(tmdbId)
             traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(tmdbId, mediaType, cleanupAbort.signal))
                 .then(result => {
@@ -1334,8 +1425,9 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 })
                 .finally(finishLoading)
 
-        } else if (isImdbId) {
+        } else if (cleanImdbId !== null) {
             // Path B: tt* - Cinemeta and TMDB are independent; the first usable answer renders.
+            const imdbId = cleanImdbId
             let settled = 0
             let delivered = false
             const markDelivered = () => {
@@ -1354,34 +1446,47 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             }
 
             const cinemetaPromise = traceAsync('cinemeta', () => resolveDetailMetadata(
-                () => fetchCinemetaDetailResult(renderItem.itemId, renderItem.type),
+                () => fetchCinemetaDetailResult(imdbId, renderItem.type, { interactive: true }),
                 {
                     signal: cinemetaAbort.signal,
-                    onBeforeRetry: () => clearCinemetaTransientBackoff(renderItem.itemId, renderItem.type),
+                    onBeforeRetry: () => clearCinemetaTransientBackoff(imdbId, renderItem.type),
                 },
             ))
 
             // The row's own TMDB id wins over find-by-IMDb: a stub IMDb id must not pin the artwork to nothing.
             const rowTmdbId = typeof renderItem.tmdbId === 'number' && renderItem.tmdbId > 0 ? renderItem.tmdbId : undefined
+            // Shared with the trailer fallback so a missing Cinemeta trailer reuses this request
+            // instead of issuing a second TMDB details call for the same title.
+            let tmdbDetailsPromise: Promise<{ trailerYouTubeId?: string | null } | null> | null = null
             const enrichFromTmdb = async (tmdbNumericId: number, type: 'movie' | 'tv'): Promise<boolean> => {
-                const result = await traceAsync('tmdb-enrich', () => fetchTmdbDetailsAsMeta(tmdbNumericId, type, cleanupAbort.signal))
+                const request = fetchTmdbDetailsAsMeta(tmdbNumericId, type, cleanupAbort.signal)
+                tmdbDetailsPromise = request
+                const result = await traceAsync('tmdb-enrich', () => request)
                 if (!active) return false
                 const applied = applyTmdbMeta(result, false)
                 if (applied) cinemetaAbort.abort()
                 return applied
+            }
+            // `retry` is only set by a non-null but empty find: a 401 or network
+            // failure must never send the same request twice.
+            const enrichFromFindOnce = async (fresh: boolean): Promise<{ applied: boolean; retry: boolean }> => {
+                const data = await findTmdbByImdb(imdbId, cleanupAbort.signal, fresh ? { fresh: true } : undefined)
+                if (!active || data === null) return { applied: false, retry: false }
+                const picked = pickTmdbIdFromFind(data, preferTv)
+                if (!picked) return { applied: false, retry: true }
+                if (picked.via !== 'movie') setSeriesTmdbId(picked.tmdbId)
+                return { applied: await enrichFromTmdb(picked.tmdbId, picked.mediaType), retry: false }
             }
             void (rowTmdbId
                 ? (async () => {
                     if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
                     return enrichFromTmdb(rowTmdbId, mediaType)
                 })()
-                : findTmdbByImdb(renderItem.itemId, cleanupAbort.signal).then(data => {
-                    if (!data || !active) return false
-                    const picked = pickTmdbIdFromFind(data, preferTv)
-                    if (!picked) return false
-                    if (picked.via !== 'movie') setSeriesTmdbId(picked.tmdbId)
-                    return enrichFromTmdb(picked.tmdbId, picked.mediaType)
-                }))
+                // A cached negative find must not strand a keyed user: one explicit
+                // open retries fresh before giving up.
+                : enrichFromFindOnce(false).then(first => first.applied || !first.retry
+                    ? first.applied
+                    : enrichFromFindOnce(true).then(second => second.applied)))
                 .catch(() => false)
                 .then(applied => {
                     if (applied) markDelivered()
@@ -1390,7 +1495,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 .finally(settle)
 
             // Kick off PMDB and additional ratings (MDBList / RT / Metacritic) in parallel
-            traceAsync('pmdb', () => getPmdbRatingFromImdb(renderItem.itemId, renderItem.type))
+            traceAsync('pmdb', () => getPmdbRatingFromImdb(imdbId, renderItem.type))
                 .then(r => {
                     if (import.meta.env?.DEV) console.log('[trace] pmdb result:', r ? `score=${r.score}` : 'null')
                     if (!active || !r || r.score === null) return
@@ -1399,14 +1504,14 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 })
                 .catch(() => { })
 
-            traceAsync('ratings', () => fetchAdditionalRatings(renderItem.itemId))
+            traceAsync('ratings', () => fetchAdditionalRatings(imdbId))
                 .then(extra => {
                     if (!active || extra.length === 0) return
                     setProviderRatings(prev => mergeRatingsKeepExisting(prev, extra))
                 })
                 .catch(() => { })
 
-            apiGet<CinemetaReview[]>(`/metadata/comments?imdbId=${encodeURIComponent(renderItem.itemId)}&type=${encodeURIComponent(renderItem.type || '')}`)
+            apiGet<CinemetaReview[]>(`/metadata/comments?imdbId=${encodeURIComponent(imdbId)}&type=${encodeURIComponent(renderItem.type || '')}`)
                 .then(serverComments => {
                     if (!active || !Array.isArray(serverComments) || serverComments.length === 0) return
                     setMeta(prev => {
@@ -1432,7 +1537,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             setSeriesTmdbId(result.tmdbId)
                         }
                     }
-                    resolveTrailerAsync({ imdbId: renderItem.itemId, type: renderItem.type, cinemetaMeta: result })
+                    resolveTrailerAsync({ imdbId, type: renderItem.type, cinemetaMeta: result, tmdbDetails: tmdbDetailsPromise })
                         .then(res => { if (active) setTrailer(prev => prev ?? res) })
                         .catch(() => { })
                     if (deliver(result)) cinemetaAbort.abort()
@@ -1440,21 +1545,48 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 .catch(() => { })
                 .finally(settle)
 
-        } else {
-            // Path C: unknown ID - use the row TMDB id, then Cinemeta by name.
+        } else if (cleanTvdbId !== null) {
+            // Path A2: tvdb:ID - TMDB find by external id, then TVDB remote ids, then a title.
+            const tvdbId = cleanTvdbId
             const rowTmdbId = typeof renderItem.tmdbId === 'number' && renderItem.tmdbId > 0 ? renderItem.tmdbId : undefined
-            if (rowTmdbId && mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
-            const fallback = rowTmdbId
-                ? traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(rowTmdbId, mediaType, cleanupAbort.signal))
-                    .then(result => {
-                        if (!active) return
-                        if (!applyTmdbMeta(result)) throw new Error('TMDB returned empty')
-                        finishLoading()
-                    })
-                    .catch(async () => { await recoverViaCinemeta(null, renderItem.name) })
-                    .finally(finishLoading)
-                : recoverViaCinemeta(null, renderItem.name).finally(finishLoading)
-            void fallback
+            const findFromExternal = async (fresh: boolean) => {
+                const data = await findTmdbByExternalId(String(tvdbId), 'tvdb_id', cleanupAbort.signal, fresh ? { fresh: true } : undefined)
+                if (!active || data === null) return undefined
+                return pickTmdbIdFromFind(data, preferTv) ?? null
+            }
+            const run = async () => {
+                if (rowTmdbId) {
+                    if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
+                    const result = await traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(rowTmdbId, mediaType, cleanupAbort.signal)).catch(() => null)
+                    if (active && result && applyTmdbMeta(result)) return
+                } else {
+                    const first = await findFromExternal(false)
+                    const resolved = first === null ? await findFromExternal(true) : first
+                    if (resolved) {
+                        if (mediaType === 'tv') setSeriesTmdbId(resolved.tmdbId)
+                        const result = await fetchTmdbDetailsAsMeta(resolved.tmdbId, resolved.mediaType, cleanupAbort.signal).catch(() => null)
+                        if (active && result && applyTmdbMeta(result)) return
+                    }
+                }
+                if (await recoverFromTvdb(tvdbId)) return
+                if (await recoverByTitle()) return
+                await recoverViaCinemeta(null, renderItem.name)
+            }
+            void run().finally(finishLoading)
+
+        } else {
+            // Path C: unknown ID - row TMDB id, then a unique TMDB title, then Cinemeta by name.
+            const rowTmdbId = typeof renderItem.tmdbId === 'number' && renderItem.tmdbId > 0 ? renderItem.tmdbId : undefined
+            const run = async () => {
+                if (rowTmdbId) {
+                    if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
+                    const result = await traceAsync('tmdb-direct', () => fetchTmdbDetailsAsMeta(rowTmdbId, mediaType, cleanupAbort.signal)).catch(() => null)
+                    if (active && result && applyTmdbMeta(result)) return
+                }
+                if (await recoverByTitle()) return
+                await recoverViaCinemeta(null, renderItem.name)
+            }
+            void run().finally(finishLoading)
         }
 
         return () => { active = false; cleanupAbort.abort(); cinemetaAbort.abort() }
@@ -1527,9 +1659,67 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     // with its contrasting focus ring.
     const barControlTone = 'text-foreground focus-visible:ring-ring/60'
 
+    const renderBarHistory = () => (navStack.length > 1 || forwardStack.length > 0) ? (
+        <div className="relative flex shrink-0 items-center gap-1">
+            <button
+                type="button"
+                data-theme-part="button"
+                data-bar-back=""
+                onClick={handleGoBack}
+                disabled={navStack.length <= 1}
+                aria-label={previousEntry ? `Back to ${previousTitle}` : 'Back'}
+                className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
+            >
+                <ArrowLeft className="h-4 w-4" />
+                <span className="sr-only">{previousEntry ? `Back to ${previousTitle}` : 'Back'}</span>
+            </button>
+            <button
+                type="button"
+                data-theme-part="button"
+                data-bar-forward=""
+                onClick={handleGoForward}
+                disabled={forwardStack.length === 0}
+                aria-label="Forward"
+                className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
+            >
+                <ArrowRight className="h-4 w-4" />
+                <span className="sr-only">Forward</span>
+            </button>
+        </div>
+    ) : null
+
     if (!renderItem) return null
 
     const title = meta?.name?.trim() || renderItem.name || 'Unknown Title'
+    // The person and media pinned bars render the same round close button.
+    const renderBarCloseButton = () => (
+        <button
+            ref={barCloseRef}
+            type="button"
+            data-theme-part="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Close"
+            className={cn('pointer-events-auto relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:w-9', isLight ? 'border-border/60 bg-card/90 text-foreground hover:bg-muted focus-visible:ring-ring/40' : 'border-white/15 bg-black/50 text-white/90 hover:bg-black/75 focus-visible:ring-white/40')}
+        >
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+            <span className="sr-only">Close</span>
+        </button>
+    )
+    // A fresh object per call keeps the play button's prop identity as before.
+    const buildPlayItem = () => ({
+        itemId: renderItem.itemId,
+        type: renderItem.type,
+        name: title,
+        season: renderItem.season,
+        episode: renderItem.episode,
+        tmdbId: renderItem.tmdbId,
+        sourceConnectionId: renderItem.sourceConnectionId,
+        mediaTargets: renderItem.mediaTargets,
+        externalId: appExternalId,
+        startPositionTicks,
+    })
     const dialogLabel = !currentEntry || currentEntry.kind === 'item'
         ? title
         : currentEntry.kind === 'person'
@@ -1612,34 +1802,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         >
                             <PinnedBarMaterial />
                             {/* Round back/forward pair, reachable at any scroll depth */}
-                            {(navStack.length > 1 || forwardStack.length > 0) && (
-                                <div className="relative flex shrink-0 items-center gap-1">
-                                    <button
-                                        type="button"
-                                        data-theme-part="button"
-                                        data-bar-back=""
-                                        onClick={handleGoBack}
-                                        disabled={navStack.length <= 1}
-                                        aria-label={previousEntry ? `Back to ${previousTitle}` : 'Back'}
-                                        className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
-                                    >
-                                        <ArrowLeft className="h-4 w-4" />
-                                        <span className="sr-only">{previousEntry ? `Back to ${previousTitle}` : 'Back'}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        data-theme-part="button"
-                                        data-bar-forward=""
-                                        onClick={handleGoForward}
-                                        disabled={forwardStack.length === 0}
-                                        aria-label="Forward"
-                                        className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
-                                    >
-                                        <ArrowRight className="h-4 w-4" />
-                                        <span className="sr-only">Forward</span>
-                                    </button>
-                                </div>
-                            )}
+                            {renderBarHistory()}
                             {/* Small photo and name fade in only after the large name fades out */}
                             <div aria-hidden={!barShown.title} className="relative flex min-w-0 flex-1 items-center gap-2">
                                 <div
@@ -1660,19 +1823,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 </div>
                                 <p ref={barTitleRef} data-bar-title="" className="min-w-0 flex-1 truncate text-xs font-bold text-foreground sm:text-sm" style={{ opacity: 'var(--bar-title)' }}>{currentEntry.name}</p>
                             </div>
-                            <button
-                                ref={barCloseRef}
-                                type="button"
-                                data-theme-part="button"
-                                onClick={() => onOpenChange(false)}
-                                aria-label="Close"
-                                className={cn('pointer-events-auto relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:w-9', isLight ? 'border-border/60 bg-card/90 text-foreground hover:bg-muted focus-visible:ring-ring/40' : 'border-white/15 bg-black/50 text-white/90 hover:bg-black/75 focus-visible:ring-white/40')}
-                            >
-                                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                                <span className="sr-only">Close</span>
-                            </button>
+                            {renderBarCloseButton()}
                         </div>
 
                         <div ref={setDetailScrollEl} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
@@ -1760,68 +1911,10 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                         : 'border-b border-border/50 bg-card',
                                 )}
                             >
-                                <button
-                                    type="button"
-                                    data-theme-part="tab"
-                                    data-state={currentEntry.activeTab === 'all' ? 'active' : 'inactive'}
-                                    onClick={() => handleSetFilmographyTab('all')}
-                                    className={cn(
-                                        'flex min-h-[40px] flex-none items-center whitespace-nowrap rounded-full px-4 text-xs font-bold transition-all',
-                                        currentEntry.activeTab === 'all'
-                                            ? heroTabActive
-                                            : heroTabInactive
-                                    )}
-                                >
-                                    All ({currentEntry.movies.length + currentEntry.series.length + currentEntry.anime.length})
-                                </button>
-                                {currentEntry.movies.length > 0 && (
-                                    <button
-                                        type="button"
-                                        data-theme-part="tab"
-                                        data-state={currentEntry.activeTab === 'movies' ? 'active' : 'inactive'}
-                                        onClick={() => handleSetFilmographyTab('movies')}
-                                        className={cn(
-                                            'flex min-h-[40px] flex-none items-center whitespace-nowrap rounded-full px-4 text-xs font-bold transition-all',
-                                            currentEntry.activeTab === 'movies'
-                                                ? heroTabActive
-                                                : heroTabInactive
-                                        )}
-                                    >
-                                        Movies ({currentEntry.movies.length})
-                                    </button>
-                                )}
-                                {currentEntry.series.length > 0 && (
-                                    <button
-                                        type="button"
-                                        data-theme-part="tab"
-                                        data-state={currentEntry.activeTab === 'series' ? 'active' : 'inactive'}
-                                        onClick={() => handleSetFilmographyTab('series')}
-                                        className={cn(
-                                            'flex min-h-[40px] flex-none items-center whitespace-nowrap rounded-full px-4 text-xs font-bold transition-all',
-                                            currentEntry.activeTab === 'series'
-                                                ? heroTabActive
-                                                : heroTabInactive
-                                        )}
-                                    >
-                                        TV Series ({currentEntry.series.length})
-                                    </button>
-                                )}
-                                {currentEntry.anime.length > 0 && (
-                                    <button
-                                        type="button"
-                                        data-theme-part="tab"
-                                        data-state={currentEntry.activeTab === 'anime' ? 'active' : 'inactive'}
-                                        onClick={() => handleSetFilmographyTab('anime')}
-                                        className={cn(
-                                            'flex min-h-[40px] flex-none items-center whitespace-nowrap rounded-full px-4 text-xs font-bold transition-all',
-                                            currentEntry.activeTab === 'anime'
-                                                ? heroTabActive
-                                                : heroTabInactive
-                                        )}
-                                    >
-                                        Anime ({currentEntry.anime.length})
-                                    </button>
-                                )}
+                                {renderFilmographyTab('all', 'All', currentEntry.movies.length + currentEntry.series.length + currentEntry.anime.length)}
+                                {currentEntry.movies.length > 0 && renderFilmographyTab('movies', 'Movies', currentEntry.movies.length)}
+                                {currentEntry.series.length > 0 && renderFilmographyTab('series', 'TV Series', currentEntry.series.length)}
+                                {currentEntry.anime.length > 0 && renderFilmographyTab('anime', 'Anime', currentEntry.anime.length)}
                             </div>
                         )}
 
@@ -1894,6 +1987,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         </div>
                     </div>
                 ) : currentEntry?.kind === 'episode' ? (
+                    <Suspense fallback={null}>
                     <EpisodeDetailPage
                         seriesName={currentEntry.seriesName}
                         seriesItemId={currentEntry.seriesItemId}
@@ -1917,7 +2011,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         onGoForward={handleGoForward}
                         canForward={forwardStack.length > 0}
                         onClose={() => onOpenChange(false)}
-                        onNavigateEpisode={(season, episode) => {
+                        onNavigateEpisode={(season: number, episode: number) => {
                             const applyNav = (s: number, e: number) => {
                                 setNavStack(prev => {
                                     const next = [...prev]
@@ -1955,6 +2049,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             }
                         }}
                     />
+                    </Suspense>
                 ) : currentEntry?.kind === 'account' ? (
                     <div className="flex h-[92vh] sm:h-[88vh] flex-col overflow-hidden bg-card text-card-foreground">
                         <div className={cn('relative shrink-0 border-b border-border/40 px-4 py-4 sm:px-8 sm:py-5', isLight ? 'bg-muted/50 text-foreground' : 'bg-card text-white')}>
@@ -2104,34 +2199,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             {/* Overshoots the sheet's top and side edges (the sheet clips it) so no border or fractional display scaling leaves a strip of content above the pinned bar. While a section header is stuck under the bar the two join into one block: the bar's own bottom line, rim and shadow drop out (the header's surface carries them at the block's bottom edge). */}
                             <PinnedBarMaterial />
                             {/* Round back/forward pair, reachable at any scroll depth */}
-                            {(navStack.length > 1 || forwardStack.length > 0) && (
-                                <div className="relative flex shrink-0 items-center gap-1">
-                                    <button
-                                        type="button"
-                                        data-theme-part="button"
-                                        data-bar-back=""
-                                        onClick={handleGoBack}
-                                        disabled={navStack.length <= 1}
-                                        aria-label={previousEntry ? `Back to ${previousTitle}` : 'Back'}
-                                        className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
-                                    >
-                                        <ArrowLeft className="h-4 w-4" />
-                                        <span className="sr-only">{previousEntry ? `Back to ${previousTitle}` : 'Back'}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        data-theme-part="button"
-                                        data-bar-forward=""
-                                        onClick={handleGoForward}
-                                        disabled={forwardStack.length === 0}
-                                        aria-label="Forward"
-                                        className={cn('pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-35 sm:h-9 sm:w-9', barControlTone)}
-                                    >
-                                        <ArrowRight className="h-4 w-4" />
-                                        <span className="sr-only">Forward</span>
-                                    </button>
-                                </div>
-                            )}
+                            {renderBarHistory()}
                             <div aria-hidden={!barShown.title} className="relative flex min-w-0 flex-1 items-center gap-2">
                                 <div
                                     data-bar-thumb=""
@@ -2144,17 +2212,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             </div>
                             <UniversalPlayButton
                                 variant="bar"
-                                item={{
-                                    itemId: renderItem.itemId,
-                                    type: renderItem.type,
-                                    name: title,
-                                    season: renderItem.season,
-                                    episode: renderItem.episode,
-                                    tmdbId: renderItem.tmdbId,
-                                    sourceConnectionId: renderItem.sourceConnectionId,
-                                    mediaTargets: renderItem.mediaTargets,
-                                    startPositionTicks,
-                                }}
+                                item={buildPlayItem()}
                                 accounts={accounts}
                                 artworkChrome={artworkChrome}
                                 buttonRef={barPlayRef}
@@ -2163,19 +2221,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 style={{ opacity: 'var(--bar-play)' }}
                                 className={cn(barShown.play && 'pointer-events-auto')}
                             />
-                            <button
-                                ref={barCloseRef}
-                                type="button"
-                                data-theme-part="button"
-                                onClick={() => onOpenChange(false)}
-                                aria-label="Close"
-                                className={cn('pointer-events-auto relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border shadow-md backdrop-blur-sm transition-all hover:scale-105 active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:w-9', isLight ? 'border-border/60 bg-card/90 text-foreground hover:bg-muted focus-visible:ring-ring/40' : 'border-white/15 bg-black/50 text-white/90 hover:bg-black/75 focus-visible:ring-white/40')}
-                            >
-                                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                                <span className="sr-only">Close</span>
-                            </button>
+                            {renderBarCloseButton()}
                         </div>
 
                         <div ref={setDetailScrollEl} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
@@ -2317,27 +2363,17 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                             <div ref={heroActionsRef} className="mt-4 flex flex-row flex-wrap items-center gap-2 sm:gap-3">
                                                 <UniversalPlayButton
                                                     variant="hero"
-                                                    item={{
-                                                        itemId: renderItem.itemId,
-                                                        type: renderItem.type,
-                                                        name: title,
-                                                        season: renderItem.season,
-                                                        episode: renderItem.episode,
-                                                        tmdbId: renderItem.tmdbId,
-                                                        sourceConnectionId: renderItem.sourceConnectionId,
-                                                        mediaTargets: renderItem.mediaTargets,
-                                                        startPositionTicks,
-                                                    }}
+                                                    item={buildPlayItem()}
                                                     accounts={accounts}
                                                     artworkChrome={artworkChrome}
                                                     buttonRef={heroPlayRef}
                                                 />
-                                                <WatchlistPicker
+                                                <Suspense fallback={null}><WatchlistPicker
                                                     accounts={accounts}
                                                     watchlistTargets={watchlistTargets}
                                                     onToggle={handleToggleWatchlistTarget}
                                                     loading={watchlistLoading}
-                                                />
+                                                /></Suspense>
                                                 <JellyfinFavoriteControl
                                                     key={`${renderItem?.accountId ?? ''}:${renderItem?.itemId ?? ''}:${renderItem?.sourceConnectionId ?? ''}`}
                                                     open={open}
@@ -2472,6 +2508,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                         <span className="ml-2 opacity-70">watch dates unavailable (imported saved state)</span>
                                     </div>
                                 )}
+                                <Suspense fallback={null}>
                                 <SeasonBrowser
                                     seriesTmdbId={seriesTmdbId}
                                     activeItem={activeItem}
@@ -2482,6 +2519,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                     joined={barJoined}
                                     onEpisodeClick={handleEpisodeClick}
                                 />
+                                </Suspense>
 
                                 {/* ── WHERE TO WATCH ───────────────────────────────────── */}
                                 {!loading && meta?.watchProviders && meta.watchProviders.length > 0 && (
@@ -2551,12 +2589,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 )}
 
                                 {!loading && (cast.length > 0 || crew.length > 0) && (
-                                    <CastSection
+                                    <Suspense fallback={null}><CastSection
                                         cast={cast}
                                         crew={crew}
                                         isLight={isLight}
                                         onPersonClick={handlePersonClick}
-                                    />
+                                    /></Suspense>
                                 )}
 
                                 {/* ── TRAILER ────────────────────────────────────────── */}
@@ -2766,7 +2804,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 )}
 
                                 {/* ── AUDIENCE REVIEWS & DISCUSSIONS ─────────────────── */}
-                                {!loading && <ReviewsSection reviews={meta?.reviewsList ?? []} />}
+                                {!loading && <Suspense fallback={null}><ReviewsSection reviews={meta?.reviewsList ?? []} /></Suspense>}
 
                                 {/* ── PRODUCTION & NETWORK INFO PILLS ───────────────── */}
                                 {!loading && (meta?.status || meta?.originalLanguage || (meta?.productionCompanies && meta.productionCompanies.length > 0) || (meta?.networks && meta.networks.length > 0) || meta?.collection) && (
@@ -2824,14 +2862,14 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 )}
             </DialogContent>
 
-            <LightboxViewer
+            {lightboxSeen && <Suspense fallback={null}><LightboxViewer
                 images={meta?.galleryBackdrops ?? []}
                 index={lightboxIndex}
                 zoom={lightboxZoom}
                 onClose={() => { setLightboxIndex(null); setLightboxZoom(false) }}
-                onNavigate={(i) => { setLightboxIndex(i); setLightboxZoom(false) }}
+                onNavigate={(i: number) => { setLightboxIndex(i); setLightboxZoom(false) }}
                 onToggleZoom={() => setLightboxZoom(z => !z)}
-            />
+            /></Suspense>}
         </Dialog>
     )
 }

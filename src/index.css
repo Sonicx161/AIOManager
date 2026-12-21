@@ -264,7 +264,6 @@ html.theme-light {
     box-shadow: var(--rx-well-shadow);
   }
 
-  .surface-raised,
   [data-theme-part="tabs-list"] > [role="tab"][data-state="active"] {
     border: 1px solid transparent;
     background-color: var(--rx-raised-fill);
@@ -348,14 +347,6 @@ html.theme-light {
     .aio-copy-icon > span {
       transition: none;
     }
-  }
-
-  .chrome-line {
-    border-color: var(--chrome-line);
-  }
-
-  .chrome-line-b {
-    border-bottom-color: var(--chrome-line);
   }
 
   .media-ring {
@@ -571,7 +562,6 @@ html.theme-light {
   .animate-pulse-dot,
   .animate-pulse,
   .animate-ping,
-  .animate-bounce,
   .animate-spin {
     animation: none !important;
   }

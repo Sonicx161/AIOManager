@@ -20,7 +20,7 @@ export function addonActionUrlKey(url) {
 const atRestSecret = () => PRIMARY_KEY || FALLBACK_KEYS[0] || ''
 
 // Row key: keyed hash, so the table never stores a URL in plaintext.
-export function addonActionRowKey(key) {
+function addonActionRowKey(key) {
     return crypto.createHmac('sha256', atRestSecret()).update(String(key)).digest('hex')
 }
 

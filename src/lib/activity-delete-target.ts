@@ -8,7 +8,7 @@
  */
 import { resolveEventSource } from './watch-state/source-identity.ts'
 
-export interface StremioDeleteOrigin {
+interface StremioDeleteOrigin {
     /** Platform recorded on the row; absent means a legacy row. */
     source?: string
     /** Exact login the row came from, when known. */
@@ -21,7 +21,7 @@ export interface StremioDeleteOrigin {
     id?: string
 }
 
-export interface StremioDeleteLogin {
+interface StremioDeleteLogin {
     id: string
     sealedKey?: string
     /** Disabled logins are never written through (mirrors fanout/library reads). Absent = enabled. */
@@ -35,7 +35,7 @@ export type StremioDeleteKeptReason =
     | 'no-auth-key'
     | 'ambiguous-login'
 
-export interface StremioDeleteRoute {
+interface StremioDeleteRoute {
     sealedKey?: string
     connectionId?: string
     keptReason?: StremioDeleteKeptReason

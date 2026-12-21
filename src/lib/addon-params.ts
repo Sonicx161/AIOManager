@@ -1,11 +1,11 @@
 export const NO_SELECTION = '__none__'
 
-export interface AddonParams {
+interface AddonParams {
     tag: string | null
     variant: string | null
 }
 
-export interface VariantInfo {
+interface VariantInfo {
     id: string
     name?: string
     enabled?: boolean

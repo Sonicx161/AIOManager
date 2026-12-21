@@ -1,12 +1,13 @@
 // Detail metadata is multi-source: Cinemeta and TMDB each fill what the other lacks.
 import type { CinemetaDetailResult, CinemetaMeta } from './cinemeta-cache.ts'
+import { waitFor } from './abortable-wait.ts'
 
 /** Longest backoff this caller waits out; a longer outage falls back to basic info. */
 export const DETAIL_METADATA_RETRY_MAX_WAIT_MS = 16_000
 /** Short wait before an interactive detail modal retries a transient failure. */
 export const DETAIL_METADATA_INTERACTIVE_RETRY_DELAY_MS = 1_500
 
-export interface DetailMetadataRetryOptions {
+interface DetailMetadataRetryOptions {
     maxWaitMs?: number
     /** Test seam: defaults to a real timer. */
     wait?: (ms: number) => Promise<void>
@@ -133,17 +134,6 @@ export function mergeDetailMetaFromTmdb(prev: CinemetaMeta | null, tmdb: DetailM
     }
     return merged as CinemetaMeta
 }
-
-const waitFor = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-    if (signal?.aborted) return resolve()
-    const done = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', done)
-        resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-})
 
 /** Delay before the one allowed retry, or null when the result is final. */
 export function retryableDetailMetadataDelay(

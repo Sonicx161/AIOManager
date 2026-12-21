@@ -2,7 +2,7 @@
 
 import type { JellyfinItem, JellyfinItemResult } from './types.ts'
 
-export type ArchiveRefreshPlan =
+type ArchiveRefreshPlan =
     | { kind: 'head' }
     | { kind: 'insert'; item: JellyfinItem }
     | { kind: 'remove'; id: string }
@@ -42,7 +42,7 @@ function metadataSignature(item: JellyfinItem): string {
 }
 
 /** Content signature of one row for delta replay equality, including resolved series provider ids. */
-export function archiveItemSignature(item: JellyfinItem): string {
+function archiveItemSignature(item: JellyfinItem): string {
     return `${item.Id}\u0002${userDataSignature(item)}\u0002${providerSignature(item)}\u0002${seriesSignature(item)}\u0002${metadataSignature(item)}`
 }
 

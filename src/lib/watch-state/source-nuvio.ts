@@ -1,12 +1,12 @@
 import type { MigrationProgress, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
-import { canonicalWatchIdentity, sourceTime, watchFingerprint } from './records.ts'
+import { canonicalWatchIdentity, epochMs, finiteNumber, firstString, intOrUndefined, positiveDuration, watchFingerprint } from './records.ts'
 import { pullNuvioRawRows } from './nuvio-read.ts'
 import type { NuvioPageFn, NuvioPullFn } from './nuvio-read.ts'
 import { mapConcurrent } from '../concurrency.ts'
 
 export type NuvioPullRpc = NuvioPullFn
 
-export interface NuvioWatchSourceTransport {
+interface NuvioWatchSourceTransport {
     rpc: NuvioPullRpc
     /** ID-cursor paged reads; when absent the server-side cursor loop is used with a hard ceiling. */
     rpcPage?: NuvioPageFn
@@ -23,29 +23,6 @@ export interface NuvioWatchSourceOptions {
 
 const CONTENT_ID = /^(?:tt\d{5,}|tmdb:\d+)$/
 const FINGERPRINT_CONCURRENCY = 16
-
-function finiteNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function intOrUndefined(value: unknown): number | undefined {
-    return Number.isSafeInteger(value) ? (value as number) : undefined
-}
-
-function positiveDuration(value: unknown): number | null {
-    const number = finiteNumber(value)
-    return number !== null && number > 0 ? number : null
-}
-
-function epochMs(value: unknown): number | null {
-    const time = sourceTime(value)
-    return time !== null && time >= 100_000_000_000 ? time : null
-}
-
-function firstString(...values: Array<unknown>): string | null {
-    for (const value of values) if (typeof value === 'string' && value) return value
-    return null
-}
 
 interface RowTarget {
     identity: string

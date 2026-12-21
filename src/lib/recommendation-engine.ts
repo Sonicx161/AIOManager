@@ -1,6 +1,7 @@
 import type { CanonicalId, CanonicalItem } from '../api/metadata/types.ts'
 import type { TasteProfile } from './taste-profile.ts'
 import { mapConcurrent } from './concurrency.ts'
+import { BAD_NAME_RE } from './raw-identifier.ts'
 
 export interface ScoredRecommendation extends CanonicalItem {
     score: number
@@ -27,18 +28,13 @@ export interface RankedRail {
     source: 'recommendations' | 'similar' | 'trending' | 'cf' | 'similar-accounts'
 }
 
-export interface RecommendationAdapter {
+interface RecommendationAdapter {
     getRecommendations?(seed: CanonicalItem, signal?: AbortSignal): AsyncIterable<CanonicalItem>
     getSimilar?(seed: CanonicalItem, signal?: AbortSignal): AsyncIterable<CanonicalItem>
 }
 
-export interface AdapterRoute {
-    adapter: RecommendationAdapter
-    match: (seed: CanonicalItem) => boolean
-}
 
-
-export interface DiscoveryFilters {
+interface DiscoveryFilters {
     obscurity?: 'popular' | 'balanced' | 'hidden' | 'gems' | 'obscure' | 'all'
     minRating?: number
     eraRange?: { from: number; to: number }
@@ -49,7 +45,7 @@ export interface DiscoveryFilters {
     lovedItems?: string[]
 }
 
-export interface BuildRecommendationsOptions {
+interface BuildRecommendationsOptions {
     maxSeeds?: number
     railSize?: number
     signal?: AbortSignal
@@ -104,9 +100,7 @@ const FILTER_PROGRESS_THRESHOLD = 30
 const PER_SEED_RAIL_COUNT = 4
 const FALLBACK_MEAN_RATING = 7.0
 
-const BAD_NAME_RE = /^(tt\d{7,}|kitsu:\d+|mv:\d+|show:\d+|tmdb:\d+|mal:\d+|anilist:\d+|anidb:\d+|tvdb:\d+)$/i
-
-export function isBadName(name: string): boolean {
+function isBadName(name: string): boolean {
     return !name || name === 'Unknown Title' || BAD_NAME_RE.test(name)
 }
 
@@ -246,13 +240,46 @@ function seedToCanonical(seed: AggregatedSeed): CanonicalItem {
     return item
 }
 
-function profileMatchScore(item: CanonicalItem, profile: TasteProfile | undefined): number {
-    if (!profile || profile.totalItems < 5) return 1
+interface ProfileMatchIndex {
+    maxGenreWeight: number
+    castIds: Set<string>
+    castNames: Set<string>
+    directorIds: Set<string>
+    directorNames: Set<string>
+}
 
+// Everything profileMatchScore needs from the profile is the same for every
+// candidate, so it is built once per profile object instead of once per row.
+const profileMatchIndexes = new WeakMap<TasteProfile, ProfileMatchIndex>()
+
+function profileMatchIndexOf(profile: TasteProfile): ProfileMatchIndex {
+    const cached = profileMatchIndexes.get(profile)
+    if (cached) return cached
     const genreEntries = Object.values(profile.genres)
     const maxGenreWeight = genreEntries.length > 0
         ? Math.max(...genreEntries.map(g => g.weight), 0.001)
         : 0.001
+    const castIds = new Set<string>()
+    const castNames = new Set<string>()
+    for (const c of profile.topCast ?? []) {
+        if (c.id !== undefined) castIds.add(String(c.id))
+        if (c.name) castNames.add(c.name.toLowerCase())
+    }
+    const directorIds = new Set<string>()
+    const directorNames = new Set<string>()
+    for (const d of profile.topDirectors ?? []) {
+        if (d.id !== undefined) directorIds.add(String(d.id))
+        if (d.name) directorNames.add(d.name.toLowerCase())
+    }
+    const index = { maxGenreWeight, castIds, castNames, directorIds, directorNames }
+    profileMatchIndexes.set(profile, index)
+    return index
+}
+
+function profileMatchScore(item: CanonicalItem, profile: TasteProfile | undefined): number {
+    if (!profile || profile.totalItems < 5) return 1
+
+    const { maxGenreWeight, castIds, castNames, directorIds, directorNames } = profileMatchIndexOf(profile)
 
     let genreMatch = 0
     if (item.genres) {
@@ -275,32 +302,20 @@ function profileMatchScore(item: CanonicalItem, profile: TasteProfile | undefine
         crew?: Array<{ name?: string; id?: number; job?: string }>
     }
     if (profile.topCast && profile.topCast.length > 0 && Array.isArray(enriched.cast) && enriched.cast.length > 0) {
-        const ids = new Set<string>()
-        const names = new Set<string>()
-        for (const c of profile.topCast) {
-            if (c.id !== undefined) ids.add(String(c.id))
-            if (c.name) names.add(c.name.toLowerCase())
-        }
         let overlap = 0
         for (const c of enriched.cast!.slice(0, 5)) {
             if (!c) continue
-            if (c.id !== undefined && ids.has(String(c.id))) { overlap++; continue }
-            if (c.name && names.has(c.name.toLowerCase())) overlap++
+            if (c.id !== undefined && castIds.has(String(c.id))) { overlap++; continue }
+            if (c.name && castNames.has(c.name.toLowerCase())) overlap++
         }
         if (overlap > 0) base = Math.min(1.0, base + 0.05 * overlap)
     }
     if (profile.topDirectors && profile.topDirectors.length > 0 && Array.isArray(enriched.crew) && enriched.crew.length > 0) {
-        const ids = new Set<string>()
-        const names = new Set<string>()
-        for (const d of profile.topDirectors) {
-            if (d.id !== undefined) ids.add(String(d.id))
-            if (d.name) names.add(d.name.toLowerCase())
-        }
         let overlap = 0
         for (const c of enriched.crew!.slice(0, 8)) {
             if (!c || c.job !== 'Director') continue
-            if (c.id !== undefined && ids.has(String(c.id))) { overlap++; continue }
-            if (c.name && names.has(c.name.toLowerCase())) overlap++
+            if (c.id !== undefined && directorIds.has(String(c.id))) { overlap++; continue }
+            if (c.name && directorNames.has(c.name.toLowerCase())) overlap++
         }
         if (overlap > 0) base = Math.min(1.0, base + 0.07 * overlap)
     }
@@ -345,29 +360,34 @@ function mmrRerank(
     maxSize: number
 ): ScoredCandidate[] {
     if (items.length === 0) return []
-    const genreSets = new Map(items.map(s => [s, new Set((s.item.genres ?? []).map(g => g.toLowerCase()))]))
-    const remaining = items.slice()
+    const genreSets = items.map(s => new Set((s.item.genres ?? []).map(g => g.toLowerCase())))
+    // maxSim[i] is the best Jaccard similarity of candidate i against everything
+    // selected so far, so each selection is one linear update, not a quadratic rescan.
+    const maxSim = new Float64Array(items.length)
+    const remaining: number[] = items.map((_, i) => i)
     const selected: ScoredCandidate[] = []
-    const selectedSets: Set<string>[] = []
     while (selected.length < maxSize && remaining.length > 0) {
         let bestIdx = 0
         let bestScore = -Infinity
         for (let i = 0; i < remaining.length; i++) {
-            const relevance = lambda * remaining[i].score
-            let maxSim = 0
-            const itemSet = genreSets.get(remaining[i])!
-            for (const sSet of selectedSets) {
-                const sim = genreJaccardSets(itemSet, sSet)
-                if (sim > maxSim) maxSim = sim
-            }
-            const mmrScore = relevance - (1 - lambda) * maxSim
+            const at = remaining[i]
+            const relevance = lambda * items[at].score
+            const mmrScore = relevance - (1 - lambda) * maxSim[at]
+            // Strict: the first maximum wins, exactly like the full rescan.
             if (mmrScore > bestScore) {
                 bestScore = mmrScore
                 bestIdx = i
             }
         }
-        selected.push(remaining[bestIdx])
-        selectedSets.push(genreSets.get(remaining[bestIdx])!)
+        const chosen = remaining[bestIdx]
+        selected.push(items[chosen])
+        const chosenSet = genreSets[chosen]
+        for (let i = 0; i < remaining.length; i++) {
+            const at = remaining[i]
+            if (at === chosen) continue
+            const sim = genreJaccardSets(genreSets[at], chosenSet)
+            if (sim > maxSim[at]) maxSim[at] = sim
+        }
         remaining[bestIdx] = remaining[remaining.length - 1]
         remaining.pop()
     }
@@ -639,7 +659,7 @@ export async function buildColdStartRails(
     return buildCinemetaColdStartRails(signal, railSize)
 }
 
-export async function buildCinemetaColdStartRails(
+async function buildCinemetaColdStartRails(
     signal?: AbortSignal,
     railSize = 20,
     watchedImdbIds?: Set<string>

@@ -9,7 +9,7 @@ export interface HeaderKeyInput {
   addonUuid?: string
 }
 
-export interface HeaderKeyHealth {
+interface HeaderKeyHealth {
   status: 'none' | 'active' | 'expired' | 'error'
   daysRemaining: number | null
   expiresAt: string | null
@@ -35,7 +35,7 @@ export interface VaultHeaderSettings {
   pins?: string[]
 }
 
-export const DEFAULT_VAULT_HEADER_SETTINGS: VaultHeaderSettings = {
+const DEFAULT_VAULT_HEADER_SETTINGS: VaultHeaderSettings = {
   mode: 'auto',
   include: [],
   exclude: [],
@@ -53,7 +53,7 @@ const DAY_MS = 86_400_000
 // Default header scope is decided by provider category, never by whether health is known yet.
 // AIOStreams and AIOMetadata credentials, and any other non-expiring instance credential,
 // stay in the Vault page unless the user includes them.
-export function isHeaderVaultKey(key: HeaderKeyInput, health?: HeaderKeyHealth): boolean {
+function isHeaderVaultKey(key: HeaderKeyInput, health?: HeaderKeyHealth): boolean {
   if (INSTANCE_PROVIDERS.has(key.provider)) return false
   if (DEBRID_PROVIDERS.has(key.provider)) return true
   if (key.customExpiry) return true
@@ -135,7 +135,7 @@ export function setVaultHeaderMode(settings: VaultHeaderSettings, mode: 'auto' |
   return normalizeVaultHeaderSettings({ ...settings, mode, include: shownIds.filter(id => !excluded.has(id)) })
 }
 
-export interface HeaderVisibility {
+interface HeaderVisibility {
   // User selection plus category scope, before the expiring override.
   selected: boolean
   // Shown only because it expired or is expiring while its exclusion would otherwise hide it.

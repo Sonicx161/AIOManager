@@ -33,14 +33,8 @@ export const BACKUP_KEY = 'aioman:accounts:backup'
 export const ACCOUNT_MEMBERSHIP_KEY = 'aioman:account-membership'
 export const ACCOUNT_MEMBERSHIP_MUTEX = '__account-membership__'
 
-export const safeUUID = () => {
-    try { return crypto.randomUUID() } catch {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-            const r = crypto.getRandomValues(new Uint8Array(1))[0] % 16
-            return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16)
-        })
-    }
-}
+import { safeUUID } from '@/lib/safe-uuid'
+export { safeUUID }
 
 const accountPersist = {
     timer: null as ReturnType<typeof setTimeout> | null,
@@ -254,12 +248,6 @@ export const rememberAuthKey = async (accountId: string, encryptedAuthKey: strin
       // login still caches its plaintext but must never overwrite it.
       if (options?.registerCanonicalHash !== false) await upsertAuthKeyHash(accountId, value)
 }
-
-/** Registered canonical key hashes, exposed so tests can prove secondary rotations leave them intact. */
-export const registeredAuthKeyHashes = () => ({
-      byAccount: new Map(authKeyHashByAccount),
-      hashes: new Set(authKeyHashSet),
-})
 
 const removeAuthKeyHash = (accountId: string) => {
     const prev = authKeyHashByAccount.get(accountId)

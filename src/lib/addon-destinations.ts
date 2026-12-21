@@ -14,7 +14,7 @@ import { normalizeAddonUrl } from './addon-url.ts'
 export type { AddonDestinations } from '../types/addon'
 
 /** A write/read target: a platform (all its logins) and optionally one exact login. */
-export interface DestinationTarget {
+interface DestinationTarget {
     platform: string
     connectionId?: string
 }

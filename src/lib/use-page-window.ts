@@ -3,7 +3,7 @@ import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer, type Range
 
 // The compact shell scrolls #main-content, wide screens scroll the document:
 // return the element that actually moves, or null for the window.
-export function resolvePageScroller(): HTMLElement | null {
+function resolvePageScroller(): HTMLElement | null {
   if (typeof document === 'undefined') return null
   const main = document.getElementById('main-content')
   if (!main) return null

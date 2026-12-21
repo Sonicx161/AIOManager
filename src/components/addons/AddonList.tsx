@@ -38,10 +38,14 @@ import { DeployToAllConfirm } from '@/components/addons/DeployToAllConfirm'
 import { createDeployToAllGate, deployToAllTargets, visibleDeployRequest, type DeployRequest } from '@/lib/deploy-to-all'
 import type { Account } from '@/types/account'
 import { AddonReorderDialog } from './AddonReorderDialog'
-import { InstallSavedAddonDialog } from './InstallSavedAddonDialog'
 import { BulkSaveDialog } from './BulkSaveDialog'
 import { BulkUrlReplaceDialog } from '@/components/saved-addons/BulkUrlReplaceDialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { lazyChunk } from '@/lib/lazy-chunk'
+import { useEverTrue } from '@/hooks/useEverTrue'
+
+// The library install picker only opens on demand.
+const InstallSavedAddonDialog = lazyChunk(() => import('./InstallSavedAddonDialog').then(m => ({ default: m.InstallSavedAddonDialog })))
 const FailoverManager = React.lazy(() =>
   import('@/components/accounts/FailoverManager').then((m) => ({ default: m.FailoverManager }))
 )
@@ -86,7 +90,7 @@ interface WindowedGridProps {
 }
 
 /** Row-windowed grid: only the rows near the viewport are mounted. */
-export function WindowedGrid({ count, columns, estimateRowHeight, gap = 16, getKey, keepIndex, renderCell }: WindowedGridProps) {
+function WindowedGrid({ count, columns, estimateRowHeight, gap = 16, getKey, keepIndex, renderCell }: WindowedGridProps) {
   const rowCount = Math.ceil(count / Math.max(1, columns))
   const estimateSize = useCallback(() => estimateRowHeight, [estimateRowHeight])
   const itemKey = useCallback((index: number) => (getKey ? getKey(index) : String(index)), [getKey])
@@ -190,6 +194,7 @@ export function AddonList({ accountId }: AddonListProps) {
 
   const [reorderDialogOpen, setReorderDialogOpen] = useState(false)
   const [installFromLibraryOpen, setInstallFromLibraryOpen] = useState(false)
+  const installDialogMounted = useEverTrue(installFromLibraryOpen)
 
   const [bulkSaveOpen, setBulkSaveOpen] = useState(false)
   const [bulkUrlReplaceOpen, setBulkUrlReplaceOpen] = useState(false)
@@ -1184,15 +1189,17 @@ export function AddonList({ accountId }: AddonListProps) {
 
 
       {
-        account && (
+        account && installDialogMounted && (
           <>
-            <InstallSavedAddonDialog
-              accountId={accountId}
-              accountAuthKey={account ? getStremioAuthKey(account) : ''}
-              open={installFromLibraryOpen}
-              onOpenChange={setInstallFromLibraryOpen}
-              installedAddons={addons}
-            />
+            <Suspense fallback={null}>
+              <InstallSavedAddonDialog
+                accountId={accountId}
+                accountAuthKey={account ? getStremioAuthKey(account) : ''}
+                open={installFromLibraryOpen}
+                onOpenChange={setInstallFromLibraryOpen}
+                installedAddons={addons}
+              />
+            </Suspense>
           </>
         )
       }

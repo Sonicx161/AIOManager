@@ -5,13 +5,13 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { registerDeployDecisionHost, useDeployDecisionStore, type DeployAnswer, type DeployQuestion } from '@/store/deployDecisionStore'
 
-export function describeDeployQuestion(q: DeployQuestion): string {
+function describeDeployQuestion(q: DeployQuestion): string {
   if (!q.existingLabel && !q.libraryLabel) return `${q.accountLabel} already has a different ${q.addonName} config.`
   return `${q.accountLabel} has ${q.addonName} set up with ${q.existingLabel ?? 'a different config'}. Your library copy uses ${q.libraryLabel ?? 'a different config'}.`
 }
 
 // Names accounts when each remaining question is on its own account, questions otherwise.
-export function applyToRestLabel(q: Pick<DeployQuestion, 'index' | 'total' | 'remainingAccounts'>): string {
+function applyToRestLabel(q: Pick<DeployQuestion, 'index' | 'total' | 'remainingAccounts'>): string {
   const remaining = q.total - q.index
   const accounts = q.remainingAccounts ?? remaining
   if (accounts === remaining) return accounts === 1 ? 'Apply my choice to the remaining account' : `Apply my choice to the remaining ${accounts} accounts`
@@ -46,7 +46,7 @@ interface DeployDecisionBodyProps {
   copiesId?: string
 }
 
-export function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnswer, descriptionId, copiesId }: DeployDecisionBodyProps) {
+function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnswer, descriptionId, copiesId }: DeployDecisionBodyProps) {
   const remaining = question.total - question.index
   return (
     <>
@@ -114,7 +114,7 @@ interface DeployDecisionSheetProps {
   onAnswer: (answer: DeployAnswer) => void
 }
 
-export function DeployDecisionSheet({ question, applyToRest, onApplyToRestChange, onAnswer }: DeployDecisionSheetProps) {
+function DeployDecisionSheet({ question, applyToRest, onApplyToRestChange, onAnswer }: DeployDecisionSheetProps) {
   const descriptionId = useId()
   const copiesId = useId()
 

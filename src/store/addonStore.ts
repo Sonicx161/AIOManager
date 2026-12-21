@@ -15,7 +15,10 @@ import {
   setAddonStorageScope,
   setAddonLibraryRevisionSource,
   setAddonLibraryCorruptRead,
+  discardAccountAddonStates,
+  settleAccountAddonWrites,
 } from '@/lib/addon-storage'
+import { registerAccountStateApplier, resetAccountStateBatch } from '@/lib/account-state-batch'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { normalizeTagName } from '@/lib/addon-validator'
 
@@ -159,6 +162,44 @@ export const _saveLibraryDebounced = (getState: () => AddonStore) => {
   })
 }
 
+// Version-map writes are coalesced too: a bulk reinstall updates the map once
+// per batch, and unload flushes whatever is still pending.
+let _latestVersionsTimer: ReturnType<typeof setTimeout> | null = null
+let _pendingLatestVersions: Record<string, string> | null = null
+let _pendingLatestVersionsFence: (() => boolean) | null = null
+
+function scheduleLatestVersionsSave(versions: Record<string, string>, fence?: () => boolean): void {
+  const workspace = getActiveWorkspaceId()
+  _pendingLatestVersions = versions
+  _pendingLatestVersionsFence = () => {
+    if (getActiveWorkspaceId() !== workspace) return false
+    return !fence || fence()
+  }
+  if (_latestVersionsTimer) clearTimeout(_latestVersionsTimer)
+  _latestVersionsTimer = setTimeout(flushLatestVersionsSave, 300)
+}
+
+export function flushLatestVersionsSave(): void {
+  if (_latestVersionsTimer) {
+    clearTimeout(_latestVersionsTimer)
+    _latestVersionsTimer = null
+  }
+  const pending = _pendingLatestVersions
+  const fence = _pendingLatestVersionsFence
+  _pendingLatestVersions = null
+  _pendingLatestVersionsFence = null
+  if (pending && (!fence || fence())) localforage.setItem('aioman:latest-versions', pending).catch(e => { if (import.meta.env.DEV) console.error(e) })
+}
+
+function discardLatestVersionsSave(): void {
+  if (_latestVersionsTimer) {
+    clearTimeout(_latestVersionsTimer)
+    _latestVersionsTimer = null
+  }
+  _pendingLatestVersions = null
+  _pendingLatestVersionsFence = null
+}
+
 export interface AddonStore {
   library: Record<string, SavedAddon>
   latestVersions: Record<string, string>
@@ -171,7 +212,7 @@ export interface AddonStore {
 
   initialize: (ownership?: SyncOwnership) => Promise<void>
 
-  updateLatestVersions: (versions: Record<string, string>) => void
+  updateLatestVersions: (versions: Record<string, string>, fence?: () => boolean) => void
   updateManifestChangeHints: (hints: Record<string, SavedAddonManifestChangeSummary>) => void
 
   createSavedAddon: (
@@ -276,7 +317,7 @@ export interface AddonStore {
   ) => Promise<BulkResult>
   bulkReinstallAllOnAccount: (accountId: string, accountAuthKey: string) => Promise<BulkResult>
 
-  syncAccountState: (accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[]) => Promise<void>
+  syncAccountState: (accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[], expectedGeneration?: number) => Promise<void>
   syncAllAccountStates: (accounts: Account[]) => Promise<void>
   lastHealthCheck?: number
 
@@ -422,7 +463,9 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
 
 
 
-  updateLatestVersions: (versions) => {
+  updateLatestVersions: (versions, fence) => {
+    // A sweep from a previous session must not repopulate the new one.
+    if (fence && !fence()) return
     const merged = { ...get().latestVersions, ...versions }
 
     const { accounts } = useAccountStore.getState()
@@ -453,7 +496,7 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     }
 
     set({ latestVersions: pruned })
-    localforage.setItem('aioman:latest-versions', pruned).catch(e => { if (import.meta.env.DEV) console.error(e) })
+    scheduleLatestVersionsSave(pruned, fence)
   },
 
   updateManifestChangeHints: (hints) => {
@@ -993,9 +1036,9 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     return deployment.bulkReinstallAllOnAccount(accountId, accountAuthKey)
   },
 
-  syncAccountState: async (accountId, accountAuthKey, addons?) => {
+  syncAccountState: async (accountId, accountAuthKey, addons?, expectedGeneration?) => {
     const deployment = await loadAddonDeployment()
-    return deployment.syncAccountState(accountId, accountAuthKey, addons)
+    return deployment.syncAccountState(accountId, accountAuthKey, addons, expectedGeneration)
   },
 
   syncAllAccountStates: async (accounts) => {
@@ -1332,6 +1375,9 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
   reset: async () => {
     // A timer armed before the reset must never write the old library after it.
     cancelAddonLibrarySave()
+    discardAccountAddonStates()
+    discardLatestVersionsSave()
+    resetAccountStateBatch()
     _libraryOwnership = null
     set({
       library: {},
@@ -1341,6 +1387,9 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
       error: null,
       loading: false,
     })
+    // A write that started before the reset must finish before the delete, or it
+    // would restore the old session's data after the new one started.
+    await settleAccountAddonWrites()
     const [cleared] = await Promise.all([
       clearAddonLibrary(),
       localforage.removeItem('aioman:account-addons'),
@@ -1361,14 +1410,38 @@ useAddonStore.subscribe((state) => {
 })
 setAddonLibraryRevisionSource((library) => libraryRevisions.get(library))
 
+// The batch applier owns the single store commit for a sweep and the one
+// coalesced storage write that follows it.
+registerAccountStateApplier(async (pending, dirty, isCurrent) => {
+  // A reset while the batch was in flight owns the new state; this commit is stale.
+  if (!isCurrent()) return
+  const accountStates = { ...useAddonStore.getState().accountStates }
+  for (const [accountId, state] of pending) accountStates[accountId] = state
+  useAddonStore.setState({ accountStates })
+  if (dirty) await saveAccountAddonStates(accountStates, isCurrent)
+})
+
+// Flush a pending debounced library save on unload or mobile suspension,
+// respecting the same ownership fence as the scheduled write.
+function flushPendingAddonLibrarySave(): void {
+  if (!hasPendingAddonLibrarySave()) return
+  cancelAddonLibrarySave()
+  if (_libraryOwnership && !_libraryOwnership.current()) return
+  const state = useAddonStore.getState()
+  if (Object.keys(state.library).length > 0) {
+    saveAddonLibrary(state.library).catch(() => {})
+  }
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => {
-    if (hasPendingAddonLibrarySave()) {
-      cancelAddonLibrarySave()
-      const state = useAddonStore.getState()
-      if (Object.keys(state.library).length > 0) {
-        saveAddonLibrary(state.library).catch(() => {})
-      }
+  window.addEventListener('beforeunload', flushPendingAddonLibrarySave)
+  window.addEventListener('pagehide', flushPendingAddonLibrarySave)
+  window.addEventListener('beforeunload', flushLatestVersionsSave)
+  window.addEventListener('pagehide', flushLatestVersionsSave)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushPendingAddonLibrarySave()
+      flushLatestVersionsSave()
     }
   })
 }

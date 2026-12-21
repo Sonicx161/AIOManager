@@ -1,11 +1,11 @@
 // Health of one sync read pass across every addon source the client can read.
 // Stremio is one entry, like a readable native connection; one read makes it healthy.
-export interface ReadSource {
+interface ReadSource {
     id: string
     platform: string
 }
 
-export interface ReadSourceHealth {
+interface ReadSourceHealth {
     sources: ReadSource[]
     failedIds: Iterable<string>
     stremioRead: boolean

@@ -375,6 +375,14 @@ const sourceOf = (item: Pick<ActivityItem, 'source'>) => item.source
 /** Merge origin: legacy rows predate the source field and were Stremio's. */
 const originOf = (item: Pick<ActivityItem, 'source'>) => sourceOf(item) ?? LEGACY_SOURCE
 
+// Local calendar day as an integer: the merge only tests day equality, so this
+// replaces a toDateString() allocation per comparison; invalid dates share -1.
+function localDayKey(date: Date): number {
+    const time = date.getTime()
+    if (Number.isNaN(time)) return -1
+    return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate()
+}
+
 /** Preserve watch events on different days; snapshots can only augment the same reported watch day (or, across sources, the same play within a UTC window). */
 export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityItem[]): ActivityItem[] {
     const history = [...existing]
@@ -383,6 +391,7 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
     // set once rather than rescanning the whole history for every media-server
     // item on each live-session poll.
     const candidates = new Map<string, number[]>()
+    const dayKeys: number[] = []
     const addCandidate = (key: string, index: number) => {
         const indices = candidates.get(key)
         if (indices) indices.push(index)
@@ -393,13 +402,14 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
     for (let index = 0; index < history.length; index++) {
         const item = history[index]
         const key = identity(item)
+        dayKeys[index] = localDayKey(item.timestamp)
         addCandidate(key, index)
         const legacy = legacyKeyOf(item)
         if (legacy) aliases.set(legacy, key)
     }
     for (const item of incoming) {
         const key = identity(item)
-        const day = item.timestamp.toDateString()
+        const day = localDayKey(item.timestamp)
         const time = item.timestamp.getTime()
         const origin = originOf(item)
         const legacy = legacyKeyOf(item)
@@ -411,12 +421,13 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
                 const prior = history[index]
                 const difference = Math.abs(prior.timestamp.getTime() - time)
                 // Another platform's record of one play can straddle a local-day or timezone boundary.
-                const same = prior.timestamp.toDateString() === day || (originOf(prior) !== origin && difference <= CROSS_SOURCE_WINDOW_MS)
+                const same = dayKeys[index] === day || (originOf(prior) !== origin && difference <= CROSS_SOURCE_WINDOW_MS)
                 if (same && difference < distance) { match = index; distance = difference }
             }
         }
         if (match === -1) {
             addCandidate(key, history.length)
+            dayKeys.push(day)
             if (legacy) aliases.set(legacy, key)
             history.push(item)
             continue
@@ -427,6 +438,7 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
         history[match] = prior.source !== 'jellyfin'
             ? { ...prior, poster: item.poster || prior.poster, mediaSources: merged.mediaSources, mediaTargets: merged.mediaTargets }
             : adoptResolved(merged, prior, item)
+        dayKeys[match] = localDayKey(history[match].timestamp)
     }
     return history
 }

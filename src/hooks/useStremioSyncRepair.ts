@@ -26,7 +26,7 @@ const FAILURE_COPY: Record<StremioSyncRepairFailureReason, string> = {
 /** Store wiring for the guarded repair core: the session fingerprint mirrors the
  *  activity-server ownership guard (workspace, sync owner, server, vault key object),
  *  and the confirmation source is the authoritative learned server summary. */
-export async function repairStremioSyncForAccount(accountId: string): Promise<StremioSyncRepairResult> {
+async function repairStremioSyncForAccount(accountId: string): Promise<StremioSyncRepairResult> {
     return attemptStremioSyncRepair({
         accountId,
         getSession: () => {

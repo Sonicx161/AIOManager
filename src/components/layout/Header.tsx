@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { useMemo, useState, useCallback, useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { Suspense, useMemo, useState, useCallback, useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { preloadRouteChunk } from '@/routes'
 import { useTheme } from '@/contexts/ThemeContext'
@@ -17,7 +17,8 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/compone
 import { formatDistanceToNow } from '@/lib/format-distance-to-now'
 import { cn, maskNameLevel, maskedInitial } from '@/lib/utils'
 import { directoryKey, keyCount, parseDirectory } from '@/lib/selector-keys'
-import { VaultKeysMenu, useHeaderVaultRows } from '@/components/layout/VaultKeysMenu'
+import { useHeaderVaultRows } from '@/components/layout/vault-header-rows'
+import { lazyChunk } from '@/lib/lazy-chunk'
 import { InboxBell } from '@/components/layout/NotificationInbox'
 import { OfflineBanner } from '@/components/layout/OfflineBanner'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
@@ -52,6 +53,9 @@ const MORE_NAV = [
   { to: '/kronorium', icon: HelpCircle, label: 'Docs', match: (p: string) => p.startsWith('/kronorium') },
   { to: '/settings', icon: Settings, label: 'Settings', match: (p: string) => p === '/settings' },
 ]
+
+// Menu body only: the trigger button and vault badge stay eager.
+const VaultKeysMenu = lazyChunk(() => import('@/components/layout/VaultKeysMenu').then(m => ({ default: m.VaultKeysMenu })))
 
 function NavDot({ visible, crossfade }: { visible: boolean; crossfade: boolean }) {
   return (
@@ -425,7 +429,7 @@ const AUTOPILOT_DETAIL: Record<AutopilotChipStatus, string> = {
 }
 
 /** One derivation for the header Autopilot segment: a turned-off worker outranks any heartbeat status. */
-export function autopilotSegmentContent({ status, safeMode, workerEnabled, activeCount }: { status: AutopilotChipStatus; safeMode: boolean; workerEnabled: boolean; activeCount: number }) {
+function autopilotSegmentContent({ status, safeMode, workerEnabled, activeCount }: { status: AutopilotChipStatus; safeMode: boolean; workerEnabled: boolean; activeCount: number }) {
   const workerOff = workerEnabled === false
   const alert = !workerOff && (isAutopilotWarning(status) || safeMode)
   return {
@@ -650,6 +654,26 @@ function SyncStatusDetails({ state, isAuthenticated, busy, lastSyncedAt, lastChe
   )
 }
 
+// Every field the Autopilot chip and attention list read from a rule; changes
+// to anything else keep this key, so the global header does not re-render.
+function autopilotRulesKey(rules: ReadonlyArray<{
+  id: string
+  name?: string
+  accountId: string
+  isActive: boolean
+  lastCheck?: Date | string | number | null
+  createdAt?: number
+  skipReason?: string | null
+  lastError?: { code?: string; message?: string; retryAt?: number; retryHours?: number } | null
+}>): string {
+  let key = ''
+  for (const rule of rules) {
+    const error = rule.lastError
+    key += `${rule.id}\u0000${rule.name ?? ''}\u0000${rule.accountId}\u0000${rule.isActive ? 1 : 0}\u0000${rule.lastCheck ?? ''}\u0000${rule.createdAt ?? ''}\u0000${rule.skipReason ?? ''}\u0000${error ? 1 : 0}\u0000${error?.code ?? ''}\u0000${error?.message ?? ''}\u0000${error?.retryAt ?? ''}\u0000${error?.retryHours ?? ''}\u0001`
+  }
+  return key
+}
+
 export function Header() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -669,7 +693,10 @@ export function Header() {
   const lastSyncCheckedAt = useSyncStore(s => s.lastSyncCheckedAt)
   const lastSyncErrorEntry = useSyncStore(s => s.history.find(h => h.status === 'error') ?? null)
   const syncToRemote = useSyncStore(s => s.syncToRemote)
-  const rules = useFailoverStore(s => s.rules)
+  const autopilotRulesSignature = useFailoverStore(s => autopilotRulesKey(s.rules))
+  // Re-read only when the tracked-field signature changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rules = useMemo(() => useFailoverStore.getState().rules, [autopilotRulesSignature])
   const lastWorkerRun = useFailoverStore(s => s.lastWorkerRun)
 
   // Only the fields the header renders: an unrelated account edit keeps the same
@@ -805,6 +832,12 @@ export function Header() {
   const mobileSyncLabel = useMemo(() => compactSyncLabel(syncLabel, latestSyncAt, now), [syncLabel, latestSyncAt, now])
 
   const [vaultOpen, setVaultOpen] = useState(false)
+
+
+  const [vaultMenuSeen, setVaultMenuSeen] = useState(false)
+
+
+  useEffect(() => { if (vaultOpen) setVaultMenuSeen(true) }, [vaultOpen])
   const [signOutOpen, setSignOutOpen] = useState(false)
 
   const getBadgeData = useCallback((item: typeof NAV_ITEMS[number]): { count?: number; dotColor?: string } => {
@@ -894,7 +927,7 @@ export function Header() {
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="end" sideOffset={8} className="w-[min(380px,92vw)] overflow-hidden rounded-2xl border-border/40 p-0 shadow-2xl">
-                  <VaultKeysMenu onClose={() => setVaultOpen(false)} />
+                  {vaultMenuSeen && <Suspense fallback={null}><VaultKeysMenu onClose={() => setVaultOpen(false)} /></Suspense>}
                 </PopoverContent>
               </Popover>
 

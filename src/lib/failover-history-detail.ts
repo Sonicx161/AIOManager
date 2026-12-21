@@ -1,6 +1,6 @@
 import { format, isToday } from 'date-fns'
 
-export interface SwitchReason {
+interface SwitchReason {
     addon: string
     misses?: number
     checks?: number
@@ -15,7 +15,7 @@ export interface PlatformResult {
     error?: string
 }
 
-export interface HistoryDetail {
+interface HistoryDetail {
     reason: SwitchReason | null
     platforms: PlatformResult[] | null
     notified: 'rule' | 'global' | null | undefined
@@ -41,18 +41,18 @@ const PUSH_ERROR_TEXT: Record<string, string> = {
     timeout: 'timeout', auth: 'sign-in expired', network: 'network error', skipped: 'skipped', error: 'error',
 }
 
-export function statusText(code: number): string {
+function statusText(code: number): string {
     return STATUS_TEXT[code] ? `${code} ${STATUS_TEXT[code]}` : `HTTP ${code}`
 }
 
-export function checkErrorText(error: SwitchReason['error']): string | null {
+function checkErrorText(error: SwitchReason['error']): string | null {
     if (error == null || error === '') return null
     if (typeof error === 'number') return statusText(error)
     if (/^\d{3}$/.test(error)) return statusText(Number(error))
     return ROW_TEXT[error] ?? null
 }
 
-export function pushErrorText(error: string | undefined): string {
+function pushErrorText(error: string | undefined): string {
     if (!error) return 'error'
     if (/^\d{3}$/.test(error)) return statusText(Number(error))
     return PUSH_ERROR_TEXT[error] ?? 'error'

@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button'
-import { motion } from 'framer-motion'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { StatusChip } from '@/components/ui/status-chip'
@@ -14,6 +13,7 @@ import {
 import { nuvioAuth, nuvioSignup } from '@/api/hydra-providers'
 import { exchangeNuvioQr, pollNuvioQr, startNuvioQr } from '@/api/nuvio-qr'
 import { QRLinkDialog } from '@/components/qr/QRLinkDialog'
+import { StepIndicators } from './StepIndicators'
 import type { QRSession } from '@/lib/qr-device-link'
 import { discoverNuvioBackend } from '@/lib/nuvio-discovery'
 import type { NuvioDiscovery } from '@/lib/nuvio-discovery'
@@ -248,7 +248,6 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
         return findNuvioProfileSharers(accounts, { accountId, credentials }, { deletedAccounts, rosters: [{ credentials, profiles }] })
     }, [step, tokens, email, customBaseUrl, selectedProfileId, profiles, accounts, deletedAccounts, accountId])
 
-    const stepIndex = STEP_INDICATORS.findIndex(s => s.step === step)
     const emailValid = email.includes('@')
     const passwordValid = password.length > 0
 
@@ -263,43 +262,23 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="flex items-center gap-2 mt-2">
-                    {STEP_INDICATORS.map((s, i) => {
-                        const active = s.step === step
-                        const done = i < stepIndex
-                        return (
-                            <div key={s.step} className="flex items-center gap-2 flex-1">
-                                <div
-                                    className={cn(
-                                        'flex items-center justify-center h-7 w-7 rounded-full text-xs font-bold shrink-0 transition-colors',
-                                        active ? 'bg-primary text-primary-foreground' :
-                                        done ? 'bg-success/20 text-success' :
-                                        'bg-muted text-muted-foreground'
-                                    )}
-                                >
-                                    {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
-                                </div>
-                                <span className={cn(
-                                    'text-xs font-medium truncate',
-                                    active ? 'text-foreground' : 'text-muted-foreground'
-                                )}>
-                                    {s.label}
-                                </span>
-                                {i < STEP_INDICATORS.length - 1 && (
-                                    <div className={cn(
-                                        'flex-1 h-px',
-                                        done ? 'bg-success/40' : 'bg-border'
-                                    )} />
-                                )}
-                            </div>
-                        )
-                    })}
-                </div>
+                <StepIndicators steps={STEP_INDICATORS} step={step} />
 
                 <div className="min-h-[200px]">
                     {step === 'login' && (
                         <div className="space-y-4 mt-2">
-                            <div data-theme-part="tabs-list" className="grid grid-cols-2 gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40">
+                            <div data-theme-part="tabs-list" className="relative grid grid-cols-2 gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40">
+                                <div
+                                    aria-hidden="true"
+                                    data-theme-part="tab-indicator"
+                                    className="pointer-events-none absolute top-0.5 bottom-0.5 rounded-lg bg-background shadow-sm border border-border/10 transition-[left] duration-300 ease-out"
+                                    style={{
+                                        width: 'calc((100% - 0.25rem - 0.125rem) / 2)',
+                                        left: mode === 'signup'
+                                            ? 'calc(0.125rem + (100% - 0.25rem - 0.125rem) / 2 + 0.125rem)'
+                                            : '0.125rem',
+                                    }}
+                                />
                                 <button
                                     type="button"
                                     data-theme-part="tab"
@@ -310,14 +289,6 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                                         mode === 'login' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                                     )}
                                 >
-                                    {mode === 'login' && (
-                                        <motion.div
-                                            layoutId="nuvio-mode-active"
-                                            data-theme-part="tab-indicator"
-                                            className="absolute inset-0 bg-background rounded-lg shadow-sm -z-10 border border-border/10"
-                                            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                                        />
-                                    )}
                                     Sign In
                                 </button>
                                 <button
@@ -330,14 +301,6 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                                         mode === 'signup' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                                     )}
                                 >
-                                    {mode === 'signup' && (
-                                        <motion.div
-                                            layoutId="nuvio-mode-active"
-                                            data-theme-part="tab-indicator"
-                                            className="absolute inset-0 bg-background rounded-lg shadow-sm -z-10 border border-border/10"
-                                            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                                        />
-                                    )}
                                     Create Account
                                 </button>
                             </div>

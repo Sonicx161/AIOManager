@@ -14,6 +14,33 @@ export function sourceTime(value: unknown): number | null {
     return Number.isFinite(time) && time >= 100_000_000_000 && time <= Date.now() + 60_000 ? time : null
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function finiteNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+export function intOrUndefined(value: unknown): number | undefined {
+    return Number.isSafeInteger(value) ? (value as number) : undefined
+}
+
+export function positiveDuration(value: unknown): number | null {
+    const number = finiteNumber(value)
+    return number !== null && number > 0 ? number : null
+}
+
+export function epochMs(value: unknown): number | null {
+    const time = sourceTime(value)
+    return time !== null && time >= 100_000_000_000 ? time : null
+}
+
+export function firstString(...values: Array<unknown>): string | null {
+    for (const value of values) if (typeof value === 'string' && value) return value
+    return null
+}
+
 function ordered(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(ordered)
     if (value && typeof value === 'object') {

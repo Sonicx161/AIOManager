@@ -1,6 +1,6 @@
 // Pure helpers for the vault entry sheet. They run directly in node:test.
 
-export interface ExpirySource {
+interface ExpirySource {
     status?: 'none' | 'active' | 'expired' | 'error'
     daysRemaining?: number | null
     expiresAt?: string | null
@@ -8,7 +8,7 @@ export interface ExpirySource {
 
 export type ExpiryState = 'active' | 'expiring' | 'expired' | 'error'
 
-export interface ExpiryInfo {
+interface ExpiryInfo {
     state: ExpiryState
     /** ISO timestamp from health, or a YYYY-MM-DD manual date; the caller formats it. */
     date: string | null

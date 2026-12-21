@@ -166,22 +166,6 @@ function l2Normalize(vec: number[]): number[] {
   return vec.map(v => v / mag)
 }
 
-export function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length === 0 || b.length === 0) return 0
-  const n = Math.min(a.length, b.length)
-  let dot = 0
-  let normA = 0
-  let normB = 0
-  for (let i = 0; i < n; i++) {
-    dot += a[i] * b[i]
-    normA += a[i] * a[i]
-    normB += b[i] * b[i]
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB)
-  if (denom === 0) return 0
-  return dot / denom
-}
-
 export function buildTasteProfile(accountId: string, items: ActivityItem[], externalRatings?: ExternalRating[]): TasteProfile {
   const own = items.filter(it => it.accountId === accountId)
   const ownByItemId = new Map(own.map(it => [it.itemId, it]))

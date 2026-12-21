@@ -29,7 +29,7 @@ const SIGN_BATCH_MAX = 50
 const SIGN_REFRESH_MARGIN_MS = 2 * 60 * 60 * 1000
 
 // Batches avatar URLs into one authenticated sign call and keeps the signed URLs until just before they expire.
-export function createAvatarSigner(post: AvatarSignTransport, now: () => number = Date.now) {
+function createAvatarSigner(post: AvatarSignTransport, now: () => number = Date.now) {
     const cache = new Map<string, SignedAvatar>()
     const inflight = new Map<string, Promise<string | null>>()
     let queue: Array<{ url: string; resolve: (src: string | null) => void }> = []
@@ -79,7 +79,6 @@ async function postSignRequest(urls: string[]): Promise<Array<SignedAvatar | nul
 
 // Remote avatars go through the authenticated proxy so the viewer's IP never reaches the third-party host.
 export const avatarSigner = createAvatarSigner(postSignRequest)
-export const getSignedAvatarSrc = (avatar: string): Promise<string | null> => avatarSigner.get(avatar)
 
 // Stored proxied artwork URLs predate the version param; reuse must present the busted shape or an old immutable entry sticks.
 export function versionedProxyUrl(url: string): string {
@@ -97,7 +96,7 @@ export function retargetImageUrl(url: string, px: number): string | undefined {
     return sized === url && !TMDB_SIZE.test(url) ? undefined : sized
 }
 
-export interface PosterImageCandidate {
+interface PosterImageCandidate {
     url: string
     /** Actual pixel width of the file this candidate serves (width-descriptor truth). */
     width: number

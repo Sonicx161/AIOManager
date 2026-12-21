@@ -40,7 +40,7 @@ export function watchMigrationSources(account: Pick<Account, 'authKey' | 'connec
     return connections
 }
 
-export function migrationPlatformLabel(connection: Connection): string {
+function migrationPlatformLabel(connection: Connection): string {
     if (connection.platform !== 'jellyfin') return Object.hasOwn(SOURCE_LABELS, connection.platform) ? SOURCE_LABELS[connection.platform] : 'Media connection'
     // Only known product names are public labels. A compatible server can return an
     // arbitrary productName, so never exempt that raw value from privacy masking.
@@ -162,7 +162,7 @@ export async function stremioWatchSession(account: Account, connection: Connecti
     }
 }
 
-export interface NuvioWatchSession extends Omit<NuvioWatchSourceOptions, 'open'> {
+interface NuvioWatchSession extends Omit<NuvioWatchSourceOptions, 'open'> {
     open(signal: AbortSignal): Promise<{
         rpc: (fn: string, body: Record<string, unknown>, signal: AbortSignal, beforeDispatch?: () => void) => Promise<unknown>
         rpcPage: (fn: 'sync_pull_watched_items' | 'sync_pull_watch_progress', body: Record<string, unknown>, page: NuvioPageRequest, signal: AbortSignal) => Promise<NuvioPageResult>
@@ -173,7 +173,7 @@ export interface NuvioWatchSession extends Omit<NuvioWatchSourceOptions, 'open'>
     beginRun(signal: AbortSignal): Promise<void>
 }
 
-export interface NuvioWatchSessionOptions {
+interface NuvioWatchSessionOptions {
     /** Reuse one verified token and profile for the life of the session instead of re-opening on every open(). */
     reuse?: boolean
     fetchToken?: (accountId: string, connectionId: string, platform: string, baseUrl?: string | null) => Promise<{ accessToken: string; expiresAt: number; profileId: string | null }>

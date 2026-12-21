@@ -25,11 +25,11 @@
 //     the completion time). Identity is content_id plus exact season/episode, and movies never
 //     carry them.
 import type { MigrationWriteResult, WatchStateDestination, WatchStatePatch, WatchStateRecord } from './types.ts'
-import { canonicalWatchIdentity, hasSavedWatchState, sameWatchTitle, sourceTime, watchFingerprint } from './records.ts'
+import { canonicalWatchIdentity, epochMs, finiteNumber, firstString, hasSavedWatchState, intOrUndefined, isRecord, positiveDuration, sameWatchTitle, watchFingerprint } from './records.ts'
 import { GlobalMatchFailure } from './failures.ts'
 import { NUVIO_SCOPE_MATCH_MESSAGES } from './error-messages.ts'
 import { assertFreshChecks, PREWRITE_FRESH_MS, StaleChecksError } from './prewrite-fresh.ts'
-import { pullNuvioRawRows } from './nuvio-read.ts'
+import { pullNuvioRawRows, resultRows } from './nuvio-read.ts'
 import type { NuvioPageFn } from './nuvio-read.ts'
 import { NUVIO_PAGE_SIZE } from '../nuvio-pagination.ts'
 import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
@@ -83,45 +83,7 @@ const READBACK_TARGET_LIMIT = 5_000
 const PROGRESS_COLUMNS = 'id,content_id,content_type,video_id,season,episode,position,duration,last_watched,profile_id'
 const WATCHED_COLUMNS = 'id,content_id,content_type,title,season,episode,watched_at,profile_id'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function finiteNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function intOrUndefined(value: unknown): number | undefined {
-    return Number.isSafeInteger(value) ? (value as number) : undefined
-}
-
-function positiveDuration(value: unknown): number | null {
-    const number = finiteNumber(value)
-    return number !== null && number > 0 ? number : null
-}
-
 /** Millisecond epochs only; values before 1973 cannot be honest playback dates. */
-function epochMs(value: unknown): number | null {
-    const time = sourceTime(value)
-    return time !== null && time >= 100_000_000_000 ? time : null
-}
-
-function resultRows(result: unknown, fn: string): unknown[] {
-    if (Array.isArray(result)) return result
-    if (isRecord(result)) {
-        for (const key of ['items', 'rows', 'entries', 'list', 'data', 'results']) {
-            const value = result[key]
-            if (Array.isArray(value)) return value
-        }
-    }
-    throw new Error(`Nuvio ${fn} returned an unexpected response shape; nothing was interpreted as data.`)
-}
-
-function firstString(...values: Array<unknown>): string | null {
-    for (const value of values) if (typeof value === 'string' && value) return value
-    return null
-}
-
 function checkPushResult(result: unknown, fn: string): void {
     if (isRecord(result)) {
         if (result.success === false) throw new Error(`Nuvio ${fn} rejected the update.`)

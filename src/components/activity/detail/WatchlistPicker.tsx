@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, Users, Check, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useDismissOnOutsideClick } from '@/hooks/useDismissOnOutsideClick'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useUIStore } from '@/store/uiStore'
 import { AccountAvatar as AccountSwitcherAvatar, maskedDisplayName } from '@/components/common/AccountSwitcher'
@@ -65,18 +66,7 @@ export function WatchlistPicker({
         }
     }, [open])
 
-    useEffect(() => {
-        const handler = (e: MouseEvent) => {
-            if (
-                containerRef.current && !containerRef.current.contains(e.target as Node) &&
-                (!dropdownRef.current || !dropdownRef.current.contains(e.target as Node))
-            ) {
-                setOpen(false)
-            }
-        }
-        if (open) document.addEventListener('mousedown', handler)
-        return () => document.removeEventListener('mousedown', handler)
-    }, [open])
+    useDismissOnOutsideClick(open, setOpen, containerRef, dropdownRef)
 
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {

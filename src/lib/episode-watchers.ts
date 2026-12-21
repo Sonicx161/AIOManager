@@ -5,7 +5,7 @@
 import { maskEmailLevel, maskNameLevel } from './utils.ts'
 
 /** Minimal structural slice of a watch-history row (HistoryEntry satisfies this). */
-export interface EpisodeWatcherEvidence {
+interface EpisodeWatcherEvidence {
     itemId: string
     accountId: string
     season?: number
@@ -19,7 +19,7 @@ export interface EpisodeWatcherEvidence {
 }
 
 /** Minimal structural slice of a managed account. */
-export interface EpisodeWatcherAccountLike {
+interface EpisodeWatcherAccountLike {
     id: string
     name?: string
     email?: string
@@ -28,7 +28,7 @@ export interface EpisodeWatcherAccountLike {
     hideLastWatched?: boolean
 }
 
-export interface EpisodeWatcher {
+interface EpisodeWatcher {
     /** Managed account id (dedupe key across connections). */
     id: string
     /** Privacy-masked display name, ready for avatar fallbacks and labels. */
@@ -52,14 +52,14 @@ export const EPISODE_WATCHER_LABEL_NAME_CAP = 6
  * Positive completion evidence only. Mirrors the criterion that gates the season
  * browser's watched checkmarks — do not widen it without updating both call sites.
  */
-export function hasConfirmedEpisodeWatchEvidence(e: EpisodeWatcherEvidence): boolean {
+function hasConfirmedEpisodeWatchEvidence(e: EpisodeWatcherEvidence): boolean {
     if (e.backfill === true) return true
     if ((e.flaggedWatched ?? 0) > 0) return true
     return e.duration > 0 && e.progress >= 95
 }
 
 /** An anchor is usable only when it names a real (season, episode) slot. */
-export function hasValidEpisodeAnchor(e: { season?: number; episode?: number }): e is { season: number; episode: number } {
+function hasValidEpisodeAnchor(e: { season?: number; episode?: number }): e is { season: number; episode: number } {
     return e.season != null && e.episode != null
         && Number.isInteger(e.season) && Number.isInteger(e.episode)
         && e.episode >= 1

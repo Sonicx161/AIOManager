@@ -9,7 +9,7 @@ import {
   Terminal, Users, Zap,
 } from 'lucide-react'
 
-export interface DashboardSectionSpec {
+interface DashboardSectionSpec {
   id: string
   label: string
   icon: LucideIcon
@@ -35,7 +35,7 @@ export const DASHBOARD_SECTIONS: DashboardSectionSpec[] = [
 export const DASHBOARD_GROUPS: DashboardSectionSpec['group'][] = ['Watch', 'Operate', 'Access']
 
 /** True when the path is a dashboard section (or the dashboard root). */
-export function dashboardSectionId(pathname: string): string | null {
+function dashboardSectionId(pathname: string): string | null {
   if (pathname === '/dashboard') return 'overview'
   if (!pathname.startsWith('/dashboard/')) return null
   const rest = pathname.slice('/dashboard/'.length)
@@ -43,7 +43,7 @@ export function dashboardSectionId(pathname: string): string | null {
   return DASHBOARD_SECTIONS.some(s => s.id === id) ? id : null
 }
 
-export interface DashboardNavItem {
+interface DashboardNavItem {
   id: string
   label: string
   to: string

@@ -1,6 +1,6 @@
 import { describeMediaCause, type MediaReadCause, type MediaReadCauseCode } from './reads.ts'
 
-export interface MediaReadIssueLike {
+interface MediaReadIssueLike {
     accountId: string
     connectionId: string
     productName: string
@@ -10,7 +10,7 @@ export interface MediaReadIssueLike {
     cause?: MediaReadCause
 }
 
-export interface MediaIssueDetail {
+interface MediaIssueDetail {
     accountId: string
     accountName: string
     label: string
@@ -18,7 +18,7 @@ export interface MediaIssueDetail {
     canReconnect: boolean
 }
 
-export interface MediaIssueEntry {
+interface MediaIssueEntry {
     key: string
     productName: string
     accountIds: string[]
@@ -28,7 +28,7 @@ export interface MediaIssueEntry {
     details: MediaIssueDetail[]
 }
 
-export interface GroupedMediaIssues {
+interface GroupedMediaIssues {
     entries: MediaIssueEntry[]
     hiddenCount: number
 }

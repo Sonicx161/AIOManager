@@ -10,7 +10,7 @@ import type { FailoverRule } from '@/store/failoverStore'
 
 const requestedHistory = new Set<string>()
 
-export function RehearseButton({ onClick }: { onClick: () => void }) {
+function RehearseButton({ onClick }: { onClick: () => void }) {
     return (
         <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={onClick}>
             <FlaskConical className="h-3 w-3" aria-hidden="true" />

@@ -22,7 +22,7 @@ export function resolveReplaceDisplayItems<T extends { id: string }>(results: T[
     return results.length > 0 ? results : previewItems
 }
 
-export interface ReplaceRunSummary {
+interface ReplaceRunSummary {
     replaced: number
     skipped: number
     failed: number

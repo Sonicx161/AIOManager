@@ -17,7 +17,7 @@ const OFFICIAL_ADDON_IDS = new Set<string>([
  * @param manifestId - The addon manifest ID to check
  * @returns true if the manifest ID is in the official whitelist
  */
-export function isOfficialAddon(manifestId: string): boolean {
+function isOfficialAddon(manifestId: string): boolean {
   return OFFICIAL_ADDON_IDS.has(manifestId)
 }
 

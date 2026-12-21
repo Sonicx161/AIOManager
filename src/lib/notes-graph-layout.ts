@@ -1,7 +1,7 @@
 // Force-directed layout step for the notes graph: exact all-pairs for small
 // graphs, Barnes-Hut quadtree above the crossover, rebuilt in place each frame.
 
-export interface LayoutNode {
+interface LayoutNode {
   x: number
   y: number
   vx: number
@@ -13,14 +13,14 @@ export interface LayoutEdge {
   target: number
 }
 
-export interface LayoutParams {
+interface LayoutParams {
   repelStrength: number
   linkDistance: number
   centerGravity: number
   rotation: number
 }
 
-export interface ForceLayout {
+interface ForceLayout {
   /** Advances one frame and returns the largest squared node speed. */
   step(nodes: LayoutNode[], edges: readonly LayoutEdge[], params: LayoutParams): number
 }

@@ -1,6 +1,6 @@
 import { normalizeAddonUrlForMatch } from './addon-url.ts'
 
-export interface CustomCheckEntryLike {
+interface CustomCheckEntryLike {
     url: string
     appliesTo: string[]
 }

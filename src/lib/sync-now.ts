@@ -2,7 +2,7 @@ import { mapConcurrent } from './concurrency.ts'
 
 export const SYNC_NOW_CONCURRENCY = 5
 
-export interface SyncNowDeps {
+interface SyncNowDeps {
     pendingAccountIds: readonly string[]
     knownAccountIds: ReadonlySet<string>
     syncAccount: (id: string, forceRefresh: boolean, intent: 'user') => Promise<unknown>

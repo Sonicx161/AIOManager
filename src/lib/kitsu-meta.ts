@@ -6,7 +6,7 @@
 // Leaf module by design: no '@/' imports and no import.meta.env usage, so the
 // local node --test suite can execute it directly.
 
-export interface KitsuMeta {
+interface KitsuMeta {
     id: string
     name: string
     poster?: string
@@ -105,7 +105,7 @@ function extractKitsuGenres(doc: Record<string, unknown>, included: unknown): st
 }
 
 /** Pure mapping from a Kitsu JSON:API anime payload to the fields the activity feed needs. */
-export function extractKitsuMeta(id: string, payload: unknown): KitsuMeta | null {
+function extractKitsuMeta(id: string, payload: unknown): KitsuMeta | null {
     if (!payload || typeof payload !== 'object') return null
     const root = payload as { data?: unknown; included?: unknown }
     if (!root.data || typeof root.data !== 'object') return null

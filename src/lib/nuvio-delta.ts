@@ -6,17 +6,17 @@ export const DELTA_MAX_PAGES = 100
 
 export type NuvioDeltaKind = 'watch_progress' | 'watched_items' | 'library'
 
-export interface NuvioDeltaState {
+interface NuvioDeltaState {
     cursorEventId: number
     lastFullReadAt: number
     generation: number
 }
 
-export type NuvioDeltaPlan =
+type NuvioDeltaPlan =
     | { kind: 'full'; reason: 'forced' | 'cold' | 'generation' | 'backstop' | 'unsupported' }
     | { kind: 'delta'; sinceEventId: number }
 
-export interface NuvioDeltaPlanInput {
+interface NuvioDeltaPlanInput {
     state?: NuvioDeltaState | null
     generation: number
     now: number
@@ -36,7 +36,7 @@ export function planNuvioDelta(input: NuvioDeltaPlanInput): NuvioDeltaPlan {
     return { kind: 'delta', sinceEventId: state.cursorEventId }
 }
 
-export class NuvioDeltaError extends Error {
+class NuvioDeltaError extends Error {
     readonly code = 'invalid_delta'
     constructor(message: string) {
         super(message)
@@ -64,7 +64,7 @@ export function isDeltaUnsupportedError(error: unknown): boolean {
 
 const unsupportedOrigins = new Set<string>()
 
-export function normalizeDeltaOrigin(baseUrl?: string | null): string {
+function normalizeDeltaOrigin(baseUrl?: string | null): string {
     const raw = String(baseUrl || '').trim()
     if (!raw) return ''
     try { return new URL(raw).origin } catch { return raw.replace(/\/+$/, '') }
@@ -129,7 +129,7 @@ export function clearDeltaStates(storage: DeltaStorage | null = defaultStorage()
     storage?.removeItem(STORAGE_KEY)
 }
 
-export interface NuvioDeltaRows {
+interface NuvioDeltaRows {
     watch_progress: Array<Record<string, unknown>>
     watched_items: Array<Record<string, unknown>>
     library: Array<Record<string, unknown>>
@@ -149,7 +149,7 @@ export function clearDeltaRows() {
     deltaRows.clear()
 }
 
-export interface DeltaApplyResult<T> {
+interface DeltaApplyResult<T> {
     rows: T[]
     cursorEventId: number
     hasMore: boolean
@@ -241,20 +241,12 @@ function watchedKey(row: DeltaRow): string {
     return row.content_id == null ? '' : JSON.stringify([row.content_id, row.season ?? null, row.episode ?? null])
 }
 
-function libraryKey(row: DeltaRow): string {
-    return row.content_id == null ? '' : JSON.stringify([row.content_id, row.content_type ?? null])
-}
-
 export function applyWatchProgressDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
     return applyDelta(cached, page, { afterEventId, limit, keyOf: progressKey, identityFields: ['progress_key', 'season', 'episode', 'video_id'] })
 }
 
 export function applyWatchedItemsDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
     return applyDelta(cached, page, { afterEventId, limit, keyOf: watchedKey, identityFields: ['season', 'episode'] })
-}
-
-export function applyLibraryDelta<T extends DeltaRow>(cached: readonly T[], page: unknown, afterEventId: number, limit = DELTA_PAGE_SIZE): DeltaApplyResult<T> {
-    return applyDelta(cached, page, { afterEventId, limit, keyOf: libraryKey, identityFields: ['content_type'] })
 }
 
 

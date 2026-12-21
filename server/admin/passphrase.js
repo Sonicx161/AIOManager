@@ -32,7 +32,7 @@ export function adminHashProblem(stored) {
     return null
 }
 
-export function parseAdminHash(stored) {
+function parseAdminHash(stored) {
     if (adminHashProblem(stored)) return null
     const m = HASH_RE.exec(stored.trim())
     return { log2N: Number(m[1]), r: Number(m[2]), p: Number(m[3]), salt: Buffer.from(m[4], 'hex'), hash: Buffer.from(m[5], 'hex') }
@@ -58,7 +58,7 @@ const dummyFor = (params) => {
 
 // Always runs exactly one KDF, even when nothing is configured or the input is malformed,
 // so response timing never reveals which case applied.
-export async function verifyAdminPassphrase(passphrase, stored, fallbackParams = { log2N: DEFAULT_LOG2N, r: 8, p: 1 }) {
+async function verifyAdminPassphrase(passphrase, stored, fallbackParams = { log2N: DEFAULT_LOG2N, r: 8, p: 1 }) {
     const parsed = parseAdminHash(stored)
     const input = typeof passphrase === 'string' && passphrase.length <= 1024 ? passphrase : ''
     const target = parsed || dummyFor(fallbackParams)

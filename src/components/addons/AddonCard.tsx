@@ -50,8 +50,6 @@ import {
 
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react'
 import { useEverTrue } from '@/hooks/useEverTrue'
-import { AddonMetadataDialog } from './AddonMetadataDialog'
-import { CinemetaConfigurationDialog } from './CinemetaConfigurationDialog'
 import { PlatformSourceChip } from './PlatformSourceChip'
 import { addonPlatformChipState } from './platform-source'
 import { addonHealthStatus, addonPropertySummary, autopilotRole, buildAddonLogoIndex, notePreview, resolveAddonLogo, type AddonLogoIndex, type AutopilotRole } from './addon-card-helpers'
@@ -61,7 +59,6 @@ import { usePhoneViewport } from '@/hooks/usePhoneViewport'
 import type { Account } from '@/types/account'
 import type { SavedAddon } from '@/types/saved-addon'
 
-import { CatalogEditorDialog } from './CatalogEditorDialog'
 import { SourceUrlBox } from './SourceUrlBox'
 import { AccountPickerDialog } from '../accounts/AccountPickerDialog'
 import { Switch } from '@/components/ui/switch'
@@ -72,6 +69,12 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTheme } from '@/contexts/ThemeContext'
 import { getEffectiveManifest } from '@/lib/addon-utils'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+// Interaction-only dialogs: kept out of the addon list chunk until opened.
+const AddonMetadataDialog = lazyChunk(() => import('./AddonMetadataDialog').then(m => ({ default: m.AddonMetadataDialog })))
+const CinemetaConfigurationDialog = lazyChunk(() => import('./CinemetaConfigurationDialog').then(m => ({ default: m.CinemetaConfigurationDialog })))
+const CatalogEditorDialog = lazyChunk(() => import('./CatalogEditorDialog').then(m => ({ default: m.CatalogEditorDialog })))
 
 const MANIFEST_SUFFIX_REGEX = /\/manifest(\.[^/?#]+)?$/i
 
@@ -196,7 +199,7 @@ type RemoveConfirmationOutcome = 'remove' | 'stale' | 'protected' | 'pending' | 
 
 // A confirmation is only valid for the exact addon instance it was opened for.
 // Duplicates share a URL, so the removal id (account + URL + duplicate ordinal) is the identity.
-export function removeConfirmationOutcome(
+function removeConfirmationOutcome(
   request: RemoveConfirmationRequest | null,
   current: RemoveConfirmationState,
 ): RemoveConfirmationOutcome {
@@ -209,7 +212,7 @@ export function removeConfirmationOutcome(
   return 'remove'
 }
 
-export function removeConfirmationCopy(request: RemoveConfirmationRequest): { title: string; description: string; confirmText: string } {
+function removeConfirmationCopy(request: RemoveConfirmationRequest): { title: string; description: string; confirmText: string } {
   const name = request.label.trim() || 'this addon'
   return {
     title: `Remove ${name}?`,
@@ -222,7 +225,7 @@ export function removeConfirmationCopy(request: RemoveConfirmationRequest): { ti
 
 // Removing the last member retires the rule (see failoverStore.removeUrlFromRules),
 // so the confirmation has to warn about it.
-export function isFinalAutopilotMember(
+function isFinalAutopilotMember(
   rules: ReadonlyArray<{ accountId: string; priorityChain: ReadonlyArray<string> }>,
   accountId: string,
   transportUrl: string,
@@ -390,6 +393,7 @@ export const AddonCard = React.memo(function AddonCard({
   const showPickerMounted = useEverTrue(showAccountPicker)
   const showCatalogMounted = useEverTrue(showCatalogEditor)
   const showMetadataMounted = useEverTrue(showMetadataDialog)
+  const showConfigMounted = useEverTrue(showConfigDialog)
 
   const handleSaveMetadata = async (metadata: { customName?: string; customLogo?: string; customDescription?: string }, destinations?: AddonDescriptor['destinations'] | null) => {
     const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
@@ -871,6 +875,113 @@ export const AddonCard = React.memo(function AddonCard({
     </div>
   )
 
+  const addonBadges = (
+    <>
+      {showPlatformSource && <PlatformSourceChip account={currentAccount} addon={addon} scope="addon" ofTotal={chipState.total} failing={chipState.failing} className="ml-1" />}
+      {isCinemeta && (
+        <Tooltip content="Official Addon">
+          <span aria-label="Official Addon" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
+            <BadgeCheck className="h-3 w-3" />
+          </span>
+        </Tooltip>
+      )}
+      {isPatched && (
+        <Tooltip content="Cinemeta patches applied">
+          <span aria-label="Cinemeta patches applied" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
+            <Bandage className="h-3 w-3" />
+          </span>
+        </Tooltip>
+      )}
+      {hasUpdate && latestVersion && (
+        <Tooltip content={`Update available: ${latestVersion}`}>
+          <span aria-label={`Update available: ${latestVersion}`} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
+            <ArrowUpCircle className="h-3 w-3" />
+          </span>
+        </Tooltip>
+      )}
+      {addon.flags?.protected && (
+        <Tooltip content="Protected">
+          <span aria-label="Protected" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success">
+            <Shield className="h-3 w-3" />
+          </span>
+        </Tooltip>
+      )}
+      {configureHidden && (
+        <Tooltip content="Configure button hidden in Stremio">
+          <span aria-label="Configure button hidden in Stremio" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-muted-foreground/20 bg-muted/30 text-muted-foreground">
+            <EyeOff className="h-3 w-3" />
+          </span>
+        </Tooltip>
+      )}
+      {isPendingRemoval && (
+        <Tooltip content="Deleting...">
+          <span aria-label="Deleting..." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive">
+            <Loader2 className="h-3 w-3 animate-spin" />
+          </span>
+        </Tooltip>
+      )}
+      {apRole && <AutopilotRoleChip role={apRole} />}
+    </>
+  )
+
+  const addonMenuActions = (
+    <>
+      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleProtection(); }}>
+        <Shield className={`h-4 w-4 ${addon.flags?.protected ? 'text-primary fill-primary/20' : 'text-muted-foreground'}`} />
+        {addon.flags?.protected ? 'Unprotect Addon' : 'Protect Addon'}
+      </DropdownMenuItem>
+      {!isCinemeta && (
+        <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleHideConfigure(); }}>
+          <EyeOff className={`h-4 w-4 ${addon.metadata?.hideConfigure ? 'text-primary' : 'text-muted-foreground'}`} />
+          {addon.metadata?.hideConfigure ? 'Show Configure Button' : 'Hide Configure Button'}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); setPickerMode('clone'); setShowAccountPicker(true); }} disabled={isActionLoading}>
+        <Copy className="h-4 w-4" />
+        Clone
+      </DropdownMenuItem>
+      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleDeployToAll(); }} disabled={isActionLoading}>
+        <Download className="h-4 w-4" />
+        Deploy to All
+      </DropdownMenuItem>
+      {!addon.flags?.protected && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={(e) => { e.stopPropagation(); requestRemove(); }} className="gap-2 text-destructive focus:text-destructive">
+            <Trash2 className="h-4 w-4" />
+            Remove
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  )
+
+  const handleEnabledChange = async (checked: boolean) => {
+    useAccountStore.getState().toggleAddonEnabled(accountId, addon.transportUrl, checked, false, index)
+
+    const { useFailoverStore } = await import('@/store/failoverStore')
+    const failoverStore = useFailoverStore.getState()
+    const rule = failoverStore.rules.find((r) => r.accountId === accountId && r.isActive && r.priorityChain.some((url: string) => url === addon.transportUrl))
+
+    if (rule) {
+      await failoverStore.updateRule(rule.id, { isActive: false, isAutomatic: false })
+      toast({
+        title: "Autopilot Disabled",
+        description: "Manual override detected. Autopilot has been set to standby for this chain.",
+        variant: "default"
+      })
+    }
+  }
+
+  const noteEditorProps = {
+    accountId,
+    addonTransportUrl: addon.transportUrl,
+    addonName: noteAddonName,
+    addonLogo,
+    note: addon.note,
+    index,
+  }
+
   return (
     <>
       {compact ? (
@@ -918,50 +1029,7 @@ export const AddonCard = React.memo(function AddonCard({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-sm font-semibold leading-tight">{addonDisplayName}</span>
                     <span className="text-xs text-muted-foreground/60">v{addon.manifest.version}</span>
-                    {showPlatformSource && <PlatformSourceChip account={currentAccount} addon={addon} scope="addon" ofTotal={chipState.total} failing={chipState.failing} className="ml-1" />}
-                    {isCinemeta && (
-                      <Tooltip content="Official Addon">
-                        <span aria-label="Official Addon" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                          <BadgeCheck className="h-3 w-3" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {isPatched && (
-                      <Tooltip content="Cinemeta patches applied">
-                        <span aria-label="Cinemeta patches applied" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-                          <Bandage className="h-3 w-3" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {hasUpdate && latestVersion && (
-                      <Tooltip content={`Update available: ${latestVersion}`}>
-                        <span aria-label={`Update available: ${latestVersion}`} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                          <ArrowUpCircle className="h-3 w-3" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {addon.flags?.protected && (
-                      <Tooltip content="Protected">
-                        <span aria-label="Protected" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success">
-                          <Shield className="h-3 w-3" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {configureHidden && (
-                      <Tooltip content="Configure button hidden in Stremio">
-                        <span aria-label="Configure button hidden in Stremio" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-muted-foreground/20 bg-muted/30 text-muted-foreground">
-                          <EyeOff className="h-3 w-3" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {isPendingRemoval && (
-                      <Tooltip content="Deleting...">
-                        <span aria-label="Deleting..." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {apRole && <AutopilotRoleChip role={apRole} />}
+                    {addonBadges}
                   </div>
 
                   <p className="line-clamp-1 text-xs text-muted-foreground">
@@ -997,22 +1065,7 @@ export const AddonCard = React.memo(function AddonCard({
 
                   <Switch
                     checked={addon.flags?.enabled !== false}
-                    onCheckedChange={async (checked) => {
-                      useAccountStore.getState().toggleAddonEnabled(accountId, addon.transportUrl, checked, false, index)
-
-                      const { useFailoverStore } = await import('@/store/failoverStore')
-                      const failoverStore = useFailoverStore.getState()
-                      const rule = failoverStore.rules.find((r) => r.accountId === accountId && r.isActive && r.priorityChain.some((url: string) => url === addon.transportUrl))
-
-                      if (rule) {
-                        await failoverStore.updateRule(rule.id, { isActive: false, isAutomatic: false })
-                        toast({
-                          title: "Autopilot Disabled",
-                          description: "Manual override detected. Autopilot has been set to standby for this chain.",
-                          variant: "default"
-                        })
-                      }
-                    }}
+                    onCheckedChange={handleEnabledChange}
                     className="shrink-0 data-[state=checked]:bg-success"
                     aria-label="Toggle Addon"
                   />
@@ -1053,33 +1106,7 @@ export const AddonCard = React.memo(function AddonCard({
                           Reinstall
                         </DropdownMenuItem>
                       )}
-                      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleProtection(); }}>
-                        <Shield className={`h-4 w-4 ${addon.flags?.protected ? 'text-primary fill-primary/20' : 'text-muted-foreground'}`} />
-                        {addon.flags?.protected ? 'Unprotect Addon' : 'Protect Addon'}
-                      </DropdownMenuItem>
-                      {!isCinemeta && (
-                      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleHideConfigure(); }}>
-                        <EyeOff className={`h-4 w-4 ${addon.metadata?.hideConfigure ? 'text-primary' : 'text-muted-foreground'}`} />
-                        {addon.metadata?.hideConfigure ? 'Show Configure Button' : 'Hide Configure Button'}
-                      </DropdownMenuItem>
-                      )}
-                      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); setPickerMode('clone'); setShowAccountPicker(true); }} disabled={isActionLoading}>
-                        <Copy className="h-4 w-4" />
-                        Clone
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleDeployToAll(); }} disabled={isActionLoading}>
-                        <Download className="h-4 w-4" />
-                        Deploy to All
-                      </DropdownMenuItem>
-                      {!addon.flags?.protected && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={(e) => { e.stopPropagation(); requestRemove(); }} className="gap-2 text-destructive focus:text-destructive">
-                            <Trash2 className="h-4 w-4" />
-                            Remove
-                          </DropdownMenuItem>
-                        </>
-                      )}
+                      {addonMenuActions}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -1097,12 +1124,7 @@ export const AddonCard = React.memo(function AddonCard({
                 </Tooltip>
 
                 <AddonNoteEditor
-                  accountId={accountId}
-                  addonTransportUrl={addon.transportUrl}
-                  addonName={noteAddonName}
-                  addonLogo={addonLogo}
-                  note={addon.note}
-                  index={index}
+                  {...noteEditorProps}
                   asButton
                   className="h-8 w-full rounded-lg"
                 />
@@ -1155,12 +1177,7 @@ export const AddonCard = React.memo(function AddonCard({
                 )}
 
                 <AddonNoteEditor
-                  accountId={accountId}
-                  addonTransportUrl={addon.transportUrl}
-                  addonName={noteAddonName}
-                  addonLogo={addonLogo}
-                  note={addon.note}
-                  index={index}
+                  {...noteEditorProps}
                   asButton
                   className="h-8 rounded-lg"
                 />
@@ -1219,50 +1236,7 @@ export const AddonCard = React.memo(function AddonCard({
                 </CardTitle>
                 <CardDescription className="flex flex-wrap items-center gap-1.5 mt-1 overflow-hidden">
                   <span className="text-xs truncate">v{addon.manifest.version}</span>
-                  {showPlatformSource && <PlatformSourceChip account={currentAccount} addon={addon} scope="addon" ofTotal={chipState.total} failing={chipState.failing} className="ml-1" />}
-                  {isCinemeta && (
-                    <Tooltip content="Official Addon">
-                      <span aria-label="Official Addon" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                        <BadgeCheck className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {isPatched && (
-                    <Tooltip content="Cinemeta patches applied">
-                      <span aria-label="Cinemeta patches applied" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-                        <Bandage className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {hasUpdate && latestVersion && (
-                    <Tooltip content={`Update available: ${latestVersion}`}>
-                      <span aria-label={`Update available: ${latestVersion}`} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                        <ArrowUpCircle className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {addon.flags?.protected && (
-                    <Tooltip content="Protected">
-                      <span aria-label="Protected" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success">
-                        <Shield className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {configureHidden && (
-                    <Tooltip content="Configure button hidden in Stremio">
-                      <span aria-label="Configure button hidden in Stremio" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-muted-foreground/20 bg-muted/30 text-muted-foreground">
-                        <EyeOff className="h-3 w-3" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {isPendingRemoval && (
-                    <Tooltip content="Deleting...">
-                      <span aria-label="Deleting..." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      </span>
-                    </Tooltip>
-                  )}
-                  {apRole && <AutopilotRoleChip role={apRole} />}
+                  {addonBadges}
                 </CardDescription>
               </div>
             </div>
@@ -1271,22 +1245,7 @@ export const AddonCard = React.memo(function AddonCard({
               <div className="mr-0.5 flex items-center">
                 <Switch
                   checked={addon.flags?.enabled !== false}
-                  onCheckedChange={async (checked) => {
-                    useAccountStore.getState().toggleAddonEnabled(accountId, addon.transportUrl, checked, false, index)
-
-                    const { useFailoverStore } = await import('@/store/failoverStore')
-                    const failoverStore = useFailoverStore.getState()
-                    const rule = failoverStore.rules.find((r) => r.accountId === accountId && r.isActive && r.priorityChain.some((url: string) => url === addon.transportUrl))
-
-                    if (rule) {
-                      await failoverStore.updateRule(rule.id, { isActive: false, isAutomatic: false })
-                      toast({
-                        title: "Autopilot Disabled",
-                        description: "Manual override detected. Autopilot has been set to standby for this chain.",
-                        variant: "default"
-                      })
-                    }
-                  }}
+                  onCheckedChange={handleEnabledChange}
                   className="data-[state=checked]:bg-success"
                   aria-label="Toggle Addon"
                 />
@@ -1302,36 +1261,7 @@ export const AddonCard = React.memo(function AddonCard({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-56 max-w-[calc(100vw-2rem)]" sheetHeader={sheetHeader}>
                     {menuHeader}
-                    <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleProtection(); }}>
-                      <Shield className={`h-4 w-4 ${addon.flags?.protected ? 'text-primary fill-primary/20' : 'text-muted-foreground'}`} />
-                      {addon.flags?.protected ? 'Unprotect Addon' : 'Protect Addon'}
-                    </DropdownMenuItem>
-                    {!isCinemeta && (
-                    <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleHideConfigure(); }}>
-                      <EyeOff className={`h-4 w-4 ${addon.metadata?.hideConfigure ? 'text-primary' : 'text-muted-foreground'}`} />
-                      {addon.metadata?.hideConfigure ? 'Show Configure Button' : 'Hide Configure Button'}
-                    </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); setPickerMode('clone'); setShowAccountPicker(true); }} disabled={isActionLoading}>
-                      <Copy className="h-4 w-4" />
-                      Clone
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleDeployToAll(); }} disabled={isActionLoading}>
-                      <Download className="h-4 w-4" />
-                      Deploy to All
-                    </DropdownMenuItem>
-                    {!addon.flags?.protected && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onClick={(e) => { e.stopPropagation(); requestRemove(); }}
-                          className="gap-2 text-destructive focus:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                          Remove
-                        </DropdownMenuItem>
-                      </>
-                    )}
+                    {addonMenuActions}
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
@@ -1451,12 +1381,7 @@ export const AddonCard = React.memo(function AddonCard({
             <div className="flex min-h-6 w-full items-center gap-2">
               <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{noteLine}</p>
               <AddonNoteEditor
-                accountId={accountId}
-                addonTransportUrl={addon.transportUrl}
-                addonName={noteAddonName}
-                addonLogo={addonLogo}
-                note={addon.note}
-                index={index}
+                {...noteEditorProps}
                 className="relative ml-auto shrink-0 max-sm:after:absolute max-sm:after:-inset-x-[9px] max-sm:after:-inset-y-[9px] max-sm:after:content-['']"
               />
             </div>
@@ -1593,35 +1518,43 @@ export const AddonCard = React.memo(function AddonCard({
         excludeAccountIds={[accountId]}
       />}
 
-      {isCinemeta && (
-        <CinemetaConfigurationDialog
-          open={showConfigDialog}
-          onOpenChange={setShowConfigDialog}
-          addon={addon}
-          accountId={accountId}
-          accountAuthKey={accountAuthKey}
-        />
+      {isCinemeta && showConfigMounted && (
+        <React.Suspense fallback={null}>
+          <CinemetaConfigurationDialog
+            open={showConfigDialog}
+            onOpenChange={setShowConfigDialog}
+            addon={addon}
+            accountId={accountId}
+            accountAuthKey={accountAuthKey}
+          />
+        </React.Suspense>
       )}
 
 
 
       {!managedCatalogs && showCatalogMounted && (
-        <CatalogEditorDialog
-          open={showCatalogEditor}
-          onOpenChange={setShowCatalogEditor}
-          addon={addon}
-          onSave={handleSaveCatalogs}
-        />
+        <React.Suspense fallback={null}>
+          <CatalogEditorDialog
+            open={showCatalogEditor}
+            onOpenChange={setShowCatalogEditor}
+            addon={addon}
+            onSave={handleSaveCatalogs}
+          />
+        </React.Suspense>
       )}
 
-      {showMetadataMounted && <AddonMetadataDialog
-        open={showMetadataDialog}
-        onOpenChange={setShowMetadataDialog}
-        addon={addon}
-        accountId={accountId}
-        onSave={handleSaveMetadata}
-        onReplaceUrl={handleReplaceUrl}
-      />}
+      {showMetadataMounted && (
+        <React.Suspense fallback={null}>
+          <AddonMetadataDialog
+            open={showMetadataDialog}
+            onOpenChange={setShowMetadataDialog}
+            addon={addon}
+            accountId={accountId}
+            onSave={handleSaveMetadata}
+            onReplaceUrl={handleReplaceUrl}
+          />
+        </React.Suspense>
+      )}
 
     </>
   )

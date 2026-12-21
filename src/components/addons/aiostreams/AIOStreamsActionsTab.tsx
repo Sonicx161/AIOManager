@@ -59,6 +59,53 @@ interface BatchResult {
 
 const AIOSTREAMS_BATCH_CONCURRENCY = 4
 
+function InstanceSelector({ useCustomUrl, setUseCustomUrl, customUrl, setCustomUrl, createBaseUrl, setCreateBaseUrl, selectOptions }: {
+    useCustomUrl: boolean
+    setUseCustomUrl: (value: boolean) => void
+    customUrl: string
+    setCustomUrl: (value: string) => void
+    createBaseUrl: string
+    setCreateBaseUrl: (value: string) => void
+    selectOptions: Array<{ value: string; label: string }>
+}) {
+    return (
+        <div className="space-y-2">
+            <label className="text-xs font-medium text-muted-foreground uppercase">Instance</label>
+            {useCustomUrl ? (
+                <div className="space-y-1.5">
+                    <Input
+                        placeholder="https://your-instance.com"
+                        value={customUrl}
+                        onChange={e => setCustomUrl(e.target.value)}
+                        className="bg-background/50 border-muted h-11 font-mono text-sm"
+                    />
+                    <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(false)} className="text-xs text-primary hover:underline">
+                        Known instance
+                    </button>
+                </div>
+            ) : (
+                <div className="space-y-1.5">
+                    <Select value={createBaseUrl} onValueChange={setCreateBaseUrl}>
+                        <SelectTrigger className="h-11 font-mono text-sm">
+                            <SelectValue placeholder="Select instance" />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {selectOptions.map(o => (
+                                <SelectItem key={o.value} value={o.value}>
+                                    <span className="font-mono text-xs truncate max-w-[250px]">{o.label}</span>
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                    <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(true)} className="text-xs text-primary hover:underline">
+                        Custom URL…
+                    </button>
+                </div>
+            )}
+        </div>
+    )
+}
+
 export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOptions, accountId, transportUrl, onClose }: AIOStreamsActionsTabProps) {
     const { toast } = useToast()
     const navigate = useNavigate()
@@ -380,40 +427,15 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
 
             {!batchMode ? (
                 <div className="space-y-4">
-                    <div className="space-y-2">
-                        <label className="text-xs font-medium text-muted-foreground uppercase">Instance</label>
-                        {useCustomUrl ? (
-                            <div className="space-y-1.5">
-                                <Input
-                                    placeholder="https://your-instance.com"
-                                    value={customUrl}
-                                    onChange={e => setCustomUrl(e.target.value)}
-                                    className="bg-background/50 border-muted h-11 font-mono text-sm"
-                                />
-                                <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(false)} className="text-xs text-primary hover:underline">
-                                    Known instance
-                                </button>
-                            </div>
-                        ) : (
-                            <div className="space-y-1.5">
-                                <Select value={createBaseUrl} onValueChange={setCreateBaseUrl}>
-                                    <SelectTrigger className="h-11 font-mono text-sm">
-                                        <SelectValue placeholder="Select instance" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {selectOptions.map(o => (
-                                            <SelectItem key={o.value} value={o.value}>
-                                                <span className="font-mono text-xs truncate max-w-[250px]">{o.label}</span>
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                                <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(true)} className="text-xs text-primary hover:underline">
-                                    Custom URL…
-                                </button>
-                            </div>
-                        )}
-                    </div>
+                    <InstanceSelector
+                        useCustomUrl={useCustomUrl}
+                        setUseCustomUrl={setUseCustomUrl}
+                        customUrl={customUrl}
+                        setCustomUrl={setCustomUrl}
+                        createBaseUrl={createBaseUrl}
+                        setCreateBaseUrl={setCreateBaseUrl}
+                        selectOptions={selectOptions}
+                    />
 
                     <div className="space-y-2">
                         <label className="text-xs font-medium text-muted-foreground uppercase">Password</label>
@@ -529,40 +551,15 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                 </div>
             ) : (
                 <div className="space-y-4">
-                    <div className="space-y-2">
-                        <label className="text-xs font-medium text-muted-foreground uppercase">Instance</label>
-                        {useCustomUrl ? (
-                            <div className="space-y-1.5">
-                                <Input
-                                    placeholder="https://your-instance.com"
-                                    value={customUrl}
-                                    onChange={e => setCustomUrl(e.target.value)}
-                                    className="bg-background/50 border-muted h-11 font-mono text-sm"
-                                />
-                                <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(false)} className="text-xs text-primary hover:underline">
-                                    Known instance
-                                </button>
-                            </div>
-                        ) : (
-                            <div className="space-y-1.5">
-                                <Select value={createBaseUrl} onValueChange={setCreateBaseUrl}>
-                                    <SelectTrigger className="h-11 font-mono text-sm">
-                                        <SelectValue placeholder="Select instance" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {selectOptions.map(o => (
-                                            <SelectItem key={o.value} value={o.value}>
-                                                <span className="font-mono text-xs truncate max-w-[250px]">{o.label}</span>
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                                <button type="button" data-theme-part="button" onClick={() => setUseCustomUrl(true)} className="text-xs text-primary hover:underline">
-                                    Custom URL…
-                                </button>
-                            </div>
-                        )}
-                    </div>
+                    <InstanceSelector
+                        useCustomUrl={useCustomUrl}
+                        setUseCustomUrl={setUseCustomUrl}
+                        customUrl={customUrl}
+                        setCustomUrl={setCustomUrl}
+                        createBaseUrl={createBaseUrl}
+                        setCreateBaseUrl={setCreateBaseUrl}
+                        selectOptions={selectOptions}
+                    />
 
                     <div className="space-y-2">
                         <label className="text-xs font-medium text-muted-foreground uppercase">Password for all users</label>

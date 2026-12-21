@@ -20,7 +20,7 @@ export interface NuvioTargetProfile {
     name?: string
 }
 
-export interface NuvioSyncTargetState {
+interface NuvioSyncTargetState {
     /** The profile pushes currently target, or null when none can be resolved. */
     active: NuvioTargetProfile | null
     /** True when `active` comes from the driver's primary-profile default rather than a stored target. */
@@ -29,7 +29,7 @@ export interface NuvioSyncTargetState {
     danglingId: string
 }
 
-export interface NuvioSyncTargetSource {
+interface NuvioSyncTargetSource {
     credentials?: Record<string, string | undefined>
     profileMapping?: Record<string, number>
     activeProfileId?: string | null

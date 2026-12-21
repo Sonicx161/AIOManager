@@ -18,7 +18,7 @@ export interface ProcessImageOptions {
     quality?: number
 }
 
-export interface ProcessedImage {
+interface ProcessedImage {
     dataUrl: string
     size: number
     mime: string

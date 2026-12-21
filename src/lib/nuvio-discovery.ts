@@ -5,7 +5,7 @@ export interface NuvioDiscovery {
 }
 
 // self_hosted is unreliable (the official backend reports true) — never surfaced or branched on.
-export function parseNuvioDiscovery(raw: unknown): NuvioDiscovery | null {
+function parseNuvioDiscovery(raw: unknown): NuvioDiscovery | null {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
     const row = raw as Record<string, unknown>
     const backendUrl = typeof row.backend_url === 'string' ? row.backend_url.trim().replace(/\/+$/, '') : ''

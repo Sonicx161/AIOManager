@@ -1,6 +1,6 @@
 // Module-level ref-counted scroll lock. Nested dialogs each acquire; the page
 // scroll stays locked until the last one releases.
-export interface ScrollLockView {
+interface ScrollLockView {
   innerWidth: number
   documentElement: {
     clientWidth: number

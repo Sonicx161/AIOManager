@@ -29,7 +29,7 @@ export interface SettingSearchEntry {
     anchor?: string
 }
 
-export interface SettingSearchMatch {
+interface SettingSearchMatch {
     entry: SettingSearchEntry
     matchedKeywords: string[]
 }

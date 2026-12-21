@@ -4,18 +4,18 @@
 import { mapConcurrent } from './concurrency.ts'
 import { DEFAULT_BASE_URL } from './drivers/nuvio.ts'
 
-export interface NuvioCloneTarget {
+interface NuvioCloneTarget {
     accountId: string
     connectionId: string
     baseUrl?: string
 }
 
-export interface NuvioCloneGroup<T extends NuvioCloneTarget> {
+interface NuvioCloneGroup<T extends NuvioCloneTarget> {
     origin: string
     targets: T[]
 }
 
-export function nuvioCloneOrigin(baseUrl?: string): string {
+function nuvioCloneOrigin(baseUrl?: string): string {
     const raw = (baseUrl || DEFAULT_BASE_URL).trim()
     try {
         return new URL(raw).origin

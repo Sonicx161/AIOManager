@@ -1,7 +1,7 @@
 // Platform-neutral identity helpers for the library read pipeline: every native
 // connection is a login, and one login per platform owns the bare account scope.
 
-export interface LibraryConnectionLike {
+interface LibraryConnectionLike {
     id: string
     platform: string
     enabled?: boolean
@@ -9,13 +9,13 @@ export interface LibraryConnectionLike {
     credentials?: { authKey?: string } | null
 }
 
-export interface LibraryAccountLike {
+interface LibraryAccountLike {
     id: string
     connections?: LibraryConnectionLike[]
     primaryConnectionId?: string
 }
 
-export interface LibraryItemLike {
+interface LibraryItemLike {
     accountId: string
     source?: string
     sourceConnectionId?: string
@@ -47,7 +47,7 @@ const isNativeConnection = (connection: LibraryConnectionLike) =>
     connection.connectionType == null || connection.connectionType === 'native'
 
 /** Native connections only: an outbound push target is never a history source. */
-export function nativeConnectionsOf<T extends LibraryConnectionLike>(
+function nativeConnectionsOf<T extends LibraryConnectionLike>(
     account: { connections?: T[] },
     platform?: string,
 ): T[] {
@@ -71,7 +71,7 @@ export function canonicalConnectionIdOf<T extends LibraryConnectionLike>(
 }
 
 /** A connection contributes rows only when its own credential is present. */
-export function readableConnection(connection: LibraryConnectionLike): boolean {
+function readableConnection(connection: LibraryConnectionLike): boolean {
     if (connection.platform === 'stremio') return !!connection.credentials?.authKey
     return true
 }
@@ -109,7 +109,7 @@ export function libraryMtimeKey(source: string | undefined, accountId: string, s
     return `${source || 'stremio'}:${libraryScopeKey(accountId, sourceConnectionId)}:${itemId}`
 }
 
-export function legacyStremioMtimeKey(accountId: string, sourceConnectionId: string | undefined, itemId: string): string {
+function legacyStremioMtimeKey(accountId: string, sourceConnectionId: string | undefined, itemId: string): string {
     return `${libraryScopeKey(accountId, sourceConnectionId)}:${itemId}`
 }
 

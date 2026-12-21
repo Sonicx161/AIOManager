@@ -19,7 +19,7 @@ import { isValidAvatarHttpsUrl } from './avatar-value.ts'
 import { alignProfilesForReadback, assertProfilesKept, readOwner, setOwnerAvatar, OWNER_PROFILE_ID } from '../aiostreams-profiles.ts'
 
 /** Sets or removes the owner's avatar in whichever profile layout the config uses (pure). */
-export function applyAIOStreamsAvatar(userData: Record<string, unknown>, avatarUrl: string | null): Record<string, unknown> {
+function applyAIOStreamsAvatar(userData: Record<string, unknown>, avatarUrl: string | null): Record<string, unknown> {
     return setOwnerAvatar(userData, avatarUrl)
 }
 
@@ -30,7 +30,7 @@ export function readAIOStreamsAvatar(userData: unknown): { marker: string; thumb
 }
 
 /** Sets or removes config.jellyfinUserAvatar on an AIOMetadata config (pure). */
-export function applyAIOMetadataAvatar(config: Record<string, unknown>, avatarUrl: string | null): Record<string, unknown> {
+function applyAIOMetadataAvatar(config: Record<string, unknown>, avatarUrl: string | null): Record<string, unknown> {
     const next = JSON.parse(JSON.stringify(config)) as Record<string, unknown>
     if (avatarUrl === null || avatarUrl === '') delete next.jellyfinUserAvatar
     else next.jellyfinUserAvatar = avatarUrl
@@ -44,7 +44,7 @@ export function readAIOMetadataAvatar(config: unknown): { marker: string; thumbU
     return { marker, thumbUrl: marker || null }
 }
 
-export interface FacadeAvatarIO {
+interface FacadeAvatarIO {
     fetch: () => Promise<Record<string, unknown>>
     write: (next: Record<string, unknown>) => Promise<void>
     /** Raw re-fetch after the write; success is only reported once the readback verifies. */
@@ -73,7 +73,7 @@ export function isAIOStreamsAccessKeyRejection(err: unknown): boolean {
 // writes to the same instance serialize here and revalidate afterwards.
 const facadeWriteChains = new Map<string, Promise<unknown>>()
 
-export function serializeFacadeWrite<T>(key: string | undefined, run: () => Promise<T>): Promise<T> {
+function serializeFacadeWrite<T>(key: string | undefined, run: () => Promise<T>): Promise<T> {
     if (!key) return run()
     const prev = facadeWriteChains.get(key) ?? Promise.resolve()
     const next = prev.catch(() => {}).then(run)

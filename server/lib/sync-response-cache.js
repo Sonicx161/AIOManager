@@ -91,7 +91,7 @@ function evictOverflow() {
     }
 }
 
-export function syncResponseCacheEnabled() {
+function syncResponseCacheEnabled() {
     return MAX_TOTAL_BYTES > 0
 }
 

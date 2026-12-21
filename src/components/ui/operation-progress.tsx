@@ -10,7 +10,6 @@ interface OperationProgressProps {
     total: number
     label?: string
     detail?: string
-    showPercent?: boolean
     variant?: 'card' | 'bare'
     className?: string
 }
@@ -21,7 +20,6 @@ export function OperationProgress({
     total,
     label,
     detail,
-    showPercent = true,
     variant = 'card',
     className,
 }: OperationProgressProps) {
@@ -53,7 +51,7 @@ export function OperationProgress({
                     <div className="truncate text-xs text-muted-foreground">{detail}</div>
                 )}
             </div>
-            {showPercent && hasTotal && (
+            {hasTotal && (
                 <span className="shrink-0 text-sm font-bold tabular-nums text-primary">
                     {percent}%
                 </span>

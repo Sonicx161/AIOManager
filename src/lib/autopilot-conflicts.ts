@@ -35,13 +35,13 @@ export interface TakenRuleAddon {
   count: number
 }
 
-export interface RuleRebindTarget {
+interface RuleRebindTarget {
   connectionId: string
   platform: string
   label: string
 }
 
-export interface MissingRuleConnection {
+interface MissingRuleConnection {
   platform: string
   label: string
   signature: string

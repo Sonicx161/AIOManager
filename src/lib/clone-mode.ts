@@ -3,7 +3,7 @@ import { normalizeAddonUrl } from './addon-url.ts'
 
 export type CloneMode = 'addons-only' | 'addons-settings' | 'full-mirror'
 
-export interface CloneOptions {
+interface CloneOptions {
   mode: CloneMode
   overwrite?: boolean
 }

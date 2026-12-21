@@ -8,13 +8,13 @@
 // whose complete serialized JSON matches. The first variant keeps the plain
 // id:version reference; later distinct variants get id:version#n.
 
-export interface DedupedCanonicalAddons {
+interface DedupedCanonicalAddons {
     version: 2
     manifests: Record<string, unknown>
     addons: Record<string, unknown[]>
 }
 
-export const canonicalManifestKey = (manifest: { id?: unknown; version?: unknown }): string | null =>
+const canonicalManifestKey = (manifest: { id?: unknown; version?: unknown }): string | null =>
     typeof manifest.id === 'string' && manifest.id && typeof manifest.version === 'string' && manifest.version
         ? `${manifest.id}:${manifest.version}`
         : null

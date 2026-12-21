@@ -3,7 +3,7 @@
 
 export type NuvioSharedKind = 'addons' | 'plugins'
 
-export class NuvioSharedProfileError extends Error {
+class NuvioSharedProfileError extends Error {
     readonly code = 'nuvio_shared_profile'
     readonly status = 409
     readonly profileIndex: number
@@ -22,7 +22,7 @@ function rowIndex(row: Record<string, unknown>): number {
     return Number.isSafeInteger(value) && value > 0 ? value : 0
 }
 
-export function sharedProfileRow(row: Record<string, unknown> | undefined, kind: NuvioSharedKind): boolean {
+function sharedProfileRow(row: Record<string, unknown> | undefined, kind: NuvioSharedKind): boolean {
     if (!row) return false
     return kind === 'addons' ? row.uses_primary_addons === true : row.uses_primary_plugins === true
 }

@@ -269,7 +269,7 @@ function withKnownParents(read: MediaRead<JellyfinItemResult>, keyOf: (seriesId:
  * Only the verification timestamp is allowed to drift; failures and changed
  * data adopt the fresh object immediately.
  */
-export function stableRead(previous: MediaRead<JellyfinItemResult> | undefined, next: MediaRead<JellyfinItemResult>): MediaRead<JellyfinItemResult> {
+function stableRead(previous: MediaRead<JellyfinItemResult> | undefined, next: MediaRead<JellyfinItemResult>): MediaRead<JellyfinItemResult> {
     if (previous?.status === 'success' && next.status === 'success'
         && sharedPlayedResult(previous.data, next.data) === previous.data) return previous
     return next
@@ -342,7 +342,7 @@ function playedFieldsEqual(previous: JellyfinItemResult, next: JellyfinItemResul
     return aSize === bSize
 }
 
-export function sharedPlayedResult(previous: JellyfinItemResult, next: JellyfinItemResult): JellyfinItemResult {
+function sharedPlayedResult(previous: JellyfinItemResult, next: JellyfinItemResult): JellyfinItemResult {
     const rows = sharedPlayedRows(previous.items, next.items)
     if (rows === previous.items && playedFieldsEqual(previous, next)) return previous
     return { ...next, items: rows }

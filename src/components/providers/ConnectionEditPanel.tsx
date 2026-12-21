@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button'
-import { motion } from 'framer-motion'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -77,7 +76,7 @@ function withTimeout<T>(promise: Promise<T>, ms = 10000): Promise<T> {
 }
 
 // One test path per platform, shared by the header, Overview and the Connection tab.
-export async function runConnectionTest(accountId: string, connection: Connection, override?: { apiKey?: string }): Promise<{ message: string; hydra?: HydraStatus; token?: { accessToken: string; expiresAt: number } }> {
+async function runConnectionTest(accountId: string, connection: Connection, override?: { apiKey?: string }): Promise<{ message: string; hydra?: HydraStatus; token?: { accessToken: string; expiresAt: number } }> {
     const kind = workspaceKind(connection)
     if (kind === 'hydra-outbound') {
         const { testHydraEndpoint } = await import('@/api/hydra-providers')
@@ -112,16 +111,16 @@ interface ReauthMethod {
     content: React.ReactNode
 }
 
-function ReauthCard({ title, description, methods, layoutId, headerAction, footer }: {
+function ReauthCard({ title, description, methods, headerAction, footer }: {
     title: string
     description: string
     methods: ReauthMethod[]
-    layoutId?: string
     headerAction?: React.ReactNode
     footer?: React.ReactNode
 }) {
     const [activeId, setActiveId] = useState(methods[0].id)
     const active = methods.find(m => m.id === activeId) ?? methods[0]
+    const activeIndex = Math.max(0, methods.findIndex(method => method.id === active.id))
     return (
         <div data-theme-part="panel" className="rounded-2xl border border-border/40 bg-card/50 p-4 shadow-sm space-y-3">
             <div className="flex items-center justify-between gap-3">
@@ -133,9 +132,18 @@ function ReauthCard({ title, description, methods, layoutId, headerAction, foote
             </div>
             {methods.length > 1 && (
                 <div data-theme-part="tabs-list" className={cn(
-                    'grid gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40',
+                    'relative grid gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40',
                     methods.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
                 )}>
+                    <div
+                        aria-hidden="true"
+                        data-theme-part="tab-indicator"
+                        className="pointer-events-none absolute top-0.5 bottom-0.5 rounded-lg bg-background shadow-sm border border-border/10 transition-[left] duration-300 ease-out"
+                        style={{
+                            width: `calc((100% - 0.25rem - ${methods.length - 1} * 0.125rem) / ${methods.length})`,
+                            left: `calc(0.125rem + ${activeIndex} * ((100% - 0.25rem - ${methods.length - 1} * 0.125rem) / ${methods.length} + 0.125rem))`,
+                        }}
+                    />
                     {methods.map(method => (
                         <button
                             key={method.id}
@@ -148,14 +156,6 @@ function ReauthCard({ title, description, methods, layoutId, headerAction, foote
                                 activeId === method.id ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                             )}
                         >
-                            {activeId === method.id && (
-                                <motion.div
-                                    layoutId={layoutId}
-                                    data-theme-part="tab-indicator"
-                                    className="absolute inset-0 bg-background rounded-lg shadow-sm -z-10 border border-border/10"
-                                    transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                                />
-                            )}
                             {method.label}
                         </button>
                     ))}
@@ -203,6 +203,81 @@ async function verifyStremioReconnect(authKey: string, connection: Connection, a
         email: typeof user.email === 'string' && user.email.trim() ? user.email : undefined,
         userId: user._id || undefined,
     }
+}
+
+function ReauthPasswordFields({ id, placeholder, password, onPasswordChange, showPassword, onToggleShowPassword, onReauth, canReauth, saving }: {
+    id: string
+    placeholder: string
+    password: string
+    onPasswordChange: (value: string) => void
+    showPassword: boolean
+    onToggleShowPassword: () => void
+    onReauth: () => void
+    canReauth: boolean
+    saving: boolean
+}) {
+    return (
+        <>
+            <div className="space-y-2">
+                <Label htmlFor={id}>Password</Label>
+                <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                    <Input
+                        id={id}
+                        type={showPassword ? 'text' : 'password'}
+                        placeholder={placeholder}
+                        value={password}
+                        onChange={e => onPasswordChange(e.target.value)}
+                        className="pl-10 pr-9"
+                        onKeyDown={e => { if (e.key === 'Enter' && canReauth) onReauth() }}
+                    />
+                    <button
+                        type="button"
+                        data-theme-part="button"
+                        onClick={onToggleShowPassword}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                </div>
+            </div>
+            <Button
+                size="sm"
+                className="h-8 w-full gap-1.5 text-xs"
+                onClick={onReauth}
+                disabled={saving || !canReauth}
+            >
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {saving ? 'Authenticating...' : 'Re-authenticate'}
+            </Button>
+        </>
+    )
+}
+
+function ReauthEmailField({ id, value, onChange, autoFocus }: {
+    id: string
+    value: string
+    onChange: (value: string) => void
+    autoFocus?: boolean
+}) {
+    return (
+        <div className="space-y-2">
+            <Label htmlFor={id}>Email</Label>
+            <div className="relative">
+                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                    id={id}
+                    type="email"
+                    placeholder="you@example.com"
+                    value={value}
+                    onChange={e => onChange(e.target.value)}
+                    className="pl-10"
+                    autoFocus={autoFocus}
+                />
+            </div>
+        </div>
+    )
 }
 
 function StremioCredentialsSection({ accountId, connection }: { accountId: string; connection: Connection }) {
@@ -343,61 +418,24 @@ function StremioCredentialsSection({ accountId, connection }: { accountId: strin
             <ReauthCard
                 title="Re-authenticate"
                 description="Sign in with your Stremio email and password, or paste a fresh auth key."
-                layoutId="stremio-reauth-method"
                 methods={[
                     {
                         id: 'password',
                         label: 'Password',
                         content: (
                             <div className="space-y-3">
-                                <div className="space-y-2">
-                                    <Label htmlFor="stremio-edit-email">Email</Label>
-                                    <div className="relative">
-                                        <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                        <Input
-                                            id="stremio-edit-email"
-                                            type="email"
-                                            placeholder="you@example.com"
-                                            value={email}
-                                            onChange={e => setEmail(e.target.value)}
-                                            className="pl-10"
-                                            autoFocus
-                                        />
-                                    </div>
-                                </div>
-                                <div className="space-y-2">
-                                    <Label htmlFor="stremio-edit-password">Password</Label>
-                                    <div className="relative">
-                                        <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                        <Input
-                                            id="stremio-edit-password"
-                                            type={showPassword ? 'text' : 'password'}
-                                            placeholder="Your Stremio password"
-                                            value={password}
-                                            onChange={e => setPassword(e.target.value)}
-                                            className="pl-10 pr-9"
-                                            onKeyDown={e => { if (e.key === 'Enter' && emailValid && passwordValid) handleReauth() }}
-                                        />
-                                        <button
-                                            type="button"
-                                            data-theme-part="button"
-                                            onClick={() => setShowPassword(s => !s)}
-                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                            aria-label={showPassword ? 'Hide password' : 'Show password'}
-                                        >
-                                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                        </button>
-                                    </div>
-                                </div>
-                                <Button
-                                    size="sm"
-                                    className="h-8 w-full gap-1.5 text-xs"
-                                    onClick={handleReauth}
-                                    disabled={saving || !emailValid || !passwordValid}
-                                >
-                                    {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                                    {saving ? 'Authenticating...' : 'Re-authenticate'}
-                                </Button>
+                                <ReauthEmailField id="stremio-edit-email" value={email} onChange={setEmail} autoFocus />
+                                <ReauthPasswordFields
+                                    id="stremio-edit-password"
+                                    placeholder="Your Stremio password"
+                                    password={password}
+                                    onPasswordChange={setPassword}
+                                    showPassword={showPassword}
+                                    onToggleShowPassword={() => setShowPassword(s => !s)}
+                                    onReauth={handleReauth}
+                                    canReauth={emailValid && passwordValid}
+                                    saving={saving}
+                                />
                                 <StremioSocialAuth onAuthKey={handleSocialAuthKey} />
                             </div>
                         ),
@@ -758,6 +796,27 @@ function NuvioCredentialsSection({ accountId, connection }: { accountId: string;
     const storedBaseUrl = connection.credentials?.baseUrl || undefined
     const storedPublishableKey = connection.credentials?.publishableKey || undefined
 
+    // The local save already succeeded; this only mirrors the refreshed session to the server.
+    const persistNuvioSession = async (
+        tokens: { accessToken: string; refreshToken: string; expiresAt: number },
+        baseUrl: string | undefined,
+        publishableKey: string | undefined,
+    ) => {
+        const { storeConnectionCredential } = await import('@/api/hydra-providers')
+        try {
+            await storeConnectionCredential(accountId, connection.id, {
+                accessToken: tokens.accessToken,
+                refreshToken: tokens.refreshToken,
+                expiresAt: tokens.expiresAt,
+                profileId: connection.credentials?.profileId || null,
+                baseUrl: baseUrl || null,
+                publishableKey: publishableKey || null,
+            }, 'nuvio', connection.generation)
+        } catch (err) {
+            toast({ title: 'Saved locally, but the server did not store the new session', description: errMsg(err), variant: 'destructive' })
+        }
+    }
+
     const handleReauth = async () => {
         if (!emailValid || !passwordValid) return
         setSaving(true)
@@ -777,19 +836,7 @@ function NuvioCredentialsSection({ accountId, connection }: { accountId: string;
                 },
                 status: 'active',
             })
-            const { storeConnectionCredential } = await import('@/api/hydra-providers')
-            try {
-                await storeConnectionCredential(accountId, connection.id, {
-                    accessToken: t.accessToken,
-                    refreshToken: t.refreshToken,
-                    expiresAt: t.expiresAt,
-                    profileId: connection.credentials?.profileId || null,
-                    baseUrl: bu || null,
-                    publishableKey: pk || null,
-                }, 'nuvio', connection.generation)
-            } catch (err) {
-                toast({ title: 'Saved locally, but the server did not store the new session', description: errMsg(err), variant: 'destructive' })
-            }
+            await persistNuvioSession(t, bu, pk)
             toast({ title: 'Nuvio session refreshed' })
             setPassword('')
             await useConnectionStore.getState().syncConnections(accountId)
@@ -815,19 +862,7 @@ function NuvioCredentialsSection({ accountId, connection }: { accountId: string;
                 },
                 status: 'active',
             })
-            const { storeConnectionCredential } = await import('@/api/hydra-providers')
-            try {
-                await storeConnectionCredential(accountId, connection.id, {
-                    accessToken: t.accessToken,
-                    refreshToken: t.refreshToken,
-                    expiresAt: t.expiresAt,
-                    profileId: connection.credentials?.profileId || null,
-                    baseUrl: storedBaseUrl || null,
-                    publishableKey: storedPublishableKey || null,
-                }, 'nuvio', connection.generation)
-            } catch (err) {
-                toast({ title: 'Saved locally, but the server did not store the new session', description: errMsg(err), variant: 'destructive' })
-            }
+            await persistNuvioSession(t, storedBaseUrl, storedPublishableKey)
             toast({ title: 'Nuvio session refreshed' })
             await useConnectionStore.getState().syncConnections(accountId)
         } catch (err) {
@@ -858,7 +893,6 @@ function NuvioCredentialsSection({ accountId, connection }: { accountId: string;
             <ReauthCard
                 title="Nuvio credentials"
                 description="Re-authenticate to refresh your session tokens."
-                layoutId="nuvio-reauth-method"
                 headerAction={
                     <ConnectionTestButton testing={testing} onClick={handleTest} />
                 }
@@ -869,53 +903,18 @@ function NuvioCredentialsSection({ accountId, connection }: { accountId: string;
                         label: 'Password',
                         content: (
                             <div className="space-y-3">
-                                <div className="space-y-2">
-                                    <Label htmlFor="nuvio-edit-email">Email</Label>
-                                    <div className="relative">
-                                        <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                        <Input
-                                            id="nuvio-edit-email"
-                                            type="email"
-                                            placeholder="you@example.com"
-                                            value={email}
-                                            onChange={e => setEmail(e.target.value)}
-                                            className="pl-10"
-                                        />
-                                    </div>
-                                </div>
-                                <div className="space-y-2">
-                                    <Label htmlFor="nuvio-edit-password">Password</Label>
-                                    <div className="relative">
-                                        <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                        <Input
-                                            id="nuvio-edit-password"
-                                            type={showPassword ? 'text' : 'password'}
-                                            placeholder="Your Nuvio password"
-                                            value={password}
-                                            onChange={e => setPassword(e.target.value)}
-                                            className="pl-10 pr-9"
-                                            onKeyDown={e => { if (e.key === 'Enter' && emailValid && passwordValid) handleReauth() }}
-                                        />
-                                        <button
-                                            type="button"
-                                            data-theme-part="button"
-                                            onClick={() => setShowPassword(s => !s)}
-                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                            aria-label={showPassword ? 'Hide password' : 'Show password'}
-                                        >
-                                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                        </button>
-                                    </div>
-                                </div>
-                                <Button
-                                    size="sm"
-                                    className="h-8 w-full gap-1.5 text-xs"
-                                    onClick={handleReauth}
-                                    disabled={saving || !emailValid || !passwordValid}
-                                >
-                                    {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                                    {saving ? 'Authenticating...' : 'Re-authenticate'}
-                                </Button>
+                                <ReauthEmailField id="nuvio-edit-email" value={email} onChange={setEmail} />
+                                <ReauthPasswordFields
+                                    id="nuvio-edit-password"
+                                    placeholder="Your Nuvio password"
+                                    password={password}
+                                    onPasswordChange={setPassword}
+                                    showPassword={showPassword}
+                                    onToggleShowPassword={() => setShowPassword(s => !s)}
+                                    onReauth={handleReauth}
+                                    canReauth={emailValid && passwordValid}
+                                    saving={saving}
+                                />
                             </div>
                         ),
                     },
@@ -1324,7 +1323,7 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
 }
 
 /** Undated saved-state rows are excluded from watch time; say so when they exist. */
-export function stremioLibraryWatchTimeSub(entries: ReadonlyArray<{ backfill?: boolean; importedSavedState?: boolean }>): string | undefined {
+function stremioLibraryWatchTimeSub(entries: ReadonlyArray<{ backfill?: boolean; importedSavedState?: boolean }>): string | undefined {
     const undated = entries.filter(entry => entry.backfill || entry.importedSavedState).length
     return undated > 0 ? `Excludes ${undated.toLocaleString()} undated saved ${undated === 1 ? 'row' : 'rows'}` : undefined
 }
@@ -1459,7 +1458,7 @@ function hydraAuthLabel(connection: Connection): string {
     return `API key in ${config?.authHeader || 'x-api-key'}`
 }
 
-// The server owns Nuvio and RealStream token refresh, so the copy saved here goes stale.
+// The server owns Nuvio token refresh, so the copy saved here goes stale.
 // Mirror the server's current token so the workspace never shows a refreshed session as expired.
 async function mirrorServerToken(accountId: string, connection: Connection, token: { accessToken: string; expiresAt: number }): Promise<void> {
     if (!token.accessToken || String(token.expiresAt) === String(connection.credentials?.expiresAt)) return

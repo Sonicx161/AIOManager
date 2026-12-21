@@ -80,7 +80,7 @@ export function nuvioAvatarInitial(avatar: Pick<NuvioAvatar, 'id' | 'displayName
     return (source.charAt(0) || '?').toUpperCase()
 }
 
-export interface NuvioAvatarGroup {
+interface NuvioAvatarGroup {
     category: string
     avatars: NuvioAvatar[]
 }

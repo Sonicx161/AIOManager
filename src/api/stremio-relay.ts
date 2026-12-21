@@ -4,12 +4,12 @@ const API_BASE = 'https://api.strem.io'
 export const FACEBOOK_RELAY_POLL = { intervalMs: 1000, maxTries: 25 }
 export const APPLE_RELAY_POLL = { intervalMs: 2000, maxTries: 25 }
 
-export interface FacebookRelayAccount {
+interface FacebookRelayAccount {
     email: string
     fbLoginToken: string
 }
 
-export interface AppleRelayAccount {
+interface AppleRelayAccount {
     token: string
     sub: string
     email: string
@@ -48,7 +48,7 @@ async function fetchRelayJson(url: string, fetchImpl: typeof fetch): Promise<Rec
     return data as Record<string, unknown>
 }
 
-export async function fetchFacebookRelayAccount(state: string, fetchImpl: typeof fetch = fetch): Promise<FacebookRelayAccount> {
+async function fetchFacebookRelayAccount(state: string, fetchImpl: typeof fetch = fetch): Promise<FacebookRelayAccount> {
     const data = await fetchRelayJson(`${STREMIO_WWW}/login-fb-get-acc/${state}`, fetchImpl)
     const user = data.user as Record<string, unknown> | undefined
     if (typeof user?.email !== 'string' || typeof user.fbLoginToken !== 'string') {
@@ -57,7 +57,7 @@ export async function fetchFacebookRelayAccount(state: string, fetchImpl: typeof
     return { email: user.email, fbLoginToken: user.fbLoginToken }
 }
 
-export async function fetchAppleRelayAccount(state: string, fetchImpl: typeof fetch = fetch): Promise<AppleRelayAccount> {
+async function fetchAppleRelayAccount(state: string, fetchImpl: typeof fetch = fetch): Promise<AppleRelayAccount> {
     const data = await fetchRelayJson(`${STREMIO_WWW}/login-apple-get-acc/${state}`, fetchImpl)
     const user = data.user as Record<string, unknown> | undefined
     if (typeof user?.token !== 'string' || typeof user?.sub !== 'string' || typeof user.email !== 'string') {
@@ -66,7 +66,7 @@ export async function fetchAppleRelayAccount(state: string, fetchImpl: typeof fe
     return { token: user.token, sub: user.sub, email: user.email, name: typeof user.name === 'string' ? user.name : '' }
 }
 
-export interface RelayPollOptions {
+interface RelayPollOptions {
     intervalMs?: number
     maxTries?: number
     fetchImpl?: typeof fetch

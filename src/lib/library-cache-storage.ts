@@ -2,19 +2,19 @@
 // account, so a refresh rewrites only the changed account and fails closed.
 import type { ActivityItem } from '@/types/activity'
 
-export interface LibraryCacheKV {
+interface LibraryCacheKV {
     getItem<T = unknown>(key: string): Promise<T | null>
     setItem(key: string, value: unknown): Promise<unknown>
     removeItem(key: string): Promise<void>
     keys?(): Promise<string[]>
 }
 
-export interface LibraryCacheCipher {
+interface LibraryCacheCipher {
     encrypt(plaintext: string, key: CryptoKey): Promise<string>
     decrypt(ciphertext: string, key: CryptoKey): Promise<string>
 }
 
-export interface LibraryCacheData {
+interface LibraryCacheData {
     projectionVersion?: number
     items: ActivityItem[]
     lastFetched: number
@@ -25,12 +25,12 @@ export interface LibraryCacheData {
     fullReadGenerationByAccount?: Record<string, number>
 }
 
-export interface LibraryCacheLoad {
+interface LibraryCacheLoad {
     data: LibraryCacheData
     migrated: boolean
 }
 
-export interface LibraryCacheManifest {
+interface LibraryCacheManifest {
     v: number
     projectionVersion: number
     lastFetched: number
@@ -43,18 +43,18 @@ export interface LibraryCacheManifest {
 // operation so a switch mid-save aborts instead of writing into the new one.
 export type LibraryCacheScope = () => string
 
-export interface LibraryCacheReadOptions {
+interface LibraryCacheReadOptions {
     kv: LibraryCacheKV
     key: CryptoKey
     cipher: LibraryCacheCipher
     scope?: LibraryCacheScope
 }
 
-export interface LibraryCacheWriteOptions extends LibraryCacheReadOptions {
+interface LibraryCacheWriteOptions extends LibraryCacheReadOptions {
     data: LibraryCacheData
 }
 
-export interface LibraryCacheClearOptions {
+interface LibraryCacheClearOptions {
     scope?: LibraryCacheScope
     key?: CryptoKey
     cipher?: LibraryCacheCipher
@@ -121,7 +121,7 @@ const chunkIsDirty = (scope: string, accountId: string): boolean => {
 
 // Deterministic 64-bit-ish content hash: enough to detect a changed bucket,
 // cheap enough to run over every bucket on a refresh.
-export function contentHash(text: string): string {
+function contentHash(text: string): string {
     let h1 = 0xdeadbeef ^ text.length
     let h2 = 0x41c6ce57 ^ text.length
     for (let i = 0; i < text.length; i++) {

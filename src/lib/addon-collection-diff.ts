@@ -18,7 +18,7 @@ export interface AddonCollectionDiff {
   }>
 }
 
-export function getAddonCollectionKey(addon: AddonDescriptor) {
+function getAddonCollectionKey(addon: AddonDescriptor) {
   return normalizeAddonUrl(addon.transportUrl)
 }
 
@@ -37,7 +37,7 @@ function getStableAddonMetadata(metadata: AddonDescriptor['metadata']) {
     : null
 }
 
-export function getStableAddonFingerprint(addon: AddonDescriptor) {
+function getStableAddonFingerprint(addon: AddonDescriptor) {
   return JSON.stringify({
     transportUrl: getAddonCollectionKey(addon),
     manifest: {
@@ -52,11 +52,11 @@ export function getStableAddonFingerprint(addon: AddonDescriptor) {
   })
 }
 
-export function getAddonCollectionDisplayName(addon: AddonDescriptor) {
+function getAddonCollectionDisplayName(addon: AddonDescriptor) {
   return addon.metadata?.customName || addon.manifest.name || addon.manifest.id || 'Unknown addon'
 }
 
-export function getAddonCollectionLogo(addon: AddonDescriptor) {
+function getAddonCollectionLogo(addon: AddonDescriptor) {
   return addon.metadata?.customLogo || addon.manifest.logo
 }
 

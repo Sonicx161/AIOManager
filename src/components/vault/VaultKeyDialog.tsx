@@ -144,9 +144,8 @@ function SheetGroup({ children }: { children: React.ReactNode }) {
     )
 }
 
-function SheetRow({ label, sub, value, tone, onClick }: {
+function SheetRow({ label, value, tone, onClick }: {
     label: string
-    sub?: string
     value?: React.ReactNode
     tone?: 'good' | 'warn' | 'bad'
     onClick?: () => void
@@ -155,7 +154,6 @@ function SheetRow({ label, sub, value, tone, onClick }: {
         <>
             <span className="min-w-0 flex-1">
                 <span className="block text-sm font-semibold">{label}</span>
-                {sub && <span className="block truncate text-xs text-muted-foreground">{sub}</span>}
             </span>
             {value != null && value !== '' && (
                 <span className={cn('min-w-0 max-w-[45%] truncate text-xs', tone ? ROW_TONE[tone] : 'text-muted-foreground')}>

@@ -1,4 +1,4 @@
-export interface NavFitInput {
+interface NavFitInput {
   available: number
   widths: number[]
   moreWidth: number
@@ -7,7 +7,7 @@ export interface NavFitInput {
   epsilon?: number
 }
 
-export interface NavFitResult {
+interface NavFitResult {
   overflow: boolean
   visibleCount: number
   swapped: boolean

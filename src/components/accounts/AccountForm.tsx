@@ -82,13 +82,15 @@ const ConnectionManager = lazy(() =>
 )
 const preloadConnectionManager = () => { void import('@/components/providers/ConnectionManager') }
 import { useTheme } from '@/contexts/ThemeContext'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, AnimatePresence } from 'framer-motion'
 import { PLATFORM_REGISTRY, getPlatformEntry } from '@/lib/platform-registry'
 import { AccountAvatar } from './AccountAvatar'
-import { ConnectionPicturesSection } from './ConnectionPicturesSection'
 import { StremioPasswordResetPanel } from './StremioPasswordResetPanel'
 import { isStremioPasswordResetError } from '@/lib/stremio-password-reset'
 import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+const ConnectionPicturesSection = lazyChunk(() => import('./ConnectionPicturesSection').then(m => ({ default: m.ConnectionPicturesSection })))
 
 type AccountAuthMode = 'credentials' | 'oauth' | 'authKey' | 'qr'
 type WizardStep = 'identity' | 'platform' | 'connect-more'
@@ -100,6 +102,141 @@ const ACCOUNT_AUTH_METHODS: Array<{ id: AccountAuthMode; label: string; subtitle
   { id: 'qr', label: 'QR Code', subtitle: "Scan with your phone's Stremio app.", icon: QrCode },
   { id: 'authKey', label: 'Auth Key', subtitle: 'Paste an existing token for advanced imports.', icon: KeyRound },
 ]
+
+// Shared accent swatches: the wizard step and the edit sheet differ only in focus-ring classes.
+function AccentColorSwatches({ accentColor, onChange, focusRing = '' }: {
+  accentColor: string | undefined
+  onChange: (value: string) => void
+  focusRing?: string
+}) {
+  return (
+    <>
+      <Tooltip content="No accent color" side="top">
+        <button
+          type="button"
+          onClick={() => onChange('none')}
+          className={`w-8 h-8 rounded-xl flex items-center justify-center transition-[transform,opacity,box-shadow] hover:scale-110 ${focusRing} relative overflow-hidden group ${accentColor === 'none' ? 'ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'border border-foreground/20'}`}
+        >
+          <div className="absolute inset-x-0 h-0.5 bg-destructive/50 rotate-45" />
+          <div className="text-xs font-bold opacity-40 group-hover:opacity-100 transition-opacity">Off</div>
+        </button>
+      </Tooltip>
+
+      {ACCOUNT_COLORS.map((hex) => (
+        <button
+          key={hex}
+          type="button"
+          onClick={() => onChange(hex)}
+          className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} ${accentColor === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
+          style={{ backgroundColor: hex }}
+        />
+      ))}
+
+      <Popover>
+        <Tooltip content="Custom color" side="top">
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ${(accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)) ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
+            />
+          </PopoverTrigger>
+        </Tooltip>
+        <PopoverContent className="w-[280px] p-4" align="start">
+          <ColorPicker
+            value={accentColor && accentColor.startsWith('#') ? accentColor : '#6366f1'}
+            onChange={onChange}
+          />
+        </PopoverContent>
+      </Popover>
+    </>
+  )
+}
+
+// Shared emoji picker body; callers decide what picking an emoji does.
+function EmojiPickerContent({ emojiSearch, onEmojiSearchChange, emoji, isLight, onPick }: {
+  emojiSearch: string
+  onEmojiSearchChange: (value: string) => void
+  emoji: string
+  isLight: boolean
+  onPick: (char: string) => void
+}) {
+  return (
+    <div className="flex flex-col h-[380px] bg-popover">
+      <div className="p-3 border-b border-border/10 bg-muted/20">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search emojis..."
+            className="pl-9 h-9 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 rounded-lg"
+            value={emojiSearch}
+            onChange={(e) => onEmojiSearchChange(e.target.value)}
+            autoFocus
+          />
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
+        {Object.entries(EMOJI_GROUPS).map(([group, emojis]) => {
+          const filtered = emojis.filter(e =>
+            e.keywords.some(k => k.toLowerCase().includes(emojiSearch.toLowerCase())) ||
+            e.char.includes(emojiSearch)
+          )
+          if (filtered.length === 0) return null
+
+          return (
+            <div key={group} className="mb-6 last:mb-0">
+              <h4 className="text-xs font-semibold text-primary/60 mb-3 px-1">{group}</h4>
+              <div className="grid grid-cols-6 gap-2">
+                {filtered.map((e) => (
+                  <Tooltip key={e.char} content={e.keywords[0]}>
+                    <button
+                      type="button"
+                      onClick={() => onPick(e.char)}
+                      className={`h-10 w-10 flex items-center justify-center text-xl rounded-xl transition-[transform,opacity,box-shadow] duration-200 hover:scale-115 hover:bg-primary/20 ${emoji === e.char ? `bg-primary/25 ring-2 ${isLight ? 'ring-primary' : 'ring-primary/50'} shadow-lg scale-110` : 'hover:bg-accent/40'}`}
+                    >
+                      {e.char}
+                    </button>
+                  </Tooltip>
+                ))}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function AvatarUrlInput({ id, avatar, setAvatar }: { id?: string; avatar: string; setAvatar: (value: string) => void }) {
+  return (
+    <>
+      <input
+        id={id}
+        type="url"
+        data-theme-part="input"
+        value={avatar.startsWith('data:') ? '\u2713 Uploaded image' : avatar}
+        onChange={(e) => setAvatar(e.target.value)}
+        readOnly={avatar.startsWith('data:')}
+        placeholder="https://example.com/avatar.png"
+        className="flex h-10 w-full rounded-md border border-border/50 bg-background/50 px-3 py-2 text-sm text-ellipsis transition-[border,box-shadow] file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
+        autoComplete="off"
+        spellCheck={false}
+      />
+      {avatar && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-10 w-10 shrink-0 text-muted-foreground hover:text-destructive"
+          onClick={() => setAvatar('')}
+          aria-label="Clear avatar URL"
+        >
+          <X className="h-4 w-4" />
+        </Button>
+      )}
+    </>
+  )
+}
 
 export function AccountForm() {
   const isOpen = useUIStore((state) => state.isAddAccountDialogOpen)
@@ -145,6 +282,42 @@ export function AccountForm() {
   const [hideLastWatched, setHideLastWatched] = useState(false)
   const [hideAddonPreview, setHideAddonPreview] = useState(false)
   const [hidePlatformLogos, setHidePlatformLogos] = useState(false)
+
+  const renderCardVisibilityToggles = () => (
+    <>
+      <div className="flex items-center justify-between py-2">
+        <div>
+          <p className="text-sm font-medium">Hide last watched</p>
+          <p className="text-xs text-muted-foreground">Don't show what this account is currently watching on the card.</p>
+        </div>
+        <Switch
+          checked={hideLastWatched}
+          onCheckedChange={setHideLastWatched}
+        />
+      </div>
+      <div className="flex items-center justify-between py-2">
+        <div>
+          <p className="text-sm font-medium">Hide addon preview</p>
+          <p className="text-xs text-muted-foreground">Don't show addon logos on the card.</p>
+        </div>
+        <Switch
+          checked={hideAddonPreview}
+          onCheckedChange={setHideAddonPreview}
+        />
+      </div>
+      <div className="flex items-center justify-between py-2">
+        <div>
+          <p className="text-sm font-medium">Hide platform logos</p>
+          <p className="text-xs text-muted-foreground">Don't show connection logos on the card.</p>
+        </div>
+        <Switch
+          checked={hidePlatformLogos}
+          onCheckedChange={setHidePlatformLogos}
+        />
+      </div>
+    </>
+  )
+
   const [submitting, setSubmitting] = useState(false)
   // Edit-page history with the shared back/forward model (profile <-> connections);
   // transitions pull focus back to the sheet through the hook's containerRef.
@@ -360,12 +533,7 @@ export function AccountForm() {
             name: name.trim() || resolvedEmail,
             email: resolvedEmail,
             password: oauthPassword,
-            accentColor: accentColor === 'none' ? undefined : accentColor,
-            emoji: emoji.trim() || undefined,
-            avatar: avatar || undefined,
-            hideLastWatched,
-            hideAddonPreview,
-            hidePlatformLogos,
+            ...identitySaveFields(),
           })
         } else {
           await addAccountByCredentials(
@@ -383,12 +551,7 @@ export function AccountForm() {
           await updateAccount(editingAccount.id, {
             name: name.trim() || oauthEmail || editingAccount.name || 'Account',
             authKey: oauthAuthKey,
-            accentColor: accentColor === 'none' ? undefined : accentColor,
-            emoji: emoji.trim() || undefined,
-            avatar: avatar || undefined,
-            hideLastWatched,
-            hideAddonPreview,
-            hidePlatformLogos,
+            ...identitySaveFields(),
           })
         } else {
           await addAccountByAuthKey(
@@ -556,6 +719,16 @@ export function AccountForm() {
     }
   }
 
+  // The identity fields every account save sends; a fresh object keeps each payload independent.
+  const identitySaveFields = () => ({
+    accentColor: accentColor === 'none' ? undefined : accentColor,
+    emoji: emoji.trim() || undefined,
+    avatar: avatar || undefined,
+    hideLastWatched,
+    hideAddonPreview,
+    hidePlatformLogos,
+  })
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) {
       e.preventDefault()
@@ -592,12 +765,7 @@ export function AccountForm() {
               ? email.trim() || editingAccount.email
               : undefined,
           password: mode === 'credentials' && password.trim() ? password : undefined,
-          accentColor: accentColor === 'none' ? undefined : accentColor,
-          emoji: emoji.trim() || undefined,
-          avatar: avatar || undefined,
-          hideLastWatched,
-          hideAddonPreview,
-          hidePlatformLogos,
+          ...identitySaveFields(),
         })
       } else {
         if (mode === 'authKey') {
@@ -664,43 +832,7 @@ export function AccountForm() {
       <div className="space-y-3">
         <Label className="text-xs font-medium text-muted-foreground uppercase">Theme Color</Label>
         <div className="flex flex-wrap items-center gap-3">
-          <Tooltip content="No accent color" side="top">
-            <button
-              type="button"
-              onClick={() => setAccentColor('none')}
-              className={`w-8 h-8 rounded-xl flex items-center justify-center transition-[transform,opacity,box-shadow] hover:scale-110 relative overflow-hidden group ${accentColor === 'none' ? 'ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'border border-foreground/20'}`}
-            >
-              <div className="absolute inset-x-0 h-0.5 bg-destructive/50 rotate-45" />
-              <div className="text-xs font-bold opacity-40 group-hover:opacity-100 transition-opacity">Off</div>
-            </button>
-          </Tooltip>
-
-          {ACCOUNT_COLORS.map((hex) => (
-            <button
-              key={hex}
-              type="button"
-              onClick={() => setAccentColor(hex)}
-              className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${accentColor === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
-              style={{ backgroundColor: hex }}
-            />
-          ))}
-
-          <Popover>
-            <Tooltip content="Custom color" side="top">
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ${(accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)) ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
-                />
-              </PopoverTrigger>
-            </Tooltip>
-            <PopoverContent className="w-[280px] p-4" align="start">
-              <ColorPicker
-                value={accentColor && accentColor.startsWith('#') ? accentColor : '#6366f1'}
-                onChange={(hex) => setAccentColor(hex)}
-              />
-            </PopoverContent>
-          </Popover>
+          <AccentColorSwatches accentColor={accentColor} onChange={setAccentColor} />
         </div>
       </div>
 
@@ -723,49 +855,13 @@ export function AccountForm() {
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-[320px] p-0 border-border/10 shadow-2xl overflow-hidden rounded-xl" align="start">
-              <div className="flex flex-col h-[380px] bg-popover">
-                <div className="p-3 border-b border-border/10 bg-muted/20">
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      placeholder="Search emojis..."
-                      className="pl-9 h-9 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 rounded-lg"
-                      value={emojiSearch}
-                      onChange={(e) => setEmojiSearch(e.target.value)}
-                      autoFocus
-                    />
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-                  {Object.entries(EMOJI_GROUPS).map(([group, emojis]) => {
-                    const filtered = emojis.filter(e =>
-                      e.keywords.some(k => k.toLowerCase().includes(emojiSearch.toLowerCase())) ||
-                      e.char.includes(emojiSearch)
-                    )
-                    if (filtered.length === 0) return null
-
-                    return (
-                      <div key={group} className="mb-6 last:mb-0">
-                        <h4 className="text-xs font-semibold text-primary/60 mb-3 px-1">{group}</h4>
-                        <div className="grid grid-cols-6 gap-2">
-                          {filtered.map((e) => (
-                            <Tooltip key={e.char} content={e.keywords[0]}>
-                              <button
-                                type="button"
-                                onClick={() => setEmoji(e.char)}
-                                className={`h-10 w-10 flex items-center justify-center text-xl rounded-xl transition-[transform,opacity,box-shadow] duration-200 hover:scale-115 hover:bg-primary/20 ${emoji === e.char ? `bg-primary/25 ring-2 ${isLight ? 'ring-primary' : 'ring-primary/50'} shadow-lg scale-110` : 'hover:bg-accent/40'}`}
-                              >
-                                {e.char}
-                              </button>
-                            </Tooltip>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
+              <EmojiPickerContent
+                emojiSearch={emojiSearch}
+                onEmojiSearchChange={setEmojiSearch}
+                emoji={emoji}
+                isLight={isLight}
+                onPick={setEmoji}
+              />
             </PopoverContent>
           </Popover>
 
@@ -790,29 +886,7 @@ export function AccountForm() {
           <div className="relative h-10 w-10 rounded-lg border border-border/40 bg-muted/30 overflow-hidden flex items-center justify-center shrink-0">
             <AccountAvatar account={{ name: name || 'Account', email, emoji, avatar: avatar || undefined, status: 'active' }} size="sm" showStatus={false} />
           </div>
-          <input
-            type="url"
-            data-theme-part="input"
-            value={avatar.startsWith('data:') ? '\u2713 Uploaded image' : avatar}
-            onChange={(e) => setAvatar(e.target.value)}
-            readOnly={avatar.startsWith('data:')}
-            placeholder="https://example.com/avatar.png"
-            className="flex h-10 w-full rounded-md border border-border/50 bg-background/50 px-3 py-2 text-sm text-ellipsis transition-[border,box-shadow] file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          {avatar && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-10 w-10 shrink-0 text-muted-foreground hover:text-destructive"
-              onClick={() => setAvatar('')}
-              aria-label="Clear avatar URL"
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          )}
+          <AvatarUrlInput avatar={avatar} setAvatar={setAvatar} />
           <ImageUploadButton
             onUploaded={(dataUrl) => setAvatar(dataUrl)}
             options={{ maxDimension: 256, square: true, quality: 0.85 }}
@@ -1096,7 +1170,7 @@ export function AccountForm() {
 
           <AnimatePresence>
             {showHelp && (
-              <motion.div
+              <m.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
@@ -1126,7 +1200,7 @@ export function AccountForm() {
                     </pre>
                   </div>
                 </div>
-              </motion.div>
+              </m.div>
             )}
           </AnimatePresence>
         </div>
@@ -1192,36 +1266,7 @@ export function AccountForm() {
 
       {isEditing && (
         <div className="border-t border-border/10 pt-4 space-y-1">
-          <div className="flex items-center justify-between py-2">
-            <div>
-              <p className="text-sm font-medium">Hide last watched</p>
-              <p className="text-xs text-muted-foreground">Don't show what this account is currently watching on the card.</p>
-            </div>
-            <Switch
-              checked={hideLastWatched}
-              onCheckedChange={setHideLastWatched}
-            />
-          </div>
-          <div className="flex items-center justify-between py-2">
-            <div>
-              <p className="text-sm font-medium">Hide addon preview</p>
-              <p className="text-xs text-muted-foreground">Don't show addon logos on the card.</p>
-            </div>
-            <Switch
-              checked={hideAddonPreview}
-              onCheckedChange={setHideAddonPreview}
-            />
-          </div>
-          <div className="flex items-center justify-between py-2">
-            <div>
-              <p className="text-sm font-medium">Hide platform logos</p>
-              <p className="text-xs text-muted-foreground">Don't show connection logos on the card.</p>
-            </div>
-            <Switch
-              checked={hidePlatformLogos}
-              onCheckedChange={setHidePlatformLogos}
-            />
-          </div>
+          {renderCardVisibilityToggles()}
         </div>
       )}
     </div>
@@ -1292,49 +1337,13 @@ export function AccountForm() {
   )
 
   const emojiPickerContent = (
-    <div className="flex flex-col h-[380px] bg-popover">
-      <div className="p-3 border-b border-border/10 bg-muted/20">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search emojis..."
-            className="pl-9 h-9 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 rounded-lg"
-            value={emojiSearch}
-            onChange={(e) => setEmojiSearch(e.target.value)}
-            autoFocus
-          />
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-        {Object.entries(EMOJI_GROUPS).map(([group, emojis]) => {
-          const filtered = emojis.filter(e =>
-            e.keywords.some(k => k.toLowerCase().includes(emojiSearch.toLowerCase())) ||
-            e.char.includes(emojiSearch)
-          )
-          if (filtered.length === 0) return null
-
-          return (
-            <div key={group} className="mb-6 last:mb-0">
-              <h4 className="text-xs font-semibold text-primary/60 mb-3 px-1">{group}</h4>
-              <div className="grid grid-cols-6 gap-2">
-                {filtered.map((e) => (
-                  <Tooltip key={e.char} content={e.keywords[0]}>
-                    <button
-                      type="button"
-                      onClick={() => { setEmoji(e.char); setAvatar('') }}
-                      className={`h-10 w-10 flex items-center justify-center text-xl rounded-xl transition-[transform,opacity,box-shadow] duration-200 hover:scale-115 hover:bg-primary/20 ${emoji === e.char ? `bg-primary/25 ring-2 ${isLight ? 'ring-primary' : 'ring-primary/50'} shadow-lg scale-110` : 'hover:bg-accent/40'}`}
-                    >
-                      {e.char}
-                    </button>
-                  </Tooltip>
-                ))}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </div>
+    <EmojiPickerContent
+      emojiSearch={emojiSearch}
+      onEmojiSearchChange={setEmojiSearch}
+      emoji={emoji}
+      isLight={isLight}
+      onPick={(char) => { setEmoji(char); setAvatar('') }}
+    />
   )
 
   const connectionsCount = activeConnectionsLabel(liveAccount?.connections ?? editTarget?.connections ?? [])
@@ -1524,30 +1533,7 @@ export function AccountForm() {
                 <div className="relative h-10 w-10 rounded-lg border border-border/40 bg-muted/30 overflow-hidden flex items-center justify-center shrink-0">
                   <AccountAvatar account={{ name: name || 'Account', email, emoji, avatar: avatar || undefined, status: 'active' }} size="sm" showStatus={false} />
                 </div>
-                <input
-                  id="edit-avatar-url"
-                  type="url"
-                  data-theme-part="input"
-                  value={avatar.startsWith('data:') ? '\u2713 Uploaded image' : avatar}
-                  onChange={(e) => setAvatar(e.target.value)}
-                  readOnly={avatar.startsWith('data:')}
-                  placeholder="https://example.com/avatar.png"
-                  className="flex h-10 w-full rounded-md border border-border/50 bg-background/50 px-3 py-2 text-sm text-ellipsis transition-[border,box-shadow] file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                {avatar && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-10 w-10 shrink-0 text-muted-foreground hover:text-destructive"
-                    onClick={() => setAvatar('')}
-                    aria-label="Clear avatar URL"
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                )}
+                <AvatarUrlInput id="edit-avatar-url" avatar={avatar} setAvatar={setAvatar} />
               </div>
             </div>
           )}
@@ -1572,44 +1558,11 @@ export function AccountForm() {
               {colorOpen && (
                 <div className="space-y-4 px-4 pb-4">
                   <div className="flex flex-wrap items-center gap-3">
-                    <Tooltip content="No accent color" side="top">
-                      <button
-                        key="none"
-                        type="button"
-                        onClick={() => setAccentColor('none')}
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center transition-[transform,opacity,box-shadow] hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background relative overflow-hidden group ${accentColor === 'none' ? 'ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'border border-foreground/20'}`}
-                      >
-                        <div className="absolute inset-x-0 h-0.5 bg-destructive/50 rotate-45" />
-                        <div className="text-xs font-bold opacity-40 group-hover:opacity-100 transition-opacity">Off</div>
-                      </button>
-                    </Tooltip>
-
-                    {ACCOUNT_COLORS.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() => setAccentColor(hex)}
-                        className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${accentColor === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
-
-                    <Popover>
-                      <Tooltip content="Custom color" side="top">
-                        <PopoverTrigger asChild>
-                          <button
-                            type="button"
-                            className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ${(accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)) ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
-                          />
-                        </PopoverTrigger>
-                      </Tooltip>
-                      <PopoverContent className="w-[280px] p-4" align="start">
-                        <ColorPicker
-                          value={accentColor && accentColor.startsWith('#') ? accentColor : '#6366f1'}
-                          onChange={(hex) => setAccentColor(hex)}
-                        />
-                      </PopoverContent>
-                    </Popover>
+                    <AccentColorSwatches
+                      accentColor={accentColor}
+                      onChange={setAccentColor}
+                      focusRing="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    />
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -1652,36 +1605,7 @@ export function AccountForm() {
               </button>
               {cardOpen && (
                 <div className="px-4 pb-2">
-                  <div className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="text-sm font-medium">Hide last watched</p>
-                      <p className="text-xs text-muted-foreground">Don't show what this account is currently watching on the card.</p>
-                    </div>
-                    <Switch
-                      checked={hideLastWatched}
-                      onCheckedChange={setHideLastWatched}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="text-sm font-medium">Hide addon preview</p>
-                      <p className="text-xs text-muted-foreground">Don't show addon logos on the card.</p>
-                    </div>
-                    <Switch
-                      checked={hideAddonPreview}
-                      onCheckedChange={setHideAddonPreview}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between py-2">
-                    <div>
-                      <p className="text-sm font-medium">Hide platform logos</p>
-                      <p className="text-xs text-muted-foreground">Don't show connection logos on the card.</p>
-                    </div>
-                    <Switch
-                      checked={hidePlatformLogos}
-                      onCheckedChange={setHidePlatformLogos}
-                    />
-                  </div>
+                  {renderCardVisibilityToggles()}
                 </div>
               )}
             </div>
@@ -1702,7 +1626,9 @@ export function AccountForm() {
           </div>
 
           {editTarget && encryptionKey && (
-            <ConnectionPicturesSection accountId={editTarget.id} />
+            <Suspense fallback={null}>
+              <ConnectionPicturesSection accountId={editTarget.id} />
+            </Suspense>
           )}
 
           <div className="space-y-2">

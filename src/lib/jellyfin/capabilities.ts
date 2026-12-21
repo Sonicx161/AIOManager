@@ -8,7 +8,7 @@ import type { JellyfinProduct } from './types.ts'
 //
 // An unidentified product ('compatible') makes no feature claims at all: the
 // card then shows only the neutral summary sentence.
-export interface JellyfinCapabilityRow {
+interface JellyfinCapabilityRow {
     feature: string
     status: 'works' | 'limited'
     reason?: string
@@ -16,7 +16,7 @@ export interface JellyfinCapabilityRow {
     note?: string
 }
 
-export interface JellyfinProductCapabilities {
+interface JellyfinProductCapabilities {
     summary: string
     rows: JellyfinCapabilityRow[]
 }

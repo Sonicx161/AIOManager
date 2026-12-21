@@ -9,7 +9,7 @@ import {
 import { PROVIDER_SETUP, ProviderSetup } from './provider-setup'
 import { resolveRegistryForKey } from './provider-registry-core'
 
-export interface RawProvider {
+interface RawProvider {
     id: string
     name: string
     category: string
@@ -72,7 +72,7 @@ const AIOSTREAMS_ENTRY: RegistryProvider = {
     composite: false,
 }
 
-export const CUSTOM_ENTRY: RegistryProvider = {
+const CUSTOM_ENTRY: RegistryProvider = {
     id: 'custom',
     name: 'Other / Custom',
     group: 'Custom',

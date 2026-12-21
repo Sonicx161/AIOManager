@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { Check, ChevronDown, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
 import { cn, maskNameLevel, openStremioDetail } from '@/lib/utils'
 import { rgbCss, type ArtworkChrome } from '@/lib/artwork-color'
@@ -17,7 +17,7 @@ import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePi
 import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
-import { effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteProviderValues, sortRemoteDevices, sourceNativeItemId } from '@/lib/jellyfin/remote-play'
+import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteProviderValues, sortRemoteDevices, sourceNativeItemId } from '@/lib/jellyfin/remote-play'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
@@ -28,7 +28,6 @@ import {
     openNuvioDetail,
     openStremioWebDetail,
     saveRememberedTarget,
-    singleAppPlatform,
     subscribeRememberedTarget,
     type RememberedPlayTarget,
 } from '@/lib/play-targets'
@@ -42,6 +41,8 @@ export interface UniversalPlayItem {
     tmdbId?: number
     sourceConnectionId?: string
     mediaTargets?: Array<{ connectionId: string; itemId: string }>
+    /** IMDb/TMDB/provider id for app deep links when itemId is a server-native id. */
+    externalId?: string
     /** Resume position in Jellyfin ticks (100 ns) for an unfinished title. */
     startPositionTicks?: number
 }
@@ -65,6 +66,8 @@ interface ConnectionDevices {
     devices: PlayDevice[]
     silent: number
     error?: string
+    /** Origin of the connection's server URL; shared by every profile on one facade. */
+    serverOrigin?: string
 }
 
 interface PanelPosition {
@@ -92,6 +95,7 @@ interface DeviceCacheEntry {
     devices: PlayDevice[]
     silent: number
     readAt: number
+    serverOrigin?: string
 }
 
 // Module-scope caches survive title switches: opening Play for any title reuses them instead of re-polling.
@@ -143,7 +147,10 @@ async function loadDeviceEntry(connection: Connection, encryptionKey: CryptoKey,
             ...device,
             picture: jellyfinProfileImageUrl(secret.baseUrl, device.userId, device.userPrimaryImageTag, connection.mediaServer?.version),
         }))
-        const entry: DeviceCacheEntry = { devices, silent: read.silentClients, readAt: Date.now() }
+        const serverOrigin = (() => {
+            try { return new URL(secret.baseUrl).origin } catch { return undefined }
+        })()
+        const entry: DeviceCacheEntry = { devices, silent: read.silentClients, readAt: Date.now(), serverOrigin }
         if (moduleDeviceInflight.get(key) === promise) {
             moduleDeviceCache.delete(key)
             moduleDeviceCache.set(key, entry)
@@ -237,15 +244,17 @@ export function UniversalPlayButton({
     const isPhone = useIsPhone()
     const reducedMotion = useReducedMotion()
     const platforms = useMemo(() => collectPlayPlatforms(accounts), [accounts])
-    const singleApp = singleAppPlatform(platforms)
-    const appLinkable = isAppDeepLinkId(item.itemId)
-    const simple = singleApp !== null && appLinkable
+    // Server-native ids (Jellyfin GUIDs) cannot open an app: prefer an id the
+    // apps understand, keeping a native remote-play id untouched.
+    const appItemId = isAppDeepLinkId(item.itemId) ? item.itemId : item.externalId ?? item.itemId
+    const appLinkable = isAppDeepLinkId(appItemId)
     const playableType = item.type === 'movie' || item.type === 'series' || item.type === 'episode' || item.type === 'anime'
-    const stremioFriendly = item.type === 'movie' || item.type === 'series' || item.type === 'anime'
-    const showStremio = (platforms.stremio || stremioFriendly) && appLinkable
-    const nuvioLink = nuvioDetailLink(item.type, item.itemId)
+    // Open in App is a picker, not a mirror of the configured connections:
+    // every linkable title offers all three app targets.
+    const showStremio = (platforms.stremio || playableType) && appLinkable
+    const nuvioLink = nuvioDetailLink(item.type, appItemId)
     // No tile for a link Nuvio cannot resolve (unknown type or unusable id).
-    const showNuvio = platforms.nuvio && appLinkable && nuvioLink !== null
+    const showNuvio = appLinkable && nuvioLink !== null
     // Facades serve a landing page at /web, not Jellyfin Web's detail router.
     const servesJellyfinWeb = (connection: Connection) => {
         const product = connection.mediaServer?.product
@@ -376,7 +385,7 @@ export function UniversalPlayButton({
                 if (hit) {
                     setDeviceState(previous => ({
                         ...previous,
-                        [connection.id]: { status: 'ready', devices: hit.devices, silent: hit.silent },
+                        [connection.id]: { status: 'ready', devices: hit.devices, silent: hit.silent, serverOrigin: hit.serverOrigin },
                     }))
                     return
                 }
@@ -389,6 +398,7 @@ export function UniversalPlayButton({
                     status: 'loading',
                     devices: previous[connection.id]?.devices ?? [],
                     silent: previous[connection.id]?.silent ?? 0,
+                    serverOrigin: previous[connection.id]?.serverOrigin,
                 },
             }))
             try {
@@ -397,7 +407,7 @@ export function UniversalPlayButton({
                 if (controller.signal.aborted || generation !== playCacheGeneration) return
                 setDeviceState(previous => ({
                     ...previous,
-                    [connection.id]: { status: 'ready', devices: entry.devices, silent: entry.silent },
+                    [connection.id]: { status: 'ready', devices: entry.devices, silent: entry.silent, serverOrigin: entry.serverOrigin },
                 }))
             } catch (error) {
                 if (controller.signal.aborted || generation !== playCacheGeneration) return
@@ -511,7 +521,7 @@ export function UniversalPlayButton({
         const seed: Record<string, ConnectionDevices> = {}
         for (const { connection } of platforms.jellyfin) {
             const hit = syncDeviceEntry(connection)
-            if (hit) seed[connection.id] = { status: 'ready', devices: hit.devices, silent: hit.silent }
+            if (hit) seed[connection.id] = { status: 'ready', devices: hit.devices, silent: hit.silent, serverOrigin: hit.serverOrigin }
         }
         if (Object.keys(seed).length > 0) setDeviceState(previous => ({ ...previous, ...seed }))
         setOpen(true)
@@ -748,34 +758,6 @@ export function UniversalPlayButton({
         ? 'inline-flex h-11 flex-1 items-center justify-center gap-2.5 rounded-full px-7 text-sm font-bold shadow-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:w-auto sm:flex-none sm:justify-start'
         : 'relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-md transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:px-5'
 
-    if (simple) {
-        return (
-            <button
-                ref={buttonRef}
-                type="button"
-                data-theme-part="button"
-                aria-hidden={ariaHidden}
-                disabled={disabled}
-                style={{ ...style, ...pillStyle }}
-                className={cn(pillBase, !artworkChrome && className)}
-                onClick={() => {
-                    if (singleApp === 'nuvio') {
-                        if (nuvioLink === null) return
-                        remember({ kind: 'nuvio' })
-                        openNuvioDetail(item.type, item.itemId)
-                    } else {
-                        remember({ kind: 'stremio' })
-                        openStremioDetail(item.type, item.itemId)
-                    }
-                }}
-            >
-                <Play className={cn(iconClass, 'shrink-0 fill-current')} />
-                Play
-                {item.name && <span className="sr-only">{item.name}</span>}
-            </button>
-        )
-    }
-
     const tint = artworkChrome?.dominant
     const glassBase = isLight ? '255 255 255' : '9 9 11'
     const glassStyle: CSSProperties | undefined = tint
@@ -796,7 +778,15 @@ export function UniversalPlayButton({
         const name = device?.userName || account?.name || (sameProfile && identity?.userName) || 'Jellyfin'
         return <JellyfinProfilePicture name={name} src={device?.picture} account={account} className="h-5 w-5" />
     }
-    type DevicePair = { target: PlayTarget; device: PlayDevice; lastUsed: boolean }
+    type DevicePair = {
+        target: PlayTarget
+        device: PlayDevice
+        lastUsed: boolean
+        isOwnProfile: boolean
+        serverId?: string
+        serverOrigin?: string
+        serverKey: string
+    }
 
     const deviceStatus = (device: JellyfinRemoteDevice): string =>
         device.isPaused ? 'Paused' : device.isPlaying ? 'Playing now' : 'Online'
@@ -978,15 +968,21 @@ export function UniversalPlayButton({
         const devices = sortRemoteDevices(rawDevices, rememberedHere)
         return { target, state, devices, onlineDevices: ready ? devices.filter(device => device.online) : [] }
     })
-    const flatOnline: DevicePair[] = serverViews.flatMap(view => {
+    // The same physical player can answer under several household connections:
+    // collapse those rows so it is offered once, preferring the best view.
+    const flatOnline: DevicePair[] = dedupeRemoteDevicePairs(serverViews.flatMap(view => {
         const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === view.target.connection.id ? remembered : undefined
         const rememberedDevice = rememberedHere === undefined ? null : findRememberedDevice(rememberedHere, view.devices)
         return view.onlineDevices.map(device => ({
             target: view.target,
             device,
             lastUsed: rememberedDevice?.sessionId === device.sessionId,
+            isOwnProfile: isConnectionProfile(view.target, device),
+            serverId: view.target.connection.mediaServer?.serverId,
+            serverOrigin: view.state?.serverOrigin,
+            serverKey: view.target.connection.id,
         }))
-    })
+    }))
     const heroScore = (pair: DevicePair): number =>
         (pair.device.isPlaying ? 4 : 0) + (pair.device.canPlay ? 2 : 0) + (pair.device.canOpen ? 1 : 0)
     const heroPair: DevicePair | null = flatOnline.find(pair => pair.lastUsed)
@@ -1007,7 +1003,7 @@ export function UniversalPlayButton({
             logo: stremioLogo,
             lastUsed: remembered?.kind === 'stremio',
             ariaLabel: 'Open this title in the Stremio app',
-            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, item.itemId); close() },
+            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, appItemId); close() },
         })] : []),
         ...(showStremio ? [dockCell({
             key: 'stremio-web',
@@ -1016,7 +1012,7 @@ export function UniversalPlayButton({
             logo: stremioLogo,
             lastUsed: remembered?.kind === 'stremio-web',
             ariaLabel: 'Open this title in Stremio Web in the browser',
-            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, item.itemId); close() },
+            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, appItemId); close() },
         })] : []),
         ...(showNuvio ? [dockCell({
             key: 'nuvio',
@@ -1025,7 +1021,7 @@ export function UniversalPlayButton({
             logo: nuvioLogo,
             lastUsed: remembered?.kind === 'nuvio',
             ariaLabel: 'Open this title in the Nuvio app on this device',
-            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, item.itemId); close() },
+            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, appItemId); close() },
         })] : []),
         ...jellyfinWebTargets.map(target => dockCell({
             key: `web:${target.connection.id}`,
@@ -1221,7 +1217,7 @@ export function UniversalPlayButton({
             <AnimatePresence>
                 {open && isPhone && (
                     <>
-                        <motion.div
+                        <m.div
                             key="backdrop"
                             initial={{ opacity: 0 }}
                             animate={{ opacity: 1 }}
@@ -1231,7 +1227,7 @@ export function UniversalPlayButton({
                             className="fixed inset-0 bg-background/70 backdrop-blur-sm"
                             style={{ zIndex: 60 }}
                         />
-                        <motion.div
+                        <m.div
                             key="sheet"
                             ref={attachPanel}
                             id={panelId}
@@ -1249,11 +1245,11 @@ export function UniversalPlayButton({
                                 <span className="h-1 w-9 rounded-full" style={{ background: 'hsl(var(--muted-foreground) / 0.3)' }} />
                             </div>
                             {panelBody}
-                        </motion.div>
+                        </m.div>
                     </>
                 )}
                 {open && !isPhone && panel && (
-                    <motion.div
+                    <m.div
                         key="panel"
                         ref={attachPanel}
                         id={panelId}
@@ -1278,7 +1274,7 @@ export function UniversalPlayButton({
                         className="flex flex-col overflow-hidden rounded-2xl bg-popover text-foreground ring-1 ring-border backdrop-blur-xl focus:outline-none"
                     >
                         {panelBody}
-                    </motion.div>
+                    </m.div>
                 )}
             </AnimatePresence>,
             document.body,

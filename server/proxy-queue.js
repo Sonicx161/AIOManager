@@ -67,7 +67,7 @@ const runQueuedTask = async (request) => {
     }
 }
 
-export const processQueue = async () => {
+const processQueue = async () => {
     if (proxyQueue.length === 0 || serverState.activeProxyRequests >= PROXY_CONCURRENCY_LIMIT) return
 
     const now = Date.now()

@@ -1,4 +1,4 @@
-export interface SyncFailureEntry {
+interface SyncFailureEntry {
   id: string
   timestamp: string
   status: 'success' | 'error'
@@ -10,7 +10,7 @@ export const PROBE_BACKOFF_MS = [5000, 10000, 20000, 40000, 60000]
 
 const NETWORK_FAILURE = /failed to fetch|networkerror|network request failed|load failed|fetch failed|err_(connection|internet|network|name)|\b(502|504)\b/i
 
-export function isNetworkFailureMessage(message: string): boolean {
+function isNetworkFailureMessage(message: string): boolean {
   return NETWORK_FAILURE.test(message)
 }
 

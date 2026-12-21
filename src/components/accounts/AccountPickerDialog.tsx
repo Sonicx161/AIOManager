@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { Input } from '@/components/ui/input'
 import { useToast } from '@/hooks/use-toast'
+import { toggleSetValue } from '@/lib/set-utils'
 
 interface AccountPickerDialogProps {
     open: boolean
@@ -79,12 +80,7 @@ export function AccountPickerDialog({
     const selectedAccountIds = useMemo(() => Array.from(selectedIds), [selectedIds])
 
     const toggleAccount = (id: string) => {
-        setSelectedIds(prev => {
-            const next = new Set(prev)
-            if (next.has(id)) next.delete(id)
-            else next.add(id)
-            return next
-        })
+        setSelectedIds(prev => toggleSetValue(prev, id))
     }
 
     const handleSelectAll = () => {

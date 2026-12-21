@@ -1,6 +1,6 @@
 import type { ConnectionStatus } from '@/types/connection'
 
-export interface ConnectionStatusEntry {
+interface ConnectionStatusEntry {
     consecutiveFailures: number
     lastError: string | null
     lastErrorAt: number | null
@@ -17,7 +17,7 @@ export interface ConnectionStatusOutcome {
     remote?: boolean
 }
 
-export interface ConnectionStatusPlan {
+interface ConnectionStatusPlan {
     entries: Record<string, ConnectionStatusEntry>
     activated: string[]
     changed: boolean

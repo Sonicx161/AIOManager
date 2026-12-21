@@ -22,23 +22,11 @@ function normalizeName(s: string): string {
     return value
 }
 
-export interface DedupWinner {
+interface DedupWinner {
     /** The row kept for this key. */
     entry: HistoryEntry
     /** The first row seen for this key; it fixes the key's position in the output. */
     first: HistoryEntry
-}
-
-/**
- * Final display merge: one card per account, watch day, normalized name and episode.
- * Entries arrive newest first; when two feeds (event log, live library row) describe
- * the same watch, the richer row wins (progress, poster, duration, completion state).
- */
-export function dedupWatchEntries(
-    entries: readonly HistoryEntry[],
-    ctxOf: (accountId: string, sourceConnectionId?: string) => string,
-): HistoryEntry[] {
-    return dedupWatchEntryWinners(entries, ctxOf).map(winner => winner.entry)
 }
 
 export function dedupWatchEntryWinners(

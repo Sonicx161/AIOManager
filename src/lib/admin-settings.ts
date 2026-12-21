@@ -16,7 +16,7 @@ const NUMBER_RE = /^\d+(?:\.\d+)?$/
 const unitSuffix = (row: Pick<SettingRow, 'unit'>) => (row.unit ? ` ${row.unit.label}` : '')
 
 /** Base unit for a display unit: ms for durations, B for sizes. */
-export function baseUnitLabel(label: string): string {
+function baseUnitLabel(label: string): string {
     return ['h', 'min', 's', 'ms'].includes(label) ? 'ms' : ['MB', 'KB', 'B'].includes(label) ? 'B' : label
 }
 
@@ -26,7 +26,7 @@ export function pickSettingUnit(unit: { label: string; factor: number } | null, 
     return Number(value) % unit.factor === 0 ? unit : { label: baseUnitLabel(unit.label), factor: 1 }
 }
 
-export function toDisplay(row: Pick<SettingRow, 'type' | 'unit'>, raw: string | null): string {
+function toDisplay(row: Pick<SettingRow, 'type' | 'unit'>, raw: string | null): string {
     if (raw === null) return ''
     if (row.type === 'number' && row.unit && row.unit.factor > 1 && /^-?\d+$/.test(raw)) return trimNumber(Number(raw) / row.unit.factor)
     return raw
@@ -39,14 +39,14 @@ function baseAmount(row: Pick<SettingRow, 'unit'>, v: string): number | null {
     return Math.abs(raw - whole) < 1e-6 ? whole : null
 }
 
-export function toRaw(row: Pick<SettingRow, 'type' | 'unit'>, display: string): string {
+function toRaw(row: Pick<SettingRow, 'type' | 'unit'>, display: string): string {
     const v = display.trim()
     if (row.type !== 'number' || !NUMBER_RE.test(v)) return v
     const base = baseAmount(row, v)
     return base === null ? v : String(base)
 }
 
-export function displayRange(row: Pick<SettingRow, 'min' | 'max' | 'unit'>): { min: number | null; max: number | null } {
+function displayRange(row: Pick<SettingRow, 'min' | 'max' | 'unit'>): { min: number | null; max: number | null } {
     const f = row.unit?.factor ?? 1
     return {
         min: row.min === null ? null : Math.ceil(row.min / f),

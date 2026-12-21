@@ -13,7 +13,7 @@ export const PALETTE_CATEGORY_ORDER = [
 
 export type PaletteActionId = 'sync-now' | 'deploy-addon' | 'open-account' | 'check-vault' | 'clear-notifications'
 
-export interface PaletteActionSpec {
+interface PaletteActionSpec {
     id: PaletteActionId
     label: string
     sublabel: string
@@ -23,7 +23,7 @@ export interface PaletteActionSpec {
     disabled?: boolean
 }
 
-export interface PaletteActionContext {
+interface PaletteActionContext {
     signedIn: boolean
     syncing: boolean
     accountCount: number
@@ -92,7 +92,7 @@ export function buildPaletteActions(ctx: PaletteActionContext): PaletteActionSpe
     return specs
 }
 
-export interface ShortcutEventLike {
+interface ShortcutEventLike {
     altKey: boolean
     ctrlKey: boolean
     metaKey: boolean

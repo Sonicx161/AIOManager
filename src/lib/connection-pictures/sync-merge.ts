@@ -134,7 +134,7 @@ export function mergeConnectionPictures(
     return merged
 }
 
-export interface StaleRowScope {
+interface StaleRowScope {
     connectionIds: Set<string>
     aiostreamsInstances: Set<string>
     aiometadataInstances: Set<string>

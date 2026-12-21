@@ -42,7 +42,7 @@ export interface StremioWriteTarget {
 }
 
 /** Ordered Stremio write targets: canonical connection first, then the remaining enabled logins. */
-export function planStremioFanout(
+function planStremioFanout(
     connections: Connection[] | undefined,
     primaryConnectionId: string | undefined,
 ): StremioWriteTarget[] {
@@ -211,7 +211,7 @@ export function normalizedBackendUrl(value: string | undefined | null): string {
     return trimmed ? trimmed.toLowerCase() : ''
 }
 
-export interface ResignTargetQuery {
+interface ResignTargetQuery {
     platform: 'nuvio' | 'realstream'
     email: string
     /** Nuvio: the profile selected at sign-in; same-email profiles are distinct logins. */

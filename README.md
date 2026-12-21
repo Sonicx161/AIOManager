@@ -19,7 +19,7 @@
   <br />
 
   <h3>Dashboard Overview</h3>
-  <img src="public/screenshots/accounts.png" width="100%" alt="AIOManager Multi-Account Dashboard">
+  <img src="docs/screenshots/accounts.png" width="100%" alt="AIOManager Multi-Account Dashboard">
 </div>
 
 ---
@@ -48,16 +48,16 @@ The soul of AIOManager is giving you complete authority over your Stremio ecosys
 * **Failover Logic**: Automatically switch to backup addons if your primary provider goes offline with real-time health flags.
 
 #### Granular Addon Control
-![Addon Management](public/screenshots/addon-grid.png)
+![Addon Management](docs/screenshots/addon-grid.png)
 
 #### Advanced Failover Rules
-![Failover Rules](public/screenshots/failover.png)
+![Failover Rules](docs/screenshots/failover.png)
 
 #### Drag & Drop Reordering
-![Reorder Addons](public/screenshots/reorder.png)
+![Reorder Addons](docs/screenshots/reorder.png)
 
 #### Custom Addon Customization
-![Addon Editor](public/screenshots/editor.png)
+![Addon Editor](docs/screenshots/editor.png)
 
 ### 🔗 Connections
 
@@ -68,7 +68,7 @@ Mirror your addon configuration to external platforms and keep them in sync auto
 * **Connection API Keys**: Credentials are encrypted at rest on the server and never exposed to the client after initial setup.
 
 #### Platform Connections
-![Platforms](public/screenshots/Platforms.png)
+![Platforms](docs/screenshots/Platforms.png)
 
 ### 📚 Saved Addon Library
 
@@ -94,7 +94,7 @@ Browse and install addons from the community directory at stremio-addons.net. Se
 * **Smart Repair**: If your watch stats look off, the repair tool finds and fixes corrupted duration data without wiping your history.
 
 #### Watch Replay
-![Replay](public/screenshots/Replay.png)
+![Replay](docs/screenshots/Replay.png)
 
 ### 🔐 Account Management
 
@@ -112,10 +112,10 @@ Browse and install addons from the community directory at stremio-addons.net. Se
 * **Remember This Device**: An opt-in saved sign-in for your own devices. The server stores only a scrypt-hashed per-device token (revocable without changing your password), your keys stay wrapped in your browser, and on capable devices the secret lives in your device's secure hardware via a passkey. See the Kronorium for the full walkthrough.
 
 #### Encrypted Vault
-![Vault](public/screenshots/Vault.png)
+![Vault](docs/screenshots/Vault.png)
 
 #### Notes
-![Notes](public/screenshots/Notes.png)
+![Notes](docs/screenshots/Notes.png)
 
 ---
 
@@ -152,7 +152,7 @@ Once the app is running:
 
 <div align="center">
   <h4>Initial Setup & Login</h4>
-  <img src="public/screenshots/login.png" width="100%" alt="Login Screen">
+  <img src="docs/screenshots/login.png" width="100%" alt="Login Screen">
 </div>
 
 ---

@@ -9,7 +9,7 @@ const MAX_DETAILS_BYTES = 4096
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 
-export function canonicalAuditRow(row) {
+function canonicalAuditRow(row) {
     return JSON.stringify([
         Number(row.seq), Number(row.ts), String(row.event), String(row.actor),
         row.ip_prefix ?? null, row.ua_hash ?? null, String(row.result), row.details ?? null,

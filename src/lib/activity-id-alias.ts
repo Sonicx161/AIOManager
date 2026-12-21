@@ -34,7 +34,7 @@ function imdbKey(kind: Kind, imdbId: string): string {
 }
 
 /** Records tmdb:N <-> ttX for one kind. A tmdb id claimed by two IMDb ids (or vice versa) is dropped for good. */
-export function registerTmdbAlias(imdbId: string, tmdbId: string | number, type: string | undefined): void {
+function registerTmdbAlias(imdbId: string, tmdbId: string | number, type: string | undefined): void {
     const kind = kindOf(type)
     const raw = String(tmdbId).replace(/^tmdb:/i, '')
     if (!kind || !imdbId.startsWith('tt') || !/^\d+$/.test(raw)) return
@@ -76,7 +76,7 @@ export function registerKnownTmdbAliases(items: ReadonlyArray<{ itemId: string; 
 }
 
 /** The other id of the same title, or undefined when no unambiguous alias is known. */
-export function aliasItemId(itemId: string, type: string | undefined): string | undefined {
+function aliasItemId(itemId: string, type: string | undefined): string | undefined {
     const kind = kindOf(type)
     if (!kind || !itemId) return undefined
     if (itemId.startsWith('tmdb:')) return tmdbToImdb.get(tmdbKey(kind, itemId))

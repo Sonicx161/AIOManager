@@ -1,7 +1,7 @@
 import localforage from 'localforage'
 import { AddonManifest, AddonDescriptor } from '@/types/addon'
 
-export interface CachedManifest {
+interface CachedManifest {
     manifest: AddonManifest
     timestamp: number
 }

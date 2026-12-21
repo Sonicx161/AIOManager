@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { getPlatformEntry } from '@/lib/platform-registry'
 import { StatusChip, type StatusChipProps } from '@/components/ui/status-chip'
 import type { DisplayStatus } from '@/lib/connection-format'
-import hydraLogo from '@/assets/platforms/hydra.png'
+import hydraLogo from '@/assets/platforms/hydra.webp'
 import aiostreamsLogo from '@/assets/platforms/aiostreams.png'
 import aiometadataLogo from '@/assets/platforms/aiometadata.png'
 
@@ -46,7 +46,7 @@ export function ConnectionTestResult({ result }: { result: ConnectionTestOutcome
     )
 }
 
-export const STATUS_LABEL: Record<ConnectionStatus, string> = {
+const STATUS_LABEL: Record<ConnectionStatus, string> = {
     active: 'Active',
     expired: 'Expired',
     error: 'Error',
@@ -80,17 +80,6 @@ const DISPLAY_STATUS_DOT: Record<PillStatus, string> = {
     pending: 'bg-muted-foreground',
     expired: 'bg-destructive',
     error: 'bg-destructive',
-}
-
-export function StatusDot({ status }: { status: ConnectionStatus }) {
-    return (
-        <span className={cn(
-            'h-1.5 w-1.5 rounded-full',
-            status === 'active' ? 'bg-success' :
-            status === 'expired' || status === 'error' ? 'bg-destructive' :
-            'bg-warning'
-        )} />
-    )
 }
 
 // Labeled status pill (dot + word) used in the connection list. Larger and more legible than the

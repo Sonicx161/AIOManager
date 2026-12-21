@@ -13,7 +13,7 @@ export function compactAddonUrl(maskedUrl: string): string {
         .replace(/\.\.\./g, '…')
 }
 
-export interface AddonProperties {
+interface AddonProperties {
     official?: boolean
     patched?: boolean
     protected?: boolean
@@ -32,7 +32,7 @@ export function addonPropertySummary(props: AddonProperties): string | null {
     return line.charAt(0).toUpperCase() + line.slice(1)
 }
 
-export interface AutopilotRoleInput {
+interface AutopilotRoleInput {
     isPrimary?: boolean
     isPrimaryPaused?: boolean
     failoverPrimaryName?: string
@@ -119,7 +119,7 @@ export function resolveAddonLogo(addon: LogoTarget, index?: AddonLogoIndex | nul
     return usableLogo(identifyAddon(addon.transportUrl || '', { id: addon.manifest?.id, name: addon.manifest?.name }).logo)
 }
 
-export interface AddonHealthStatus {
+interface AddonHealthStatus {
     tone: 'success' | 'destructive'
     label: 'Online' | 'Offline'
     pulse: boolean

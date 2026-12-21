@@ -15,7 +15,7 @@ export interface BucketItem {
     backdrop?: string
 }
 
-export interface RailBuckets {
+interface RailBuckets {
     movies: BucketItem[]
     series: BucketItem[]
     anime: BucketItem[]
@@ -26,6 +26,22 @@ export function itemIdFromCanonical(id: CanonicalId): string {
     if (id.imdb) return id.imdb
     if (typeof id.tmdb === 'number') return `tmdb:${id.tmdb}`
     return id.slug
+}
+
+/** Fills a watchlist item's missing poster from the recommendation rails. */
+export function enrichWatchlistWithPosters(watchlist: WatchlistItem[], rails: RankedRail[]): WatchlistItem[] {
+    if (rails.length === 0) return watchlist
+    const posterById = new Map<string, string>()
+    for (const rail of rails) {
+        for (const item of rail.items) {
+            const id = itemIdFromCanonical(item.id)
+            if (item.poster) posterById.set(id, item.poster)
+        }
+    }
+    return watchlist.map(w => {
+        const poster = posterById.get(w.itemId)
+        return poster ? { ...w, poster } : w
+    })
 }
 
 export function bucketize(

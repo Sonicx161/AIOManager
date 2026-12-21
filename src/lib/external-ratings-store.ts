@@ -23,11 +23,11 @@ loadFromStorage()
 
 
 
-export function getExternalRatings(): ExternalRating[] {
+function getExternalRatings(): ExternalRating[] {
     return cache
 }
 
-export function subscribe(callback: () => void) {
+function subscribe(callback: () => void) {
     listeners.add(callback)
     return () => listeners.delete(callback)
 }

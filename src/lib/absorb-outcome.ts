@@ -1,7 +1,7 @@
 // Pure absorb-outcome decision, split from connection-discovery.ts so the
 // deletion-propagation semantics are unit-testable (see connection-discovery.test.ts).
 
-export interface AbsorbOutcome {
+interface AbsorbOutcome {
     changed: boolean
     propagateDeletions: boolean
 }

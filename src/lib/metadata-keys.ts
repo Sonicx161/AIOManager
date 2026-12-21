@@ -10,7 +10,7 @@ export interface ConfiguredProvider {
     updatedAt?: string
 }
 
-export interface SavedKeyInfo {
+interface SavedKeyInfo {
     provider: string
     keyFormat: MetadataKeyFormat
 }
@@ -84,7 +84,7 @@ export async function getMetadataKeyValue(provider: string): Promise<string> {
     return json.key || ''
 }
 
-export interface AIOMetadataImportResult {
+interface AIOMetadataImportResult {
     imported: SavedKeyInfo[]
 }
 
@@ -112,7 +112,7 @@ export async function importFromAIOMetadata(payload: {
     }
 }
 
-export interface TestKeyResult {
+interface TestKeyResult {
     success: boolean
     message: string
     source: string | null

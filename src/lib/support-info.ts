@@ -18,14 +18,14 @@ const MAX_COMPONENTS = 12
 export type SyncErrorCategory = 'network' | 'auth' | 'conflict' | 'server' | 'unknown'
 
 /** Fixed-category sync failure; the free-text message never reaches this type. */
-export interface SupportSyncEntry {
+interface SupportSyncEntry {
     timestamp: string
     type: string
     category: SyncErrorCategory
     httpStatus: number | null
 }
 
-export interface SupportPendingPush {
+interface SupportPendingPush {
     markedAt: number
 }
 
@@ -179,7 +179,7 @@ const KNOWN_ROUTES = [
     '/kronorium',
 ]
 
-export function matchRouteShape(pathname: string): string {
+function matchRouteShape(pathname: string): string {
     if (!pathname || /[#?]/.test(pathname)) return '[route]'
     const parts = pathname.split('/').filter(s => s.length > 0)
     for (const route of KNOWN_ROUTES) {
@@ -211,7 +211,7 @@ function allowlistedErrorName(name: unknown): string {
  * the template itself, so arbitrary prose can never ride along. Returns the
  * safe render or null (withheld).
  */
-export function sanitizeCrashMessage(message: unknown): string | null {
+function sanitizeCrashMessage(message: unknown): string | null {
     if (typeof message !== 'string') return null
     const text = message.trim()
     let m: RegExpExecArray | null

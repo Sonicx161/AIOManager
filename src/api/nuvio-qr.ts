@@ -14,7 +14,7 @@ interface NuvioQrStartResponse {
     anonToken?: string
 }
 
-export interface NuvioQrExchangeResult {
+interface NuvioQrExchangeResult {
     tokens: { accessToken: string; refreshToken: string; expiresAt: number }
     profiles: Array<{ id: string; name: string }>
     email?: string

@@ -10,7 +10,7 @@ export interface RuleSyncTarget {
     platform?: string
 }
 
-export interface RuleBinding {
+interface RuleBinding {
     connectionId?: string
     platform?: string
     missingConnectionId?: string

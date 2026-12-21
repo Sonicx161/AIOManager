@@ -29,7 +29,7 @@ export function errorRatePct(answered: number, failed: number): number | null {
 }
 
 /** '60 s' / '5 min' / '1 h': the cadence part of the sampling label. */
-export function cadenceLabel(ms: number): string {
+function cadenceLabel(ms: number): string {
     if (ms < 120_000) return `${Math.max(1, Math.round(ms / 1000))} s`
     if (ms < 3_600_000) return `${Math.max(1, Math.round(ms / 60_000))} min`
     return `${Math.round(ms / 3_600_000)} h`
@@ -56,7 +56,7 @@ export function sparkAria(label: string, values: number[], unit: string, windowT
     return `${label}, ${windowText}: latest ${fmt(values[values.length - 1])}, lowest ${fmt(Math.min(...values))}, highest ${fmt(Math.max(...values))}`
 }
 
-export interface WorkerFreshnessInput {
+interface WorkerFreshnessInput {
     enabled: boolean
     running: boolean
     lastCycle: { endedAt: number | null; error: string | null } | null

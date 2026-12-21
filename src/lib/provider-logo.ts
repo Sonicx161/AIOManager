@@ -1,4 +1,4 @@
-export const PROVIDER_LOGO_PATHS: Record<string, string> = {
+const PROVIDER_LOGO_PATHS: Record<string, string> = {
   'abnzb': '/vault-logos/abnzb.webp',
   'aiometadata': '/vault-logos/aiometadata.webp',
   'aiostreams': '/vault-logos/aiostreams.webp',

@@ -1,6 +1,6 @@
 export type NoteRow = { id: string; note: string | undefined }
 
-export type CommittedNoteChange = {
+type CommittedNoteChange = {
     workspace: string
     base: string
     fingerprint: string

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 
-export interface ToolbarShellProps extends React.HTMLAttributes<HTMLDivElement> {
+interface ToolbarShellProps extends React.HTMLAttributes<HTMLDivElement> {
   contentClassName?: string
 }
 

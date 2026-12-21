@@ -21,7 +21,7 @@ export interface AutoUpdateSettings {
     excludedAccountIds: string[]
 }
 
-export const DEFAULT_AUTO_UPDATE_SETTINGS: AutoUpdateSettings = {
+const DEFAULT_AUTO_UPDATE_SETTINGS: AutoUpdateSettings = {
     enabled: true,
     intervalHours: 6,
     platforms: AUTO_UPDATE_PLATFORMS.map(p => p.id),
@@ -61,14 +61,14 @@ interface PlanConnection {
     enabled: boolean
 }
 
-export interface AutoUpdatePlanAccount {
+interface AutoUpdatePlanAccount {
     id: string
     hasStremioAuth: boolean
     connections?: PlanConnection[]
     addons: Array<{ transportUrl: string; manifest?: { version?: string } }>
 }
 
-export interface AutoUpdateTarget {
+interface AutoUpdateTarget {
     accountId: string
     urls: string[]
     includeStremio: boolean
@@ -103,7 +103,7 @@ export function isRemovalPending(pendingRemovalIds: Iterable<string>, accountId:
     return false
 }
 
-export interface AutoUpdatePlan {
+interface AutoUpdatePlan {
     /** True when auto-update is off: the version check still runs for the indicator, but nothing is reinstalled. */
     checkOnly: boolean
     targets: AutoUpdateTarget[]

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { useAccountStore, persistAccounts, acquireSyncMutex, invalidateAuthKeyCache, rememberAuthKey, getEncryptionKey } from './accountStore'
 import { encrypt } from '@/lib/crypto'
+import { safeUUID } from '@/lib/safe-uuid'
 import { getConnectionStates } from '@/api/connection'
 import type { Connection, ConnectionStatus } from '@/types/connection'
 import { isAddonConnection } from '@/types/connection'
@@ -75,14 +76,7 @@ export interface ConnectionRemovalOptions {
     autopilotRules?: 'paused' | 'deleted'
 }
 
-const safeUUID = () => {
-    try { return crypto.randomUUID() } catch {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-            const r = crypto.getRandomValues(new Uint8Array(1))[0] % 16
-            return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16)
-        })
-    }
-}
+
 
 // Incarnation token of a connection (SOL-R1-BETA-04): every add of a connection id
 // starts a fresh generation. Its server rules and credentials carry it, so a delayed

@@ -21,7 +21,7 @@ export interface SystemEnvironment {
     build: string | null
 }
 
-export interface DiagnosticsTextInput {
+interface DiagnosticsTextInput {
     version: string
     mode: string
     /** The Version and mode panel's Runtime row; the only place the node version appears. */

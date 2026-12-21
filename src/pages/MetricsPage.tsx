@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { motion, useReducedMotion } from 'framer-motion'
+import { m, useReducedMotion } from 'framer-motion'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton, StatCardSkeleton } from '@/components/ui/skeleton'
@@ -35,7 +35,7 @@ import {
     LayoutGrid,
 } from 'lucide-react'
 
-import { Suspense, useEffect, useState, useMemo, useCallback, useRef, memo } from 'react'
+import { Suspense, useEffect, useState, useMemo, useCallback, useRef, memo, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn, maskNameLevel, maskEmailLevel, formatHoursAsDays } from '@/lib/utils'
 import { AccountSwitcher } from '@/components/common/AccountSwitcher'
@@ -57,8 +57,7 @@ import { rankedProfileCount } from '@/components/metrics/profile-counts'
 import { useDropStaleDetailParam } from '@/hooks/useDropStaleDetailParam'
 
 const ActivityDetailModal = lazyChunk(() => import('@/components/activity/ActivityDetailModal').then(m => ({ default: m.ActivityDetailModal })))
-// The only Recharts consumer on this page: keep vendor-charts out of the
-// route wave until the Vault tab actually renders the donut.
+// Keep the donut out of the route wave until the Vault tab actually renders it.
 const ContentDonut = lazyChunk(() => import('@/components/metrics/ContentDonut').then(m => ({ default: m.ContentDonut })))
 
 const PERSONA_DESCRIPTIONS: Record<string, string> = {
@@ -107,6 +106,55 @@ function formatMetricHour(hour: number) {
 
 function formatEpisodeLabel(item: { season?: number | null; episode?: number | null }) {
     return Number.isInteger(item.episode) && (item.episode ?? 0) > 0 ? `S${item.season ?? 1} E${item.episode}` : null
+}
+
+// Full class strings so Tailwind still sees every utility it must generate.
+const AWARD_TONES = {
+    info: { icon: 'bg-info/10 text-info', badge: 'border-info/20 bg-info/10 text-xs text-info' },
+    warning: { icon: 'bg-warning/10 text-warning', badge: 'border-warning/20 bg-warning/10 text-xs text-warning' },
+    success: { icon: 'bg-success/10 text-success', badge: 'border-success/20 bg-success/10 text-xs text-success' },
+} as const
+
+function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }: {
+    icon: ReactNode
+    tone: keyof typeof AWARD_TONES
+    title: string
+    rows?: Array<{ id: string; name: string; badge: ReactNode }>
+    emptyTitle: string
+    emptyText: string
+    maskName: (name: string) => string
+}) {
+    return (
+        <Card className="rounded-2xl border-border/40 bg-muted/20 shadow-none">
+            <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-3 text-sm">
+                    <span className={`flex h-8 w-8 items-center justify-center rounded-xl ${AWARD_TONES[tone].icon}`}>
+                        {icon}
+                    </span>
+                    <span>{title}</span>
+                </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+                {rows?.map((u, i: number) => (
+                    <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                            <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
+                            <span className="truncate text-sm font-bold">{maskName(u.name)}</span>
+                        </div>
+                        <Badge variant="outline" className={`shrink-0 ${AWARD_TONES[tone].badge}`}>
+                            {u.badge}
+                        </Badge>
+                    </div>
+                ))}
+                {rows?.length === 0 && (
+                    <div className="rounded-xl border border-dashed border-border/40 bg-background/20 px-3 py-5 text-center">
+                        <p className="text-xs font-semibold text-muted-foreground">{emptyTitle}</p>
+                        <p className="text-xs text-muted-foreground/60 mt-0.5">{emptyText}</p>
+                    </div>
+                )}
+            </CardContent>
+        </Card>
+    )
 }
 
 // Owns the loading-progress subscription so progress updates re-render this
@@ -464,95 +512,35 @@ export function MetricsPage() {
                                 </StatusChip>
                             </div>
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                <Card className="rounded-2xl border-border/40 bg-muted/20 shadow-none">
-                                    <CardHeader className="pb-2">
-                                        <CardTitle className="flex items-center gap-3 text-sm">
-                                            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-info/10 text-info">
-                                                <Moon className="h-4 w-4" />
-                                            </span>
-                                            <span>Midnight Snackers</span>
-                                        </CardTitle>
-                                    </CardHeader>
-                                    <CardContent className="space-y-2">
-                                        {stats.awards?.midnightSnackers?.map((u, i: number) => (
-                                            <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
-                                                <div className="flex min-w-0 items-center gap-2">
-                                                    <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
-                                                    <span className="truncate text-sm font-bold">{maskAccountName(u.name)}</span>
-                                                </div>
-                                                <Badge variant="outline" className="shrink-0 border-info/20 bg-info/10 text-xs text-info">
-                                                    {u.count} late
-                                                </Badge>
-                                            </div>
-                                        ))}
-                                        {stats.awards?.midnightSnackers?.length === 0 && (
-                                            <div className="rounded-xl border border-dashed border-border/40 bg-background/20 px-3 py-5 text-center">
-                                                <p className="text-xs font-semibold text-muted-foreground">No night owls yet</p>
-                                                <p className="text-xs text-muted-foreground/60 mt-0.5">Late-night watches will appear here.</p>
-                                            </div>
-                                        )}
-                                    </CardContent>
-                                </Card>
+                                <AwardCard
+                                    icon={<Moon className="h-4 w-4" />}
+                                    tone="info"
+                                    title="Midnight Snackers"
+                                    rows={stats.awards?.midnightSnackers?.map(u => ({ id: u.id, name: u.name, badge: `${u.count} late` }))}
+                                    emptyTitle="No night owls yet"
+                                    emptyText="Late-night watches will appear here."
+                                    maskName={maskAccountName}
+                                />
 
-                                <Card className="rounded-2xl border-border/40 bg-muted/20 shadow-none">
-                                    <CardHeader className="pb-2">
-                                        <CardTitle className="flex items-center gap-3 text-sm">
-                                            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-warning/10 text-warning">
-                                                <Zap className="h-4 w-4" />
-                                            </span>
-                                            <span>Weekend Warriors</span>
-                                        </CardTitle>
-                                    </CardHeader>
-                                    <CardContent className="space-y-2">
-                                        {stats.awards?.weekendWarriors?.map((u, i: number) => (
-                                            <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
-                                                <div className="flex min-w-0 items-center gap-2">
-                                                    <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
-                                                    <span className="truncate text-sm font-bold">{maskAccountName(u.name)}</span>
-                                                </div>
-                                                <Badge variant="outline" className="shrink-0 border-warning/20 bg-warning/10 text-xs text-warning">
-                                                    {u.count} weekend
-                                                </Badge>
-                                            </div>
-                                        ))}
-                                        {stats.awards?.weekendWarriors?.length === 0 && (
-                                            <div className="rounded-xl border border-dashed border-border/40 bg-background/20 px-3 py-5 text-center">
-                                                <p className="text-xs font-semibold text-muted-foreground">No weekend streaks yet</p>
-                                                <p className="text-xs text-muted-foreground/60 mt-0.5">Weekend watches will appear here.</p>
-                                            </div>
-                                        )}
-                                    </CardContent>
-                                </Card>
+                                <AwardCard
+                                    icon={<Zap className="h-4 w-4" />}
+                                    tone="warning"
+                                    title="Weekend Warriors"
+                                    rows={stats.awards?.weekendWarriors?.map(u => ({ id: u.id, name: u.name, badge: `${u.count} weekend` }))}
+                                    emptyTitle="No weekend streaks yet"
+                                    emptyText="Weekend watches will appear here."
+                                    maskName={maskAccountName}
+                                />
 
-                                <Card className="rounded-2xl border-border/40 bg-muted/20 shadow-none">
-                                    <CardHeader className="pb-2">
-                                        <CardTitle className="flex items-center gap-3 text-sm">
-                                            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-success/10 text-success">
-                                                <CheckCircle className="h-4 w-4" />
-                                            </span>
-                                            <span>Completionists</span>
-                                        </CardTitle>
-                                    </CardHeader>
-                                    <CardContent className="space-y-2">
-                                        {stats.awards?.completionChampions?.map((u, i: number) => (
-                                            <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
-                                                <div className="flex min-w-0 items-center gap-2">
-                                                    <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
-                                                    <span className="truncate text-sm font-bold">{maskAccountName(u.name)}</span>
-                                                </div>
-                                                <Badge variant="outline" className="shrink-0 border-success/20 bg-success/10 text-xs text-success">
-                                                    {Math.round(u.rate)}%
-                                                </Badge>
-                                            </div>
-                                        ))}
-                                        {stats.awards?.completionChampions?.length === 0 && (
-                                            <div className="rounded-xl border border-dashed border-border/40 bg-background/20 px-3 py-5 text-center">
-                                                <p className="text-xs font-semibold text-muted-foreground">No finishers yet</p>
-                                                <p className="text-xs text-muted-foreground/60 mt-0.5">High completion rates will appear here.</p>
-                                            </div>
-                                        )}
-                                    </CardContent>
-                                </Card>
+                                <AwardCard
+                                    icon={<CheckCircle className="h-4 w-4" />}
+                                    tone="success"
+                                    title="Completionists"
+                                    rows={stats.awards?.completionChampions?.map(u => ({ id: u.id, name: u.name, badge: `${Math.round(u.rate)}%` }))}
+                                    emptyTitle="No finishers yet"
+                                    emptyText="High completion rates will appear here."
+                                    maskName={maskAccountName}
+                                />
                             </div>
                         </div>
 
@@ -638,7 +626,7 @@ export function MetricsPage() {
                                         const daysAgo = Math.floor((Date.now() - new Date(fw.date).getTime()) / 86400000)
                                         const relativeTime = daysAgo === 0 ? 'today' : daysAgo === 1 ? 'yesterday' : daysAgo < 7 ? `${daysAgo} days ago` : daysAgo < 30 ? `${Math.floor(daysAgo / 7)} weeks ago` : daysAgo < 365 ? `${Math.floor(daysAgo / 30)} months ago` : `${Math.floor(daysAgo / 365)}y ago`
                                         return (
-                                        <motion.div
+                                        <m.div
                                             data-theme-part="panel"
                                             {...pressable(() => openDetail(fw.item.type, fw.item.itemId, fw.item.name, fw.item.poster))}
                                             className={cn("group relative flex cursor-pointer items-stretch gap-0 overflow-hidden rounded-2xl border border-border/35 bg-muted/15", PRESSABLE_FOCUS)}
@@ -671,7 +659,7 @@ export function MetricsPage() {
                                                     <div className="text-[10px] text-muted-foreground">watched since</div>
                                                 </div>
                                             </div>
-                                        </motion.div>
+                                        </m.div>
                                         )
                                     })() : (
                                         <div className="rounded-2xl border border-dashed border-border/40 bg-background/20 p-4 text-center text-xs font-semibold text-muted-foreground">
@@ -742,12 +730,12 @@ export function MetricsPage() {
                                     backgroundSize: '200% auto',
                                 }}
                             >
-                                <motion.div
+                                <m.div
                                     initial="initial"
                                     animate={prefersReducedMotion ? 'initial' : 'animate'}
                                     className="flex items-center justify-center relative z-10"
                                 >
-                                    <motion.svg
+                                    <m.svg
                                         xmlns="http://www.w3.org/2000/svg"
                                         width="14"
                                         height="14"
@@ -758,16 +746,16 @@ export function MetricsPage() {
                                         strokeLinecap="round"
                                         strokeLinejoin="round"
                                     >
-                                        <motion.path d="m11 19-9-7 9-7v14z" variants={{
+                                        <m.path d="m11 19-9-7 9-7v14z" variants={{
                                             initial: { opacity: 0.4 },
                                             animate: { opacity: [0.4, 1, 0.4], transition: { repeat: Infinity, duration: 1.5, ease: "linear" } }
                                         }} />
-                                        <motion.path d="m22 19-9-7 9-7v14z" variants={{
+                                        <m.path d="m22 19-9-7 9-7v14z" variants={{
                                             initial: { opacity: 1 },
                                             animate: { opacity: [1, 0.4, 1], transition: { repeat: Infinity, duration: 1.5, ease: "linear" } }
                                         }} />
-                                    </motion.svg>
-                                </motion.div>
+                                    </m.svg>
+                                </m.div>
                                 <span className="relative z-10 uppercase tracking-tight text-xs">Replay</span>
                             </Button>
                         </div>

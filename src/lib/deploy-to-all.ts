@@ -31,7 +31,7 @@ export function deployListToggle(hidden: number, total: number, expanded: boolea
         : { label: `and ${hidden} more`, announcement: '' }
 }
 
-export interface DeployOutcome {
+interface DeployOutcome {
     succeeded: string[]
     failed: string[]
 }
@@ -95,7 +95,7 @@ export function visibleDeployRequest<R extends { sourceAccountId: string }>(requ
     return request && request.sourceAccountId === sourceAccountId ? request : null
 }
 
-export interface BulkDeployTally {
+interface BulkDeployTally {
     full: number
     partial: number
     none: number

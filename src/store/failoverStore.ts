@@ -122,7 +122,6 @@ interface FailoverStore {
     removeUrlFromRules: (accountId: string, url: string) => Promise<void>
     replaceUrlInRules: (oldUrl: string, newUrl: string, accountId?: string) => Promise<void>
     toggleAllRulesForAccount: (accountId: string, isActive: boolean) => Promise<void>
-    toggleAllRulesForAccounts: (isActive: boolean) => Promise<void>
     mirrorRulesToAccounts: (sourceAccountId: string, targetAccountIds: string[]) => Promise<{ mirrored: number; skipped: number }>
     deleteProfileRules: (accountId: string, profileId: string) => Promise<void>
     awakenProfileRules: (accountId: string, rules: FailoverRule[]) => Promise<void>
@@ -453,6 +452,18 @@ const resetPollCadence = () => {
     if (automationInterval && useFailoverStore.getState().isMonitoring) scheduleNextPoll()
 }
 
+const autopilotApiPath = (serverUrl?: string) =>
+    serverUrl?.startsWith('http') ? `${serverUrl.replace(/\/$/, '')}/api` : '/api'
+
+// One write path for a rule-list change: publish it, then persist the same list.
+const commitRules = async (rules: FailoverRule[]) => {
+    useFailoverStore.setState({ rules })
+    await localforage.setItem(STORAGE_KEY, rules)
+}
+
+const sessionCancelled = (generation: number) => () =>
+    useFailoverStore.getState().sessionGeneration !== generation || useAuthStore.getState().isLocked
+
 // Keep the existing loop at worker cadence while a panel is open. Leaving
 // the last panel lets quiet accounts back off again without adding a timer.
 export function observeAutopilotPanel() {
@@ -559,6 +570,26 @@ const normalizeImportedRule = (rule: FailoverRule): { rule: FailoverRule; reboun
     return { rule: { ...rule, ...binding }, rebound }
 }
 
+// Cloud and backup rules arrive untyped: clamp every field once, then normalize the binding.
+const normalizeIncomingRule = (newRule: FailoverRule) => normalizeImportedRule(stripUndefinedRuleFields({
+    id: String(newRule.id || crypto.randomUUID()),
+    accountId: String(newRule.accountId || ''),
+    name: typeof newRule.name === 'string' ? newRule.name.slice(0, 200) : undefined,
+    priorityChain: Array.isArray(newRule.priorityChain) ? (newRule.priorityChain as unknown[]).filter((u: unknown) => typeof u === 'string').slice(0, 50) as string[] : [],
+    isActive: Boolean(newRule.isActive),
+    status: newRule.status || 'idle',
+    activeUrl: typeof newRule.activeUrl === 'string' ? newRule.activeUrl : undefined,
+    isAutomatic: newRule.isAutomatic != null ? Boolean(newRule.isAutomatic) : undefined,
+    stabilization: newRule.stabilization && typeof newRule.stabilization === 'object' ? newRule.stabilization as Record<string, number | AutopilotStabilizationEntry> : undefined,
+    cooldown_ms: typeof newRule.cooldown_ms === 'number' ? newRule.cooldown_ms : undefined,
+    webhookUrl: typeof newRule.webhookUrl === 'string' ? newRule.webhookUrl : undefined,
+    notifyEnabled: newRule.notifyEnabled != null ? Boolean(newRule.notifyEnabled) : undefined,
+    messageTemplate: typeof newRule.messageTemplate === 'string' ? newRule.messageTemplate.slice(0, 1000) : undefined,
+    customCheckUrls: newRule.customCheckUrls ? normalizeCustomChecks(newRule.customCheckUrls) : undefined,
+    platform: typeof newRule.platform === 'string' ? newRule.platform : undefined,
+    connectionId: typeof newRule.connectionId === 'string' ? newRule.connectionId : undefined,
+}))
+
 // A silent pull that normalized a stale binding must push it back, or the next pull
 // reverts it. Gated on an authenticated session and the import's ownership fence.
 const syncReboundImportedRules = (rebound: FailoverRule[], own: SyncOwnership) => {
@@ -651,8 +682,7 @@ const syncRuleToServer = async (rule: FailoverRule, opts?: { strict?: boolean; r
         if (!resolved) throw new Error(NO_SERVER_SIGN_IN)
         const { target, authKey } = resolved
         const { connectionId, connectionGeneration, credentialType, platform } = target
-        const baseUrl = serverUrl || ''
-        const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const apiPath = autopilotApiPath(serverUrl)
 
         // The removal handler runs before the account store commits the new list.
         const addonList = opts?.removedUrl
@@ -725,8 +755,7 @@ const syncRulesToServerBatch = async (rules: FailoverRule[]): Promise<RuleBatchO
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         const syncToken = await getSyncPasswordHeader(auth)
 
-        const baseUrl = serverUrl || ''
-        const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const apiPath = autopilotApiPath(serverUrl)
 
         const awaitingRestore = await accountsAwaitingRestore(apiPath, syncToken, auth.id)
         const payload = []
@@ -786,8 +815,7 @@ const pushGlobalWebhookToServer = async (url: string) => {
 
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         const syncToken = await getSyncPasswordHeader(auth)
-        const baseUrl = serverUrl || ''
-        const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const apiPath = autopilotApiPath(serverUrl)
 
         const resp = await resilientFetch(`${apiPath}/autopilot/global-webhook`, {
             method: 'PUT',
@@ -921,8 +949,7 @@ const deleteRuleFromServer = async (ruleId: string, isCurrent?: () => boolean, p
         const { auth, serverUrl } = useSyncStore.getState()
         if (!auth.isAuthenticated) return true
 
-        const baseUrl = serverUrl || ''
-        const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const apiPath = autopilotApiPath(serverUrl)
 
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         const syncToken = await getSyncPasswordHeader(auth)
@@ -1005,8 +1032,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 const validRules = rules.filter(r => currentAccountIds.has(r.accountId))
                 if (validRules.length !== rules.length) {
                     if (import.meta.env.DEV) console.log(`[Failover] Pruning ${rules.length - validRules.length} orphan rules locally.`)
-                    set({ rules: validRules })
-                    await localforage.setItem(STORAGE_KEY, validRules)
+                    await commitRules(validRules)
                 }
             }
 
@@ -1081,8 +1107,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             // No accounts loaded yet: a states request would be empty and must not
             // count as a completed pull. Retry on the next pulse once they load.
             if (accountIds.length === 0) { _lastPullIncomplete = true; return }
-            const baseUrl = serverUrl || ''
-            const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+            const apiPath = autopilotApiPath(serverUrl)
 
             // A lock or session switch during import must not send the states request.
             if (!sessionIsCurrent()) return
@@ -1208,8 +1233,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const rulesChanged = published.length !== currentRules.length
             || published.some((r, i) => r !== currentRules[i])
         if (rulesChanged && sessionIsCurrent()) {
-            set({ rules: published })
-            await localforage.setItem(STORAGE_KEY, published)
+            await commitRules(published)
         }
         // Re-evaluate after persistence: a reset or lock during the write must not mark completion.
         if (!pullPartial && sessionIsCurrent()) {
@@ -1239,8 +1263,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
             const accountIds = [...new Set(rules.map(r => r.accountId))]
             if (accountIds.length === 0) { _lastPullIncomplete = true; return }
-            const baseUrl = serverUrl || ''
-            const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+            const apiPath = autopilotApiPath(serverUrl)
             const sessionIsCurrent = () => get().sessionGeneration === sessionAtStart && !useAuthStore.getState().isLocked
             const respData = await fetchAutopilotStates(apiPath, auth, accountIds)
             if (!sessionIsCurrent()) return
@@ -1352,8 +1375,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                     if ((_ruleEditSeq.get(r.id) ?? 0) !== (editsAtStart.get(r.id) ?? 0)) return r
                     return pulled
                 })
-                set({ rules: published })
-                await localforage.setItem(STORAGE_KEY, published)
+                await commitRules(published)
             }
             if (reconcileAfterPublish.length > 0) {
                 // Provider-facing work, fenced to this session and never awaited by the
@@ -1501,8 +1523,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             return false
         }
         const rules = get().rules.filter(r => r.id !== ruleId)
-        set({ rules })
-        await localforage.setItem(STORAGE_KEY, rules)
+        await commitRules(rules)
         if (strict && get().rules.some(r => r.id === ruleId)) {
             throw new Error('The rule is still present after deletion, so the login was not removed.')
         }
@@ -1615,14 +1636,13 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             .map(id => accountRuleMap.get(id))
             .filter((r): r is FailoverRule => r !== undefined)
         const newRules = [...otherRules, ...reorderedAccountRules]
-        set({ rules: newRules })
-        await localforage.setItem(STORAGE_KEY, newRules)
+        await commitRules(newRules)
         triggerSync()
     },
 
     toggleRuleActive: async (ruleId, isActive) => {
         const generation = get().sessionGeneration
-        const isCancelled = () => get().sessionGeneration !== generation || useAuthStore.getState().isLocked
+        const isCancelled = sessionCancelled(generation)
         markRuleEdited(ruleId)
         const rules = get().rules.map(r =>
             r.id === ruleId ? { ...r, isActive } : r
@@ -1666,8 +1686,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const { useSyncStore } = await import('@/store/syncStore')
         const { auth, serverUrl } = useSyncStore.getState()
         if (auth.isAuthenticated) {
-            const baseUrl = serverUrl || ''
-            const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+            const apiPath = autopilotApiPath(serverUrl)
             const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
             let resp: Awaited<ReturnType<typeof resilientFetch>>
             const syncToken = await getSyncPasswordHeader(auth)
@@ -1686,8 +1705,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         if (get().sessionGeneration !== generation || useAuthStore.getState().isLocked) throw new Error('The session changed during the pause. Try again.')
         markRuleEdited(ruleId)
         const rules = get().rules.map(r => r.id === ruleId ? { ...r, isActive: false } : r)
-        set({ rules })
-        await localforage.setItem(STORAGE_KEY, rules)
+        await commitRules(rules)
     },
 
     // Conflict retry: asks the engine to re-audit a contested rule now. It never resumes
@@ -1696,13 +1714,12 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const rule = get().rules.find(r => r.id === ruleId)
         if (!rule) throw new Error('Rule not found')
         const generation = get().sessionGeneration
-        const isCancelled = () => get().sessionGeneration !== generation || useAuthStore.getState().isLocked
+        const isCancelled = sessionCancelled(generation)
         const { useSyncStore } = await import('@/store/syncStore')
         if (isCancelled()) return
         const { auth, serverUrl } = useSyncStore.getState()
         if (!auth.isAuthenticated) return
-        const baseUrl = serverUrl || ''
-        const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const apiPath = autopilotApiPath(serverUrl)
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         let resp: Awaited<ReturnType<typeof resilientFetch>>
         try {
@@ -1761,8 +1778,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             const { auth, serverUrl } = useSyncStore.getState()
             if (!auth.isAuthenticated) return
 
-            const baseUrl = serverUrl || ''
-            const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+            const apiPath = autopilotApiPath(serverUrl)
             const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
             const syncToken = await getSyncPasswordHeader(auth)
             if (flagProbe) _lastFlagReadAt = Date.now()
@@ -1959,24 +1975,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             const finalRules: FailoverRule[] = []
             const reboundRules: FailoverRule[] = []
             rulesToImport.forEach(newRule => {
-                const normalized = normalizeImportedRule(stripUndefinedRuleFields({
-                    id: String(newRule.id || crypto.randomUUID()),
-                    accountId: String(newRule.accountId || ''),
-                    name: typeof newRule.name === 'string' ? newRule.name.slice(0, 200) : undefined,
-                    priorityChain: Array.isArray(newRule.priorityChain) ? (newRule.priorityChain as unknown[]).filter((u: unknown) => typeof u === 'string').slice(0, 50) as string[] : [],
-                    isActive: Boolean(newRule.isActive),
-                    status: newRule.status || 'idle',
-                    activeUrl: typeof newRule.activeUrl === 'string' ? newRule.activeUrl : undefined,
-                    isAutomatic: newRule.isAutomatic != null ? Boolean(newRule.isAutomatic) : undefined,
-                    stabilization: newRule.stabilization && typeof newRule.stabilization === 'object' ? newRule.stabilization as Record<string, number | AutopilotStabilizationEntry> : undefined,
-                    cooldown_ms: typeof newRule.cooldown_ms === 'number' ? newRule.cooldown_ms : undefined,
-                    webhookUrl: typeof newRule.webhookUrl === 'string' ? newRule.webhookUrl : undefined,
-                    notifyEnabled: newRule.notifyEnabled != null ? Boolean(newRule.notifyEnabled) : undefined,
-                    messageTemplate: typeof newRule.messageTemplate === 'string' ? newRule.messageTemplate.slice(0, 1000) : undefined,
-                    customCheckUrls: newRule.customCheckUrls ? normalizeCustomChecks(newRule.customCheckUrls) : undefined,
-                    platform: typeof newRule.platform === 'string' ? newRule.platform : undefined,
-                    connectionId: typeof newRule.connectionId === 'string' ? newRule.connectionId : undefined,
-                }))
+                const normalized = normalizeIncomingRule(newRule)
                 const migratedRule = normalized.rule
                 const existing = currentRules.find(r => r.id === migratedRule.id)
                 let stored: FailoverRule
@@ -2014,24 +2013,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         let addedCount = 0
         const reboundRules: FailoverRule[] = []
         rulesToImport.forEach(newRule => {
-            const normalized = normalizeImportedRule(stripUndefinedRuleFields({
-                id: String(newRule.id || crypto.randomUUID()),
-                accountId: String(newRule.accountId || ''),
-                name: typeof newRule.name === 'string' ? newRule.name.slice(0, 200) : undefined,
-                priorityChain: Array.isArray(newRule.priorityChain) ? (newRule.priorityChain as unknown[]).filter((u: unknown) => typeof u === 'string').slice(0, 50) as string[] : [],
-                isActive: Boolean(newRule.isActive),
-                status: newRule.status || 'idle',
-                activeUrl: typeof newRule.activeUrl === 'string' ? newRule.activeUrl : undefined,
-                isAutomatic: newRule.isAutomatic != null ? Boolean(newRule.isAutomatic) : undefined,
-                stabilization: newRule.stabilization && typeof newRule.stabilization === 'object' ? newRule.stabilization as Record<string, number | AutopilotStabilizationEntry> : undefined,
-                cooldown_ms: typeof newRule.cooldown_ms === 'number' ? newRule.cooldown_ms : undefined,
-                webhookUrl: typeof newRule.webhookUrl === 'string' ? newRule.webhookUrl : undefined,
-                notifyEnabled: newRule.notifyEnabled != null ? Boolean(newRule.notifyEnabled) : undefined,
-                messageTemplate: typeof newRule.messageTemplate === 'string' ? newRule.messageTemplate.slice(0, 1000) : undefined,
-                customCheckUrls: newRule.customCheckUrls ? normalizeCustomChecks(newRule.customCheckUrls) : undefined,
-                platform: typeof newRule.platform === 'string' ? newRule.platform : undefined,
-                connectionId: typeof newRule.connectionId === 'string' ? newRule.connectionId : undefined,
-            }))
+            const normalized = normalizeIncomingRule(newRule)
             const migratedRule = normalized.rule
             const index = currentRules.findIndex(r => r.id === migratedRule.id)
             if (index !== -1) {
@@ -2182,8 +2164,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 }
                 const rules = withoutReviewedCopies(get().rules, reviewed, new Set([rule.id]))
                 if (rules.length === get().rules.length) continue
-                set({ rules })
-                await localforage.setItem(STORAGE_KEY, rules)
+                await commitRules(rules)
             } else {
                 const activeUrl = normalizeAddonUrl(rule.activeUrl || '') === normUrl ? priorityChain[0] : rule.activeUrl
                 const updated: FailoverRule = {
@@ -2191,8 +2172,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                     status: activeUrl === priorityChain[0] ? 'monitoring' : 'failed-over',
                 }
                 const rules = get().rules.map(item => item === rule ? updated : item)
-                set({ rules })
-                await localforage.setItem(STORAGE_KEY, rules)
+                await commitRules(rules)
                 if (current() && get().rules.includes(updated)) await syncRuleToServer(updated, { removedUrl: normUrl })
             }
         }
@@ -2223,8 +2203,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             } as FailoverRule
         })
         if (hasChanges) {
-            set({ rules: updatedRules })
-            await localforage.setItem(STORAGE_KEY, updatedRules)
+            await commitRules(updatedRules)
             for (const rule of updatedRules) {
                 if (accountId && rule.accountId !== accountId) continue
 
@@ -2287,35 +2266,13 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const rules = prevRules.map(r =>
             r.accountId === accountId ? { ...r, isActive } : r
         )
-        set({ rules })
-        await localforage.setItem(STORAGE_KEY, rules)
+        await commitRules(rules)
 
         try {
             const accountRules = rules.filter(rule => rule.accountId === accountId)
             await syncRulesToServerBatch(accountRules)
         } catch (err) {
             if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccount batch failed, reconciling:', err)
-            const preHash = JSON.stringify(get().rules.map(r => `${r.id}:${r.isActive}`))
-            await get().pullServerState()
-            const serverRules = get().rules
-            if (serverRules.length !== rules.length || JSON.stringify(serverRules.map(r => `${r.id}:${r.isActive}`)) !== preHash) {
-                await localforage.setItem(STORAGE_KEY, serverRules)
-            }
-        }
-
-        triggerSync()
-    },
-
-    toggleAllRulesForAccounts: async (isActive) => {
-        const prevRules = get().rules
-        const rules = prevRules.map(r => ({ ...r, isActive }))
-        set({ rules })
-        await localforage.setItem(STORAGE_KEY, rules)
-
-        try {
-            await syncRulesToServerBatch(rules)
-        } catch (err) {
-            if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccounts batch failed, reconciling:', err)
             const preHash = JSON.stringify(get().rules.map(r => `${r.id}:${r.isActive}`))
             await get().pullServerState()
             const serverRules = get().rules
@@ -2376,8 +2333,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         if (created.length === 0) return { mirrored: 0, skipped }
 
         const next = [...get().rules, ...created]
-        set({ rules: next })
-        await localforage.setItem(STORAGE_KEY, next)
+        await commitRules(next)
         const outcome = await syncRulesToServerBatch(created)
         triggerSync()
         const refused = Object.keys(outcome.failed).length
@@ -2393,8 +2349,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 await deleteRuleFromServer(rule.id).catch(e => { if (import.meta.env.DEV) console.error('[Failover] Failed to delete server rule:', rule.id, e) })
                 await trackDeletedRule(rule.id)
             }
-            set({ rules: remaining })
-            await localforage.setItem(STORAGE_KEY, remaining)
+            await commitRules(remaining)
 
             triggerSync()
         }
@@ -2417,8 +2372,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const remainingRules = get().rules.filter(r => r.accountId !== accountId)
         const updatedRules = [...remainingRules, ...rules]
 
-        set({ rules: updatedRules })
-        await localforage.setItem(STORAGE_KEY, updatedRules)
+        await commitRules(updatedRules)
 
         for (const rule of rules) {
             await syncRuleToServer(rule)
@@ -2432,8 +2386,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             const { useSyncStore } = await import('@/store/syncStore')
             const { auth, serverUrl } = useSyncStore.getState()
             if (!auth.isAuthenticated) return
-            const baseUrl = serverUrl || ''
-            const apiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
+            const apiPath = autopilotApiPath(serverUrl)
             const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
             const syncToken = await getSyncPasswordHeader(auth)
             await resilientFetch(`${apiPath}/autopilot/active-rules`, {

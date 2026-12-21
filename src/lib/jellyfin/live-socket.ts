@@ -13,14 +13,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Canonical GUID form used for comparisons; undefined for arbitrary ids. */
-export function normalizeJellyfinItemId(value: unknown): string | undefined {
+function normalizeJellyfinItemId(value: unknown): string | undefined {
     if (typeof value !== 'string') return undefined
     if (GUID_32_HEX.test(value) || GUID_DASHED.test(value)) return value.replaceAll('-', '').toLowerCase()
     return undefined
 }
 
 /** Compares two ids: valid GUIDs ignore dashes and case, anything else is exact. */
-export function sameJellyfinId(a: unknown, b: unknown): boolean {
+function sameJellyfinId(a: unknown, b: unknown): boolean {
     if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
     const normalizedA = normalizeJellyfinItemId(a)
     const normalizedB = normalizeJellyfinItemId(b)
@@ -48,7 +48,7 @@ export function isNativeJellyfinConnection(connection: {
 }
 
 /** Stable identity of one native socket, so an unrelated account-store write can never recreate it. */
-export interface LiveSocketIdentity {
+interface LiveSocketIdentity {
     workspaceId?: string
     accountId: string
     connectionId: string
@@ -107,7 +107,7 @@ function parseLiveSocketMessage(value: unknown): Record<string, unknown> | undef
 }
 
 /** A notice that is either provably targetable or must trigger a catch-up. */
-export type LiveSocketSignal =
+type LiveSocketSignal =
     | { kind: 'targeted'; ids: string[] }
     | { kind: 'catch-up' }
 
@@ -133,12 +133,12 @@ function classifyLiveSocketMessage(message: Record<string, unknown>, userId: str
 }
 
 /** Reads one socket frame for the given user: undefined when it carries no watch information, catch-up when ambiguous. */
-export function readLiveSocketMessage(value: unknown, userId: string, maxTargetedIds = DEFAULT_MAX_TARGETED_IDS): LiveSocketSignal | undefined {
+function readLiveSocketMessage(value: unknown, userId: string, maxTargetedIds = DEFAULT_MAX_TARGETED_IDS): LiveSocketSignal | undefined {
     const message = parseLiveSocketMessage(value)
     return message ? classifyLiveSocketMessage(message, userId, maxTargetedIds) : undefined
 }
 
-export interface TargetedWatchPatchInput {
+interface TargetedWatchPatchInput {
     /** Complete full-history listing. */
     archive: JellyfinItemResult
     /** Bounded fresh head. */
@@ -149,7 +149,7 @@ export interface TargetedWatchPatchInput {
     items: JellyfinItem[]
 }
 
-export interface TargetedWatchPatch {
+interface TargetedWatchPatch {
     archive: JellyfinItemResult
     head: JellyfinItemResult
     resume: JellyfinItemResult
@@ -289,7 +289,7 @@ export function applyTargetedWatchPatch(input: TargetedWatchPatchInput): Targete
 // Socket lifecycle.
 
 /** The subset of the browser WebSocket this module uses (fakeable in tests). */
-export interface LiveWebSocket {
+interface LiveWebSocket {
     readyState: number
     close(): void
     send?(data: string): void
@@ -299,7 +299,7 @@ export interface LiveWebSocket {
 
 export type LiveWebSocketConstructor = new (url: string) => LiveWebSocket
 
-export interface JellyfinLiveSocketOptions {
+interface JellyfinLiveSocketOptions {
     /** Already-derived socket URL. Secret: never log it. */
     url: string
     /** Verified remote user whose notices are accepted. */
@@ -325,7 +325,7 @@ export interface JellyfinLiveSocketOptions {
     maxTargetedIds?: number
 }
 
-export interface JellyfinLiveSocket {
+interface JellyfinLiveSocket {
     close(): void
 }
 

@@ -1,4 +1,4 @@
-export interface SyncioUser {
+interface SyncioUser {
     username?: string
     email?: string
     stremioAuthKey?: string | null
@@ -6,7 +6,7 @@ export interface SyncioUser {
     colorIndex?: number | null
 }
 
-export interface SyncioAddon {
+interface SyncioAddon {
     name?: string
     manifestUrl?: string
     originalManifest?: Record<string, unknown>
@@ -14,21 +14,21 @@ export interface SyncioAddon {
     resources?: string[]
 }
 
-export interface SyncioExport {
+interface SyncioExport {
     users?: SyncioUser[]
     addons?: SyncioAddon[]
     groups?: unknown[]
     sync?: unknown
 }
 
-export interface ParsedSyncioAccount {
+interface ParsedSyncioAccount {
     email: string
     authKey: string
     name: string
     colorIndex?: number
 }
 
-export interface SyncioImportResult {
+interface SyncioImportResult {
     accounts: ParsedSyncioAccount[]
     addons: Array<{ name: string; transportUrl: string }>
     skipped: number

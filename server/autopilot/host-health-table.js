@@ -61,7 +61,7 @@ export const outcomeOf = (verdict) => {
 }
 
 // Moves one target by one cycle outcome. Pure apart from mutating the entry.
-export function stepState(entry, outcome) {
+function stepState(entry, outcome) {
     if (outcome !== 'good' && outcome !== 'bad') return entry.state
     const bad = outcome === 'bad'
     entry.bits.unshift(bad)
@@ -98,7 +98,7 @@ export function stepState(entry, outcome) {
 }
 
 // Whether one more bad cycle would move the target into DOWN: the cycle that runs the backup read.
-export function wouldTrip(entry) {
+function wouldTrip(entry) {
     if (entry.state === STATE.DOWN || entry.state === STATE.UNKNOWN) return false
     if (entry.state === STATE.RECOVERING) return true
     const badStreak = entry.badStreak + 1
@@ -107,7 +107,7 @@ export function wouldTrip(entry) {
 }
 
 // Egress breaker over one cycle's ping results: [{ domain, result }].
-export function breakerTrips(results) {
+function breakerTrips(results) {
     const byDomain = new Map()
     for (const { domain, result } of results) {
         let d = byDomain.get(domain)
@@ -129,7 +129,7 @@ export function breakerTrips(results) {
 const hashKey = (value) => createHash('sha256').update(String(value)).digest('hex').slice(0, 32)
 
 // A custom check URL is its own target. Its key is a hash, so a token in the URL is never a key.
-export const customTargetFor = (url) => {
+const customTargetFor = (url) => {
     try {
         const u = new URL(String(url))
         if (u.protocol !== 'https:' && u.protocol !== 'http:') return null

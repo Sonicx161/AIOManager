@@ -8,7 +8,7 @@ const BOOT_PAINT_STYLE_ID = 'aio-boot-paint'
 
 const HEX_PATTERN = /^#[0-9a-f]{3,8}$/i
 
-export function isValidBootHex(value: string | null | undefined): boolean {
+function isValidBootHex(value: string | null | undefined): boolean {
     return typeof value === 'string' && HEX_PATTERN.test(value)
 }
 

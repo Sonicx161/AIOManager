@@ -20,7 +20,7 @@ import { createCycleCache } from './v1/cycle-cache.js'
 import { scrubUrls } from './v1/url-ref.js'
 import { autopilotTripwire, guardFetch, guardProvider } from './write-tripwire.js'
 
-export { stableStringify, addonListChanged, runFullRuleUpdate } from './v1/commit.js'
+export { stableStringify, addonListChanged } from './v1/commit.js'
 export { RULE_SKIP_REASONS, evaluateRuleSkip, resolveRuleSkipReason } from './v1/failover-evaluate.js'
 
 const envMs = (name, fallback, min) => Math.max(min, parseInt(globalThis.process?.env?.[name] || String(fallback), 10) || fallback)

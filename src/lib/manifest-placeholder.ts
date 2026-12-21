@@ -7,7 +7,7 @@ const KNOWN_GOOD_MAX = 2000
 const knownGood = new Map<string, AddonManifest>()
 const unreachable = new Set<string>()
 
-export function manifestKey(url: string | undefined): string {
+function manifestKey(url: string | undefined): string {
     return (url || '').trim().toLowerCase().replace(/\/manifest\.json$/, '').replace(/\/+$/, '')
 }
 
@@ -74,7 +74,7 @@ export function clearManifestUnreachable(url: string): void {
 }
 
 
-export interface HealOptions<T extends ManifestHolder> {
+interface HealOptions<T extends ManifestHolder> {
     fetchManifest: (transportUrl: string) => Promise<AddonManifest>
     apply: (addon: T, fetched: AddonManifest) => T
     shouldSkip?: (transportUrl: string) => boolean

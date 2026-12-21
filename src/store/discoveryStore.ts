@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export interface DiscoveryPreferences {
+interface DiscoveryPreferences {
     obscurity: 'popular' | 'balanced' | 'hidden' | 'gems' | 'obscure' | 'all'
     minRating: number
     eraRange: { from: number; to: number }
@@ -12,7 +12,7 @@ export interface DiscoveryPreferences {
     lovedItems: string[]
 }
 
-export const DISCOVERY_DEFAULTS: DiscoveryPreferences = {
+const DISCOVERY_DEFAULTS: DiscoveryPreferences = {
     obscurity: 'all',
     minRating: 0,
     eraRange: { from: 1900, to: new Date().getFullYear() },

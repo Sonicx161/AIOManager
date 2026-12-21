@@ -27,7 +27,7 @@
 
 const SESSION_SYNC_TOKEN_KEY = 'aiom-session-sync-token'
 
-export interface SessionSyncCredential {
+interface SessionSyncCredential {
     /** SHA-256 wire token (deriveSyncToken output) — the x-sync-password header value. */
     token: string
     /** Base64 raw sync-encryption key (exportSyncKeyRaw output) for password-less pushes. */
@@ -35,7 +35,7 @@ export interface SessionSyncCredential {
 }
 
 /** A random key the server issued for this tab's password session; requests present it instead of the password token. */
-export interface SessionAuthKey {
+interface SessionAuthKey {
     deviceId: string
     token: string
     /** Server expiry, epoch milliseconds. */

@@ -33,14 +33,6 @@ const applyDestinationPolicy = (addons, policy) => {
     })
 }
 
-// The saved list wins whenever it is readable. `stored === null` is the legacy case
-// (no row), where the live collection is the only available order. Rows are never
-// reordered, resurrected or dropped by this function.
-export function reconcileCanonicalAddons(stored, live, { policy = null } = {}) {
-    const list = Array.isArray(stored) ? stored : (Array.isArray(live) ? live : [])
-    return applyDestinationPolicy(list, policy)
-}
-
 // Resolve the current authority for one owner-scoped account.
 //
 // `stored` is the decoded stored row (or null when absent/unreadable); `readLiveStremio`

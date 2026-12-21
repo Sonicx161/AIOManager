@@ -8,10 +8,8 @@ import { EmptyState } from '@/components/common/EmptyState'
 import { ProviderSetupDialog } from '@/components/providers/ProviderSetupDialog'
 import { NuvioSetupDialog, type NuvioBackend } from '@/components/providers/NuvioSetupDialog'
 import { JellyfinSetupDialog } from './JellyfinSetupDialog'
-import { StremioSetupDialog, type StremioSignIn } from './StremioSetupDialog'
-import { WatchMigrationPicker } from './WatchMigrationPicker'
+import type { StremioSignIn } from './StremioSetupDialog'
 import { isAIOStreamsAddon } from '@/lib/aiostreams-utils'
-import { JellyfinConnectionPanel } from './JellyfinConnectionPanel'
 import { validateJellyfinReconnect, type JellyfinSession } from '@/lib/jellyfin/session'
 import { openJellyfinSecret, sealJellyfinSecret } from '@/lib/jellyfin/connection-data'
 import { decrypt, encrypt } from '@/lib/crypto'
@@ -32,7 +30,7 @@ import { toast } from '@/hooks/use-toast'
 import { findResignTarget } from '@/lib/connection-identity'
 import { findNuvioProfileSharers, type NuvioRoster } from '@/lib/nuvio-shared-profile'
 import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
-import { nuvioReadIdentity } from './NuvioWorkspace'
+import { nuvioReadIdentity } from './nuvio-identity'
 import { useShallow } from 'zustand/react/shallow'
 import { isAddonConnection, type Connection } from '@/types/connection'
 import type { Account } from '@/types/account'
@@ -57,6 +55,9 @@ import { lazyChunk } from '@/lib/lazy-chunk'
 
 const ConnectionEditPanel = lazyChunk(() => import('./ConnectionEditPanel').then(m => ({ default: m.ConnectionEditPanel })))
 const HouseholdSetupDialog = lazyChunk(() => import('./HouseholdSetupDialog').then(m => ({ default: m.HouseholdSetupDialog })))
+const JellyfinConnectionPanel = lazyChunk(() => import('./JellyfinConnectionPanel').then(m => ({ default: m.JellyfinConnectionPanel })))
+const StremioSetupDialog = lazyChunk(() => import('./StremioSetupDialog').then(m => ({ default: m.StremioSetupDialog })))
+const WatchMigrationPicker = lazyChunk(() => import('./WatchMigrationPicker').then(m => ({ default: m.WatchMigrationPicker })))
 
 function EditPanelFallback() {
     return (
@@ -446,13 +447,13 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                 onOpenChange={open => { setJellyfinDialogOpen(open); if (!open) setJellyfinReconnectId(null) }}
                 onComplete={handleJellyfinComplete}
             />}
-            {stremioDialogOpen && <StremioSetupDialog
+            {stremioDialogOpen && <Suspense fallback={null}><StremioSetupDialog
                 accountId={accountId}
                 open={stremioDialogOpen}
-                onOpenChange={open => { setStremioDialogOpen(open) }}
+                onOpenChange={(open: boolean) => { setStremioDialogOpen(open) }}
                 onComplete={handleStremioComplete}
                 onBackToPicker={backToPicker(setStremioDialogOpen)}
-            />}
+            /></Suspense>}
             <ProviderSetupDialog
                 open={hydraDialogOpen}
                 onOpenChange={(open) => { setHydraDialogOpen(open) }}
@@ -756,7 +757,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
 
     const connectionPanels = <>
         <TabsContent value="connections">{connectionsList}</TabsContent>
-        <TabsContent value="history"><WatchMigrationPicker accountId={accountId} embedded /></TabsContent>
+        <TabsContent value="history"><Suspense fallback={null}><WatchMigrationPicker accountId={accountId} embedded /></Suspense></TabsContent>
         <TabsContent value="person">{personPanel}</TabsContent>
         {hasApiKeyTab && <TabsContent value="apikey">{statusAccount && <ApiKeyManager account={statusAccount} />}</TabsContent>}
     </>
@@ -777,18 +778,22 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                         subscriber={openedSubscriber}
                         addonCount={statusAccount?.addons?.filter(addon => addon.flags?.enabled !== false).length ?? 0}
                         onBack={panelBack}
-                        onRemove={name => { void handleRemoveSubscriber(name) }}
+                        onRemove={(name: string) => { void handleRemoveSubscriber(name) }}
                         onOpenApiKey={hasApiKeyTab ? () => { openConnectionPanel(null, null); setSubTab('apikey') } : undefined}
                     />
                 </div>
             ) : editing ? (
                 <div ref={panelRef} tabIndex={-1} className="outline-none min-w-0">
                     {(() => {
-                    if (workspaceKind(editing) === 'jellyfin') return <JellyfinConnectionPanel
-                        key={editing.id} accountId={accountId} connection={editing}
-                        onBack={panelBack}
-                        onReconnect={() => { setJellyfinReconnectId(editing.id); setJellyfinDialogOpen(true) }}
-                    />
+                    if (workspaceKind(editing) === 'jellyfin') return (
+                        <Suspense fallback={null}>
+                            <JellyfinConnectionPanel
+                                key={editing.id} accountId={accountId} connection={editing}
+                                onBack={panelBack}
+                                onReconnect={() => { setJellyfinReconnectId(editing.id); setJellyfinDialogOpen(true) }}
+                            />
+                        </Suspense>
+                    )
                     // Same authority rule as the cards: the live state entry wins as a
                     // whole; the stored connection fields only serve when it is absent.
                     const editState = accountStates[editing.id]

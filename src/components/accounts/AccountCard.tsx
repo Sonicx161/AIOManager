@@ -329,7 +329,7 @@ export const AccountCard = memo(function AccountCard({
       onMouseEnter={() => { if (!isSelectionMode) prefetchAccountDetail(account.id) }}
       onFocus={() => { if (!isSelectionMode) prefetchAccountDetail(account.id) }}
       className={cn(
-        'group relative flex h-full min-w-0 cursor-pointer flex-col rounded-2xl border border-border/40 bg-card shadow-sm transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+        'group relative flex h-full min-h-[13rem] min-w-0 cursor-pointer flex-col rounded-2xl border border-border/40 bg-card shadow-sm transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
         isSelectionMode && 'hover:border-primary/45',
         isSelected && 'border-primary/35 bg-primary/10 ring-2 ring-primary/20',
         isMenuOpen && 'z-40'
@@ -394,7 +394,7 @@ export const AccountCard = memo(function AccountCard({
                     {maskEmailLevel(accountEmail, privacyLevel)}
                   </p>
                 )}
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs leading-tight text-muted-foreground">
+                <div className="mt-1.5 flex min-h-5 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs leading-tight text-muted-foreground">
                   <span className="inline-flex min-w-0 items-center gap-2">
                     {!account.hidePlatformLogos && hasPlatformSources && (
                       <span className="inline-flex min-w-0 items-center border-r border-border/50 pr-2">

@@ -5,72 +5,10 @@
 // pixel clones: no OS assets, no glyph-emoji chrome, every decoration is an
 // inert pseudo-element (pointer-events: none) so real actions stay clickable
 // and focus stays visible. Mostly static by design; any motion is guarded.
-const parts = (...names: string[]) => `:is(${names.map(name => `[data-theme-part="${name}"]`).join(', ')}):where(:not([data-theme-inset]))`
-const SURFACES = parts('card', 'addon-card', 'panel', 'toolbar', 'app-nav', 'mobile-nav', 'mobile-status', 'app-footer', 'footer-nav', 'header-status', 'tabs-list', 'dialog', 'menu', 'popover', 'select-content', 'tooltip', 'toast')
-// Phone chrome parts (tab bar items, status strip pills) read as one band, so skins leave them unboxed.
-const EXCLUDE_PHONE_CHROME = ':where(:not([data-theme-part="mobile-nav"] [data-theme-part="nav-item"], [data-theme-part="mobile-status"] [data-theme-part="button"]))'
-const ACTIONS = parts('button', 'nav-item', 'tab', 'select-trigger', 'sync-status', 'autopilot-status') + EXCLUDE_PHONE_CHROME
-const FIELDS = parts('input', 'textarea', 'field')
-const ITEMS = parts('menu-item', 'select-item')
 // On phones the header, status strip and tab bar read as one flat band.
 // The tab bar row keeps a small inline inset so edge marks and their offset shadows stay on screen.
-const PHONE_CHROME = `
-[data-theme-part="mobile-nav"] { border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; box-shadow: none; padding-inline: 6px; }
-[data-theme-part="mobile-nav"] [data-theme-part="nav-item"] { min-width: 0; overflow: hidden; }
-[data-theme-part="mobile-nav"] [data-theme-part="nav-item"] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: calc(100% + 0.25rem); }
-[data-theme-part="mobile-status"] { border-top: 0; border-right: 0; border-left: 0; border-radius: 0; box-shadow: none; }
-@media (max-width: 47.99rem) {
-  [data-theme-part="app-header"] { border: 0; border-radius: 0; box-shadow: none; }
-  [data-theme-part="app-header"] :where([data-theme-part="button"]) { border: 0; background: none; box-shadow: none; }
-}
-`
-const IMAGE_PARTS = parts('account-avatar', 'account-accent', 'image-tile')
-const TOGGLES = `${parts('checkbox', 'switch', 'switch-thumb', 'progress', 'progress-indicator', 'scroll-thumb', 'avatar', 'avatar-fallback', 'skeleton')}, ${IMAGE_PARTS}`
-const STATE_DETAILS = `
-[data-theme-part="app-header"] { -webkit-backdrop-filter: none; backdrop-filter: none; }
-[data-theme-part="app-nav"] { -webkit-backdrop-filter: var(--theme-nav-backdrop, none); backdrop-filter: var(--theme-nav-backdrop, none); }
-[data-theme-part="account-avatar"] { --theme-avatar-filter: none; }
-[data-theme-part="account-avatar"] :is([data-theme-part="account-avatar-surface"], [data-theme-part="account-avatar-image"]) {
-  border-radius: inherit;
-}
-[data-theme-part="header-status"] [data-theme-segment] {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-[data-theme-part="header-status"] [data-theme-segment]:not([data-theme-segment="vault"]) {
-  border-inline-start: 1px solid hsl(var(--border));
-}
-[data-theme-part="header-status"] > div:first-child { border-radius: inherit; }
-[data-theme-part="header-status"] [data-theme-segment="vault"] {
-  border-start-start-radius: inherit;
-  border-end-start-radius: inherit;
-}
-[data-theme-part="header-status"] [data-theme-segment="sync"] {
-  border-start-end-radius: inherit;
-  border-end-end-radius: inherit;
-}
-[data-theme-part="header-status"] button[data-theme-segment]:is(:hover, [data-state="open"]) {
-  background-color: hsl(var(--muted) / .55);
-}
-/* A pressed strip cell keeps the transparent strip fill, so it shows state with the accent. */
-[data-theme-part="header-status"] button[data-theme-segment][aria-pressed="true"] {
-  color: hsl(var(--primary));
-}
-[data-theme-part="header-status"] button[data-theme-segment]:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: -3px;
-}
-:is(input[data-theme-part="checkbox"], input[data-theme-part="slider"]) { accent-color: hsl(var(--primary)); }
-:is([data-theme-part="card"], [data-theme-part="addon-card"], [data-theme-part="panel"])[data-selected="true"] {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 2px;
-}
-[data-theme-part="tab-indicator"] { border-radius: inherit; background: transparent; box-shadow: none; }
-:is([data-theme-part="nav-item"], [data-theme-part="tab"])[data-state="active"] [data-theme-part="badge"] { background-color: transparent; color: inherit; }
-`
-const FOCUS_RING = `:is(button, input, textarea, select, a):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }`
+
+import { ACTIONS, FIELDS, FOCUS_RING_TIGHT as FOCUS_RING, ITEMS, PHONE_CHROME, STATE_DETAILS_BARE as STATE_DETAILS, SURFACES, TOGGLES } from './theme-css-shared.ts'
 
 export const WIN_MODERN_CSS = `/* MODERN WINDOWS · Calm mica light: soft rounding, hairline edges, accent bar. */
 body { font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif; }

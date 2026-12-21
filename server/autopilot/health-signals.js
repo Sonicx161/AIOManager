@@ -16,13 +16,13 @@ const MAX_KEY_LENGTH = 256
 const CONFIG_CHARS = /[|=%,{}~.:;@!$&'()*+]/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // Short mixed alphanumeric tokens like abc123 are per-user config, not mount segments.
-export const isConfigSegment = (segment) => segment.length >= 16
+const isConfigSegment = (segment) => segment.length >= 16
     || CONFIG_CHARS.test(segment)
     || UUID.test(segment)
     || (segment.length >= 6 && /[0-9]/.test(segment) && /[a-z]/i.test(segment))
 
 // Known app shapes and the config-free route each one answers. 'manifest' means <prefix>/manifest.json.
-export const APP_ROWS = Object.freeze([
+const APP_ROWS = Object.freeze([
     { id: 'stremthru', host: /(^|[.-])stremthru([.-]|$)/i, path: /^((?:\/[^/]+)*?)\/stremio\/(store|wrap|torz|list|sidekick|newz)\//i, probe: '/v0/health' },
     // The manifest is the liveness signal: /api/v1/status builds the whole settings document (305 KB
     // measured) for a probe that only peeks 512 bytes, while /manifest.json answers in 725 B.
@@ -92,7 +92,7 @@ const TLS_CODES = new Set([
 ])
 
 // Transport results, before any response. retry: in-check retries.
-export const TRANSPORT_ROWS = Object.freeze([
+const TRANSPORT_ROWS = Object.freeze([
     { id: 'dns-transient', match: c => c === 'EAI_AGAIN', verdict: VERDICT.DEFER, resolver: true },
     // A lookup that did not finish in time: the resolver (or our thread pool) is slow, not the host.
     { id: 'dns-timeout', match: c => c === 'dns-timeout', verdict: VERDICT.DEFER, resolver: true },
@@ -112,7 +112,7 @@ export const TRANSPORT_ROWS = Object.freeze([
 ])
 
 // The most specific code an error carries: the resolver or socket code first, then the guard code.
-export const transportCodeOf = (err) => {
+const transportCodeOf = (err) => {
     if (err?.name === 'AbortError' || err?.code === 'timeout') return 'response-timeout'
     const native = err?.transportCode
     if (typeof native === 'string' && native) return native
@@ -160,7 +160,7 @@ export function responseFingerprint({ status, header, peek }) {
 }
 
 // One HTTP response. r: { status, header(name), peek, responseMs, crossSite, target }.
-export const SIGNAL_ROWS = Object.freeze([
+const SIGNAL_ROWS = Object.freeze([
     { id: 'cf-challenge', match: r => (r.header('cf-mitigated') || '').toLowerCase() === 'challenge', verdict: VERDICT.DEFER },
     { id: 'rate-limited', match: r => r.status === 429 || /error code: 1015\b/i.test(r.peek), verdict: VERDICT.DEFER },
     { id: 'paas-no-app', match: isPaasNoApp, verdict: VERDICT.DOWN, strength: STRENGTH.T },

@@ -6,7 +6,7 @@ type LazyFactory = Parameters<typeof lazy>[0]
 // React's own inference for this factory shape; props stay as loose as before.
 type LazyExoticOfFactory = LazyExoticComponent<Awaited<ReturnType<LazyFactory>>['default']>
 
-export type LazyChunk<T extends { default: ComponentType<never> }> = LazyExoticOfFactory & {
+type LazyChunk<T extends { default: ComponentType<never> }> = LazyExoticOfFactory & {
     // Fetches (and caches) the chunk without mounting. Safe to call on
     // intent (hover/focus/touch) and during boot.
     preload: () => Promise<T | null>

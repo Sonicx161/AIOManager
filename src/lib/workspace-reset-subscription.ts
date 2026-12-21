@@ -5,7 +5,7 @@ interface HotModule {
     dispose(callback: () => void): void
 }
 
-export interface WorkspaceResetSubscription {
+interface WorkspaceResetSubscription {
     /** Install the listener on the first cache use; idempotent per module generation. */
     ensure(): void
     /** Remove the listener: with the owning reset, or across an HMR module swap. */

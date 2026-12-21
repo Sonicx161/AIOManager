@@ -20,7 +20,7 @@ const K = new Uint32Array([
 const rotr = (x: number, n: number) => ((x >>> n) | (x << (32 - n))) | 0
 
 /** Synchronous SHA-256 over the UTF-8 bytes of value, lowercase hex. */
-export function sha256Hex(value: string): string {
+function sha256Hex(value: string): string {
     const bytes = new TextEncoder().encode(value)
     const l = bytes.length
     const blocks = ((l + 8) >> 6) + 1

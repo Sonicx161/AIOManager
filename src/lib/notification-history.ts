@@ -17,7 +17,7 @@ export interface InboxEntry {
   actionTarget?: { connectionId: string; platform: string }
 }
 
-export interface InboxCandidate {
+interface InboxCandidate {
   id: string
   title: string
   description?: unknown
@@ -37,7 +37,7 @@ export const INBOX_CAP = 50
 const SAFE_CONNECTION_ID = /^[A-Za-z0-9_.:-]{1,128}$/
 const SIGNIN_PLATFORM_IDS = new Set(['stremio', 'nuvio', 'realstream', 'jellyfin', 'hydra-outbound'])
 
-export function sanitizeActionTarget(v: unknown): { connectionId: string; platform: string } | undefined {
+function sanitizeActionTarget(v: unknown): { connectionId: string; platform: string } | undefined {
   const t = v as { connectionId?: unknown; platform?: unknown } | null
   if (!t || typeof t.connectionId !== 'string' || typeof t.platform !== 'string') return undefined
   if (!SAFE_CONNECTION_ID.test(t.connectionId) || !SIGNIN_PLATFORM_IDS.has(t.platform)) return undefined
@@ -110,7 +110,7 @@ function stripUrl(raw: string): string {
 }
 
 /** Removes credentials, URL query/fragment/userinfo and emails from free text before it is stored. */
-export function sanitizeInboxText(text: string): string {
+function sanitizeInboxText(text: string): string {
   return decodeEscapes(text)
     .replace(URL_IN_TEXT, stripUrl)
     .replace(BEARER, 'Bearer ***')
@@ -124,13 +124,13 @@ export function sanitizeInboxText(text: string): string {
 }
 
 /** Only internal routes survive; query and fragment are dropped. */
-export function sanitizeInboxHref(href: unknown): string | undefined {
+function sanitizeInboxHref(href: unknown): string | undefined {
   if (typeof href !== 'string' || !href.startsWith('/') || href.startsWith('//') || href.startsWith('/\\')) return undefined
   const path = href.split(/[?#]/)[0].replace(EMAIL, '[email]')
   return path || undefined
 }
 
-export function describeText(description: unknown): string {
+function describeText(description: unknown): string {
   if (typeof description === 'string') return description
   if (typeof description === 'number') return String(description)
   return ''
@@ -211,13 +211,13 @@ export function parseStoredEntries(raw: unknown): InboxEntry[] {
   return out.sort((a, b) => b.at - a.at).slice(0, INBOX_CAP)
 }
 
-export interface SignInActionConnection {
+interface SignInActionConnection {
   id: string
   enabled?: boolean
   status?: string
 }
 
-export type InboxSignInAction =
+type InboxSignInAction =
   | { kind: 'signin'; connectionId: string }
   | { kind: 'signin-generic' }
   | { kind: 'open-profile' }

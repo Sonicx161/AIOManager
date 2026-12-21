@@ -16,7 +16,7 @@ export function credentialFingerprint(secret) {
     return createHash('sha256').update(secret).digest('hex').slice(0, 16)
 }
 
-export function jitteredTtl(baseTtl) {
+function jitteredTtl(baseTtl) {
     if (!Number.isFinite(baseTtl) || baseTtl <= 0) return baseTtl
     const offset = (Math.random() * 2 - 1) * baseTtl * 0.1
     return Math.max(1, Math.round(baseTtl + offset))
@@ -330,17 +330,6 @@ class MetadataCache {
         }
     }
 
-    async _l2ExpiresAt(key, now, fallbackBaseTtl) {
-        try {
-            const row = await db.get('SELECT expires_at FROM metadata_cache WHERE key = $1', [key])
-            const exp = Number(row?.expires_at || 0)
-            if (exp > now) return exp
-            return now + jitteredTtl(fallbackBaseTtl || PERMANENT_TTL)
-        } catch {
-            return now + jitteredTtl(fallbackBaseTtl || PERMANENT_TTL)
-        }
-    }
-
     async cleanupExpired() {
         const now = this._now()
         // Bounded chunks with an event-loop yield: one statement deleted 179 ms @100k rows
@@ -524,5 +513,4 @@ class MetadataCache {
 
 const metadataCache = new MetadataCache()
 
-export { metadataCache, MetadataCache, MAX_ENTRIES, MAX_BYTES, PERMANENT_TTL }
-export default metadataCache
+export { metadataCache, MAX_ENTRIES, MAX_BYTES, PERMANENT_TTL }

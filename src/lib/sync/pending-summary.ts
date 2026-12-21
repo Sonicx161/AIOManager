@@ -26,7 +26,7 @@ export function skippedReason(platform: string, reason?: string): PendingPushRea
 const SCOPED_PREFIXES = ['removed-', 'push-blocked-', 'push-skipped-', 'read-failed-'] as const
 
 /** The platform a reason is about, or null for account-wide reasons. */
-export function pendingReasonPlatform(reason: PendingPushReason): string | null {
+function pendingReasonPlatform(reason: PendingPushReason): string | null {
     for (const prefix of SCOPED_PREFIXES) if (reason.startsWith(prefix)) return reason.slice(prefix.length).split(SKIP_SEPARATOR)[0]
     return null
 }
@@ -38,7 +38,7 @@ export function resurrectedLine(count: number | undefined): string {
 
 export type SyncHeaderState = 'offline' | 'syncing' | 'refreshing' | 'error' | 'idle' | 'synced'
 
-export interface SyncHeaderInput {
+interface SyncHeaderInput {
     isAuthenticated: boolean
     isSyncing: boolean
     isRefreshing: boolean
@@ -62,7 +62,7 @@ const FAILURE_PREFIXES = ['push-blocked-', 'read-failed-'] as const
 export const isSyncFailureReason = (reason: PendingPushReason): boolean =>
     reason === 'push-blocked' || FAILURE_PREFIXES.some(prefix => reason.startsWith(prefix))
 
-export function syncFailureCause(reason: PendingPushReason): string {
+function syncFailureCause(reason: PendingPushReason): string {
     if (reason === 'push-blocked') return 'Stremio returned fewer addons than expected, so nothing was pushed.'
     const platform = platformLabel(pendingReasonPlatform(reason) ?? '')
     return reason.startsWith('read-failed-') ? `Couldn't read ${platform}, so nothing was pushed there.` : `${platform} did not accept the push.`

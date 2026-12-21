@@ -2,7 +2,7 @@
 // authority; these only turn a selected subset of it into the exact reviewed
 // list and preserve local rules the purge did not confirm as deleted.
 
-export interface PurgeRuleSummary {
+interface PurgeRuleSummary {
     id: string
     accountId: string | null
     name?: string | null
@@ -20,12 +20,12 @@ export interface PurgePreviewSummary {
     totals?: { rules: number; active: number; paused: number; serverOnly: number }
 }
 
-export interface PurgeReviewEntry {
+interface PurgeReviewEntry {
     id: string
     revision: string
 }
 
-export interface PurgeReviewPlan {
+interface PurgeReviewPlan {
     reviewed: PurgeReviewEntry[]
     expectAll: boolean
     revision: string

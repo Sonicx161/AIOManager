@@ -13,7 +13,7 @@ import { createJellyfinClient, JellyfinError, jellyfinAuthHeaderValue, normalize
 import { bytesToBase64 } from '../base64.ts'
 import { isAllowedAvatarImageMime, AVATAR_UPLOAD_MAX_BYTES, sanitizeServerImageSrc } from './avatar-value.ts'
 
-export interface JellyfinAvatarContext {
+interface JellyfinAvatarContext {
     baseUrl: string
     accessToken: string
     deviceId: string
@@ -25,14 +25,14 @@ export interface JellyfinAvatarContext {
 export type JellyfinImageRoute = 'user-image' | 'legacy'
 
 /** 12+ (and 11) use /UserImage; 10.x and unknown versions use the legacy route. */
-export function pickJellyfinImageRoute(serverVersion?: string): JellyfinImageRoute {
+function pickJellyfinImageRoute(serverVersion?: string): JellyfinImageRoute {
     const match = String(serverVersion ?? '').trim().match(/^(\d+)/)
     if (!match) return 'legacy'
     const major = Number(match[1])
     return Number.isFinite(major) && major >= 11 ? 'user-image' : 'legacy'
 }
 
-export interface JellyfinAvatarRead {
+interface JellyfinAvatarRead {
     /** PrimaryImageTag, or null when the user has no picture. */
     tag: string | null
     /** Browser-loadable image URL for thumbnails (no token embedded). */
@@ -94,7 +94,7 @@ export async function fetchJellyfinAvatarBytes(
     return { base64: bytesToBase64(buf), mime }
 }
 
-export type JellyfinWriteOutcome =
+type JellyfinWriteOutcome =
     | { ok: true }
     | { ok: false; reason: 'forbidden' }
     | { ok: false; reason: 'error'; message: string }

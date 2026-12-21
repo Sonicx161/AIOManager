@@ -82,7 +82,7 @@ function localKeys(ts: number): { ymd: string; ym: string } {
     return segments.length === 2 || ms < segments[2].start ? segments[1] : segments[2]
 }
 
-export function foldEvicted(events: WatchEvent[], rollups: EventRollups): EventRollups {
+function foldEvicted(events: WatchEvent[], rollups: EventRollups): EventRollups {
     if (events.length === 0) return rollups
 
     // Folded months accumulate in a Map: each key is seeded from the incoming

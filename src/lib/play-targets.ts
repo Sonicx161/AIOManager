@@ -15,7 +15,7 @@ export type RememberedPlayTarget =
 
 export const REMEMBERED_PLAY_TARGET_KEY = 'aiomanager.playTarget.v1'
 
-export interface PlayStorage {
+interface PlayStorage {
     getItem(key: string): string | null
     setItem(key: string, value: string): void
     removeItem(key: string): void
@@ -34,7 +34,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Validate a stored target; malformed or stale shapes are simply forgotten. */
-export function parseRememberedTarget(raw: string | null | undefined): RememberedPlayTarget | null {
+function parseRememberedTarget(raw: string | null | undefined): RememberedPlayTarget | null {
     if (!raw) return null
     let value: unknown
     try {
@@ -188,7 +188,7 @@ export function openJellyfinWebDetail(serverUrl: string, itemId: string): void {
     window.open(jellyfinWebDetailUrl(serverUrl, itemId), '_blank', 'noopener,noreferrer')
 }
 
-export interface PlayPlatforms {
+interface PlayPlatforms {
     stremio: boolean
     nuvio: boolean
     jellyfin: Array<{ accountId: string; connection: Connection }>

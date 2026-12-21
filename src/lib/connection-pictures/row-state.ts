@@ -18,7 +18,7 @@ import { isValidAvatarHttpsUrl, sanitizeAvatarDataUri } from './avatar-value.ts'
 import { markerMatchesSynced } from './synced-marker.ts'
 
 /** True when the marker means "the platform has no picture". */
-export function markerIsEmpty(marker: string | null | undefined): boolean {
+function markerIsEmpty(marker: string | null | undefined): boolean {
     return marker === null || marker === undefined || marker === ''
 }
 
@@ -34,7 +34,7 @@ export function accountMarkerFor(platform: PictureRow['platform'], spec: Picture
 }
 
 /** True when the uploaded spec cannot be delivered to a link-only platform. */
-export function specNeedsPublicLink(spec: PictureSpec): boolean {
+function specNeedsPublicLink(spec: PictureSpec): boolean {
     return spec.kind === 'dataUrl'
 }
 
@@ -43,7 +43,7 @@ export function specNeedsPublicLink(spec: PictureSpec): boolean {
  * data URI verbatim (the facades). Byte platforms (Jellyfin) fetch the URL
  * through the guarded proxy, so no scheme rule applies there.
  */
-export function specStorableOnPlatform(platform: PictureRow['platform'], spec: PictureSpec): boolean {
+function specStorableOnPlatform(platform: PictureRow['platform'], spec: PictureSpec): boolean {
     if (platform === 'jellyfin') return true
     if (spec.kind === 'url') return isValidAvatarHttpsUrl(spec.url)
     if (spec.kind === 'dataUrl') return sanitizeAvatarDataUri(spec.dataUrl) !== null
@@ -171,7 +171,7 @@ export function accountDefaultBlocked(row: PictureRow, accountSpec: PictureSpec)
     return row.linkOnly && specNeedsPublicLink(accountSpec)
 }
 
-export type AccountDefaultPlan =
+type AccountDefaultPlan =
     | { action: 'persist-refollow'; marker: string }
     | { action: 'queue-write'; spec: PictureSpec }
     | { action: 'none' }

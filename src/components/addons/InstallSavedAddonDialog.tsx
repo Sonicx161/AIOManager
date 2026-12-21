@@ -28,6 +28,7 @@ import { AddonTag } from './AddonTag'
 import { AddonIcon } from '@/components/ui/addon-icon'
 import { extractAddonParams } from '@/lib/addon-params'
 import { installStopMessage } from '@/lib/bulk-result'
+import { toggleSetValue } from '@/lib/set-utils'
 
 interface InstallSavedAddonDialogProps {
   accountId: string
@@ -75,13 +76,13 @@ export function InstallSavedAddonDialog({
     return Array.from(tags).sort()
   }, [savedAddons])
 
+  const installedKeys = useMemo(
+    () => new Set(installedAddons.map(a => a.transportUrl.replace(/\/$/, ''))),
+    [installedAddons])
+
   const getAddonStatus = (savedAddon: { id: string, installUrl: string }) => {
     // Check if installed by comparing transport URLs (ignoring trailing slashes)
-    const isInstalled = installedAddons.some(a => {
-      const installedUrl = a.transportUrl.replace(/\/$/, '')
-      const savedUrl = savedAddon.installUrl.replace(/\/$/, '')
-      return installedUrl === savedUrl
-    })
+    const isInstalled = installedKeys.has(savedAddon.installUrl.replace(/\/$/, ''))
     const isSelected = selectedSavedAddonIds.has(savedAddon.id)
     return { isInstalled, isSelected }
   }
@@ -97,25 +98,13 @@ export function InstallSavedAddonDialog({
   }, [savedAddons, searchTerm, tagFilter, profileFilter])
 
   const installedSavedCount = useMemo(() => {
-    return savedAddons.filter(addon => installedAddons.some(installed => {
-      const installedUrl = installed.transportUrl.replace(/\/$/, '')
-      const savedUrl = addon.installUrl.replace(/\/$/, '')
-      return installedUrl === savedUrl
-    })).length
-  }, [installedAddons, savedAddons])
+    return savedAddons.filter(addon => installedKeys.has(addon.installUrl.replace(/\/$/, ''))).length
+  }, [installedKeys, savedAddons])
   const allFilteredSelected = filteredAddons.length > 0 && selectedSavedAddonIds.size === filteredAddons.length
 
 
   const toggleSavedAddon = (savedAddonId: string) => {
-    setSelectedSavedAddonIds((prev) => {
-      const newSet = new Set(prev)
-      if (newSet.has(savedAddonId)) {
-        newSet.delete(savedAddonId)
-      } else {
-        newSet.add(savedAddonId)
-      }
-      return newSet
-    })
+    setSelectedSavedAddonIds((prev) => toggleSetValue(prev, savedAddonId))
   }
 
   const selectAll = () => {

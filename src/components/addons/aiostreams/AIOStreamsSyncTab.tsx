@@ -26,8 +26,23 @@ import {
     verifyAIOStreamsWriteReadback,
 } from '@/lib/aiostreams-utils'
 import { SectionPreview } from './SectionPreview'
+import { SyncResultStat } from '@/components/addons/shared/addon-workspace-ui'
 import { cn } from '@/lib/utils'
+import {
+    cloneConfig,
+    configsDiffer,
+    withoutKeys,
+    preserveFields,
+    getGroupData,
+    groupHasData,
+    selectSyncConfig,
+    selectNewSyncConfig,
+    formatHost,
+    makeTargetDomId,
+    toggleSetValue,
+} from '@/lib/addon-sync-workspace'
 import { mapConcurrent } from '@/lib/concurrency'
+import { useAddonTargetSelection } from '@/hooks/useAddonTargetSelection'
 import { useAccountStore } from '@/store/accountStore'
 import { EmptyState } from '@/components/common/EmptyState'
 import { AddonIcon } from '@/components/ui/addon-icon'
@@ -224,50 +239,6 @@ const PREVIEW_ONLY_SYNC_GROUPS: SyncGroupDefinition[] = [
 
 const ALL_SYNC_GROUPS = [...SYNC_GROUPS, ...PREVIEW_ONLY_SYNC_GROUPS]
 
-function cloneConfig(config: Record<string, unknown>): Record<string, unknown> {
-    return JSON.parse(JSON.stringify(config))
-}
-
-function cloneConfigValue(value: unknown): unknown {
-    return cloneConfig({ value }).value
-}
-
-function stableStringify(value: unknown): string {
-    const normalize = (input: unknown, ancestors = new WeakSet<object>()): unknown => {
-        if (input === undefined) return undefined
-        if (input === null || typeof input !== 'object') return input
-        const objectInput = input as object
-        if (ancestors.has(objectInput)) return '[Circular]'
-        ancestors.add(objectInput)
-        try {
-            if (Array.isArray(input)) {
-                return input.map((item) => normalize(item, ancestors)).filter((item) => item !== undefined)
-            }
-            return Object.keys(input as Record<string, unknown>)
-                .sort()
-                .reduce<Record<string, unknown>>((acc, key) => {
-                    const next = normalize((input as Record<string, unknown>)[key], ancestors)
-                    if (next !== undefined) acc[key] = next
-                    return acc
-                }, {})
-        } finally {
-            ancestors.delete(objectInput)
-        }
-    }
-
-    return JSON.stringify(normalize(value))
-}
-
-function hasConfigChanged(before: unknown, after: unknown): boolean {
-    return stableStringify(before) !== stableStringify(after)
-}
-
-function withoutKeys(config: Record<string, unknown>, keys: string[]): Record<string, unknown> {
-    const next = { ...config }
-    for (const key of keys) delete next[key]
-    return next
-}
-
 function stripParentConfig(config: Record<string, unknown>) {
     for (const key of AIOSTREAMS_PARENT_CONFIG_KEYS) delete config[key]
 }
@@ -289,49 +260,6 @@ function getSyncGroupDefinition(key: string): SyncGroupDefinition | undefined {
 
 function getSyncGroupFields(key: string): string[] {
     return getSyncGroupDefinition(key)?.fields ?? [key]
-}
-
-function copyConfigFields(
-    nextConfig: Record<string, unknown>,
-    sourceConfig: Record<string, unknown>,
-    fields: string[]
-) {
-    for (const key of fields) {
-        if (sourceConfig[key] !== undefined) {
-            nextConfig[key] = cloneConfigValue(sourceConfig[key])
-        } else {
-            delete nextConfig[key]
-        }
-    }
-}
-
-function preserveKeys(
-    nextConfig: Record<string, unknown>,
-    targetConfig: Record<string, unknown>,
-    keys: readonly string[]
-) {
-    for (const key of keys) {
-        if (targetConfig[key] !== undefined) {
-            nextConfig[key] = targetConfig[key]
-        } else {
-            delete nextConfig[key]
-        }
-    }
-}
-
-function getSyncGroupData(config: Record<string, unknown>, key: string): unknown {
-    const fields = getSyncGroupFields(key)
-    if (fields.length === 1) return config[fields[0]]
-
-    const data: Record<string, unknown> = {}
-    for (const field of fields) {
-        if (config[field] !== undefined) data[field] = config[field]
-    }
-    return Object.keys(data).length > 0 ? data : undefined
-}
-
-function hasSyncGroupData(config: Record<string, unknown>, key: string): boolean {
-    return getSyncGroupFields(key).some(field => config[field] !== undefined && config[field] !== null)
 }
 
 function getSyncGroupSummary(config: Record<string, unknown>, key: string): string {
@@ -378,14 +306,14 @@ function buildNewTargetConfig(
     selectedSections: Set<string>,
     copyBranding: boolean
 ): Record<string, unknown> {
-    const nextConfig: Record<string, unknown> = syncMode === 'full' ? cloneConfig(sourceConfig) : {}
-    if (syncMode === 'sections') {
-        for (const key of selectedSections) {
-            copyConfigFields(nextConfig, sourceConfig, getSyncGroupFields(key))
-        }
-    }
-    if (copyBranding) copyConfigFields(nextConfig, sourceConfig, BRANDING_KEYS)
-    else for (const key of BRANDING_KEYS) delete nextConfig[key]
+    const nextConfig = selectNewSyncConfig({
+        source: sourceConfig,
+        mode: syncMode,
+        selectedGroups: selectedSections,
+        copyBranding,
+        getFields: getSyncGroupFields,
+        brandingKeys: BRANDING_KEYS,
+    })
     stripParentConfig(nextConfig)
     return sanitizeAIOStreamsConfigForCreate(nextConfig)
 }
@@ -409,15 +337,15 @@ function buildTargetConfig(
     selectedSections: Set<string>,
     copyBranding: boolean
 ): Record<string, unknown> {
-    const nextConfig = syncMode === 'full'
-        ? cloneConfig(sourceConfig)
-        : cloneConfig(targetConfig)
-
-    if (syncMode === 'sections') {
-        for (const key of selectedSections) {
-            copyConfigFields(nextConfig, sourceConfig, getSyncGroupFields(key))
-        }
-    }
+    const nextConfig = selectSyncConfig({
+        source: sourceConfig,
+        target: targetConfig,
+        mode: syncMode,
+        selectedGroups: selectedSections,
+        copyBranding,
+        getFields: getSyncGroupFields,
+        brandingKeys: BRANDING_KEYS,
+    })
 
     // Drop any parent reference that came in with the SOURCE values (a full
     // copy must never re-link the target to the source's parent), then restore
@@ -425,11 +353,8 @@ function buildTargetConfig(
     // instead of being flattened into a standalone config.
     stripParentConfig(nextConfig)
     stripSystemConfig(nextConfig)
-    preserveKeys(nextConfig, targetConfig, AIOSTREAMS_TARGET_LOCAL_CONFIG_KEYS)
+    preserveFields(nextConfig, targetConfig, AIOSTREAMS_TARGET_LOCAL_CONFIG_KEYS)
     preserveAIOStreamsParentLinkage(nextConfig, targetConfig)
-
-    if (copyBranding) copyConfigFields(nextConfig, sourceConfig, BRANDING_KEYS)
-    else preserveKeys(nextConfig, targetConfig, BRANDING_KEYS)
 
     return nextConfig
 }
@@ -462,8 +387,20 @@ export function AIOStreamsSyncTab({
     const installAddonToAccount = useAccountStore(s => s.installAddonToAccount)
     const [syncMode, setSyncMode] = useState<SyncMode>('full')
     const [selectedSections, setSelectedSections] = useState<Set<string>>(new Set())
-    const [selectedTargets, setSelectedTargets] = useState<Map<string, string>>(new Map())
-    const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({})
+    const {
+        selectedTargets,
+        setSelectedTargets,
+        showPasswords,
+        togglePasswordVisibility,
+        targetQuery,
+        setTargetQuery,
+        filteredTargets,
+        groupedTargets,
+        allVisibleSelected: allVisibleTargetsSelected,
+        toggleTarget,
+        setTargetPassword,
+        toggleVisibleTargets,
+    } = useAddonTargetSelection({ targetOptions, getStoredPassword: getStoredAIOStreamsPassword })
     const [syncing, setSyncing] = useState(false)
     const [progress, setProgress] = useState({ current: 0, total: 0 })
     const [results, setResults] = useState<SyncResult[]>([])
@@ -472,7 +409,6 @@ export function AIOStreamsSyncTab({
     const [previewCreatedAt, setPreviewCreatedAt] = useState<number | null>(null)
     const [loadingDiffs, setLoadingDiffs] = useState(false)
     const [copyBranding, setCopyBranding] = useState(false)
-    const [targetQuery, setTargetQuery] = useState('')
     const [receipt, setReceipt] = useState<SyncReceipt | null>(null)
     const [createTargetAccountIds, setCreateTargetAccountIds] = useState<Set<string>>(new Set())
     const [createTargetPassword, setCreateTargetPassword] = useState('')
@@ -502,14 +438,6 @@ export function AIOStreamsSyncTab({
     }, [retryCredentialSave, toast])
 
     useEffect(() => {
-        const validTargetUrls = new Set(targetOptions.map(target => target.transportUrl))
-        setSelectedTargets(prev => {
-            const next = new Map(Array.from(prev.entries()).filter(([url]) => validTargetUrls.has(url)))
-            return next.size === prev.size ? prev : next
-        })
-    }, [targetOptions])
-
-    useEffect(() => {
         const validAccountIds = new Set(missingAccounts.map(account => account.accountId))
         setCreateTargetAccountIds(prev => {
             const next = new Set(Array.from(prev).filter(accountId => validAccountIds.has(accountId)))
@@ -531,83 +459,14 @@ export function AIOStreamsSyncTab({
         }
     }, [targetOptions, sourceBaseUrl])
 
-    const filteredTargets = useMemo(() => {
-        const query = targetQuery.trim().toLowerCase()
-        return targetOptions.filter((target) => {
-            const searchable = [
-                target.addonName,
-                target.accountName,
-                target.baseUrl,
-                target.uuid,
-                formatHost(target.baseUrl),
-            ].join(' ').toLowerCase()
-
-            if (query && !searchable.includes(query)) return false
-            return true
-        })
-    }, [targetOptions, targetQuery])
-
-    const groupedTargets = useMemo(() => {
-        const groups = new Map<string, TargetOption[]>()
-        filteredTargets.forEach((target) => {
-            const key = target.baseUrl
-            groups.set(key, [...(groups.get(key) ?? []), target])
-        })
-        return Array.from(groups.entries()).map(([baseUrl, targets]) => ({ baseUrl, targets }))
-    }, [filteredTargets])
     const canCreateTargets = createTargetAccountIds.size > 0 && createTargetPassword.trim().length > 0 && !creatingTargets
 
     const toggleSection = (key: string) => {
-        setSelectedSections(prev => {
-            const next = new Set(prev)
-            if (next.has(key)) { next.delete(key) } else { next.add(key) }
-            return next
-        })
-    }
-
-    const toggleTarget = (target: TargetOption) => {
-        setSelectedTargets(prev => {
-            const next = new Map(prev)
-            if (next.has(target.transportUrl)) {
-                next.delete(target.transportUrl)
-            } else {
-                const stored = getStoredAIOStreamsPassword(target.baseUrl, target.uuid)
-                next.set(target.transportUrl, stored || '')
-            }
-            return next
-        })
-    }
-
-    const setTargetPassword = (transportUrl: string, password: string) => {
-        setSelectedTargets(prev => {
-            const next = new Map(prev)
-            next.set(transportUrl, password)
-            return next
-        })
-    }
-
-    const toggleVisibleTargets = () => {
-        setSelectedTargets(prev => {
-            const next = new Map(prev)
-            filteredTargets.forEach((target) => {
-                if (allVisibleTargetsSelected) {
-                    next.delete(target.transportUrl)
-                } else {
-                    const stored = getStoredAIOStreamsPassword(target.baseUrl, target.uuid)
-                    next.set(target.transportUrl, stored || '')
-                }
-            })
-            return next
-        })
+        setSelectedSections(prev => toggleSetValue(prev, key))
     }
 
     const toggleCreateTargetAccount = (accountId: string) => {
-        setCreateTargetAccountIds(prev => {
-            const next = new Set(prev)
-            if (next.has(accountId)) next.delete(accountId)
-            else next.add(accountId)
-            return next
-        })
+        setCreateTargetAccountIds(prev => toggleSetValue(prev, accountId))
     }
 
     const handleCreateTargets = useCallback(async () => {
@@ -780,8 +639,6 @@ export function AIOStreamsSyncTab({
     )
     const allSectionsSelected = selectableSectionKeys.length > 0
         && selectableSectionKeys.every(key => selectedSections.has(key))
-    const allVisibleTargetsSelected = filteredTargets.length > 0
-        && filteredTargets.every(target => selectedTargets.has(target.transportUrl))
     const allCreateTargetsSelected = missingAccounts.length > 0
         && missingAccounts.every(account => createTargetAccountIds.has(account.accountId))
     const allPasswordsFilled = Array.from(selectedTargets.values()).every(p => p.trim().length > 0)
@@ -830,18 +687,18 @@ export function AIOStreamsSyncTab({
                 const entries: DiffEntry[] = []
 
                 for (const key of selectedPreviewKeys) {
-                    const plannedData = getSyncGroupData(plannedConfig, key)
-                    const targetData2 = getSyncGroupData(comparableTargetConfig, key)
+                    const plannedData = getGroupData(plannedConfig, getSyncGroupFields(key))
+                    const targetData2 = getGroupData(comparableTargetConfig, getSyncGroupFields(key))
                     entries.push({
                         section: key,
                         sourceSummary: getSyncGroupSummary(plannedConfig, key),
                         targetSummary: getSyncGroupSummary(comparableTargetConfig, key),
-                        changed: hasConfigChanged(targetData2, plannedData),
+                        changed: configsDiffer(targetData2, plannedData),
                     })
                 }
 
                 const otherSettingsChanged = syncMode === 'full'
-                    && hasConfigChanged(
+                    && configsDiffer(
                         withoutKeys(comparableTargetConfig, selectedPreviewFieldKeys),
                         withoutKeys(plannedConfig, selectedPreviewFieldKeys)
                     )
@@ -945,11 +802,11 @@ export function AIOStreamsSyncTab({
                         : buildTargetConfig(sourceConfig, targetConfig, syncMode, selectedSections, copyBranding)
                     const changedSections = hasUsablePreview
                         ? preview!.changedSections
-                        : selectedPreviewKeys.filter(key => hasConfigChanged(
-                            getSyncGroupData(comparableTargetConfig, key),
-                            getSyncGroupData(plannedConfig, key)
+                        : selectedPreviewKeys.filter(key => configsDiffer(
+                            getGroupData(comparableTargetConfig, getSyncGroupFields(key)),
+                            getGroupData(plannedConfig, getSyncGroupFields(key))
                         ))
-                    const fullConfigChanged = hasConfigChanged(comparableTargetConfig, plannedConfig)
+                    const fullConfigChanged = configsDiffer(comparableTargetConfig, plannedConfig)
 
                     if (!fullConfigChanged) {
                         return { target, status: 'skipped' as const, changedSections: [], preserved: preservedLabels }
@@ -1066,7 +923,7 @@ export function AIOStreamsSyncTab({
         setSelectedTargets(newTargets)
         setResults([])
         setPhase('select')
-    }, [results, selectedTargets])
+    }, [results, selectedTargets, setSelectedTargets])
 
     const resetToSelect = useCallback(() => {
         setPhase('select')
@@ -1212,8 +1069,8 @@ export function AIOStreamsSyncTab({
                                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                             {SYNC_GROUPS.map(section => {
                                                 const active = selectedSections.has(section.key)
-                                                const data = getSyncGroupData(sourceConfig, section.key)
-                                                const hasData = hasSyncGroupData(sourceConfig, section.key)
+                                                const data = getGroupData(sourceConfig, getSyncGroupFields(section.key))
+                                                const hasData = groupHasData(sourceConfig, getSyncGroupFields(section.key))
                                                 const summary = getSyncGroupSummary(sourceConfig, section.key)
                                                 const sectionId = `sync-section-${section.key}`
 
@@ -1550,7 +1407,7 @@ export function AIOStreamsSyncTab({
                                             const password = selectedTargets.get(target.transportUrl) ?? ''
                                             const showPwd = showPasswords[target.transportUrl] ?? false
                                             const stored = getStoredAIOStreamsPassword(target.baseUrl, target.uuid)
-                                            const targetId = getTargetDomId(target)
+                                            const targetId = makeTargetDomId('aiostreams-target', target)
                                             const passwordId = `${targetId}-password`
                                             const helpId = `${targetId}-help`
 
@@ -1613,7 +1470,7 @@ export function AIOStreamsSyncTab({
                                                                     variant="ghost"
                                                                     size="icon"
                                                                     className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                                                                    onClick={() => setShowPasswords(v => ({ ...v, [target.transportUrl]: !v[target.transportUrl] }))}
+                                                                    onClick={() => togglePasswordVisibility(target.transportUrl)}
                                                                     aria-label={showPwd ? 'Hide target password' : 'Show target password'}
                                                                 >
                                                                     {showPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -1766,9 +1623,9 @@ export function AIOStreamsSyncTab({
                         {receipt && (
                             <>
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                    <PreviewStat label="Updated" value={receipt.updatedCount} tone="success" />
-                                    <PreviewStat label="Matched" value={receipt.skippedCount} tone="success" />
-                                    <PreviewStat label="Failed" value={receipt.failedCount} tone="destructive" />
+                                    <SyncResultStat label="Updated" value={receipt.updatedCount} tone="success" />
+                                    <SyncResultStat label="Matched" value={receipt.skippedCount} tone="success" />
+                                    <SyncResultStat label="Failed" value={receipt.failedCount} tone="destructive" />
                                 </div>
                                 <div data-theme-part="panel" className="rounded-xl border border-border/30 bg-muted/10 px-3 py-2 text-xs text-muted-foreground">
                                     <p className="truncate">
@@ -1919,45 +1776,10 @@ function ResultStatusIcon({ status }: { status: SyncResult['status'] }) {
     return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
 }
 
-function PreviewStat({
-    label,
-    value,
-    tone,
-}: {
-    label: string
-    value: number
-    tone: 'warning' | 'success' | 'destructive'
-}) {
-    const toneClass = tone === 'warning'
-        ? 'border-warning/20 bg-warning/5 text-warning'
-        : tone === 'success'
-            ? 'border-success/20 bg-success/5 text-success'
-            : 'border-destructive/20 bg-destructive/5 text-destructive'
-
-    return (
-        <div data-theme-part="panel" className={cn('rounded-xl border px-3 py-2 text-center', toneClass)}>
-            <p className="text-sm font-semibold">{value}</p>
-            <p className="text-xs uppercase tracking-wide opacity-75">{label}</p>
-        </div>
-    )
-}
-
 function formatPreviewSection(section: string): string {
     return section
         .replace(/([A-Z])/g, ' $1')
         .replace(/[_-]/g, ' ')
         .replace(/^./, c => c.toUpperCase())
         .trim()
-}
-
-function formatHost(url: string): string {
-    try {
-        return new URL(url).host
-    } catch {
-        return url.replace(/^https?:\/\//, '').replace(/\/$/, '')
-    }
-}
-
-function getTargetDomId(target: TargetOption): string {
-    return `aiostreams-target-${target.accountId}-${target.uuid}`.replace(/[^a-zA-Z0-9_-]/g, '-')
 }

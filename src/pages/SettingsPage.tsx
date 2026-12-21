@@ -1,10 +1,10 @@
-import { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore, Suspense, type CSSProperties, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, AnimatePresence } from 'framer-motion'
 import { cn } from '@/lib/utils'
 import { isSyncioExport, parseSyncioExport } from '@/lib/syncio-import'
 import { readAccountImport } from '@/lib/account-membership'
-import { useTheme } from '@/contexts/ThemeContext'
+import { useTheme, type Theme } from '@/contexts/ThemeContext'
 import { useAccountStore } from '@/store/accountStore'
 import { useAddonStore } from '@/store/addonStore'
 import { useLibraryCache } from '@/store/libraryCache'
@@ -42,23 +42,15 @@ import {
 } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
-import { PrivacyControls } from '@/components/settings/PrivacyControls'
 import { canInstall, subscribeInstall } from '@/lib/pwa'
+import { lazyChunk } from '@/lib/lazy-chunk'
 
-import { SyncDiagnostics } from '@/components/settings/SyncDiagnostics'
 
 import { AccountSection } from '@/components/settings/AccountSection'
 import { SyncSummarySection } from '@/components/settings/SyncSummarySection'
 import { AutoUpdateSection } from '@/components/settings/AutoUpdateSection'
 import { NotificationsSection } from '@/components/settings/NotificationsSection'
-import { ThemeSection } from '@/components/settings/ThemeSection'
-import { DangerZone } from '@/components/settings/DangerZone'
 import { InstallAppCard } from '@/components/settings/InstallAppCard'
-import { AutopilotSafety } from '@/components/settings/AutopilotSafety'
-import { RepairTools } from '@/components/settings/RepairTools'
-import { IntegrationsSection } from '@/components/settings/IntegrationsSection'
-import { ApiKeysSection } from '@/components/settings/ApiKeysSection'
-import { RememberedDevicesSection } from '@/components/settings/RememberedDevicesSection'
 import { SettingsSearch, resolveSectionElement, searchSettings, SETTING_PAGE_LABELS, type SettingSearchEntry } from '@/components/settings/SettingsNavigation'
 import { SettingsRootList } from '@/components/settings/SettingsRootList'
 import { AccountNoticesList, AccountNoticesRootRow, NoticesReveal, NOTICES_TITLE } from '@/components/settings/AccountNoticesSection'
@@ -93,6 +85,43 @@ type ImportPreview = {
 type PendingImport = {
     data: Record<string, unknown>
     preview: ImportPreview
+}
+
+// The Appearance tab is the only consumer of the full theme catalog, so it
+// stays out of the Settings route chunk until that tab renders.
+const ThemeSection = lazyChunk(() => import('@/components/settings/ThemeSection').then(m => ({ default: m.ThemeSection })))
+
+// Only the selected Settings page mounts its sections, so each one loads on
+// first use instead of riding the whole Settings route chunk.
+const IntegrationsSection = lazyChunk(() => import('@/components/settings/IntegrationsSection').then(m => ({ default: m.IntegrationsSection })))
+const ApiKeysSection = lazyChunk(() => import('@/components/settings/ApiKeysSection').then(m => ({ default: m.ApiKeysSection })))
+const RememberedDevicesSection = lazyChunk(() => import('@/components/settings/RememberedDevicesSection').then(m => ({ default: m.RememberedDevicesSection })))
+const SyncDiagnostics = lazyChunk(() => import('@/components/settings/SyncDiagnostics').then(m => ({ default: m.SyncDiagnostics })))
+const RepairTools = lazyChunk(() => import('@/components/settings/RepairTools').then(m => ({ default: m.RepairTools })))
+const AutopilotSafety = lazyChunk(() => import('@/components/settings/AutopilotSafety').then(m => ({ default: m.AutopilotSafety })))
+const DangerZone = lazyChunk(() => import('@/components/settings/DangerZone').then(m => ({ default: m.DangerZone })))
+const PrivacyControls = lazyChunk(() => import('@/components/settings/PrivacyControls').then(m => ({ default: m.PrivacyControls })))
+
+// Reports when the lazy chunk has actually mounted so an in-flight anchor jump
+// can correct its scroll position after the section's real height lands.
+function ThemeSectionBoundary({ theme, setTheme, onReady }: {
+    theme: Theme
+    setTheme: (theme: Theme) => void
+    onReady: () => void
+}) {
+    useEffect(() => { onReady() }, [onReady])
+    return <ThemeSection theme={theme} setTheme={setTheme} />
+}
+
+function LazySectionFallback() {
+    return <div className="h-24 animate-pulse rounded-2xl bg-muted/30" aria-hidden />
+}
+
+// Fires once the suspended section really mounted so an in-flight anchor jump
+// can correct its scroll position after the section's height lands.
+function SectionReady({ onReady }: { onReady: () => void }) {
+    useEffect(() => { onReady() }, [onReady])
+    return null
 }
 
 const asArray = (value: unknown): unknown[] => {
@@ -134,6 +163,31 @@ const BACKUP_SECTIONS = [
     { key: 'settings', label: 'Settings & Themes', description: 'App settings, privacy, custom themes' },
     { key: 'notes', label: 'Notes', description: 'Sticky notes and trash' },
 ]
+
+/** One backup section toggle row; the import and export dialogs render the same markup. */
+function BackupSectionRow({ section, isSelected, onToggle }: {
+    section: (typeof BACKUP_SECTIONS)[number]
+    isSelected: boolean
+    onToggle: () => void
+}) {
+    return (
+        <button
+            type="button"
+            data-theme-part="button"
+            aria-pressed={isSelected}
+            onClick={onToggle}
+            className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition-colors ${isSelected ? 'border-primary/30 bg-primary/8' : 'border-border/30 bg-muted/20 opacity-60'}`}
+        >
+            <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
+                {isSelected && <CheckCircle2 className="h-3 w-3" />}
+            </div>
+            <div className="min-w-0">
+                <p className="text-xs font-medium text-foreground">{section.label}</p>
+                <p className="text-xs text-muted-foreground line-clamp-1">{section.description}</p>
+            </div>
+        </button>
+    )
+}
 
 function applySectionFilter(data: Record<string, unknown>, sections: Set<string>): void {
     if (!sections.has('accounts')) { delete data.accounts; delete data.deletedAccounts; delete data.restoredAccounts; delete data.manifests; delete data.apiKeys; delete data.watchEvents; delete data.watchSnapshot }
@@ -271,6 +325,13 @@ export function SettingsPage() {
         page: SettingsPageId
     } | null>(null)
     const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null)
+    // Remember the last anchor jump so it can be re-applied once the lazy
+    // ThemeSection mounts and moves everything below it.
+    const lastFocusTarget = useRef<{ anchor: string; heading?: string } | null>(null)
+    const [themeSectionMounted, setThemeSectionMounted] = useState(false)
+    const markThemeSectionMounted = useCallback(() => setThemeSectionMounted(true), [])
+    const [lazySectionsMounted, setLazySectionsMounted] = useState(0)
+    const markLazySectionMounted = useCallback(() => setLazySectionsMounted(n => n + 1), [])
 
     // Live query from the search field; non-empty queries filter the home list.
     const [rowQuery, setRowQuery] = useState('')
@@ -307,6 +368,7 @@ export function SettingsPage() {
                 target.scrollIntoView({ behavior: 'smooth', block: 'start' })
                 target.setAttribute('tabindex', '-1')
                 target.focus({ preventScroll: true })
+                lastFocusTarget.current = { anchor: pendingDestination.anchor, heading: pendingDestination.heading }
                 setHighlightedAnchor(pendingDestination.anchor)
                 setPendingDestination(null)
             } else if (performance.now() - startedAt < 1500) {
@@ -324,6 +386,18 @@ export function SettingsPage() {
         const timeout = setTimeout(() => setHighlightedAnchor(null), 2200)
         return () => clearTimeout(timeout)
     }, [highlightedAnchor])
+
+    // The target was resolvable before its lazy section loaded, so the smooth
+    // scroll above ran against the short skeleton. Re-apply it whenever any
+    // section mounts, otherwise #privacy, #keys and lower jumps land off target.
+    useEffect(() => {
+        const last = lastFocusTarget.current
+        if (!last) return
+        const target = resolveSectionElement(last.anchor, last.heading)
+        if (!target) return
+        target.scrollIntoView({ block: 'start' })
+        target.focus({ preventScroll: true })
+    }, [themeSectionMounted, lazySectionsMounted])
 
     const sectionAnchorClass = (anchor: string) =>
         cn(
@@ -692,7 +766,9 @@ export function SettingsPage() {
         <>
             <div data-settings-anchor="themes" className={sectionAnchorClass('themes')}>
                 {sectionHeading('Theme')}
-                <ThemeSection theme={theme} setTheme={setTheme} />
+                <Suspense fallback={<div className="h-40 animate-pulse rounded-2xl bg-muted/30" />}>
+                    <ThemeSectionBoundary theme={theme} setTheme={setTheme} onReady={markThemeSectionMounted} />
+                </Suspense>
             </div>
 
             <div data-settings-anchor="privacy-mode" className={sectionAnchorClass('privacy-mode')}>
@@ -712,21 +788,24 @@ export function SettingsPage() {
                     />
                     <AnimatePresence initial={false}>
                         {isPrivacyModeEnabled && (
-                            <motion.div
+                            <m.div
                                 initial={{ height: 0, opacity: 0 }}
                                 animate={{ height: 'auto', opacity: 1 }}
                                 exit={{ height: 0, opacity: 0 }}
                                 transition={{ duration: 0.36, ease: [0.38, 0.8, 0.32, 1.07] }}
                                 className="overflow-hidden"
                             >
-                                <PrivacyControls
-                                    namesLevel={privacyLevelNames}
-                                    urlsLevel={privacyLevelUrls}
-                                    profilesLevel={privacyLevelProfiles}
-                                    emailLevel={privacyLevelEmail}
-                                    onChange={setPrivacyOption}
-                                />
-                            </motion.div>
+                                <Suspense fallback={<LazySectionFallback />}>
+                                    <SectionReady onReady={markLazySectionMounted} />
+                                    <PrivacyControls
+                                        namesLevel={privacyLevelNames}
+                                        urlsLevel={privacyLevelUrls}
+                                        profilesLevel={privacyLevelProfiles}
+                                        emailLevel={privacyLevelEmail}
+                                        onChange={setPrivacyOption}
+                                    />
+                                </Suspense>
+                            </m.div>
                         )}
                     </AnimatePresence>
                     <SettingsGroupFooter>
@@ -745,7 +824,8 @@ export function SettingsPage() {
     )
 
     const renderKeysSections = () => (
-        <>
+        <Suspense fallback={<LazySectionFallback />}>
+            <SectionReady onReady={markLazySectionMounted} />
             <div data-settings-anchor="metadata-integrations" className={sectionAnchorClass('metadata-integrations')}>
                 <IntegrationsSection />
             </div>
@@ -753,7 +833,7 @@ export function SettingsPage() {
             <div data-settings-anchor="api-keys" className={sectionAnchorClass('api-keys')}>
                 <ApiKeysSection />
             </div>
-        </>
+        </Suspense>
     )
 
     const renderUpdatesActivitySections = () => (
@@ -815,7 +895,8 @@ export function SettingsPage() {
     )
 
     const renderDevicesMaintenanceSections = () => (
-        <>
+        <Suspense fallback={<LazySectionFallback />}>
+            <SectionReady onReady={markLazySectionMounted} />
             <div data-settings-anchor="remembered-devices" className={sectionAnchorClass('remembered-devices')}>
                 <RememberedDevicesSection />
             </div>
@@ -830,13 +911,16 @@ export function SettingsPage() {
                 <AutopilotSafety />
                 <RepairTools />
             </div>
-        </>
+        </Suspense>
     )
 
     const renderDangerZoneSections = () => (
-        <div data-settings-anchor="danger-zone" className={sectionAnchorClass('danger-zone')}>
-            <DangerZone />
-        </div>
+        <Suspense fallback={<LazySectionFallback />}>
+            <SectionReady onReady={markLazySectionMounted} />
+            <div data-settings-anchor="danger-zone" className={sectionAnchorClass('danger-zone')}>
+                <DangerZone />
+            </div>
+        </Suspense>
     )
 
     // The page sections render as ONE tree for the selected page regardless of
@@ -1035,27 +1119,14 @@ export function SettingsPage() {
                                     </div>
                                 </div>
                                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                                    {BACKUP_SECTIONS.map(section => {
-                                        const isSelected = importSections.has(section.key)
-                                        return (
-                                            <button
-                                                key={section.key}
-                                                type="button"
-                                                data-theme-part="button"
-                                                aria-pressed={isSelected}
-                                                onClick={() => toggleImportSection(section.key)}
-                                                className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition-colors ${isSelected ? 'border-primary/30 bg-primary/8' : 'border-border/30 bg-muted/20 opacity-60'}`}
-                                            >
-                                                <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
-                                                    {isSelected && <CheckCircle2 className="h-3 w-3" />}
-                                                </div>
-                                                <div className="min-w-0">
-                                                    <p className="text-xs font-medium text-foreground">{section.label}</p>
-                                                    <p className="text-xs text-muted-foreground line-clamp-1">{section.description}</p>
-                                                </div>
-                                            </button>
-                                        )
-                                    })}
+                                    {BACKUP_SECTIONS.map(section => (
+                                        <BackupSectionRow
+                                            key={section.key}
+                                            section={section}
+                                            isSelected={importSections.has(section.key)}
+                                            onToggle={() => toggleImportSection(section.key)}
+                                        />
+                                    ))}
                                 </div>
                             </div>
 
@@ -1122,27 +1193,14 @@ export function SettingsPage() {
                             </div>
                         </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                            {BACKUP_SECTIONS.map(section => {
-                                const isSelected = exportSections.has(section.key)
-                                return (
-                                    <button
-                                        key={section.key}
-                                        type="button"
-                                        data-theme-part="button"
-                                        aria-pressed={isSelected}
-                                        onClick={() => toggleExportSection(section.key)}
-                                        className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition-colors ${isSelected ? 'border-primary/30 bg-primary/8' : 'border-border/30 bg-muted/20 opacity-60'}`}
-                                    >
-                                        <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
-                                            {isSelected && <CheckCircle2 className="h-3 w-3" />}
-                                        </div>
-                                        <div className="min-w-0">
-                                            <p className="text-xs font-medium text-foreground">{section.label}</p>
-                                            <p className="text-xs text-muted-foreground line-clamp-1">{section.description}</p>
-                                        </div>
-                                    </button>
-                                )
-                            })}
+                            {BACKUP_SECTIONS.map(section => (
+                                <BackupSectionRow
+                                    key={section.key}
+                                    section={section}
+                                    isSelected={exportSections.has(section.key)}
+                                    onToggle={() => toggleExportSection(section.key)}
+                                />
+                            ))}
                         </div>
                     </div>
                     <AlertDialogFooter>

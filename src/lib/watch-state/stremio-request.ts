@@ -18,14 +18,14 @@ interface RequestOptions {
     pacer?: StremioRequestPacer
 }
 
-export interface StremioPacerContext {
+interface StremioPacerContext {
     signal: AbortSignal
     sleep(ms: number, signal: AbortSignal): Promise<void>
     now(): number
     assertCurrent(): void
 }
 
-export interface StremioRequestPacer {
+interface StremioRequestPacer {
     /**
      * Waits until the next request may be sent: observed 429 cooldowns and the
      * rolling route-call budget apply backpressure before the request leaves.
@@ -42,7 +42,7 @@ export interface StremioRequestPacer {
     snapshot(now: number): { cooldownMs: number; windowCount: number }
 }
 
-export interface StremioRequestPacerOptions {
+interface StremioRequestPacerOptions {
     windowMs?: number
     maxPerWindow?: number
 }
@@ -55,7 +55,7 @@ const MAX_SHARED_PACERS = 8
 const sharedPacers = new Map<string, StremioRequestPacer>()
 
 /** One pacer per auth/import scope, shared across sessions and fresh previews of the same account. */
-export function stremioWatchRequestPacer(scope: string, options: StremioRequestPacerOptions = {}): StremioRequestPacer {
+function stremioWatchRequestPacer(scope: string, options: StremioRequestPacerOptions = {}): StremioRequestPacer {
     const existing = sharedPacers.get(scope)
     if (existing !== undefined) {
         sharedPacers.delete(scope)
@@ -68,7 +68,7 @@ export function stremioWatchRequestPacer(scope: string, options: StremioRequestP
     return created
 }
 
-export function createStremioRequestPacer(options: StremioRequestPacerOptions = {}): StremioRequestPacer {
+function createStremioRequestPacer(options: StremioRequestPacerOptions = {}): StremioRequestPacer {
     const windowMs = Math.max(1, options.windowMs ?? STREMIO_REQUEST_WINDOW_MS)
     const maxPerWindow = Math.max(1, options.maxPerWindow ?? STREMIO_REQUEST_MAX_PER_WINDOW)
     let notBefore = 0

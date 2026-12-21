@@ -47,7 +47,7 @@ function readCookies(request) {
     return out
 }
 
-export function readAdminCookie(request) {
+function readAdminCookie(request) {
     const jar = readCookies(request)
     return jar.get(SECURE_COOKIE) ?? jar.get(PLAIN_COOKIE) ?? null
 }
@@ -81,7 +81,7 @@ function originMatches(request) {
 // A viewer that stops reading is closed once about 1 MB is buffered for it, so a stalled
 // tab cannot grow server memory.
 const SSE_MAX_BUFFERED = 1024 * 1024
-export function sseWrite(raw, entry, close) {
+function sseWrite(raw, entry, close) {
     if (raw.writableLength > SSE_MAX_BUFFERED) { close(); return }
     raw.write(`id: ${entry.seq}\ndata: ${JSON.stringify(toWireLine(entry))}\n\n`)
 }

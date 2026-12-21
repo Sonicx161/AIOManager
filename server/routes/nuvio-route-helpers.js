@@ -18,7 +18,7 @@ function statedWait(retryAfterSec) {
     return `about ${minutes} minute${minutes === 1 ? '' : 's'}`
 }
 
-export function nuvioSignInLimitMessage(retryAfterSec) {
+function nuvioSignInLimitMessage(retryAfterSec) {
     const wait = statedWait(retryAfterSec)
     return `Nuvio is limiting sign-ins from this server. Try again in ${wait}, or use Sign in with QR code.`
 }

@@ -5,12 +5,11 @@ interface EmptyStateProps {
   title: string
   description?: string
   action?: React.ReactNode
-  secondaryAction?: React.ReactNode
   className?: string
   variant?: 'empty' | 'warning' | 'error'
 }
 
-export function EmptyState({ icon, title, description, action, secondaryAction, className, variant = 'empty' }: EmptyStateProps) {
+export function EmptyState({ icon, title, description, action, className, variant = 'empty' }: EmptyStateProps) {
   const variants = {
     empty: 'border-dashed border-border/40 bg-muted/5',
     warning: 'border-warning/25 bg-warning/5',
@@ -34,10 +33,9 @@ export function EmptyState({ icon, title, description, action, secondaryAction, 
       {description && (
         <p className="text-sm text-muted-foreground/60 mt-1 max-w-sm mx-auto">{description}</p>
       )}
-      {(action || secondaryAction) && (
+      {action && (
         <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
           {action}
-          {secondaryAction}
         </div>
       )}
     </div>

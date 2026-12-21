@@ -28,11 +28,11 @@ export function formatRelative(input: number | Date | null | undefined, now = Da
 }
 
 /** The minimum ticker surface the smart subscription needs. */
-export interface RelativeTicker {
+interface RelativeTicker {
     subscribe: (fn: () => void) => () => void
 }
 
-export interface RelativeSubscriberEnv {
+interface RelativeSubscriberEnv {
     /** Shared minute ticker: keeps older labels current. */
     minute: RelativeTicker
     /** Shared second ticker: only runs while a subscriber is inside the window. */

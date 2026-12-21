@@ -17,7 +17,7 @@ export async function mapConcurrent<T, R>(
   return results
 }
 
-export interface Semaphore {
+interface Semaphore {
   run<T>(task: () => Promise<T>): Promise<T>
 }
 

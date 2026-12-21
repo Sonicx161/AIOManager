@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import type { ProfileRosterState, ProfileClaim } from '@/lib/profile-claims'
 
-export interface RosterRowProfile {
+interface RosterRowProfile {
     name: string
     index: number
     avatarColorHex?: string

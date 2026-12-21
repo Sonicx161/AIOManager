@@ -1,6 +1,6 @@
 import { normalizeAddonUrl } from './addon-url.ts'
 
-export interface StabilizationEntry {
+interface StabilizationEntry {
   failures: number
   successes: number
   latencyMs: number | null

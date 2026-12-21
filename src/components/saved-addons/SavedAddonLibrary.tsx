@@ -7,7 +7,6 @@ import { useToast } from '@/hooks/use-toast'
 import { useAddonStore } from '@/store/addonStore'
 import { useUIStore } from '@/store/uiStore'
 import { useAccountStore } from '@/store/accountStore'
-import { TagManagerDialog } from './TagManagerDialog'
 import { LibraryReorderDialog } from './LibraryReorderDialog'
 import { sortSavedAddons } from '@/lib/library-sort'
 
@@ -27,7 +26,6 @@ import { useProfileStore } from '@/store/profileStore'
 import { cn, getLatestAddonVersion, isNewerVersion } from '@/lib/utils'
 import { describeManifestChanges } from '@/lib/addon-manifest-diff'
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
-import { BulkEditDialog } from './BulkEditDialog'
 import { AccountPickerDialog } from '../accounts/AccountPickerDialog'
 import { BulkSaveDialog } from '../addons/BulkSaveDialog'
 import { BulkUrlReplaceDialog } from './BulkUrlReplaceDialog'
@@ -37,13 +35,13 @@ import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { LibraryEmptyState } from '@/components/common/PageEmptyStates'
 import { useRelativeTime } from '@/hooks/use-relative-time'
-import { AddSavedAddonDialog } from './AddSavedAddonDialog'
+import { useEverTrue } from '@/hooks/useEverTrue'
 import { LibraryToolbar } from './LibraryToolbar'
 import { SavedAddonGrid } from './SavedAddonGrid'
 import { LibrarySidebar } from './LibrarySidebar'
 import { LibrarySyncTab } from './LibrarySyncTab'
 import { DeploymentPreview } from './DeploymentPreview'
-import { LibraryInjectDialog } from './LibraryInjectDialog'
+import { lazyChunk } from '@/lib/lazy-chunk'
 import { useAIOStreamsInstances } from '@/hooks/useAIOStreamsInstances'
 import type { SavedAddon } from '@/types/saved-addon'
 import { useSavedAddonLibraryData } from './hooks/useSavedAddonLibraryData'
@@ -51,6 +49,13 @@ import { useSavedAddonSyncActions } from './hooks/useSavedAddonSyncActions'
 import { useSavedAddonSelectionActions } from './hooks/useSavedAddonSelectionActions'
 import { useScrollRestoration } from '@/hooks/use-scroll-restoration'
 import { useLocation, useNavigate } from 'react-router-dom'
+
+// Interaction-only dialogs: each mounts on first open, then stays mounted so
+// its close animation still runs.
+const AddSavedAddonDialog = lazyChunk(() => import('./AddSavedAddonDialog').then(m => ({ default: m.AddSavedAddonDialog })))
+const BulkEditDialog = lazyChunk(() => import('./BulkEditDialog').then(m => ({ default: m.BulkEditDialog })))
+const TagManagerDialog = lazyChunk(() => import('./TagManagerDialog').then(m => ({ default: m.TagManagerDialog })))
+const LibraryInjectDialog = lazyChunk(() => import('./LibraryInjectDialog').then(m => ({ default: m.LibraryInjectDialog })))
 
 export function SavedAddonLibrary() {
   useScrollRestoration('saved-addons')
@@ -506,6 +511,11 @@ export function SavedAddonLibrary() {
     }
   }
 
+  const addDialogSeen = useEverTrue(showAddDialog)
+  const bulkEditSeen = useEverTrue(showBulkEditDialog)
+  const tagManagerSeen = useEverTrue(showTagManager)
+  const injectDialogSeen = useEverTrue(showInjectDialog)
+
   return (
     <div className="flex flex-col gap-4">
       {/* Tab strip, same spot for every tab. Library shows its title below; Discover/Sync need none. */}
@@ -838,20 +848,24 @@ export function SavedAddonLibrary() {
             onOpenChange={(open) => { if (!open) setReorderSection(null) }}
           />
 
-        <AddSavedAddonDialog
-          open={showAddDialog}
-          onOpenChange={handleAddDialogOpenChange}
-          addUrl={addUrl}
-          setAddUrl={setAddUrl}
-          addName={addName}
-          setAddName={setAddName}
-          addTags={addTags}
-          setAddTags={setAddTags}
-          allTags={allTags}
-          addError={addError}
-          adding={adding}
-          onAdd={handleAddAddon}
-        />
+        {addDialogSeen && (
+          <Suspense fallback={null}>
+            <AddSavedAddonDialog
+              open={showAddDialog}
+              onOpenChange={handleAddDialogOpenChange}
+              addUrl={addUrl}
+              setAddUrl={setAddUrl}
+              addName={addName}
+              setAddName={setAddName}
+              addTags={addTags}
+              setAddTags={setAddTags}
+              allTags={allTags}
+              addError={addError}
+              adding={adding}
+              onAdd={handleAddAddon}
+            />
+          </Suspense>
+        )}
 
 
         <ConfirmationDialog
@@ -868,13 +882,17 @@ export function SavedAddonLibrary() {
           onConfirm={handleDeleteProfile}
         />
 
-        <BulkEditDialog
-          open={showBulkEditDialog}
-          onOpenChange={setShowBulkEditDialog}
-          selectedCount={selectedIds.size}
-          availableTags={allTags}
-          onSave={handleBulkEdit}
-        />
+        {bulkEditSeen && (
+          <Suspense fallback={null}>
+            <BulkEditDialog
+              open={showBulkEditDialog}
+              onOpenChange={setShowBulkEditDialog}
+              selectedCount={selectedIds.size}
+              availableTags={allTags}
+              onSave={handleBulkEdit}
+            />
+          </Suspense>
+        )}
 
         <BulkUrlReplaceDialog
           open={showBulkUrlReplaceDialog}
@@ -950,14 +968,22 @@ export function SavedAddonLibrary() {
           )}
          />
 
-         <TagManagerDialog isOpen={showTagManager} onClose={() => setShowTagManager(false)} />
+         {tagManagerSeen && (
+           <Suspense fallback={null}>
+             <TagManagerDialog isOpen={showTagManager} onClose={() => setShowTagManager(false)} />
+           </Suspense>
+         )}
 
-        <LibraryInjectDialog
-          open={showInjectDialog}
-          onOpenChange={setShowInjectDialog}
-          addons={injectAddons}
-          instances={aioStreamsInstances}
-        />
+        {injectDialogSeen && (
+          <Suspense fallback={null}>
+            <LibraryInjectDialog
+              open={showInjectDialog}
+              onOpenChange={setShowInjectDialog}
+              addons={injectAddons}
+              instances={aioStreamsInstances}
+            />
+          </Suspense>
+        )}
       </div>}
         </div>
       </div>

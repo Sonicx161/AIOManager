@@ -19,7 +19,7 @@ interface CredentialSaveSnapshot {
 
 const EMPTY_SNAPSHOT: CredentialSaveSnapshot = { pending: [], retrying: [] }
 
-export class CredentialSaveQueue {
+class CredentialSaveQueue {
     constructor(readonly scope = '', readonly workspace = getActiveWorkspaceId()) {}
 
     private generation = 0

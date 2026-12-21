@@ -1,4 +1,4 @@
-export interface RepublishHost {
+interface RepublishHost {
     isAuthenticated(): boolean
     runRepublish(): Promise<unknown>
     getPrevSet(): string[] | null

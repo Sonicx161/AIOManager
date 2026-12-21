@@ -2,15 +2,15 @@
 // it can be unit tested with plain `node --test` and reused by cards and the
 // history notification. Classification is based on the real error strings the
 // sync pipeline throws (src/api/connection.ts, src/api/stremio-client.ts,
-// src/lib/drivers/nuvio.ts, src/lib/drivers/realstream.ts,
-// src/lib/api-resilience.ts, src/store/account/accountSync.ts); anything not
+// src/lib/drivers/nuvio.ts, src/lib/api-resilience.ts,
+// src/store/account/accountSync.ts); anything not
 // recognised stays 'unknown' and keeps the generic fallback copy.
 
 export type SyncErrorKind = 'signin-lost' | 'signin-expired' | 'unreachable' | 'unknown'
 
 export type SyncErrorTone = 'warning' | 'destructive'
 
-export interface SyncErrorPanelCopy {
+interface SyncErrorPanelCopy {
     kind: SyncErrorKind
     tone: SyncErrorTone
     title: string
@@ -21,7 +21,7 @@ export interface SyncErrorPanelCopy {
     secondaryActionLabel?: string
 }
 
-export interface HistoryNoticeCopy {
+interface HistoryNoticeCopy {
     kind: SyncErrorKind
     variant: SyncErrorTone
     title: string
@@ -31,7 +31,7 @@ export interface HistoryNoticeCopy {
 }
 
 /** Structured auth facts a caught driver error may carry (src/lib/drivers/*): preferred over string matching. */
-export interface SyncErrorHint {
+interface SyncErrorHint {
     status?: number | null | undefined
     isAuthError?: boolean | null | undefined
 }
@@ -165,7 +165,7 @@ export function historyNoticeCopy(rawError: string | null | undefined, platform:
     }
 }
 
-export interface ErrorAttributionConnection {
+interface ErrorAttributionConnection {
     id: string
     platform: string
     enabled?: boolean

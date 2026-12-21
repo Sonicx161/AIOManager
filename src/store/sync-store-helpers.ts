@@ -178,25 +178,33 @@ export function normalizeStateForSkipHash(state: Record<string, unknown>): Recor
     return normalized
 }
 
-export function serializeStateForPush(state: Record<string, unknown>): { full: string; skipInput: string } {
+export interface SerializedStateForPush {
+    full: string
+    skipInput: string
+    // Per-key JSON, in Object.keys(state) order, reused for section assembly.
+    parts: Map<string, string>
+    skipParts: Map<string, string>
+}
+
+export function serializeStateForPush(state: Record<string, unknown>): SerializedStateForPush {
     const normalized = normalizeStateForSkipHash(state)
     const full: string[] = []
     const skip: string[] = []
+    const parts = new Map<string, string>()
+    const skipParts = new Map<string, string>()
     for (const key of Object.keys(state)) {
         const part = JSON.stringify(state[key])
         if (part === undefined) continue
         const name = JSON.stringify(key)
         full.push(`${name}:${part}`)
+        parts.set(key, part)
         const normalizedPart = normalized[key] === state[key] ? part : JSON.stringify(normalized[key])
-        if (normalizedPart !== undefined) skip.push(`${name}:${normalizedPart}`)
+        if (normalizedPart !== undefined) {
+            skip.push(`${name}:${normalizedPart}`)
+            skipParts.set(key, normalizedPart)
+        }
     }
-    return { full: `{${full.join(',')}}`, skipInput: `{${skip.join(',')}}` }
-}
-
-export function payloadBytesIfOver(text: string, limit: number): number | null {
-    if (text.length * 3 <= limit) return null
-    const bytes = new TextEncoder().encode(text).length
-    return bytes > limit ? bytes : null
+    return { full: `{${full.join(',')}}`, skipInput: `{${skip.join(',')}}`, parts, skipParts }
 }
 
 // Digest and character length of the canonical watch JSON a confirmed split-watch

@@ -22,7 +22,7 @@ export function getDeploymentSummary(details: Array<{ result: MergeResult }>) {
   return parts.length > 0 ? parts.join(', ') : 'No addon changes were needed'
 }
 
-export function describeDeployOutcome(outcome: DeployOutcome): string {
+function describeDeployOutcome(outcome: DeployOutcome): string {
   switch (outcome.outcome) {
     case 'kept-both': return `${outcome.name}: kept both copies`
     case 'replaced': return outcome.replacedLabel ? `${outcome.name}: replaced the ${outcome.replacedLabel} copy` : `${outcome.name}: replaced the older copy`

@@ -5,7 +5,7 @@ export type RuleConfidenceLabel =
     | 'Paused' | 'Manual' | 'Standby' | 'Not monitored' | 'Unverified' | 'Pending'
     | 'Needs attention' | 'Queued' | 'Stale' | 'Backup active' | 'No action needed' | 'Turned off'
 
-export interface StaleHeartbeatRuleState {
+interface StaleHeartbeatRuleState {
     label: RuleConfidenceLabel
     detail: string
 }

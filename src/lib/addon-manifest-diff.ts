@@ -1,7 +1,8 @@
 import type { AddonManifest, CatalogOverrides } from '@/types/addon'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
+import { stableStringify } from './stable-stringify-seen.ts'
 
-export interface PreservedCatalogOverrides {
+interface PreservedCatalogOverrides {
   catalogOverrides?: CatalogOverrides
   preservedRemovedCatalogs: number
   remappedRemovedCatalogs: number
@@ -19,26 +20,6 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
-}
-
-function stableStringify(value: unknown, seen: WeakSet<object> = new WeakSet()): string {
-  if (value === undefined) return 'undefined'
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-
-  if (seen.has(value)) return '"[Circular]"'
-  seen.add(value)
-
-  try {
-    if (Array.isArray(value)) return `[${value.map(entry => stableStringify(entry, seen)).join(',')}]`
-
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b))
-
-    return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue, seen)}`).join(',')}}`
-  } finally {
-    seen.delete(value)
-  }
 }
 
 function getResourceKey(resource: unknown): string {

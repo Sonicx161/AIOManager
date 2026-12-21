@@ -1,6 +1,6 @@
 import type { SyncOwnership } from './sync-store-helpers'
 
-export interface HydrationRunnerDeps {
+interface HydrationRunnerDeps {
     isSyncReady: () => boolean
     isAccountsReady: () => boolean
     captureOwnership: () => Pick<SyncOwnership, 'current'>
@@ -11,7 +11,7 @@ export interface HydrationRunnerDeps {
     schedule: (fn: () => void) => void
 }
 
-export interface HydrationRunOptions {
+interface HydrationRunOptions {
     requireAccounts?: boolean
     key?: string
 }

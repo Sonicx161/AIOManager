@@ -12,6 +12,7 @@ import { SavedAddonCard } from './SavedAddonCard'
 import { SavedAddonListRow } from './SavedAddonListRow'
 import type { SavedAddonDeploymentSummary } from './hooks/useSavedAddonLibraryData'
 import { appendFocusedRow, rowCount, rowKey, rowSlice, showUnassignedGroup } from './grid-window'
+import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
 
 interface SavedAddonGridProps {
   addons: SavedAddon[]
@@ -63,30 +64,7 @@ const WindowedAddonRows = memo(function WindowedAddonRows({
     rangeExtractor,
   })
 
-  useLayoutEffect(() => {
-    const grid = gridRef.current
-    if (!grid) return
-    let raf = 0
-    const measureOffset = () => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        const element = gridRef.current
-        if (!element) return
-        const next = element.getBoundingClientRect().top + window.scrollY
-        setScrollMargin(current => Math.abs(current - next) < 1 ? current : next)
-      })
-    }
-    measureOffset()
-    window.addEventListener('resize', measureOffset)
-    const observer = new ResizeObserver(measureOffset)
-    observer.observe(document.documentElement)
-    if (grid.parentElement) observer.observe(grid.parentElement)
-    return () => {
-      window.removeEventListener('resize', measureOffset)
-      observer.disconnect()
-      cancelAnimationFrame(raf)
-    }
-  }, [])
+  useGridScrollMargin(gridRef, setScrollMargin)
 
   return (
     <div ref={gridRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>

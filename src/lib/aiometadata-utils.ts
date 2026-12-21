@@ -2,6 +2,7 @@ import { AddonDescriptor } from '@/types/addon'
 import { useVaultStore } from '@/store/vaultStore'
 import type { VaultKey } from '@/types/vault'
 import { findAddonVaultEntry } from './addon-vault-entry'
+import { sortConfigSections } from './config-section-sort'
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import {
@@ -180,7 +181,7 @@ export async function createAIOMetadataUser(
 
 // Vault password storage ----------------------------------------------------
 
-export function vaultEntryName(baseUrl: string, uuid: string): string {
+function vaultEntryName(baseUrl: string, uuid: string): string {
     const host = baseUrl.replace(/^https?:\/\//, '')
     const shortUuid = uuid.slice(0, 8)
     return `AIOMetadata · ${host} · ${shortUuid}`
@@ -220,7 +221,7 @@ export async function saveAIOMetadataPassword(baseUrl: string, uuid: string, pas
 // never return the addon password and vice versa. Same vault, same encryption,
 // same sync/export path as every other stored credential.
 
-export function addonPasswordEntryName(baseUrl: string, uuid: string): string {
+function addonPasswordEntryName(baseUrl: string, uuid: string): string {
     const host = baseUrl.replace(/^https?:\/\//, '')
     const shortUuid = uuid.slice(0, 8)
     return `AIOMetadata Addon · ${host} · ${shortUuid}`
@@ -296,7 +297,7 @@ function categorizeKey(key: string, value: unknown): ConfigCategory {
     return 'key'
 }
 
-export interface ConfigSection {
+interface ConfigSection {
     key: string
     label: string
     description: string
@@ -324,18 +325,7 @@ export function getConfigSections(config: Record<string, unknown>): ConfigSectio
     }
 
     const categoryOrder: ConfigCategory[] = ['section', 'toggle', 'key']
-    sections.sort((a, b) => {
-        const ai = categoryOrder.indexOf(a.category)
-        const bi = categoryOrder.indexOf(b.category)
-        if (ai !== bi) return ai - bi
-        if (a.category === 'section' && b.category === 'section') {
-            const aKnown = a.key in KNOWN_SECTIONS ? 0 : 1
-            const bKnown = b.key in KNOWN_SECTIONS ? 0 : 1
-            if (aKnown !== bKnown) return aKnown - bKnown
-        }
-        return a.label.localeCompare(b.label)
-    })
-    return sections
+    return sortConfigSections(sections, categoryOrder, KNOWN_SECTIONS)
 }
 
 export function getConfigStats(config: Record<string, unknown>): { providers: number; catalogs: number; apiKeys: number; toggles: number } {
@@ -405,7 +395,7 @@ export function getSectionSummary(key: string, data: unknown): string {
 
 // Sync groups ----------------------------------------------------------------
 
-export interface SyncGroupDefinition {
+interface SyncGroupDefinition {
     key: string
     label: string
     description: string

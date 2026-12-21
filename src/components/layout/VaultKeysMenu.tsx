@@ -1,55 +1,32 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Copy, ExternalLink, EyeOff, KeyRound, Loader2, Lock, MoreHorizontal, RefreshCw, Search, SlidersHorizontal, Star } from 'lucide-react'
 import { useVaultStore } from '@/store/vaultStore'
 import { useProviderStore } from '@/store/providerStore'
 import { useAuthStore } from '@/store/authStore'
-import { PROVIDERS, getKeyAbbr, resolveVaultGroup } from '@/lib/constants'
+import { PROVIDERS, getKeyAbbr } from '@/lib/constants'
 import { vaultKeyLabel } from '@/lib/vault-key-label'
 import { registryForKey } from '@/lib/provider-registry-boot'
 import {
-  buildHeaderRows,
-  classifyKey,
-  createHealthRequester,
   formatDaysLeft,
   isDefaultVaultHeaderSettings,
-  needsPinMigration,
-  parseLegacyPins,
   resetVaultHeaderSettings,
-  resolveHeaderPins,
-  resolveHeaderVisibility,
   setVaultHeaderMode,
   setVaultHeaderShown,
-  toggleHeaderPin,
-  type HeaderKeyInput,
-  type HeaderKeyRow,
   type HeaderKeyStatus,
   type VaultHeaderSettings,
 } from '@/lib/vault-header-keys'
 import { copyVaultKeyField, copyableFields, filterHeaderEntries, resolveRenewUrl, type CopyDeps, type VaultKeyFieldId } from '@/lib/vault-key-actions'
-import { readVaultHeaderSettings, writeVaultHeaderSettings, SYNCED_SETTINGS_EVENT } from '@/lib/synced-settings'
-import { triggerSync } from '@/lib/sync-trigger'
-import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
 import { toast } from '@/hooks/use-toast'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
+import { useHeaderVaultRows, type HeaderEntry, type Row } from './vault-header-rows'
 import { cn, safeHref } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
-import type { VaultKey } from '@/types/vault'
 import { ProviderLogo } from '@/components/vault/ProviderLogo'
-
-type Keyed = HeaderKeyInput & VaultKey
-type Row = HeaderKeyRow<Keyed>
-
-interface HeaderEntry {
-  key: Keyed
-  status: HeaderKeyStatus
-  selected: boolean
-  forced: boolean
-}
 
 const SEARCH_THRESHOLD = 8
 
@@ -59,95 +36,6 @@ const DOT: Record<HeaderKeyStatus, string> = {
   healthy: 'bg-success',
   error: 'bg-destructive/50',
   unknown: 'bg-muted-foreground/30',
-}
-
-const requestHealthOnce = createHealthRequester({
-  hydrate: () => useProviderStore.getState().hydrateFromCache(),
-  needsCheck: () => {
-    const { lastRefreshed, isRefreshing } = useProviderStore.getState()
-    return !lastRefreshed && !isRefreshing
-  },
-  refresh: () => useProviderStore.getState().refreshAll(),
-})
-
-function withCategory(k: VaultKey): Keyed {
-  const registry = registryForKey(k)
-  const resolved = k.group ? resolveVaultGroup(k.provider, k.group) : 'Custom'
-  return {
-    ...k,
-    provider: k.provider === 'other' ? registry.vaultProvider : k.provider,
-    group: resolved === 'Custom' ? registry.group : resolved,
-  }
-}
-
-const legacyPinsKey = () => `aiom:vault-pins:${getActiveWorkspaceId() || 'local'}`
-
-function readLegacyPins(): string[] {
-  try {
-    return parseLegacyPins(localStorage.getItem(legacyPinsKey()))
-  } catch {
-    return []
-  }
-}
-
-function useLegacyPins() {
-  const [legacy, setLegacy] = useState<string[]>(readLegacyPins)
-  useEffect(() => subscribeWorkspaceChanges(() => setLegacy(readLegacyPins())), [])
-  return legacy
-}
-
-function useVaultHeaderSettings() {
-  const [settings, setSettings] = useState<VaultHeaderSettings>(readVaultHeaderSettings)
-  useEffect(() => {
-    const handle = (event: Event) => {
-      if ((event as CustomEvent<{ vaultHeader?: unknown }>).detail?.vaultHeader) setSettings(readVaultHeaderSettings())
-    }
-    window.addEventListener(SYNCED_SETTINGS_EVENT, handle)
-    return () => window.removeEventListener(SYNCED_SETTINGS_EVENT, handle)
-  }, [])
-  const update = useCallback((change: (current: VaultHeaderSettings) => VaultHeaderSettings) => {
-    setSettings(writeVaultHeaderSettings(change(readVaultHeaderSettings())))
-    triggerSync()
-  }, [])
-  return { settings, update }
-}
-
-export function useHeaderVaultRows(): {
-  rows: Row[]
-  attention: number
-  toggle: (id: string) => void
-  entries: HeaderEntry[]
-  settings: VaultHeaderSettings
-  updateSettings: (change: (current: VaultHeaderSettings) => VaultHeaderSettings) => void
-} {
-  const keys = useVaultStore(s => s.keys)
-  const health = useProviderStore(s => s.health)
-  const legacyPins = useLegacyPins()
-  const { settings, update } = useVaultHeaderSettings()
-  const pins = useMemo(() => resolveHeaderPins(settings, legacyPins), [settings, legacyPins])
-  const toggle = useCallback((id: string) => update(cur => toggleHeaderPin(cur, readLegacyPins(), id)), [update])
-  useEffect(() => {
-    const current = readVaultHeaderSettings()
-    if (!needsPinMigration(current, legacyPins)) return
-    writeVaultHeaderSettings({ ...current, pins: legacyPins })
-    triggerSync()
-  }, [settings, legacyPins])
-  useEffect(() => {
-    if (keys.length > 0) void requestHealthOnce()
-  }, [keys.length])
-  return useMemo(() => {
-    const input = keys.map(withCategory)
-    const pinned = new Set(pins)
-    const now = Date.now()
-    const rows = buildHeaderRows(input, health, pinned, now, settings)
-    const entries = input.map((key): HeaderEntry => {
-      const h = health[key.id]
-      const { status } = classifyKey(key, h, now)
-      const { selected, forced } = resolveHeaderVisibility(key, h, pinned.has(key.id), settings, status === 'expired' || status === 'expiring')
-      return { key, status, selected, forced }
-    })
-    return { rows, attention: rows.filter(r => r.attention).length, toggle, entries, settings, updateSettings: update }
-  }, [keys, health, pins, toggle, settings, update])
 }
 
 function rowTone(status: HeaderKeyStatus) {

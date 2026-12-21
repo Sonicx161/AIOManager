@@ -87,7 +87,7 @@ function normalizeProfileId(value: unknown): string {
  * rescanning the same account) yields the same entries; a deleted account's
  * connections simply stop existing, releasing its claims.
  */
-export interface NuvioProfileClaimSnapshot {
+interface NuvioProfileClaimSnapshot {
     baseUrl?: string
     loginId: string
     profiles: Array<{ id: string; index: number }>

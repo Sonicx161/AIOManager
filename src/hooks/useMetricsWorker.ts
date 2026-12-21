@@ -11,13 +11,11 @@ import { useSyncStore } from '@/store/syncStore'
 import { useAuthStore } from '@/store/authStore'
 import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
 
+import { encodeMetricsItems, type MetricsWorkerItem } from '@/lib/metrics-worker-wire'
 /** The only row fields the metrics worker reads or the page renders from its results. */
-export type MetricsWorkerItem = Pick<ActivityItem,
-    'id' | 'name' | 'type' | 'timestamp' | 'watched' | 'overallTimeWatched' | 'accountId' | 'accountName'
-    | 'progress' | 'itemId' | 'poster' | 'season' | 'episode' | 'backfill' | 'importedSavedState' | 'timeApproximate' | 'duration' | 'marked'
-> & { counterKey: string; mediaServer: boolean; mediaPlayed: boolean; mediaPositionMs: number }
+export type { MetricsWorkerItem }
 
-export function toMetricsWorkerItem(item: ActivityItem, canonical?: ReadonlyMap<string, string | undefined>): MetricsWorkerItem {
+function toMetricsWorkerItem(item: ActivityItem, canonical?: ReadonlyMap<string, string | undefined>): MetricsWorkerItem {
     const mediaPlayed = !!item.mediaObservation && (item.mediaObservation.kind === 'played' || (item.flaggedWatched ?? 0) > 0)
     return {
         id: item.id,
@@ -179,7 +177,7 @@ const vaultKeyEpochs = new WeakMap<object, number>()
 let nextVaultKeyEpoch = 1
 
 /** Identity of the signed-in session a result belongs to; any change makes cached numbers unreachable. */
-export function metricsCacheScope(session: { workspaceId: string; authId: string; authenticated: boolean; vaultKey: object | null }): string {
+function metricsCacheScope(session: { workspaceId: string; authId: string; authenticated: boolean; vaultKey: object | null }): string {
     let epoch = 0
     if (session.vaultKey) {
         epoch = vaultKeyEpochs.get(session.vaultKey) ?? nextVaultKeyEpoch++
@@ -194,7 +192,7 @@ function localDayKey(time: number): string {
 }
 
 /** Small LRU bound to one session scope. Reads from another scope reset it; writes from another scope are dropped. */
-export function createMetricsResultCache(maxEntries = METRICS_CACHE_MAX_ENTRIES, ttlMs = METRICS_CACHE_TTL_MS) {
+function createMetricsResultCache(maxEntries = METRICS_CACHE_MAX_ENTRIES, ttlMs = METRICS_CACHE_TTL_MS) {
     let scope = ''
     const entries = new Map<string, { value: MetricsResult; at: number }>()
     return {
@@ -319,19 +317,17 @@ function parkMetricsWorker(worker: Worker): void {
 // A worker with requests still in flight must never be parked: its stale replies
 // would answer a future request (FIFO slot theft) and land in the result cache
 // under the wrong key. In-flight means terminate.
-export function releaseWorkerAction(pendingCount: number): 'terminate' | 'park' {
+function releaseWorkerAction(pendingCount: number): 'terminate' | 'park' {
     return pendingCount > 0 ? 'terminate' : 'park'
 }
 
 // Replies carry the request id they belong to. A reply whose id is not pending
 // (straggler from a terminated session, superseded request) must be dropped
 // instead of consuming the next FIFO slot.
-export function findPendingReplyIndex(pending: ReadonlyArray<{ reqId: number }>, reqId: unknown): number {
+function findPendingReplyIndex(pending: ReadonlyArray<{ reqId: number }>, reqId: unknown): number {
     if (typeof reqId !== 'number') return -1
     return pending.findIndex(job => job.reqId === reqId)
 }
-
-export { workerSupersedeAction, type WorkerSupersedeAction } from '@/lib/metrics-fingerprint'
 
 function getTimestampMs(value: MetricsWorkerItem['timestamp']): number {
     const time = value instanceof Date ? value.getTime() : new Date(value).getTime()
@@ -345,7 +341,7 @@ const isSeriesKind = (type: string) => type === 'series' || type === 'anime' || 
  * the one earlier row that holds its highest value (the baseline later growth is measured
  * from). Other earlier rows never change in-period credit, so they are not sent.
  */
-export function selectMetricsRows(
+function selectMetricsRows(
     items: ReadonlyArray<ActivityItem>,
     periodStart: number | null | undefined,
     canonical?: ReadonlyMap<string, string | undefined>,
@@ -430,7 +426,7 @@ function countInPeriod(items: ReadonlyArray<ActivityItem>, entry: SelectionReuse
  * earlier rows. Only the identical selection is reused; the exact cutoff still
  * flows downstream.
  */
-export function selectMetricsRowsReusing(
+function selectMetricsRowsReusing(
     items: ReadonlyArray<ActivityItem>,
     periodStart: number | null | undefined,
     canonical?: ReadonlyMap<string, string | undefined>,
@@ -562,7 +558,7 @@ export function createMetricsSourceIdentity(
     return `${mapRows(history, canonical, null).fingerprint}|${rollups ? rollupsFingerprintOf(rollups) : ''}`
 }
 
-export interface MetricsWorkerOptions {
+interface MetricsWorkerOptions {
     /** Viewer and period selection the items were scoped by; part of the cache key. */
     filterKey?: string
     /** Period cutoff (ms). Items are the viewer's full scope; earlier rows only seed counter credit. */
@@ -576,7 +572,7 @@ export interface MetricsWorkerOptions {
 interface ScopedResult { scope: string; key: string; value: MetricsResult }
 
 /** Runtimes for just the titles in play, with a stable fingerprint for the result cache. */
-export function subsetRuntimeIndex(index: RuntimeIndex, itemIds: Iterable<string>): { runtimes: RuntimeIndex; fingerprint: string } {
+function subsetRuntimeIndex(index: RuntimeIndex, itemIds: Iterable<string>): { runtimes: RuntimeIndex; fingerprint: string } {
     const typical = new Map<string, number>()
     const longest = new Map<string, number>()
     let hash = 2166136261
@@ -621,7 +617,7 @@ function runtimeSubsetOf(index: RuntimeIndex, workerItems: MetricsWorkerItem[]):
     return value
 }
 
-export function pickScopedResult(scoped: ScopedResult | null, scope: string): MetricsResult | null {
+function pickScopedResult(scoped: ScopedResult | null, scope: string): MetricsResult | null {
     return scoped && scoped.scope === scope ? scoped.value : null
 }
 
@@ -828,7 +824,12 @@ export function useMetricsWorker(items: ActivityItem[], rollups?: MetricsRollupI
             pendingRef.current.push({ reqId, scope: snap.scope, key: snap.key, fullKey: snap.fullKey })
             armTimeout()
             setIsComputing(true)
-            workerRef.current?.postMessage({ reqId, items: snap.items, periodStart: snap.periodStart, rollups: snap.rollups, runtimes: snap.runtimes })
+            // One compact buffer is transferred instead of cloning 100k row objects.
+            const wire = encodeMetricsItems(snap.items)
+            workerRef.current?.postMessage(
+                { reqId, ...wire, periodStart: snap.periodStart, rollups: snap.rollups, runtimes: snap.runtimes },
+                [wire.buffer]
+            )
         }
 
         const ensureWorker = () => {

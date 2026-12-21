@@ -7,7 +7,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { SettingsGroupFooter, SettingsRowSeparator, SettingsValueRow } from '@/components/settings/SettingsRows'
 import { cn, maskEmailLevel, maskNameLevel, maskProfileLevel, maskUrlLevel } from '@/lib/utils'
 
-export type PrivacyControlKey =
+type PrivacyControlKey =
     | 'privacyLevelNames'
     | 'privacyLevelUrls'
     | 'privacyLevelProfiles'

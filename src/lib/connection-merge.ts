@@ -8,7 +8,7 @@ import { isRemovedConnection, type PartialConnectionRemovalState } from './conne
 // credentials must be preserved. Backup imports carry credentials, which take precedence.
 // Media connections are the exception: they keep one browser-only sealed value under
 // `jellyfin`, already validated/rewrapped by importJellyfinCredentials before this merge.
-export interface MergeConnectionOptions {
+interface MergeConnectionOptions {
     /**
      * Keep a fresher local Stremio login on every sync pull (merge or mirror).
      * Only an explicit backup restore opts out, because it deliberately replaces

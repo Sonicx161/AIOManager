@@ -9,7 +9,7 @@ import { resolveCanonicalAuthority } from '../../lib/canonical-authority.js'
 // write: the per-rule snapshot is older by definition, so falling back to it would
 // re-publish exactly the stale membership, order and destination policy this base
 // exists to avoid. Callers let it throw before any platform write.
-export class CanonicalUnreadableError extends Error {
+class CanonicalUnreadableError extends Error {
     constructor(reason) {
         super(`Stored addon collection is unreadable (${reason})`)
         this.name = 'CanonicalUnreadableError'
@@ -73,10 +73,6 @@ export async function loadCanonicalSnapshot(accountId, syncUser) {
     return { addons, provenance: 'canonical', version: canonicalVersion(row), reviewPending }
 }
 
-export async function loadStoredCanonicalAddons(accountId, syncUser) {
-    return (await loadCanonicalSnapshot(accountId, syncUser)).addons
-}
-
 // The write base resolved through the same authority rule Hydra uses: the stored
 // row (including a valid []) is authoritative on every platform. `provenance`/
 // `version` still identify the raw stored row, so the existing save fence keeps
@@ -107,11 +103,4 @@ export async function loadCanonicalWriteSource(accountId, syncUser) {
         version: snapshot.version,
         source: authority.source,
     }
-}
-
-// The write base: the current hub canonical when the row exists (a valid [] is
-// authoritative), otherwise the caller's trusted fallback (the rule snapshot).
-export async function currentCanonicalBase(accountId, syncUser, fallback, options = {}) {
-    const source = await loadCanonicalWriteSource(accountId, syncUser, options)
-    return source.addons ?? fallback
 }

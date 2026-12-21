@@ -1,4 +1,4 @@
-export interface StremioMetaBatchEntry {
+interface StremioMetaBatchEntry {
   authKey: string
   accountContext?: string
 }
@@ -9,7 +9,7 @@ export type StremioMetaBatchResponse = { result?: unknown }
 const CHUNK_SIZE = 50
 const CHUNK_CONCURRENCY = 2
 
-export function isValidStremioMetaRow(row: unknown): row is StremioMetaBatchRow {
+function isValidStremioMetaRow(row: unknown): row is StremioMetaBatchRow {
   if (!Array.isArray(row)) return false
   const ids = new Set<string>()
   return row.every(item => {

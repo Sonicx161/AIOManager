@@ -84,7 +84,7 @@ async function persistCanonicalAddons(accountId, syncUser, addons) {
 }
 
 // The `deps` seam exists for tests: production always builds the real drivers.
-export async function applyProtection(fastify, syncUser, accountId, isProtected, deps = {}) {
+async function applyProtection(fastify, syncUser, accountId, isProtected, deps = {}) {
     const reconciler = deps.reconciler || createReconciler(fastify)
     const stremioDriver = deps.stremioDriver || createStremioDriver()
     const authKey = await resolveStremioAuthKey(accountId, syncUser)

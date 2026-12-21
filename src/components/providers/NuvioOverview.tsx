@@ -21,7 +21,7 @@ import { timeAgo } from '@/lib/connection-format'
 
 const formatMonth = (ts: number) => new Date(ts).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })
 
-export interface NuvioMembershipState {
+interface NuvioMembershipState {
     member: NuvioMemberStatus | undefined
     loading: boolean
     error: string | null

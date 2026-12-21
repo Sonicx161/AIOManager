@@ -1,6 +1,6 @@
 import { shouldSkipIdlePreload, type IdlePreloadConnection } from './idle-route-preload'
 
-export interface PreloadConnection extends IdlePreloadConnection {
+interface PreloadConnection extends IdlePreloadConnection {
     downlink?: number
 }
 

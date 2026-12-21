@@ -22,7 +22,7 @@ function legacyStremioPlatforms(
 
 /** Platforms the server can read this account with: summary first, then the legacy
  * Stremio list (and its client-key assumption) for older servers. */
-export function serverCredentialedPlatformsFor(
+function serverCredentialedPlatformsFor(
     accountId: string,
     serverStremioCredentials: string[] | null,
     hasClientStremioKey: boolean,
@@ -45,21 +45,6 @@ export function serverHasPlatformCredential(
 ): boolean {
     return serverCredentialedPlatformsFor(accountId, serverStremioCredentials, hasClientStremioKey, serverPlatforms)
         .includes(platform)
-}
-
-// Kept for Stremio-shaped callers; the optional summary lets new callers see
-// native-only accounts without changing legacy results.
-export function serverHasStremioCredential(
-    accountId: string,
-    serverStremioCredentials: string[] | null,
-    hasClientStremioKey: boolean,
-    serverPlatforms?: ServerCredentialedPlatforms
-): boolean {
-    if (serverPlatforms !== undefined) {
-        return serverHasPlatformCredential(accountId, 'stremio', serverStremioCredentials, hasClientStremioKey, serverPlatforms)
-    }
-    if (serverStremioCredentials === null) return hasClientStremioKey
-    return serverStremioCredentials.includes(accountId)
 }
 
 export function isSplitBrainAccount(

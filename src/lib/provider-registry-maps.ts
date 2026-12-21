@@ -3,7 +3,7 @@ import type { VaultProvider } from '@/types/vault'
 // Maps the AIOStatus catalog taxonomy onto AIOManager's own vault groups and provider enum.
 // Kept JSON-free so it can be unit-tested without loading the catalog data.
 
-export const CATEGORY_TO_GROUP: Record<string, string | null> = {
+const CATEGORY_TO_GROUP: Record<string, string | null> = {
     debrid: 'Debrid Services',
     'usenet-provider': 'Usenet Providers',
     'usenet-indexer': 'Usenet Indexers',
@@ -15,7 +15,7 @@ export const CATEGORY_TO_GROUP: Record<string, string | null> = {
     addons: null, // manifest-URL entries belong in the addon library, not the credential vault
 }
 
-export const ID_TO_VAULT_PROVIDER: Record<string, VaultProvider> = {
+const ID_TO_VAULT_PROVIDER: Record<string, VaultProvider> = {
     realdebrid: 'real-debrid',
     alldebrid: 'alldebrid',
     premiumize: 'premiumize',

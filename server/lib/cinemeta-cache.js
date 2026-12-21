@@ -37,7 +37,7 @@ const projectList = (list, keys) => list.filter(isObject).map((item) => pickKeys
 
 // Keeps exactly the fields the client mapping reads from a Cinemeta meta document, so
 // the stored and served document maps to the same client meta as the full upstream one.
-export function slimCinemetaMeta(raw) {
+function slimCinemetaMeta(raw) {
     if (!isObject(raw) || Array.isArray(raw)) return null
     const out = {}
     for (const key of SCALAR_KEYS) {
@@ -58,7 +58,7 @@ export function slimCinemetaMeta(raw) {
 }
 
 // A usable document has a title and, when it names an id, the id that was asked for.
-export const isUsableCinemetaMeta = (meta, id) => {
+const isUsableCinemetaMeta = (meta, id) => {
     if (!isObject(meta) || Array.isArray(meta)) return false
     if (typeof meta.name !== 'string' || meta.name.trim() === '') return false
     if (meta.id !== undefined && meta.id !== id) return false

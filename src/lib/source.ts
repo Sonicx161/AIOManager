@@ -82,7 +82,7 @@ export const source = loader({
 // full corpus on first request (first search open) and cached for the session.
 let indexPromise: Promise<IndexedDoc[]> | null = null;
 
-export function ensureDocsSearchIndex(): Promise<IndexedDoc[]> {
+function ensureDocsSearchIndex(): Promise<IndexedDoc[]> {
     indexPromise ??= Promise.all(
         [...loaders.entries()].map(async ([path, load]) => {
             const mod = await load();

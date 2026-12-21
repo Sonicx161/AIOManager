@@ -15,7 +15,7 @@ export function timeAgo(ts?: number | null): string {
 
 export type ExpiryState = 'none' | 'ok' | 'expiring' | 'expired'
 
-export interface TokenExpiry {
+interface TokenExpiry {
     state: ExpiryState
     daysLeft: number | null
     label: string | null
@@ -61,7 +61,7 @@ export function displayStatus(status: ConnectionStatus, expiry: TokenExpiry): Di
     return status
 }
 
-export interface ConnectionStatusLineParts {
+interface ConnectionStatusLineParts {
     /** Row label; an identity identical to it is dropped instead of repeated. */
     name: string
     identity?: string
@@ -72,7 +72,7 @@ export interface ConnectionStatusLineParts {
     mediaServerLastCheckedAt?: number | null
 }
 
-export interface ConnectionStatusParts {
+interface ConnectionStatusParts {
     identity?: string
     /** Addon count plus sync freshness, joined for display. */
     activity: string

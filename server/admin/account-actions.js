@@ -57,7 +57,7 @@ export async function appendUserNotice(tx, syncUser, noticeKey, actionTs) {
 // Server-only handle resolution (the reverse of accountHandle): scan kv_store keys,
 // hash each, group by handle. Runs only inside admin route handlers; resolved keys
 // never appear in a response, a log line or an audit detail.
-export async function resolveAccountKeys(handles = null, { handleOf = accountHandle } = {}) {
+async function resolveAccountKeys(handles = null, { handleOf = accountHandle } = {}) {
     const rows = await db.query('SELECT key FROM kv_store', [])
     const byHandle = new Map()
     for (const row of rows) {

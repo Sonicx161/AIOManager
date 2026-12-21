@@ -16,6 +16,8 @@
 //     key-gated instance rejects writes with error code ADDON_PASSWORD_INVALID
 //     unless config.accessKey equals the instance's configured access key.
 
+import { stableStringify } from './stable-stringify'
+
 export const AIOSTREAMS_RUNTIME_CONFIG_KEYS = [
     'uuid', 'encryptedPassword', 'trusted', 'ip', 'accessToken',
 ] as const
@@ -101,7 +103,7 @@ export class AIOStreamsAuthError extends Error {
     }
 }
 
-export interface AIOStreamsUpstreamError {
+interface AIOStreamsUpstreamError {
     success?: boolean
     error?: { code?: unknown; message?: unknown } | string | null
 }
@@ -171,37 +173,11 @@ function cloneValue(value: unknown): unknown {
     return JSON.parse(JSON.stringify(value))
 }
 
-/** Key-sorted JSON so server-side key reordering does not read as a change. */
-export function stableStringify(value: unknown): string {
-    const normalize = (input: unknown, ancestors = new WeakSet<object>()): unknown => {
-        if (input === undefined) return undefined
-        if (input === null || typeof input !== 'object') return input
-        const objectInput = input as object
-        if (ancestors.has(objectInput)) return '[Circular]'
-        ancestors.add(objectInput)
-        try {
-            if (Array.isArray(input)) {
-                return input.map((item) => normalize(item, ancestors)).filter((item) => item !== undefined)
-            }
-            return Object.keys(input as Record<string, unknown>)
-                .sort()
-                .reduce<Record<string, unknown>>((acc, key) => {
-                    const next = normalize((input as Record<string, unknown>)[key], ancestors)
-                    if (next !== undefined) acc[key] = next
-                    return acc
-                }, {})
-        } finally {
-            ancestors.delete(objectInput)
-        }
-    }
-    return JSON.stringify(normalize(value))
-}
-
 function isServerRewritten(key: string): boolean {
     return (AIOSTREAMS_SERVER_REWRITTEN_KEYS as readonly string[]).includes(key)
 }
 
-export interface AIOStreamsReadbackVerification {
+interface AIOStreamsReadbackVerification {
     /** True when every requested field persisted and nothing protected was lost. */
     ok: boolean
     /** Requested fields whose stored value differs from the planned value. */

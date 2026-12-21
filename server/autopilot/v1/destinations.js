@@ -24,7 +24,7 @@ export const withCurrentDestinations = async (addons, accountId, syncUser, cache
     })
 }
 
-export const resolveStremioConnectionId = async (accountId, syncUser, authKey, connectionId, cache = null) => {
+const resolveStremioConnectionId = async (accountId, syncUser, authKey, connectionId, cache = null) => {
     const identity = await fromCache(cache, 'connectionIdentity', `${accountId}\0${syncUser || ''}\0${authKey || ''}\0${connectionId || ''}`, () => resolveStremioConnectionIdentity(accountId, syncUser, authKey, connectionId))
     return identity.ambiguous || identity.legacy ? undefined : identity.connectionId
 }
@@ -61,6 +61,3 @@ export const excludedUrlsForConnection = (byUrl, connection) => {
     }
     return out
 }
-
-// Backwards-compatible Stremio wrapper: legacy callers only hold a connection id.
-export const stremioExcludedUrlsFromPolicy = (byUrl, connectionId) => excludedUrlsForConnection(byUrl, { platform: 'stremio', id: connectionId })

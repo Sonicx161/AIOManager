@@ -17,7 +17,7 @@ export function parseAddonCollectionStamp(value: unknown): number | undefined {
     return Number.isFinite(parsed) ? parsed : undefined
 }
 
-export interface AddonCollectionStampInput {
+interface AddonCollectionStampInput {
     cachedAt: number | undefined
     now: number
     cachedStamp: number | string | undefined

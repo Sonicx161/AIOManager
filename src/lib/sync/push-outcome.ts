@@ -1,4 +1,4 @@
-export interface ReconcileConnectionState {
+interface ReconcileConnectionState {
     status?: string
     consecutiveFailures?: number
     lastSync?: number
@@ -8,7 +8,7 @@ export interface ReconcileConnectionState {
 }
 
 /** A failure-normalized state: every connection-state field is set, so it can replace the raw merged state. */
-export interface NormalizedConnectionFailureState extends ReconcileConnectionState {
+interface NormalizedConnectionFailureState extends ReconcileConnectionState {
     consecutiveFailures: number
     lastError: string
     lastErrorAt: number
@@ -24,7 +24,7 @@ export interface ReconcileConnectionOutcome {
     error?: string
 }
 
-export type ConnectionPushOutcome =
+type ConnectionPushOutcome =
     | { kind: 'confirmed' }
     | { kind: 'failed'; error: string }
     | { kind: 'skipped'; reason?: string }

@@ -44,28 +44,15 @@ function getXY(e: React.MouseEvent | React.TouchEvent | MouseEvent | Touch | glo
     return { x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY }
 }
 
-const SVArea = memo(function SVArea({ hue, sat, val, onChange, onInteractionStart, onInteractionEnd }: {
-    hue: number
-    sat: number
-    val: number
-    onChange: (s: number, v: number) => void
-    onInteractionStart?: () => void
-    onInteractionEnd?: () => void
-}) {
-    const ref = useRef<HTMLDivElement>(null)
+// Shared pointer drag for the saturation/value area and hue bar: tracks on window
+// until release so the drag keeps working when the pointer leaves the element.
+function usePointerDrag(
+    pick: (e: React.MouseEvent | React.TouchEvent | MouseEvent | Touch | globalThis.TouchEvent) => void,
+    onInteractionStart?: () => void,
+    onInteractionEnd?: () => void,
+) {
     const dragging = useRef(false)
-
-    const pick = useCallback((e: React.MouseEvent | React.TouchEvent | MouseEvent | Touch | globalThis.TouchEvent) => {
-        const el = ref.current
-        if (!el) return
-        const rect = el.getBoundingClientRect()
-        const { x, y } = getXY(e)
-        const sx = Math.max(0, Math.min(1, (x - rect.left) / rect.width))
-        const sy = Math.max(0, Math.min(1, (y - rect.top) / rect.height))
-        onChange(Math.round(sx * 100), Math.round((1 - sy) * 100))
-    }, [onChange])
-
-    const bind = useCallback((startE: React.MouseEvent | React.TouchEvent) => {
+    return useCallback((startE: React.MouseEvent | React.TouchEvent) => {
         startE.preventDefault()
         dragging.current = true
         onInteractionStart?.()
@@ -90,6 +77,28 @@ const SVArea = memo(function SVArea({ hue, sat, val, onChange, onInteractionStar
         window.addEventListener('touchend', onUp)
         window.addEventListener('touchcancel', onUp)
     }, [onInteractionEnd, onInteractionStart, pick])
+}
+
+const SVArea = memo(function SVArea({ hue, sat, val, onChange, onInteractionStart, onInteractionEnd }: {
+    hue: number
+    sat: number
+    val: number
+    onChange: (s: number, v: number) => void
+    onInteractionStart?: () => void
+    onInteractionEnd?: () => void
+}) {
+    const ref = useRef<HTMLDivElement>(null)
+    const pick = useCallback((e: React.MouseEvent | React.TouchEvent | MouseEvent | Touch | globalThis.TouchEvent) => {
+        const el = ref.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        const { x, y } = getXY(e)
+        const sx = Math.max(0, Math.min(1, (x - rect.left) / rect.width))
+        const sy = Math.max(0, Math.min(1, (y - rect.top) / rect.height))
+        onChange(Math.round(sx * 100), Math.round((1 - sy) * 100))
+    }, [onChange])
+
+    const bind = usePointerDrag(pick, onInteractionStart, onInteractionEnd)
 
     const thumbBorder = val < 40 ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.95)'
 
@@ -124,8 +133,6 @@ const HueBar = memo(function HueBar({ hue, onChange, onInteractionStart, onInter
     onInteractionEnd?: () => void
 }) {
     const ref = useRef<HTMLDivElement>(null)
-    const dragging = useRef(false)
-
     const pick = useCallback((e: React.MouseEvent | React.TouchEvent | MouseEvent | Touch | globalThis.TouchEvent) => {
         const el = ref.current
         if (!el) return
@@ -135,31 +142,7 @@ const HueBar = memo(function HueBar({ hue, onChange, onInteractionStart, onInter
         onChange(Math.round(ratio * 360))
     }, [onChange])
 
-    const bind = useCallback((startE: React.MouseEvent | React.TouchEvent) => {
-        startE.preventDefault()
-        dragging.current = true
-        onInteractionStart?.()
-        pick(startE)
-        const onMove = (ev: MouseEvent | globalThis.TouchEvent) => {
-            if (!dragging.current) return
-            if (ev.cancelable) ev.preventDefault()
-            pick(ev)
-        }
-        const onUp = () => {
-            dragging.current = false
-            window.removeEventListener('mousemove', onMove)
-            window.removeEventListener('mouseup', onUp)
-            window.removeEventListener('touchmove', onMove)
-            window.removeEventListener('touchend', onUp)
-            window.removeEventListener('touchcancel', onUp)
-            onInteractionEnd?.()
-        }
-        window.addEventListener('mousemove', onMove)
-        window.addEventListener('mouseup', onUp)
-        window.addEventListener('touchmove', onMove, { passive: false })
-        window.addEventListener('touchend', onUp)
-        window.addEventListener('touchcancel', onUp)
-    }, [onInteractionEnd, onInteractionStart, pick])
+    const bind = usePointerDrag(pick, onInteractionStart, onInteractionEnd)
 
     return (
         <div

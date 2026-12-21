@@ -1,4 +1,4 @@
-import { sameWatchTitle } from './records.ts'
+import { isRecord, sameWatchTitle } from './records.ts'
 import { parseWatchIdentity } from './jellyfin-records.ts'
 import { bulkDates, plausibleDate } from './import-timestamps.ts'
 import type { WatchStateRecord, WatchStateSnapshot } from './types.ts'
@@ -22,10 +22,6 @@ interface UsableRecord {
 const REPORT_SCOPE = 'report'
 const MAX_REPORT_ROWS = 100_000
 const MAX_REPORT_IDENTITIES = 64
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function counts(values: readonly string[]): Map<string, number> {
     const result = new Map<string, number>()

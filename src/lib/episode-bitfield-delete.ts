@@ -4,7 +4,7 @@ import type { LibraryItem } from '../types/activity.ts'
 import type { MetaVideo } from './watched-episodes.ts'
 import { encodeEmptyWatchedBitfield, encodeWatchedBitfield, hasNoWatchedBits, resolveWatchedEpisodeIndices } from './watched-bitfield.ts'
 
-export type EpisodeDeletePlan =
+type EpisodeDeletePlan =
     | { kind: 'rewrite'; rewritten: LibraryItem }
     | { kind: 'clear-resume'; rewritten: LibraryItem; requiresCatalog: boolean }
     | { kind: 'skip' }

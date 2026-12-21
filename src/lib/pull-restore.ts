@@ -1,6 +1,6 @@
 // Only send an ETag when local slices still represent the previously applied cloud state.
 
-export interface PullEtagInputs {
+interface PullEtagInputs {
     storedEtag: string | null
     sessionUnlocked: boolean
     lastSyncedNotesCount: number | null
@@ -27,7 +27,7 @@ export function readServerSyncTimestamp(value: unknown): string | null {
     return Number.isFinite(time) ? new Date(time).toISOString() : null
 }
 
-export interface AccountPullModeInputs {
+interface AccountPullModeInputs {
     isRemoteNewer: boolean
     hasRemoteData: boolean
     // True when this pull follows a rejected push whose local changes never

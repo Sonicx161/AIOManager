@@ -62,7 +62,7 @@ const NO_PROVIDER_ID_TTL_MS = 60 * 60_000
 const hasSeriesId = (item: MediaItem): item is MediaItem & { SeriesId: string } =>
     item.Type === 'Episode' && typeof item.SeriesId === 'string' && !!item.SeriesId && !/^tt\d+$/.test(item.SeriesId)
 
-export interface ParentSeriesLookup {
+interface ParentSeriesLookup {
     /** Whether the answer is already cached (found, or confirmed provider-less and unexpired). */
     has(key: string): boolean
     /** Provider ids of an already resolved series; refreshes its recency. */

@@ -8,7 +8,7 @@ import { cachedRead } from './display-read-cache.ts'
 const USER_TTL_MS = 60 * 1000
 const KEY_PREFIX = 'stremio:user:'
 
-export interface CachedStremioUser {
+interface CachedStremioUser {
     email: string
     _id: string
     premium_expire?: unknown

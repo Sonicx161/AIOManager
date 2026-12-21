@@ -16,8 +16,3 @@ export function countActiveConnections(
 export function connectionPresentation<S extends string>(enabled: boolean, display: S): { pill: S | 'disabled'; showLive: boolean } {
     return enabled ? { pill: display, showLive: true } : { pill: 'disabled', showLive: false }
 }
-
-/** Healthy rows show no status chip at all: the enabled toggle already says Active. */
-export function isHealthyConnection<S extends string>(enabled: boolean, display: S): boolean {
-    return connectionPresentation(enabled, display).showLive && display === 'active'
-}

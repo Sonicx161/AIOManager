@@ -1,4 +1,4 @@
-export interface AccountsHydrationDeps {
+interface AccountsHydrationDeps {
     initialize: () => Promise<void>
     isHydrated: () => boolean
     onHydrated: () => void

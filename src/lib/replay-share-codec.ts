@@ -5,7 +5,7 @@ import { bytesToBase64 } from './base64.ts'
 export const SHARE_CODEC_VERSION = 7
 export const SHARE_FRAGMENT_SEGMENT = 'v7'
 
-export const MILESTONE_TEMPLATES: ReadonlyArray<Omit<Milestone, 'value' | 'unlocked'>> = [
+const MILESTONE_TEMPLATES: ReadonlyArray<Omit<Milestone, 'value' | 'unlocked'>> = [
     { id: 'titles-50', icon: '🎬', title: 'Cineplex Pass', description: 'Watched 50 unique titles', threshold: 50 },
     { id: 'titles-100', icon: '🏅', title: 'Century Club', description: 'Watched 100 unique titles', threshold: 100 },
     { id: 'titles-250', icon: '🏆', title: 'Quarter Thousand', description: 'Watched 250 unique titles', threshold: 250 },
@@ -40,7 +40,7 @@ function fromBase64Url(token: string): Uint8Array {
 }
 
 /** v7 carries no account name, connection id, base URL or non-IMDb item id. */
-export function encodeReplayShare(data: ReplayData): string {
+function encodeReplayShare(data: ReplayData): string {
     const titlePool: Array<[string | null, string, number]> = []
     const titleIdx = new Map<string, number>()
     const idxOf = (t: RankedTitle | undefined | null) => {

@@ -14,7 +14,7 @@ export function metahubPosterUrl(imdbId: string, size: 'small' | 'medium' = 'med
 }
 
 /** Public, key-free background by IMDb id for hero art rendered in a plain img. */
-export function metahubBackgroundUrl(imdbId: string): string {
+function metahubBackgroundUrl(imdbId: string): string {
     return `https://live.metahub.space/background/medium/${imdbId}/img`
 }
 
@@ -28,14 +28,14 @@ export function imdbIdFromPosterUrl(url: string | undefined): string | undefined
 const PROXIED_ARTWORK_HOSTS = ['metahub.space', 'strem.io']
 
 /** Hero artwork renders in a plain img, so metahub and strem.io hosts go through the image proxy. */
-export function proxiedArtworkUrl(url: string | undefined): string | undefined {
+function proxiedArtworkUrl(url: string | undefined): string | undefined {
     if (!url) return undefined
     let host: string
     try { host = new URL(url).hostname } catch { return url }
     return PROXIED_ARTWORK_HOSTS.some(h => host === h || host.endsWith(`.${h}`)) ? proxyImageUrl(url) : url
 }
 
-export interface DetailArtworkInput {
+interface DetailArtworkInput {
     itemId: string
     itemPoster?: string
     itemBackdrop?: string
@@ -47,7 +47,7 @@ export interface DetailArtworkInput {
     tmdbId?: number
 }
 
-export interface DetailArtwork {
+interface DetailArtwork {
     posterSrc?: string
     posterItemId: string
     /** Row TMDB id backing Poster's last-resort TMDB image lookup. */

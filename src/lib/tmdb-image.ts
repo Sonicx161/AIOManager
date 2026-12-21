@@ -8,7 +8,6 @@ export type TmdbImageSize =
 export const TMDB_HERO_BACKDROP_SIZE: TmdbImageSize = 'w1280'
 export const TMDB_COMPACT_BACKDROP_SIZE: TmdbImageSize = 'w780'
 export const TMDB_AMBIENT_BLUR_SIZE: TmdbImageSize = 'w92'
-export const TMDB_AMBIENT_MID_SIZE: TmdbImageSize = 'w300'
 export const TMDB_EPISODE_STILL_SIZE: TmdbImageSize = 'w300'
 export const TMDB_CAST_PHOTO_SIZE: TmdbImageSize = 'w185'
 export const TMDB_GALLERY_THUMB_SIZE: TmdbImageSize = 'w500'
@@ -31,7 +30,7 @@ export function tmdbImageUrl(path: string | null | undefined, size: TmdbImageSiz
     return path
 }
 
-export function retargetTmdbImageUrl(url: string | null | undefined, size: TmdbImageSize): string | undefined {
+function retargetTmdbImageUrl(url: string | null | undefined, size: TmdbImageSize): string | undefined {
     if (!url) return undefined
     return url.replace(TMDB_SIZED_RE, `$1${size}$2`)
 }
@@ -41,14 +40,6 @@ export function tmdbBackdropUrl(
     options?: { compact?: boolean },
 ): string | undefined {
     return tmdbImageUrl(path, options?.compact ? TMDB_COMPACT_BACKDROP_SIZE : TMDB_HERO_BACKDROP_SIZE)
-}
-
-export function tmdbAmbientBlurUrl(path: string | null | undefined): string | undefined {
-    return tmdbImageUrl(path, TMDB_AMBIENT_BLUR_SIZE)
-}
-
-export function tmdbAmbientMidUrl(path: string | null | undefined): string | undefined {
-    return tmdbImageUrl(path, TMDB_AMBIENT_MID_SIZE)
 }
 
 export function tmdbEpisodeStillUrl(path: string | null | undefined): string | undefined {

@@ -13,16 +13,11 @@
 
 import { bytesToBase64 } from './base64.ts'
 
-export interface DecodedBitfield {
+interface DecodedBitfield {
     videoId: string
     length: number
     watchedIndices: number[]
 }
-
-export type BitfieldInterpretation =
-    | { kind: 'bits'; decoded: DecodedBitfield; indices: number[] }
-    | { kind: 'unprovable'; reason: 'no-bitfield' | 'decode' | 'anchor' | 'index' | 'anchor-order' | 'count' }
-
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
     const bin = atob(b64)
@@ -138,7 +133,7 @@ export async function hasNoWatchedBits(watchedStr: string | null | undefined): P
 }
 
 
-export type ResolvedWatchedBits =
+type ResolvedWatchedBits =
     | { kind: 'bits'; videoId: string; anchorIndex: number; offset: number; indices: number[] }
     | { kind: 'unprovable'; reason: 'no-bitfield' | 'decode' | 'anchor' | 'index' }
 

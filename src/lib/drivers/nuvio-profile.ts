@@ -7,11 +7,11 @@
 // wrong-target write.
 
 
-export interface ProfileResolutionOptions {
+interface ProfileResolutionOptions {
     strict?: boolean
 }
 
-export interface ProfileResolutionResult {
+interface ProfileResolutionResult {
     index: number
     profilesRpcFailed: boolean
 }

@@ -17,19 +17,6 @@ export interface MetaVideo {
     released?: string | null
 }
 
-export interface WatchedEpisode {
-    index: number
-    videoId: string
-    season: number | null
-    episode: number | null
-}
-
-export interface DecodedLike {
-    videoId: string
-    length: number
-    watchedIndices: number[]
-}
-
 
 const META_TTL_MS = 6 * 60 * 60 * 1000
 const META_CACHE_MAX = 1000

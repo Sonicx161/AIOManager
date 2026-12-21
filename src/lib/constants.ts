@@ -38,7 +38,7 @@ export function resolveVaultGroup(provider: VaultProvider, group?: string): stri
     return (VAULT_GROUPS as readonly string[]).includes(resolved) ? resolved : 'Custom'
 }
 
-export const PROVIDER_ABBR: Record<string, string> = {
+const PROVIDER_ABBR: Record<string, string> = {
     'real-debrid': 'RD',
     torbox: 'TB',
     premiumize: 'PM',

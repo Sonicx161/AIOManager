@@ -14,11 +14,11 @@ function rpId(): string {
     return location?.hostname || 'localhost'
 }
 
-export function prfSalt(accountUUID: string): Uint8Array {
+function prfSalt(accountUUID: string): Uint8Array {
     return new TextEncoder().encode(PRF_SALT_PREFIX + accountUUID)
 }
 
-export async function supportsPrfUnlock(): Promise<boolean> {
+async function supportsPrfUnlock(): Promise<boolean> {
     try {
         if (typeof PublicKeyCredential === 'undefined') return false
         if (typeof navigator === 'undefined' || typeof navigator.credentials?.create !== 'function') return false
@@ -50,12 +50,12 @@ async function evaluatePrf(accountUUID: string, credentialId: Uint8Array): Promi
     return new Uint8Array(bits)
 }
 
-export interface PrfEnrollResult {
+interface PrfEnrollResult {
     deviceSecret: Uint8Array
     credentialId: Uint8Array
 }
 
-export async function enrollPrfDeviceSecret(accountUUID: string): Promise<PrfEnrollResult> {
+async function enrollPrfDeviceSecret(accountUUID: string): Promise<PrfEnrollResult> {
     const creation = (await navigator.credentials.create({
         publicKey: {
             challenge: crypto.getRandomValues(new Uint8Array(32)) as BufferSource,
@@ -98,7 +98,7 @@ export function classifyPrfUnlockFailure(err: unknown): PrfUnlockFailure {
     return 'cancelled'
 }
 
-export interface DeviceSecretEnrollment {
+interface DeviceSecretEnrollment {
     tier: 'idb' | 'prf'
     deviceSecret: Uint8Array
     credentialId?: Uint8Array

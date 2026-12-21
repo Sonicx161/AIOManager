@@ -1,4 +1,4 @@
-export interface FocusCandidate {
+interface FocusCandidate {
   isConnected: boolean
 }
 

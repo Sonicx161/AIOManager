@@ -17,7 +17,6 @@ interface ProfileState {
     updateProfile: (id: string, updates: Partial<Omit<Profile, 'id' | 'createdAt'>>) => Promise<void>
     deleteProfile: (id: string) => Promise<void>
     reorderProfiles: (newOrder: Profile[]) => Promise<void>
-    getProfile: (id: string) => Profile | undefined
     importProfiles: (profiles: Profile[], ownership?: SyncOwnership) => Promise<void>
     reset: () => void
 }
@@ -112,10 +111,6 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         }
         set({ profiles: newOrder, error: null })
         triggerSync()
-    },
-
-    getProfile: (id: string) => {
-        return get().profiles.find(p => p.id === id)
     },
 
     importProfiles: async (profilesToImport: Profile[], ownership?: SyncOwnership) => {

@@ -2,27 +2,23 @@
 // with the server-side cursor loop kept as the fallback for transports that cannot.
 import { NUVIO_MAX_PAGES, NUVIO_PAGE_SIZE, NUVIO_READ_LIMIT, NUVIO_SNAPSHOT_LIMIT, progressRowKey, pullNuvioPages, watchedRowKey } from '../nuvio-pagination.ts'
 import type { NuvioPageRequest, NuvioPageResult } from '../nuvio-pagination.ts'
-import { sourceTime } from './records.ts'
+import { isRecord, sourceTime } from './records.ts'
 
 export type NuvioPullName = 'sync_pull_watched_items' | 'sync_pull_watch_progress'
 export type NuvioPullFn = (fn: NuvioPullName, body: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
 export type NuvioPageFn = (fn: NuvioPullName, body: Record<string, unknown>, page: NuvioPageRequest, signal: AbortSignal) => Promise<NuvioPageResult>
 
-export interface NuvioRawRows {
+interface NuvioRawRows {
     rows: Record<string, unknown>[]
     complete: boolean
 }
 
-export interface NuvioRawPull {
+interface NuvioRawPull {
     watched: NuvioRawRows
     progress: NuvioRawRows
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function resultRows(result: unknown, fn: string): unknown[] {
+export function resultRows(result: unknown, fn: string): unknown[] {
     if (Array.isArray(result)) return result
     if (isRecord(result)) {
         for (const key of ['items', 'rows', 'entries', 'list', 'data', 'results']) {

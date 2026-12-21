@@ -1,6 +1,6 @@
 export type RarityTier = 'common' | 'rare' | 'epic' | 'legendary'
 
-export interface RarityConfig {
+interface RarityConfig {
   label: string
   color: string
   glowColor: string
@@ -9,7 +9,7 @@ export interface RarityConfig {
   confettiColors: string[]
 }
 
-export const RARITY_CONFIGS: Record<RarityTier, RarityConfig> = {
+const RARITY_CONFIGS: Record<RarityTier, RarityConfig> = {
   common: {
     label: 'Common',
     color: '#94a3b8',

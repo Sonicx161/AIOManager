@@ -36,7 +36,7 @@ import { apiFetch } from '@/lib/http-client'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { chooseSessionAuthKey, getSessionGeneration, dropSessionAuthKey, getSessionAuthKey, getSessionSyncCredential, hasSessionSyncCredential, saveSessionAuthKey } from '@/lib/session-sync-token'
 import { trace } from '@/lib/trace'
-import { resolveBootReactivation, type BootReactivationOutcome } from '@/lib/device-session-boot'
+import { loadCurrentRecord, resolveBootReactivation, type BootReactivationOutcome } from '@/lib/device-session-boot'
 import { resolveDeviceAuthFailureOutcome } from '@/lib/device-auth-failure'
 import { useAuthStore } from '@/store/authStore'
 import { getSyncApiPath, readIdentityProfile, useSyncStore } from '@/store/syncStore'
@@ -582,16 +582,6 @@ async function openRecord(record: DeviceRecord, secret: Uint8Array): Promise<Ope
     const vaultKey = await crypto.subtle.importKey('raw', bundle.vaultKey as BufferSource, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
     const syncKey = await importSyncKey(bundle.syncKey)
     return { record, secret, bundle, vaultKey, syncKey }
-}
-
-async function loadCurrentRecord(): Promise<DeviceRecord | null> {
-    const record = await getAnyRecord()
-    if (!record) return null
-    if (isRecordExpired(record)) {
-        await deleteRecord(record.accountUUID)
-        return null
-    }
-    return record
 }
 
 async function deriveRecordSecret(record: DeviceRecord): Promise<Uint8Array | 'prf-cancelled' | 'credential-gone' | 'corrupt'> {

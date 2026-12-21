@@ -90,7 +90,7 @@ export class JellyfinError extends Error {
     }
 }
 
-export function classifySignInRejection(body: string): JellyfinSignInRejection | undefined {
+function classifySignInRejection(body: string): JellyfinSignInRejection | undefined {
     let message: unknown
     try {
         message = (JSON.parse(body) as { Message?: unknown } | null)?.Message
@@ -648,6 +648,28 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return item
     }
 
+    function unwrapItemsPage(res: unknown, label: string): { page: unknown[]; total: number | null } {
+        if (Array.isArray(res)) return { page: res, total: null }
+        if (isRecord(res) && Array.isArray(res.Items)) return { page: res.Items, total: parseTotalRecordCount(res.TotalRecordCount) }
+        throw new JellyfinError('invalid-response', `${label} returned an unexpected shape`)
+    }
+
+    async function readItemDetails(accessToken: string, userId: string, itemId: string, signal?: AbortSignal): Promise<JellyfinItem> {
+        const item = parseItem(
+            await request({
+                label: 'Users/{userId}/Items/{itemId}',
+                path: `/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}?Fields=UserData,ProviderIds&EnableImages=false`,
+                token: accessToken,
+                signal,
+            }),
+            'Item details'
+        )
+        if (!sameItemId(itemId, item.Id)) {
+            throw new JellyfinError('invalid-response', 'Item details returned a different item')
+        }
+        return item
+    }
+
     /**
      * Bounded resume read (Limit 50). Returns the honest bounded-result
      * contract: `total` is the upstream TotalRecordCount only when it is a
@@ -668,16 +690,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             token: accessToken,
             signal,
         })
-        let page: unknown[]
-        let total: number | null = null
-        if (Array.isArray(res)) {
-            page = res
-        } else if (isRecord(res) && Array.isArray(res.Items)) {
-            page = res.Items
-            total = parseTotalRecordCount(res.TotalRecordCount)
-        } else {
-            throw new JellyfinError('invalid-response', 'Users/{userId}/Items/Resume returned an unexpected shape')
-        }
+        const { page, total } = unwrapItemsPage(res, 'Users/{userId}/Items/Resume')
         const limitIgnored = page.length > RESUME_PAGE_LIMIT
         const seen = new Set<string>()
         const items: JellyfinItem[] = []
@@ -846,16 +859,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             token: accessToken,
             signal,
         })
-        let page: unknown[]
-        let total: number | null = null
-        if (Array.isArray(res)) {
-            page = res
-        } else if (isRecord(res) && Array.isArray(res.Items)) {
-            page = res.Items
-            total = parseTotalRecordCount(res.TotalRecordCount)
-        } else {
-            throw new JellyfinError('invalid-response', 'Users/{userId}/Items returned an unexpected shape')
-        }
+        const { page, total } = unwrapItemsPage(res, 'Users/{userId}/Items')
         return { items: page.map(entry => parseItem(entry, 'Played probe')), total }
     }
 
@@ -1396,19 +1400,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     }
 
     async function readWatchItem(accessToken: string, userId: string, itemId: string, signal?: AbortSignal): Promise<JellyfinItem> {
-        const item = parseItem(
-            await request({
-                label: 'Users/{userId}/Items/{itemId}',
-                path: `/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}?Fields=UserData,ProviderIds&EnableImages=false`,
-                token: accessToken,
-                signal,
-            }),
-            'Item details'
-        )
-        if (!sameItemId(itemId, item.Id)) {
-            throw new JellyfinError('invalid-response', 'Item details returned a different item')
-        }
-        return item
+        return readItemDetails(accessToken, userId, itemId, signal)
     }
 
     async function buildItemsQuery(query: JellyfinItemQuery): Promise<URLSearchParams> {
@@ -1444,16 +1436,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             token: accessToken,
             signal,
         })
-        let page: unknown[]
-        let total: number | null = null
-        if (Array.isArray(res)) {
-            page = res
-        } else if (isRecord(res) && Array.isArray(res.Items)) {
-            page = res.Items
-            total = parseTotalRecordCount(res.TotalRecordCount)
-        } else {
-            throw new JellyfinError('invalid-response', 'Users/{userId}/Items returned an unexpected shape')
-        }
+        const { page, total } = unwrapItemsPage(res, 'Users/{userId}/Items')
         return { items: page.map(entry => parseItem(entry, 'Item lookup')), total }
     }
 
@@ -1734,18 +1717,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             token: accessToken,
             signal,
         })
-        const item = parseItem(
-            await request({
-                label: 'Users/{userId}/Items/{itemId}',
-                path: `/Users/${encodeURIComponent(userId)}/Items/${encodeURIComponent(itemId)}?Fields=UserData,ProviderIds&EnableImages=false`,
-                token: accessToken,
-                signal,
-            }),
-            'Item details'
-        )
-        if (!sameItemId(itemId, item.Id)) {
-            throw new JellyfinError('invalid-response', 'Item details returned a different item')
-        }
+        const item = await readItemDetails(accessToken, userId, itemId, signal)
         const userData = item.UserData
         if (!isRecord(userData)) {
             throw new JellyfinError('invalid-response', 'Watched-state readback did not include UserData')

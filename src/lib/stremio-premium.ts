@@ -1,6 +1,6 @@
 export type StremioPlanFeature = 'profiles' | 'catalogWeights' | 'streamPresets' | 'downloads'
 
-export interface StremioPlan {
+interface StremioPlan {
     features: Partial<Record<StremioPlanFeature, boolean>>
     memberSince: number | null
 }
@@ -12,7 +12,7 @@ export interface PremiumStatus {
     plan?: StremioPlan
 }
 
-export interface StremioPlanRow {
+interface StremioPlanRow {
     label: string
     value: string
     muted: boolean
@@ -30,7 +30,7 @@ const PLAN_FEATURES: ReadonlyArray<{ key: StremioPlanFeature; label: string }> =
     { key: 'downloads', label: 'Downloads' },
 ]
 
-export function parsePremiumExpire(raw: unknown, now: number = Date.now()): PremiumStatus {
+function parsePremiumExpire(raw: unknown, now: number = Date.now()): PremiumStatus {
     if (typeof raw !== 'string') return INACTIVE
     const expiresAt = Date.parse(raw)
     if (Number.isNaN(expiresAt) || expiresAt <= now) return INACTIVE
@@ -45,7 +45,7 @@ function featureIncluded(key: StremioPlanFeature, value: unknown): boolean | und
     return undefined
 }
 
-export function parseStremioPlan(user: { features?: unknown; dateRegistered?: unknown } | null | undefined, now: number = Date.now()): StremioPlan {
+function parseStremioPlan(user: { features?: unknown; dateRegistered?: unknown } | null | undefined, now: number = Date.now()): StremioPlan {
     const features: StremioPlan['features'] = {}
     const raw = user?.features
     if (raw && typeof raw === 'object') {

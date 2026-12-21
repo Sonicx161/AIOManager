@@ -1,4 +1,4 @@
-export interface RefreshWorkInput {
+interface RefreshWorkInput {
     hasPlatformConnection: boolean
     deletedAddons?: Record<string, unknown> | null
 }

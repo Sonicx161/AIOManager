@@ -11,7 +11,7 @@ const CONFIRMED_KEY_PREFIX = 'aio-pending-push-confirmed-v1:'
 const LEGACY_MARKER_KEY = 'aio-pending-push-v1'
 const LEGACY_CONFIRMED_KEY = 'aio-pending-push-confirmed-at'
 
-export interface PendingPushMarker {
+interface PendingPushMarker {
     workspaceId: string
     markedAt: number
 }
@@ -91,7 +91,7 @@ export function writePendingPushMarker(workspaceId: string, now: number = Date.n
     try { localStorage.setItem(markerKey(workspaceId), String(now)) } catch {}
 }
 
-export function clearPendingPushMarker(workspaceId: string): void {
+function clearPendingPushMarker(workspaceId: string): void {
     migrateLegacyGlobalKeys()
     try { localStorage.removeItem(markerKey(workspaceId)) } catch {}
     // A retained legacy source for this workspace must retire with its marker, or a

@@ -10,25 +10,25 @@ export interface CinemetaCastMember {
     photo?: string
 }
 
-export interface CinemetaDirectorMember {
+interface CinemetaDirectorMember {
     name?: string
     photo?: string
 }
 
-export interface CinemetaCrewMember {
+interface CinemetaCrewMember {
     name: string
     role: string
     photo?: string
 }
 
-export interface CinemetaVideo {
+interface CinemetaVideo {
     key: string
     name: string
     type: string
     official?: boolean
 }
 
-export interface CinemetaRelatedItem {
+interface CinemetaRelatedItem {
     id: string
     title: string
     type: string
@@ -128,7 +128,7 @@ interface CinemetaLiteEntry {
 const cinemetaLite = new Map<string, CinemetaLiteEntry>()
 const CINEMETA_LITE_MAX = 50000
 
-export function parseCinemetaGenres(meta: CinemetaMeta | undefined | null): string[] {
+function parseCinemetaGenres(meta: CinemetaMeta | undefined | null): string[] {
     if (!meta || typeof meta.genre !== 'string' || !meta.genre.trim()) return []
     return meta.genre.split(',').map(g => g.trim()).filter(Boolean)
 }
@@ -153,7 +153,7 @@ const miss = (imdbId: string, mediaType: string) => {
     setBounded(cinemetaMisses, `${mediaType}:${imdbId}`, Date.now(), CINEMETA_MISS_MAX)
 }
 
-export interface CinemetaSlimPersistence {
+interface CinemetaSlimPersistence {
     get(imdbId: string, mediaType: string): Promise<SlimLookup>
     put(imdbId: string, value: SlimCinemeta): Promise<void>
     putAbsent(imdbId: string, mediaType: string): Promise<void>
@@ -173,7 +173,7 @@ async function resolveSlimPersistence(): Promise<CinemetaSlimPersistence | null>
     return slimPersistence
 }
 
-export function toSlimCinemeta(meta: CinemetaMeta | null | undefined): SlimCinemeta | null {
+function toSlimCinemeta(meta: CinemetaMeta | null | undefined): SlimCinemeta | null {
     const name = meta?.name?.trim()
     if (!meta || !name) return null
     const genres = parseCinemetaGenres(meta)

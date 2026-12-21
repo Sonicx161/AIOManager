@@ -75,7 +75,7 @@ export function uniqueRows<T>(pages: { rows: T[] }[] | undefined, key: (row: T) 
     return out
 }
 
-export function adminErrorStatus(error: unknown): number {
+function adminErrorStatus(error: unknown): number {
     return error instanceof AdminApiError ? error.status : 0
 }
 

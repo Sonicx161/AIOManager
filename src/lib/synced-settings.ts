@@ -25,7 +25,7 @@ export interface NotesGraphSettings {
     transform?: { x: number; y: number; scale: number }
 }
 
-export interface SyncedSettings {
+interface SyncedSettings {
     theme?: string
     privacyMode?: boolean
     privacyLevelNames?: number

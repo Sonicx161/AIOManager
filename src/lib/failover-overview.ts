@@ -20,7 +20,7 @@ export const OVERVIEW_STATE_LABEL: Record<OverviewState, string> = {
 const SEVERITY: Record<OverviewState, number> = { need: 0, bk: 1, ok: 2, pause: 3 }
 const FAILURES_BEFORE_DOWN = 2
 
-export interface OverviewRule {
+interface OverviewRule {
   id: string
   accountId: string
   name?: string
@@ -37,7 +37,7 @@ export interface OverviewRule {
   connectionId?: string
 }
 
-export interface OverviewAccount {
+interface OverviewAccount {
   id: string
   name: string
   email?: string
@@ -57,7 +57,7 @@ export interface OverviewRow {
   search: string
 }
 
-export interface OverviewInput {
+interface OverviewInput {
   rules: ReadonlyArray<OverviewRule>
   accounts: ReadonlyArray<OverviewAccount>
   now: number

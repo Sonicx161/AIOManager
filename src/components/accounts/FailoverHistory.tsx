@@ -47,7 +47,7 @@ interface WindowedListProps {
 }
 
 /** Row-windowed list: only the rows near the viewport are mounted. */
-export function WindowedList({ count, estimateRowHeight, gap = 12, getKey, renderRow }: WindowedListProps) {
+function WindowedList({ count, estimateRowHeight, gap = 12, getKey, renderRow }: WindowedListProps) {
     const estimateSize = useCallback(() => estimateRowHeight, [estimateRowHeight])
     const itemKey = useCallback((index: number) => (getKey ? getKey(index) : String(index)), [getKey])
     const { listRef, virtualizer } = usePageWindow({ count, estimateSize, getItemKey: itemKey })
@@ -81,7 +81,7 @@ const PlatformResultItem = ({ result, label }: { result: PlatformResult; label: 
     )
 }
 
-export function FailoverHistoryRows({ items, addons, connections }: {
+function FailoverHistoryRows({ items, addons, connections }: {
     items: FailoverLogEntry[]
     addons: FailoverAddon[]
     connections?: Connection[]

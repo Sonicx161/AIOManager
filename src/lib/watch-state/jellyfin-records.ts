@@ -1,5 +1,5 @@
 import type { JellyfinItem } from '../jellyfin/types.ts'
-import { canonicalWatchIdentity, sourceTime, watchFingerprint } from './records.ts'
+import { canonicalWatchIdentity, isRecord, sourceTime, watchFingerprint } from './records.ts'
 import type { WatchMediaType, WatchStateRecord } from './types.ts'
 
 export type WatchProvider = 'imdb' | 'tmdb' | 'tvdb'
@@ -22,10 +22,6 @@ export interface ParsedWatchIdentity {
     value: string
     season?: number
     episode?: number
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export function providerIdsOf(providers: unknown): Partial<Record<WatchProvider, string>> {
@@ -69,7 +65,7 @@ export function episodeWatchIdentities(seriesProviders: unknown, season: unknown
     return identities.sort()
 }
 
-export function ticksToMs(value: unknown): number | undefined {
+function ticksToMs(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value / TICKS_PER_MS) : undefined
 }
 
@@ -103,7 +99,7 @@ export function seriesKeyOf(item: JellyfinItem): string | undefined {
     return /^tt\d+$/.test(item.SeriesId) ? undefined : item.SeriesId
 }
 
-export function watchStateFields(record: Omit<WatchStateRecord, 'fingerprint'>): Record<string, unknown> {
+function watchStateFields(record: Omit<WatchStateRecord, 'fingerprint'>): Record<string, unknown> {
     return {
         id: record.id,
         type: record.type,

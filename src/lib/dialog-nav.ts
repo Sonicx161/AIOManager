@@ -11,7 +11,7 @@ export interface DialogNavEntry {
     forward: () => void
 }
 
-export interface DialogNavHost {
+interface DialogNavHost {
     /** Ref to the sheet root; containment decides which dialog owns a key. */
     rootRef: { current: { contains(target: Node): boolean } | null }
 }

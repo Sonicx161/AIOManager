@@ -1,9 +1,8 @@
 // Connection pictures: shared types for per-connection profile picture rows.
 //
 // Scope change 2026-11-05: rows exist for the Jellyfin family only (native
-// Jellyfin users plus the AIOStreams and AIOMetadata Jellyfin logins). Stremio,
-// Nuvio and RealStream are out of scope; their row prefixes are dropped by the
-// sync migration (sync-merge.ts).
+// Jellyfin users plus the AIOStreams and AIOMetadata Jellyfin logins). Stremio and Nuvio
+// are out of scope; their row prefixes (plus legacy RealStream rows) drop in sync-merge.ts.
 //
 // Leaf module (no runtime imports beyond types) so it stays importable under
 // the node:test runner and outside the React tree.

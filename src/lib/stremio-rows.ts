@@ -8,7 +8,7 @@ interface MtimeRow {
 
 const STREMIO_AUTH_ERROR_CODE = 1
 
-export class StremioAuthError extends Error {
+class StremioAuthError extends Error {
     readonly stremioAuth = true
     constructor(message = 'Stremio session is no longer valid') {
         super(message)
@@ -16,7 +16,7 @@ export class StremioAuthError extends Error {
     }
 }
 
-export function isAuthErrorCode(value: unknown): boolean {
+function isAuthErrorCode(value: unknown): boolean {
     if (value === STREMIO_AUTH_ERROR_CODE) return true
     return typeof value === 'string' && value.trim() === String(STREMIO_AUTH_ERROR_CODE)
 }
@@ -44,7 +44,7 @@ export function isStremioAuthError(error: unknown): boolean {
     return isAuthErrorCode(marked.code)
 }
 
-export function rowMtimeMs(row: MtimeRow | null | undefined): number {
+function rowMtimeMs(row: MtimeRow | null | undefined): number {
     return mtimeMsOf(row?._mtime) ?? 0
 }
 
@@ -61,7 +61,7 @@ export function mtimeMsOf(value: unknown): number | null {
     return Number.isFinite(ms) ? ms : null
 }
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -85,7 +85,7 @@ function filledFields<T extends Record<string, unknown>>(row: T): Partial<T> {
 }
 
 /** Merges a by-id read over a caller row without letting an empty/partial read erase richer caller metadata. */
-export function mergeLibraryRemovalRow<T extends Record<string, unknown>>(read: T, caller: T): T {
+function mergeLibraryRemovalRow<T extends Record<string, unknown>>(read: T, caller: T): T {
     return { ...read, ...filledFields(caller) } as T
 }
 

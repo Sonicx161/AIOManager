@@ -47,21 +47,21 @@ export interface ProfileQuickAddResult {
     error?: string
 }
 
-export interface ProfileQuickAddOutcome {
+interface ProfileQuickAddOutcome {
     results: ProfileQuickAddResult[]
     succeeded: number
     failed: number
 }
 
 /** Subtracts a random 0..30min offset so sibling sessions desync their refreshes. */
-export function jitterExpiresAt(expiresAt: number, rng: () => number = Math.random): number {
+function jitterExpiresAt(expiresAt: number, rng: () => number = Math.random): number {
     const jittered = expiresAt - Math.floor(rng() * (PROFILE_EXPIRY_JITTER_MAX_MS + 1))
     return Math.max(jittered, Date.now())
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
 
-export function parseAccentColorHex(value?: string): string | undefined {
+function parseAccentColorHex(value?: string): string | undefined {
     if (!value) return undefined
     const trimmed = value.trim()
     if (!HEX_COLOR_RE.test(trimmed)) return undefined

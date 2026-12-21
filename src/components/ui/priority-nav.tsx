@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { computeNavFit, resolveAvailableWidth, resolveNavVisibility } from '@/components/ui/priority-nav-fit'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
-export interface PriorityNavItem {
+interface PriorityNavItem {
   id: string
   label: string
   match: (path: string) => boolean

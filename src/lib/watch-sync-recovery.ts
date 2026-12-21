@@ -10,6 +10,7 @@
 // target.
 
 import {
+    applyEventPatch,
     canonicalWatchJson,
     parseWatchPayload,
     type WatchDelta,
@@ -129,23 +130,6 @@ function validDelta(delta: WatchDelta): boolean {
     if (delta.snapshot !== undefined && !validSnapshotPatch(delta.snapshot)) return false
     if (delta.deleted !== undefined && !validDeletedPatch(delta.deleted)) return false
     return true
-}
-
-function applyEventPatch(events: WatchSyncPayload['watchEvents'], patch: WatchDeltaEventPatch): WatchSyncPayload['watchEvents'] {
-    const remove = patch.remove.length > 0 ? new Set(patch.remove) : null
-    const kept = remove ? events.filter(event => !remove.has(event.id)) : events.slice()
-    const positions = new Map<string, number>()
-    for (let index = 0; index < kept.length; index++) positions.set(kept[index].id, index)
-    for (const event of patch.upsert) {
-        const at = positions.get(event.id)
-        if (at === undefined) {
-            positions.set(event.id, kept.length)
-            kept.push(event)
-        } else {
-            kept[at] = event
-        }
-    }
-    return kept
 }
 
 // Matches the old beta writer's intended snapshot semantics: `removeItems` that

@@ -18,6 +18,7 @@ import {
     getStoredAIOStreamsPassword,
 } from '@/lib/aiostreams-utils'
 import type { TargetOption } from './AIOStreamsSyncTab'
+import { formatHost } from '@/lib/addon-sync-workspace'
 import { cn } from '@/lib/utils'
 import {
     Loader2, AlertTriangle, Lock, GitCompare,
@@ -186,14 +187,6 @@ function summarizeEntries(entries: DiffEntry[]): DiffCounts {
         else counts.match++
     }
     return counts
-}
-
-function formatHost(url: string): string {
-    try {
-        return new URL(url).host
-    } catch {
-        return url.replace(/^https?:\/\//, '').replace(/\/$/, '')
-    }
 }
 
 export function AIOStreamsDiffTab({

@@ -55,7 +55,7 @@ const allowPrivateEnv = () => process.env.SSRF_ALLOW_PRIVATE === 'true' || proce
 
 const coded = (code, transportCode) => Object.assign(new Error(code), transportCode ? { code, transportCode } : { code })
 
-export const isReservedAddress = (address) => {
+const isReservedAddress = (address) => {
     const ip = String(address || '').toLowerCase().replace(/^\[(.+)\]$/, '$1').split('%')[0]
     if (isPrivateIp(ip)) return true
     const mapped = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
@@ -69,7 +69,7 @@ export const isReservedAddress = (address) => {
 }
 
 // Validates every address the socket could connect to, at connect time, with no cache and no fail-open.
-export function createGuardedLookup({ lookup = dns.lookup, allowPrivate = allowPrivateEnv } = {}) {
+function createGuardedLookup({ lookup = dns.lookup, allowPrivate = allowPrivateEnv } = {}) {
     return (hostname, options, cb) => {
         if (typeof options === 'function') { cb = options; options = {} }
         const query = { all: true, verbatim: true }
@@ -101,7 +101,7 @@ const buildPool = (lookup, allowPrivate) => {
     return { http: new http.Agent({ ...POOL_OPTIONS, lookup: guarded }), https: new https.Agent({ ...POOL_OPTIONS, lookup: guarded }) }
 }
 
-export function agentPoolFor({ lookup, allowPrivate = allowPrivateEnv } = {}) {
+function agentPoolFor({ lookup, allowPrivate = allowPrivateEnv } = {}) {
     const allow = !!allowPrivate()
     if (!lookup) {
         if (!pools.has(allow)) pools.set(allow, buildPool(defaultDnsLookup, allow))

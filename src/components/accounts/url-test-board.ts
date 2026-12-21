@@ -2,7 +2,7 @@ export type UrlTestStatus = 'ok' | 'fail' | 'checking'
 export type UrlTestResult = { status: UrlTestStatus; code?: number; error?: string }
 export type UrlTestResults = Record<string, UrlTestResult>
 
-export interface UrlTestRowLike {
+interface UrlTestRowLike {
     rowId: string
     url: string
 }

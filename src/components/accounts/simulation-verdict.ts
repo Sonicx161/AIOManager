@@ -1,26 +1,26 @@
 export type SimulationVerdictTone = 'neutral' | 'failover' | 'warning'
 export type SimulationVerdictIcon = 'check' | 'switch' | 'alert'
 
-export interface SimulationVerdict {
+interface SimulationVerdict {
     text: string
     tone: SimulationVerdictTone
     icon: SimulationVerdictIcon
 }
 
-export interface SimulationChainResult {
+interface SimulationChainResult {
     healthy: boolean
     checking: boolean
     error?: string
 }
 
-export interface SimulationCheckResult {
+interface SimulationCheckResult {
     healthy: boolean
     checking: boolean
     error?: string
     code?: number
 }
 
-export interface SimulationVerdictInput {
+interface SimulationVerdictInput {
     chainUrls: string[]
     chainResults: Record<string, SimulationChainResult>
     customChecks: Array<{ url: string; appliesTo: string[] }>

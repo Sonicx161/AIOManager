@@ -7,7 +7,7 @@ export interface NuvioMediaServerView {
     host: string
 }
 
-export interface NuvioHomeRowView {
+interface NuvioHomeRowView {
     key: string
     title: string
     source: string
@@ -37,7 +37,7 @@ function firstRow(rows: unknown): Record<string, unknown> | null {
     return row && typeof row === 'object' ? row as Record<string, unknown> : null
 }
 
-export function maskServerHost(address: string): string {
+function maskServerHost(address: string): string {
     const raw = str(address)
     if (!raw) return ''
     const masked = maskUrlLevel(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`, 2)

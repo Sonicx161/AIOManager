@@ -178,7 +178,7 @@ export function MiniBars({ values, className, ariaLabel, tone, compact }: { valu
 }
 
 /** One host metric card with its 60 minute sparkline; the tone colors the newest bar. */
-export function MetricCard({ label, value, detail, note, tone, spark }: { label: string; value: string; detail: string; note?: string; tone?: Tone; spark?: { values: number[]; ariaLabel: string } | null }) {
+function MetricCard({ label, value, detail, note, tone, spark }: { label: string; value: string; detail: string; note?: string; tone?: Tone; spark?: { values: number[]; ariaLabel: string } | null }) {
   return (
     <div data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/45 bg-card/80 p-3.5 shadow-sm">
       <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">{label}</div>

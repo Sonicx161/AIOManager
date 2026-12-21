@@ -35,7 +35,7 @@ function compressV6(groups) {
 
 // One spelling per address: brackets and zone ids dropped, IPv4-mapped IPv6 as IPv4,
 // IPv6 lower-case and compressed (RFC 5952), so limiter keys and prefixes cannot be split.
-export function canonicalIp(raw) {
+function canonicalIp(raw) {
     if (!raw) return ''
     let s = String(raw).trim()
     if (s.startsWith('[') && s.includes(']')) s = s.slice(1, s.indexOf(']'))
@@ -87,7 +87,7 @@ let trustedCache = { raw: null, list: null }
 // CF-Connecting-IP is deliberately not read: Cloudflare appends the same client address to
 // X-Forwarded-For, so one address-checked walk serves every proxy uniformly and there is no
 // second header path whose trust rules could drift.
-export function isTrustedProxy(peer) {
+function isTrustedProxy(peer) {
     if (!net.isIP(peer)) return false
     if (trustPrivateNetworks() && isPrivateOrLoopback(peer)) return true
     if (isCloudflare(peer)) return true
@@ -260,7 +260,7 @@ export function uaFamily(ua) {
 
 let allowCache = { raw: null, list: null, invalid: [] }
 
-export function compileAllowlist(entries) {
+function compileAllowlist(entries) {
     const list = new net.BlockList()
     const invalid = []
     for (const entry of entries) {

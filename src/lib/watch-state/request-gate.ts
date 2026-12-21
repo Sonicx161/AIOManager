@@ -1,11 +1,11 @@
-export interface WatchStateRequestGateOptions {
+interface WatchStateRequestGateOptions {
     windowMs?: number
     maxRequests?: number
     now?: () => number
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
-export interface WatchStateRequestGate {
+interface WatchStateRequestGate {
     run<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T>
 }
 

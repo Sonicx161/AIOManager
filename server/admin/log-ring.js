@@ -50,7 +50,7 @@ const KEEP = [
     /^Autopilot write safe mode active since [\dTZ:.-]+ \((statements|bytes)\); writes, pushes and webhooks stay off/,
     /^Activity engine (started \(interval: [\d.]+min, jitter: [\d.]+s\)|stopped\.|disabled\. Set ACTIVITY_ENGINE_ENABLED=true to enable background polling\.)$/,
     /^Activity scan complete: \d+ accounts scanned \(\d+ hash-skipped, \d+ breaker-skipped\), \d+ events, \d+ snapshot writes, \d+ snapshot deletes in \d+ms( \(budget exhausted\))?$/,
-    /^Non-Stremio accounts \(Nuvio\/RealStream\/Hydra\) are present but not tracked by the activity scanner; only Stremio credentials are scanned\.$/,
+    /^Non-Stremio accounts \(Nuvio\/(?:RealStream\/)?Hydra\) are present but not tracked by the activity scanner; only Stremio credentials are scanned\.$/,
     /^Dashboard enabled( \(setup required\))?\.$/,
     /^Dashboard: [A-Za-z0-9 ,.;:()'=_/-]+$/,
     /^ADMIN_ALLOW_IPS has \d+ unparseable entr(y|ies); they match nothing\.$/,
@@ -81,7 +81,7 @@ const RULES = [
     [/(?<![A-Za-z0-9_\-+/=])[A-Za-z0-9_\-+/=]{32,}(?![A-Za-z0-9_\-+/=])/g, '[redacted]'],
 ]
 
-export function redactText(input) {
+function redactText(input) {
     let s = String(input ?? '')
     if (s.length > MAX_MSG * 4) s = s.slice(0, MAX_MSG * 4)
     for (const [re, rep] of RULES) s = s.replace(re, rep)
@@ -243,7 +243,7 @@ function hiddenWithError(err) {
     return tag ? `${HIDDEN} (${tag})` : HIDDEN
 }
 
-export function allowlistMessage(raw, err = null) {
+function allowlistMessage(raw, err = null) {
     const text = String(raw ?? '').replace(/[\r\n\t]+/g, ' ').trim()
     if (KEEP.some((re) => re.test(text))) return redactText(text)
     const prefix = KEEP_PREFIX.exec(text)
@@ -323,7 +323,7 @@ function filterRing({ after = 0, cursor = 0, level = null, module: moduleName = 
 
 // Turns one pino JSON line into the only shape the ring ever stores. Anything that throws
 // while reading the object (hostile getters from direct callers) drops the line.
-export function toEntry(line) {
+function toEntry(line) {
     try {
         return entryFrom(line)
     } catch {
@@ -352,7 +352,7 @@ function entryFrom(line) {
     }
 }
 
-export function ingestLogLine(chunk) {
+function ingestLogLine(chunk) {
     const text = String(chunk)
     for (const line of text.split('\n')) {
         if (!line) continue

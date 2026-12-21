@@ -14,7 +14,7 @@ import type { AddonDescriptor } from '../../types/addon.ts'
 // and token-bearing addresses never enter this shape, so nothing downstream can render
 // them. Structurally compatible with the real identity; no runtime import so
 // node --test keeps working.
-export interface PlatformMediaServerIdentity {
+interface PlatformMediaServerIdentity {
     product?: string
     productName?: string
     serverName?: string
@@ -23,7 +23,7 @@ export interface PlatformMediaServerIdentity {
     lastCheckedAt?: number | Date | string
 }
 
-export interface PlatformSourceConnection {
+interface PlatformSourceConnection {
     id?: string
     platform: string
     connectionType?: string
@@ -71,7 +71,7 @@ function connectionPlatform(conn: PlatformSourceConnection): string {
 // living on the platform. the chip's details say the sync is paused. A legacy Stremio
 // session (authKey) only implies Stremio when NO explicit native Stremio connection
 // exists; a paused explicit connection must not be resurrected as an active implicit one.
-export function addonPlatformSources(account: PlatformSourceAccount | null | undefined): string[] {
+function addonPlatformSources(account: PlatformSourceAccount | null | undefined): string[] {
     if (!account) return []
     const sources: string[] = []
     let hasExplicitStremio = false
@@ -99,7 +99,7 @@ export interface PlatformSyncTarget {
     accountCount?: number
 }
 
-export interface AccountSyncTargets {
+interface AccountSyncTargets {
     targets: PlatformSyncTarget[]
     // Platforms whose connections are all switched off. Sync is paused there; existing
     // installations are unchanged and will not receive updates until re-enabled.
@@ -143,7 +143,7 @@ function mergeTargets(a: PlatformSyncTarget, b: PlatformSyncTarget): PlatformSyn
     return { ...fresher, status: worst, lastError: errorCarrier.lastError }
 }
 
-export function accountSyncTargets(account: PlatformSourceAccount | null | undefined): AccountSyncTargets {
+function accountSyncTargets(account: PlatformSourceAccount | null | undefined): AccountSyncTargets {
     if (!account) return { targets: [], paused: [] }
     const byPlatform = new Map<string, PlatformSyncTarget>()
     const pausedCandidates = new Set<string>()
@@ -189,7 +189,7 @@ export function accountSyncTargets(account: PlatformSourceAccount | null | undef
     return { targets: Array.from(byPlatform.values()), paused }
 }
 
-export interface AddonPlatformChipState {
+interface AddonPlatformChipState {
     reached: number
     total: number
     failing: boolean
@@ -212,7 +212,7 @@ export function addonPlatformChipState(
 // none, so the empty list must never be interpolated into a "Syncs to ..." sentence.
 export const ZERO_PLATFORM_REACH_HOVER_TEXT = "Not synced to any of this account's platforms"
 
-export interface PlatformSourceSummary {
+interface PlatformSourceSummary {
     // Union of platforms the collections live on, in first-seen order.
     platforms: string[]
     // Per-platform merged sync target state across all accounts.
@@ -265,7 +265,7 @@ export function aggregatePlatformSources(accounts: Array<PlatformSourceAccount |
 // Everything above stays addon-only on purpose: addon sync must never treat a media
 // platform as an addon target. The helpers below layer media platforms (Jellyfin-
 // compatible servers) on top for account surfaces only: Jellyfin IS a platform there,
-// counted once alongside Stremio/RealStream/Nuvio, and it provides playback/library
+// counted once alongside Stremio/Nuvio, and it provides playback/library
 // for the signed-in remote user rather than receiving addons.
 // ---------------------------------------------------------------------------
 
@@ -284,7 +284,7 @@ export function platformShortName(platform: string): string {
 
 // Media platforms connected to the account, deduped. Paused media connections still
 // count: pausing a connection never disconnects the platform.
-export function mediaPlatformSources(account: PlatformSourceAccount | null | undefined): string[] {
+function mediaPlatformSources(account: PlatformSourceAccount | null | undefined): string[] {
     if (!account) return []
     const platforms: string[] = []
     for (const conn of account.connections || []) {
@@ -328,7 +328,7 @@ export interface PlatformMediaTarget {
 // One detail row per media connection, for the account chip's "Playback & library"
 // group. Reads only display-safe identity fields; falls back to the platform's short
 // name when a server did not report a product name.
-export function accountMediaTargets(account: PlatformSourceAccount | null | undefined): PlatformMediaTarget[] {
+function accountMediaTargets(account: PlatformSourceAccount | null | undefined): PlatformMediaTarget[] {
     if (!account) return []
     const media: PlatformMediaTarget[] = []
     for (const conn of account.connections || []) {
@@ -378,7 +378,7 @@ function mergeMediaTargets(a: PlatformMediaTarget, b: PlatformMediaTarget): Plat
     }
 }
 
-export interface PlatformAccountSummary extends PlatformSourceSummary {
+interface PlatformAccountSummary extends PlatformSourceSummary {
     // Media connection rows for the "Playback & library" group (account scope only).
     media: PlatformMediaTarget[]
 }

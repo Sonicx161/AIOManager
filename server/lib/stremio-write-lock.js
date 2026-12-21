@@ -18,7 +18,7 @@ function acquire(key) {
 
 // The account id alone identifies the account; the auth key (hashed) is the
 // fallback identity, so two writers for one account always share a lock.
-export function stremioWriteLockKey({ accountId, authKey } = {}) {
+function stremioWriteLockKey({ accountId, authKey } = {}) {
     if (accountId) return `account:${accountId}`
     if (authKey) return `auth:${createHash('sha256').update(String(authKey)).digest('hex')}`
     return null

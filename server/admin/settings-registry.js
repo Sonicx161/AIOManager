@@ -14,7 +14,7 @@ const LONG_TEXT = new Set(['CUSTOM_HTML'])
 export const isSecretSetting = (key) => SECRET_NAME_RE.test(key) && !PUBLIC_SETTING_KEYS.includes(key)
 
 // Read before the database opens, or they protect the database or the Dashboard itself.
-export const ENV_ONLY = {
+const ENV_ONLY = {
     DATA_DIR: 'Holds the database file and server_secret.key, so it is needed before the stored settings can be read.',
     DB_TYPE: 'Picks the database the stored settings live in, so it is needed before they can be read.',
     DATABASE_URL: 'Connects to the database the stored settings live in, so it is needed before they can be read.',
@@ -44,7 +44,7 @@ export const LIVE_SETTINGS = new Set(['REGISTRATIONS_CLOSED', 'UNIFIED_ENFORCEME
 
 const SELECT_OPTIONS = { NODE_ENV: ['production', 'development'] }
 
-export const LABELS = {
+const LABELS = {
     PORT: 'Port',
     NODE_ENV: 'Runtime mode',
     DATA_DIR: 'Data directory',
@@ -169,7 +169,7 @@ function unitFor(key, meta) {
 }
 
 // First sentence for the one-line row; the rest opens with More. Skips "e.g." style stops.
-export function splitDescription(desc) {
+function splitDescription(desc) {
     const text = String(desc || '')
     const re = /\.\s+(?=[A-Z0-9"(])/g
     let m
@@ -222,7 +222,7 @@ export const SETTING_KEYS = Object.keys(ENV_META)
 
 // Canonical form every audit change key is folded to before any lookup: trimmed,
 // upper-cased, inner whitespace runs collapsed to the underscore separator.
-export function canonicalSettingKey(key) {
+function canonicalSettingKey(key) {
     if (typeof key !== 'string') return null
     const k = key.trim().toUpperCase().replace(/\s+/g, '_')
     return k || null

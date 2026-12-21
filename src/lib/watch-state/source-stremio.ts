@@ -1,11 +1,11 @@
 import type { MigrationProgress, WatchStateRecord, WatchStateSnapshot, WatchStateSource } from './types.ts'
-import { canonicalWatchIdentity, sourceTime, watchFingerprint } from './records.ts'
+import { canonicalWatchIdentity, epochMs, finiteNumber, intOrUndefined, isRecord, positiveDuration, watchFingerprint } from './records.ts'
 import { decodeWatchedBitfield, isWellFormedWatchedField, resolveWatchedEpisodeIndices } from '../watched-bitfield.ts'
 import { episodeDateKey, exactEpisodeDates, type WatchEventDateLike } from './event-dates.ts'
 import { isLiveLibraryRow } from '../stremio-liveness.ts'
 import { newestLibraryRows } from '../stremio-library-rows.ts'
 
-export interface StremioSeriesVideo {
+interface StremioSeriesVideo {
     id: string
     season?: number | null
     episode?: number | null
@@ -32,32 +32,10 @@ const PROVIDER_ITEM_ID = /^(?:tt\d{5,}|tmdb:\d+)$/
 const MAX_LIBRARY_ITEMS = 10_000
 const METADATA_CONCURRENCY = 4
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function finiteNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function intOrUndefined(value: unknown): number | undefined {
-    return Number.isSafeInteger(value) ? (value as number) : undefined
-}
-
-function positiveDuration(value: unknown): number | null {
-    const number = finiteNumber(value)
-    return number !== null && number > 0 ? number : null
-}
-
 // A finished episode in the watched list keeps no resume point past 90% of a known length.
 function isResumePosition(offset: number, duration: unknown, finished: boolean): boolean {
     const length = finiteNumber(duration) ?? 0
     return offset > 0 && !(finished && length > 0 && offset >= 0.9 * length)
-}
-
-function epochMs(value: unknown): number | null {
-    const time = sourceTime(value)
-    return time !== null && time >= 100_000_000_000 ? time : null
 }
 
 function libraryEntries(result: unknown): unknown[] {

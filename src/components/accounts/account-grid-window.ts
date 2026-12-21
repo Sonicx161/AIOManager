@@ -2,7 +2,7 @@
 // layers @tanstack/react-virtual on top of this model.
 
 /** Tailwind breakpoints used by the accounts grid (1 / 2 / 3 columns). */
-export const ACCOUNT_GRID_BREAKPOINTS: ReadonlyArray<{ minWidth: number; columns: number }> = [
+const ACCOUNT_GRID_BREAKPOINTS: ReadonlyArray<{ minWidth: number; columns: number }> = [
     { minWidth: 1024, columns: 3 },
     { minWidth: 768, columns: 2 },
 ]

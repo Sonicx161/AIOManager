@@ -26,7 +26,7 @@ export type SettingsPageSelection = SettingsPageId | 'root'
  * Old tab hashes (/settings#general and friends) plus the pre-regroup page
  * ids still land on the page that now holds that content.
  */
-export const LEGACY_TAB_TO_PAGE: Readonly<Record<string, SettingsPageId>> = {
+const LEGACY_TAB_TO_PAGE: Readonly<Record<string, SettingsPageId>> = {
     general: 'account-sync',
     data: 'account-sync',
     identity: 'account-sync',
@@ -90,7 +90,7 @@ export const SETTINGS_TAB_SHORT_LABELS: Record<SettingsPageId, string> = {
 
 
 /** Old tab and page hashes also name the section they used to open. */
-export const LEGACY_HASH_TO_ANCHOR: Readonly<Record<string, string>> = {
+const LEGACY_HASH_TO_ANCHOR: Readonly<Record<string, string>> = {
     general: 'sync-identity',
     identity: 'sync-identity',
     data: 'backup-restore',
@@ -116,14 +116,14 @@ export function resolveSelectedPage(rawHash: string, desktop: boolean): Settings
     return desktop ? 'account-sync' : null
 }
 
-export interface SettingsDestination {
+interface SettingsDestination {
     page: SettingsPageId
     /** Section the hash used to open, for legacy deep links. */
     anchor?: string
 }
 
 /** Resolve a hash to its page and, for legacy hashes, its old section. */
-export function resolveSettingsDestination(rawHash: string): SettingsDestination | null {
+function resolveSettingsDestination(rawHash: string): SettingsDestination | null {
     const id = rawHash.trim()
     if (!id) return null
     const page = resolveSettingsPage(id)

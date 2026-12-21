@@ -14,6 +14,7 @@ import { trace } from '@/lib/trace'
 import { toast } from '@/hooks/use-toast'
 import { fingerprintAddonList } from '@/lib/addon-fingerprint'
 import { mapConcurrent } from '@/lib/concurrency'
+import { accountStateGeneration, withAccountStateBatch } from '@/lib/account-state-batch'
 import { isSyncEligibleConnection, type ConnectionStatus } from '@/types/connection'
 import { useAuthStore } from '@/store/authStore'
 import { AddonDescriptor } from '@/types/addon'
@@ -311,7 +312,7 @@ export function isSavedCredentialFailure(error: unknown): boolean {
 }
 
 // Only an explicit user intent may write to a platform; a passive sync reads, merges locally and marks what is pending.
-async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIntent = 'passive', skipExpiredNative = false): Promise<SyncCoreResult> {
+async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIntent = 'passive', skipExpiredNative = false, generation = accountStateGeneration()): Promise<SyncCoreResult> {
     const pendingReasons = new Set<PendingPushReason>()
     let resurrectedCount = 0
     const store = await getStore()
@@ -505,7 +506,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     }
 
     const { useAddonStore } = await import('@/store/addonStore')
-    await useAddonStore.getState().syncAccountState(id, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+    await useAddonStore.getState().syncAccountState(id, finalAddons, undefined, generation).catch(e => { if (import.meta.env.DEV) console.error(e) })
     if (!useAuthStore.getState().encryptionKey) return { changed: addonsChanged || discoveryChanged || authKeyRefreshed, authKeyRefreshed }
 
     const pushPromises: Promise<void>[] = []
@@ -789,7 +790,7 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
         setAccountsLoading(accounts.map(a => a.id))
         let hasAnyChange = false
 
-        const syncOne = async (account: typeof accounts[0]) => {
+        const syncOne = async (account: typeof accounts[0], generation: number) => {
             // Busy accounts are skipped without waiting, and the sweep runs before the
             // eligibility skips so connectionless (local-only) accounts lift too. The
             // sweep releases its probe before running, so the mutex comes back with its
@@ -815,7 +816,7 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
                     return
                 }
 
-                const result = await syncAccountCore(account.id, false, 'passive', true)
+                const result = await syncAccountCore(account.id, false, 'passive', true, generation)
                 if (result.changed) hasAnyChange = true
             } catch (error: unknown) {
                 if (isTransientSyncError(error)) return
@@ -835,11 +836,11 @@ export async function syncAllAccounts(silent = false): Promise<boolean> {
 
         // Rolling pool: a freed slot starts the next account immediately (no barrier, no idle gap).
         let nextAccount = 0
-        await Promise.all(Array.from({ length: Math.min(SYNC_POOL_CONCURRENCY, accounts.length) }, async () => {
+        await withAccountStateBatch((generation) => Promise.all(Array.from({ length: Math.min(SYNC_POOL_CONCURRENCY, accounts.length) }, async () => {
             while (nextAccount < accounts.length) {
-                await syncOne(accounts[nextAccount++])
+                await syncOne(accounts[nextAccount++], generation)
             }
-        }))
+        })))
 
         if (hasAnyChange) {
             persistAccounts(store.getState().accounts)

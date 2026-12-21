@@ -8,29 +8,24 @@
  */
 export const LEGACY_SOURCE = 'stremio'
 
-/** A row persisted before the source field existed. */
-export function isLegacySource(source?: string): boolean {
-    return source === undefined
-}
-
 /** Stremio, including legacy rows that predate the source field. */
 export function isStremioSource(source?: string): boolean {
     return source === undefined || source === 'stremio'
 }
 
 /** Any platform that is positively not Stremio. */
-export function isExternalSource(source?: string): boolean {
+function isExternalSource(source?: string): boolean {
     return source !== undefined && source !== 'stremio'
 }
 
 /** The platform an external event id encodes (`ext:<platform>:...`). */
-export function sourceFromEventId(id?: string): string | undefined {
+function sourceFromEventId(id?: string): string | undefined {
     if (!id || !id.startsWith('ext:')) return undefined
     const platform = id.slice(4).split(':', 1)[0]
     return platform || undefined
 }
 
-export interface ResolvedSource {
+interface ResolvedSource {
     /** The platform, when one is known. Legacy rows resolve to LEGACY_SOURCE. */
     source?: string
     /** True when the row carries no platform of its own and predates the source field. */

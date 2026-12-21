@@ -266,6 +266,8 @@ async function flushPendingPersist(ownership?: SyncOwnership) {
     const pending = pendingPersist
     if (!pending) return
     pendingPersist = null
+    // A reset can land between capturing and dispatching: never write for it.
+    if (ownership && !ownership.current()) return
     await persistNote(pending.note, ownership)
     await persistIndex(pending.notes, ownership)
 }
@@ -679,15 +681,23 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     },
 }))
 
+// Flush pending note writes when the page is hidden or suspended; phones never
+// fire beforeunload. The ownership recheck fences a reset that lands mid-flush.
+function flushOnUnload() {
+    flushPendingPersist(captureSyncOwnership())
+    const store = useNotesStore.getState()
+    if (store.activeNote) {
+        try {
+            localStorage.setItem('aiom-note-emergency-save', JSON.stringify({ id: store.activeNote.id, recovered: true }))
+        } catch (e) { if (import.meta.env.DEV) console.error(e) }
+    }
+}
+
 if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', () => {
-        flushPendingPersist()
-        const store = useNotesStore.getState()
-        if (store.activeNote) {
-            try {
-                localStorage.setItem('aiom-note-emergency-save', JSON.stringify({ id: store.activeNote.id, recovered: true }))
-            } catch (e) { if (import.meta.env.DEV) console.error(e) }
-        }
+    window.addEventListener('beforeunload', flushOnUnload)
+    window.addEventListener('pagehide', flushOnUnload)
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushOnUnload()
     })
 }
 

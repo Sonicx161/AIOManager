@@ -15,7 +15,7 @@ export async function ensureKvHeadIndex(log) {
     return detectKvHeadIndex()
 }
 
-export async function detectKvHeadIndex() {
+async function detectKvHeadIndex() {
     indexed = false
     if (db.type !== 'sqlite') return false
     try {

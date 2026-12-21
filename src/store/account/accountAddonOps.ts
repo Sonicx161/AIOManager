@@ -9,9 +9,10 @@ import { addTombstones, restoreAddonDeletions, filterResurrected } from '@/lib/a
 import { queueAddonActionDeletes, addonDeleteAcks, InstallAbortedError, makeInstallGuard, liftBlockedByInstance, acquireInstallMutex } from './addonActions'
 import { effectiveAddonsFor, normalizeDestinations } from '@/lib/addon-destinations'
 import { AddonDescriptor } from '@/types/addon'
-import { dedupeAddonsByUrl, findInstallSlot } from '@/lib/addon-dedupe'
+import { dedupeAddonsByUrl, createInstallSlotFinder } from '@/lib/addon-dedupe'
 import { resolveRemovalIndex, type RemoveAddonByIndexResult } from '@/lib/addon-removal'
 import { mapConcurrent } from '@/lib/concurrency'
+import { accountStateGeneration } from '@/lib/account-state-batch'
 import { planConnectionStatusBatch, type ConnectionStatusOutcome } from '@/lib/connection-status-batch'
 import { normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
 import { syncManager } from '@/lib/sync/syncManager'
@@ -438,7 +439,53 @@ function updateActiveProfile(account: Account, updatedAddons: AddonDescriptor[])
     }
 }
 
+function commitAddonEdit(store: StoreRef, accountId: string, account: Account, updatedAddons: AddonDescriptor[], changedCount: number): number {
+    const accounts = store.getState().accounts.map((acc) =>
+        acc.id === accountId ? updateActiveProfile({ ...acc, addons: updatedAddons }, updatedAddons) : acc
+    )
+    store.setState({ accounts })
+    persistAccounts(accounts)
+    backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
+    return changedCount
+}
+
+/** One changelog row for an add-on lifecycle event. */
+function logAddonChangelog(store: StoreRef, accountId: string, addon: AddonDescriptor, action: 'installed' | 'updated') {
+    return store.getState().addChangelogEntry({
+        accountId,
+        addonId: addon.manifest.id,
+        addonUrl: addon.transportUrl,
+        addonName: addon.metadata?.customName || addon.manifest.name,
+        addonLogo: addon.metadata?.customLogo || addon.manifest.logo,
+        action,
+    })
+}
+
+/** Owner-checked mutex prologue shared by the bulk add-on edits; the callback runs under the lock. */
+async function withBulkAddonEdit(accountId: string, edit: (store: StoreRef, account: Account) => Promise<number>): Promise<number> {
+    const ownerIsCurrent = captureAddonOwner()
+    const store = await getStore()
+    const releaseMutex = await acquireSyncMutex(accountId)
+    try {
+        if (!ownerIsCurrent()) return 0
+        const account = getAccountById(store.getState().accounts, accountId)
+        if (!account) return 0
+        return await edit(store, account)
+    } finally {
+        releaseMutex()
+    }
+}
+
+/** Copy an add-on with its hide-configure metadata set or cleared; other metadata is untouched. */
+function applyHideConfigure(addon: AddonDescriptor, hideConfigure: boolean): AddonDescriptor {
+    const newMetadata = { ...addon.metadata }
+    if (hideConfigure) newMetadata.hideConfigure = true
+    else delete newMetadata.hideConfigure
+    return { ...addon, metadata: newMetadata }
+}
+
 export async function installAddonToAccount(accountId: string, addonUrl: string, savedMetadata?: AddonDescriptor['metadata'], options?: InstallAddonOptions) {
+    const opGeneration = accountStateGeneration()
     const store = await getStore()
     const ownership = captureSyncOwnership()
     const guarded = makeInstallGuard(options, ownership)
@@ -490,19 +537,10 @@ export async function installAddonToAccount(accountId: string, addonUrl: string,
         backgroundSync(accountId, updatedAccount, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, finalAddons, undefined, opGeneration).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         const installedAddon = finalAddons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(addonUrl))
-        if (installedAddon) {
-            await store.getState().addChangelogEntry({
-                accountId,
-                addonId: installedAddon.manifest.id,
-                addonUrl: installedAddon.transportUrl,
-                addonName: installedAddon.metadata?.customName || installedAddon.manifest.name,
-                addonLogo: installedAddon.metadata?.customLogo || installedAddon.manifest.logo,
-                action: 'installed'
-            })
-        }
+        if (installedAddon) await logAddonChangelog(store, accountId, installedAddon, 'installed')
     } catch (error) {
         if (!(error instanceof InstallAbortedError || error instanceof SyncOwnershipLostError)) {
             const message = error instanceof Error ? error.message : 'Failed to install addon'
@@ -516,6 +554,7 @@ export async function installAddonToAccount(accountId: string, addonUrl: string,
 }
 
 export async function installAddonsToAccount(accountId: string, addonUrls: string[], concurrency = 4) {
+    const opGeneration = accountStateGeneration()
     const store = await getStore()
     if (addonUrls.length === 0) return { successCount: 0, failCount: 0 }
     store.setState({ error: null })
@@ -548,13 +587,14 @@ export async function installAddonsToAccount(accountId: string, addonUrls: strin
         const updatedAddons = [...await reconcileInstallBase(account)]
         const preExisting = updatedAddons.length
         const taken = new Set<number>()
+        const slots = createInstallSlotFinder(updatedAddons, preExisting)
         fetchedAddons.forEach((newAddon) => {
             const normalized: AddonDescriptor = {
                 ...newAddon,
                 manifest: sanitizeAddonManifest(newAddon.manifest, newAddon.transportUrl),
                 metadata: { ...newAddon.metadata, lastUpdated: now },
             }
-            const existingIndex = findInstallSlot(updatedAddons, newAddon, preExisting, taken)
+            const existingIndex = slots.find(newAddon, taken)
             if (existingIndex >= 0) {
                 taken.add(existingIndex)
                 const existing = updatedAddons[existingIndex]
@@ -567,8 +607,10 @@ export async function installAddonsToAccount(accountId: string, addonUrls: strin
                     // hub row's stored policy survives every reinstall (R1).
                     destinations: existing.destinations ?? normalized.destinations,
                 }
+                slots.replace(existingIndex, updatedAddons[existingIndex])
             } else {
                 updatedAddons.push(normalized)
+                slots.append(normalized)
             }
         })
 
@@ -590,20 +632,11 @@ export async function installAddonsToAccount(accountId: string, addonUrls: strin
         backgroundSync(accountId, updatedAccount, finalAddons)
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, finalAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, finalAddons, undefined, opGeneration).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         for (const fetchedAddon of fetchedAddons) {
             const installedAddon = finalAddons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(fetchedAddon.transportUrl))
-            if (installedAddon) {
-                await store.getState().addChangelogEntry({
-                    accountId,
-                    addonId: installedAddon.manifest.id,
-                    addonUrl: installedAddon.transportUrl,
-                    addonName: installedAddon.metadata?.customName || installedAddon.manifest.name,
-                    addonLogo: installedAddon.metadata?.customLogo || installedAddon.manifest.logo,
-                    action: 'installed'
-                })
-            }
+            if (installedAddon) await logAddonChangelog(store, accountId, installedAddon, 'installed')
         }
 
         return { successCount: fetchedAddons.length, failCount: addonUrls.length - fetchedAddons.length }
@@ -951,6 +984,7 @@ export async function bulkToggleAddonEnabled(accountId: string, addonUrls: strin
 }
 
 export async function reinstallAddon(accountId: string, transportUrl: string) {
+    const opGeneration = accountStateGeneration()
     const store = await getStore()
     store.setState({ error: null })
     setAccountLoading(accountId)
@@ -1018,7 +1052,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
         }
 
         const { useAddonStore } = await import('@/store/addonStore')
-        await useAddonStore.getState().syncAccountState(accountId, updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await useAddonStore.getState().syncAccountState(accountId, updatedAddons, undefined, opGeneration).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         if (updatedAddon?.manifest?.id && updatedAddon?.manifest?.version) {
             const { useAddonStore: addonStoreForVersions } = await import('@/store/addonStore')
@@ -1028,7 +1062,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
                     transportUrl,
                     manifest: updatedAddon.manifest,
                 })]: updatedAddon.manifest.version,
-            })
+            }, () => opGeneration === accountStateGeneration())
         }
 
         if (updatedAddon) {
@@ -1048,16 +1082,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
             }
         }
 
-        if (updatedAddon) {
-            await store.getState().addChangelogEntry({
-                accountId,
-                addonId: updatedAddon.manifest.id,
-                addonUrl: updatedAddon.transportUrl,
-                addonName: updatedAddon.metadata?.customName || updatedAddon.manifest.name,
-                addonLogo: updatedAddon.metadata?.customLogo || updatedAddon.manifest.logo,
-                action: 'updated'
-            })
-        }
+        if (updatedAddon) await logAddonChangelog(store, accountId, updatedAddon, 'updated')
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to reinstall addon'
         store.setState({ error: message })
@@ -1070,6 +1095,7 @@ export async function reinstallAddon(accountId: string, transportUrl: string) {
 }
 
 export async function reinstallAddons(accountId: string, transportUrls: string[], concurrency = 4, onProgress?: (current: number, total: number) => void) {
+    const opGeneration = accountStateGeneration()
     const store = await getStore()
     if (transportUrls.length === 0) return { successCount: 0, failCount: 0 }
     store.setState({ error: null })
@@ -1139,10 +1165,10 @@ export async function reinstallAddons(accountId: string, transportUrls: string[]
 
         const { useAddonStore } = await import('@/store/addonStore')
         const addonStore = useAddonStore.getState()
-        await addonStore.syncAccountState(accountId, updatedAddons).catch(e => { if (import.meta.env.DEV) console.error(e) })
+        await addonStore.syncAccountState(accountId, updatedAddons, undefined, opGeneration).catch(e => { if (import.meta.env.DEV) console.error(e) })
 
         if (Object.keys(latestVersions).length > 0) {
-            addonStore.updateLatestVersions(latestVersions)
+            addonStore.updateLatestVersions(latestVersions, () => opGeneration === accountStateGeneration())
         }
 
         for (const [normUrl, updatedAddon] of freshByUrl) {
@@ -1158,14 +1184,7 @@ export async function reinstallAddons(accountId: string, transportUrls: string[]
                 })
             }
 
-            await store.getState().addChangelogEntry({
-                accountId,
-                addonId: updatedAddon.manifest.id,
-                addonUrl: updatedAddon.transportUrl,
-                addonName: updatedAddon.metadata?.customName || updatedAddon.manifest.name,
-                addonLogo: updatedAddon.metadata?.customLogo || updatedAddon.manifest.logo,
-                action: 'updated'
-            })
+            await logAddonChangelog(store, accountId, updatedAddon, 'updated')
         }
 
         return { successCount: freshByUrl.size, failCount: transportUrls.length - freshByUrl.size }
@@ -1299,39 +1318,19 @@ export async function updateAddonSettings(
 }
 
 export async function bulkProtectAddons(accountId: string, isProtected: boolean) {
-    const ownerIsCurrent = captureAddonOwner()
-    const store = await getStore()
-    const releaseMutex = await acquireSyncMutex(accountId)
-    try {
-        if (!ownerIsCurrent()) return 0
-        const account = getAccountById(store.getState().accounts, accountId)
-        if (!account) return 0
+    return withBulkAddonEdit(accountId, async (store, account) => {
         const changedCount = account.addons.filter((addon) => Boolean(addon.flags?.protected) !== isProtected).length
         if (changedCount === 0) return 0
         const updatedAddons = account.addons.map((a) => ({
             ...a,
             flags: { ...a.flags, protected: isProtected },
         }))
-        const accounts = store.getState().accounts.map((acc) =>
-            acc.id === accountId ? updateActiveProfile({ ...acc, addons: updatedAddons }, updatedAddons) : acc
-        )
-        store.setState({ accounts })
-        persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
-        return changedCount
-    } finally {
-        releaseMutex()
-    }
+        return commitAddonEdit(store, accountId, account, updatedAddons, changedCount)
+    })
 }
 
 export async function bulkProtectSelectedAddons(accountId: string, transportUrls: string[], isProtected: boolean) {
-    const ownerIsCurrent = captureAddonOwner()
-    const store = await getStore()
-    const releaseMutex = await acquireSyncMutex(accountId)
-    try {
-        if (!ownerIsCurrent()) return 0
-        const account = getAccountById(store.getState().accounts, accountId)
-        if (!account) return 0
+    return withBulkAddonEdit(accountId, async (store, account) => {
         const normalizedTargets = new Set(transportUrls.map((u) => normalizeAddonUrl(u)))
         const changedCount = account.addons.filter((a) =>
             normalizedTargets.has(normalizeAddonUrl(a.transportUrl)) &&
@@ -1343,16 +1342,8 @@ export async function bulkProtectSelectedAddons(accountId: string, transportUrls
                 ? { ...a, flags: { ...a.flags, protected: isProtected } }
                 : a
         )
-        const accounts = store.getState().accounts.map((acc) =>
-            acc.id === accountId ? updateActiveProfile({ ...acc, addons: updatedAddons }, updatedAddons) : acc
-        )
-        store.setState({ accounts })
-        persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
-        return changedCount
-    } finally {
-        releaseMutex()
-    }
+        return commitAddonEdit(store, accountId, account, updatedAddons, changedCount)
+    })
 }
 
 export async function removeLocalAddons(accountId: string, idsOrUrls: string[]) {
@@ -1490,62 +1481,25 @@ export async function replaceTransportUrl(oldUrl: string, newUrl: string, accoun
 }
 
 export async function bulkSetHideConfigure(accountId: string, hideConfigure: boolean) {
-    const ownerIsCurrent = captureAddonOwner()
-    const store = await getStore()
-    const releaseMutex = await acquireSyncMutex(accountId)
-    try {
-        if (!ownerIsCurrent()) return 0
-        const account = getAccountById(store.getState().accounts, accountId)
-        if (!account) return 0
+    return withBulkAddonEdit(accountId, async (store, account) => {
         const changedCount = account.addons.filter((a) => Boolean(a.metadata?.hideConfigure) !== hideConfigure).length
         if (changedCount === 0) return 0
-        const updatedAddons = account.addons.map((a) => {
-            const newMetadata = { ...a.metadata }
-            if (hideConfigure) newMetadata.hideConfigure = true
-            else delete newMetadata.hideConfigure
-            return { ...a, metadata: newMetadata }
-        })
-        const accounts = store.getState().accounts.map((acc) =>
-            acc.id === accountId ? updateActiveProfile({ ...acc, addons: updatedAddons }, updatedAddons) : acc
-        )
-        store.setState({ accounts })
-        persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
-        return changedCount
-    } finally {
-        releaseMutex()
-    }
+        const updatedAddons = account.addons.map((a) => applyHideConfigure(a, hideConfigure))
+        return commitAddonEdit(store, accountId, account, updatedAddons, changedCount)
+    })
 }
 
 export async function bulkSetHideConfigureSelected(accountId: string, transportUrls: string[], hideConfigure: boolean) {
-    const ownerIsCurrent = captureAddonOwner()
-    const store = await getStore()
-    const releaseMutex = await acquireSyncMutex(accountId)
-    try {
-        if (!ownerIsCurrent()) return 0
-        const account = getAccountById(store.getState().accounts, accountId)
-        if (!account) return 0
+    return withBulkAddonEdit(accountId, async (store, account) => {
         const normalizedTargets = new Set(transportUrls.map((u) => normalizeAddonUrl(u)))
         const changedCount = account.addons.filter((a) =>
             normalizedTargets.has(normalizeAddonUrl(a.transportUrl)) &&
             Boolean(a.metadata?.hideConfigure) !== hideConfigure
         ).length
         if (changedCount === 0) return 0
-        const updatedAddons = account.addons.map((a) => {
-            if (!normalizedTargets.has(normalizeAddonUrl(a.transportUrl))) return a
-            const newMetadata = { ...a.metadata }
-            if (hideConfigure) newMetadata.hideConfigure = true
-            else delete newMetadata.hideConfigure
-            return { ...a, metadata: newMetadata }
-        })
-        const accounts = store.getState().accounts.map((acc) =>
-            acc.id === accountId ? updateActiveProfile({ ...acc, addons: updatedAddons }, updatedAddons) : acc
+        const updatedAddons = account.addons.map((a) =>
+            normalizedTargets.has(normalizeAddonUrl(a.transportUrl)) ? applyHideConfigure(a, hideConfigure) : a
         )
-        store.setState({ accounts })
-        persistAccounts(accounts)
-        backgroundSync(accountId, account, updatedAddons, { beforeEdit: account })
-        return changedCount
-    } finally {
-        releaseMutex()
-    }
+        return commitAddonEdit(store, accountId, account, updatedAddons, changedCount)
+    })
 }

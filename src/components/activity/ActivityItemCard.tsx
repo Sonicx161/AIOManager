@@ -32,6 +32,46 @@ const AVATAR_COLORS = [
   'bg-pink-500/20 text-pink-400',
 ] as const
 
+function ItemAccountAvatar({ avatar, emoji, userName, showAvatar, onError }: {
+    avatar?: string
+    emoji?: string
+    userName: string
+    showAvatar: boolean
+    onError: () => void
+}) {
+    return (
+        <div
+            data-theme-part="account-avatar"
+            className="relative w-6 h-6 md:w-7 md:h-7 shrink-0 flex items-center justify-center overflow-hidden rounded-md"
+        >
+            {/* Same muted backdrop the global SquircleOverlay paints, kept local so skins
+                can suppress the fixed squircle clip with --theme-avatar-filter and apply
+                the theme radius instead (mirrors accounts/AccountAvatar). */}
+            <div
+                data-theme-part="account-avatar-surface"
+                className="absolute inset-0 rounded-[inherit] bg-muted"
+                style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
+            />
+            {showAvatar ? (
+                <img
+                    src={avatar}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    onError={onError}
+                    data-theme-part="account-avatar-image"
+                    className="absolute inset-0 h-full w-full rounded-[inherit] object-cover z-10"
+                    style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
+                />
+            ) : (
+                <span className="relative z-10 text-xs font-bold text-muted-foreground">
+                    {emoji ? emoji : userName[0]?.toUpperCase()}
+                </span>
+            )}
+        </div>
+    )
+}
+
 interface ActivityItemCardProps {
     entry: ActivityItem
     liveItem?: ActivityItem
@@ -322,35 +362,7 @@ export const ActivityItemCard = memo(({
                 <div className="px-0.5 space-y-0.5">
                     <p className="font-bold text-xs text-foreground leading-snug line-clamp-1 truncate">{item.name}</p>
                     <div className="flex min-w-0 items-center gap-1.5">
-                        <div
-                            data-theme-part="account-avatar"
-                            className="relative w-6 h-6 md:w-7 md:h-7 shrink-0 flex items-center justify-center overflow-hidden rounded-md"
-                        >
-                            {/* Same muted backdrop the global SquircleOverlay paints, kept local so skins
-                                can suppress the fixed squircle clip with --theme-avatar-filter and apply
-                                the theme radius instead (mirrors accounts/AccountAvatar). */}
-                            <div
-                                data-theme-part="account-avatar-surface"
-                                className="absolute inset-0 rounded-[inherit] bg-muted"
-                                style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
-                            />
-                            {showAvatar ? (
-                                <img
-                                    src={account.avatar}
-                                    alt=""
-                                    loading="lazy"
-                                    decoding="async"
-                                    onError={() => setAvatarFailed(true)}
-                                    data-theme-part="account-avatar-image"
-                                    className="absolute inset-0 h-full w-full rounded-[inherit] object-cover z-10"
-                                    style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
-                                />
-                            ) : (
-                                <span className="relative z-10 text-xs font-bold text-muted-foreground">
-                                    {account?.emoji ? account.emoji : userName[0]?.toUpperCase()}
-                                </span>
-                            )}
-                        </div>
+                        <ItemAccountAvatar avatar={account?.avatar} emoji={account?.emoji} userName={userName} showAvatar={showAvatar} onError={() => setAvatarFailed(true)} />
                         <span className="min-w-0 truncate text-xs leading-snug text-muted-foreground font-medium" title={connectionLabel ? `${userName} · ${connectionLabel}` : undefined}>
                             {userName}
                         </span>
@@ -469,35 +481,7 @@ export const ActivityItemCard = memo(({
 
                 <div className="flex items-center gap-3">
                     <div className="flex items-center gap-1.5">
-                        <div
-                            data-theme-part="account-avatar"
-                            className="relative w-6 h-6 md:w-7 md:h-7 shrink-0 flex items-center justify-center overflow-hidden rounded-md"
-                        >
-                            {/* Same muted backdrop the global SquircleOverlay paints, kept local so skins
-                                can suppress the fixed squircle clip with --theme-avatar-filter and apply
-                                the theme radius instead (mirrors accounts/AccountAvatar). */}
-                            <div
-                                data-theme-part="account-avatar-surface"
-                                className="absolute inset-0 rounded-[inherit] bg-muted"
-                                style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
-                            />
-                            {showAvatar ? (
-                                <img
-                                    src={account.avatar}
-                                    alt=""
-                                    loading="lazy"
-                                    decoding="async"
-                                    onError={() => setAvatarFailed(true)}
-                                    data-theme-part="account-avatar-image"
-                                    className="absolute inset-0 h-full w-full rounded-[inherit] object-cover z-10"
-                                    style={{ filter: 'var(--theme-avatar-filter, url(#squircle))' }}
-                                />
-                            ) : (
-                                <span className="relative z-10 text-xs font-bold text-muted-foreground">
-                                    {account?.emoji ? account.emoji : userName[0]?.toUpperCase()}
-                                </span>
-                            )}
-                        </div>
+                        <ItemAccountAvatar avatar={account?.avatar} emoji={account?.emoji} userName={userName} showAvatar={showAvatar} onError={() => setAvatarFailed(true)} />
                         <span className="min-w-0 truncate text-xs font-semibold text-muted-foreground" title={connectionLabel ? `${userName} · ${connectionLabel}` : undefined}>{userName}</span>
                     </div>
                     <span className="text-xs text-muted-foreground/60 font-mono">

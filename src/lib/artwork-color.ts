@@ -5,7 +5,7 @@
 // (images.metahub.space) cannot be read and fall back to the neutral card chrome.
 const SAMPLE_SIZE = 24
 
-export interface Rgb {
+interface Rgb {
     r: number
     g: number
     b: number
@@ -75,17 +75,17 @@ export function dominantColorFromImageUrl(url: string): Promise<Rgb | null> {
     })
 }
 
-export function luminance({ r, g, b }: Rgb): number {
+function luminance({ r, g, b }: Rgb): number {
     const lin = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 }
 
-export function contrastRatio(a: Rgb, b: Rgb): number {
+function contrastRatio(a: Rgb, b: Rgb): number {
     const l1 = luminance(a), l2 = luminance(b)
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-export function mix(a: Rgb, b: Rgb, t: number): Rgb {
+function mix(a: Rgb, b: Rgb, t: number): Rgb {
     return {
         r: Math.round(a.r + (b.r - a.r) * t),
         g: Math.round(a.g + (b.g - a.g) * t),

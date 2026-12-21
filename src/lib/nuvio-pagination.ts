@@ -29,7 +29,7 @@ export interface NuvioPageResult {
     total: number | null
 }
 
-export interface NuvioPagedRows {
+interface NuvioPagedRows {
     rows: Array<Record<string, unknown>>
     complete: boolean
 }

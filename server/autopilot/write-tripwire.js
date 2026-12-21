@@ -14,14 +14,14 @@ const REMINDER_MS = 15 * 60 * 1000
 const MB = 1024 * 1024
 
 // Derivation behind the 0 (auto) defaults; the arithmetic is documented on the env vars in lib/env.js.
-export const TRIPWIRE_DEFAULTS = Object.freeze({
+const TRIPWIRE_DEFAULTS = Object.freeze({
     statementFloor: 600,
     statementsPerRule: 20,
     byteFloor: 50 * MB,
     bytesPerRule: 1 * MB,
 })
 
-export const OWNER_BUDGET_DEFAULTS = Object.freeze({
+const OWNER_BUDGET_DEFAULTS = Object.freeze({
     statementsPerHour: 300,
     addonListBytesPerHour: 32 * MB,
     maxOwners: 10000,
@@ -34,7 +34,7 @@ const LEADING_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|\()+/
 const READ_VERB = /^(select|explain|show|values)\b/i
 const CTE_WRITE = /\b(insert|update|delete|merge)\b/i
 
-export class AutopilotSafeModeError extends Error {
+class AutopilotSafeModeError extends Error {
     constructor() {
         super('Autopilot is in write safe mode')
         this.name = 'AutopilotSafeModeError'
@@ -43,7 +43,7 @@ export class AutopilotSafeModeError extends Error {
 }
 
 // Deny by default: anything that is not a plain read counts as a write.
-export const classifyStatement = (sql) => {
+const classifyStatement = (sql) => {
     const text = String(sql ?? '').replace(LEADING_NOISE, '')
     let write = true
     if (READ_VERB.test(text)) write = false
@@ -55,7 +55,7 @@ export const classifyStatement = (sql) => {
 
 // A multi-row VALUES write is one statement but many rows: charge the real row count so
 // a batched runaway loop cannot buy 100x headroom. Only the leading tuple list counts.
-export const valuesRowCount = (sql) => {
+const valuesRowCount = (sql) => {
     const text = String(sql ?? '')
     const match = /\bvalues\b/i.exec(text)
     if (!match) return 0
@@ -90,7 +90,7 @@ export const valuesRowCount = (sql) => {
     return rows
 }
 
-export const paramBytes = (params) => {
+const paramBytes = (params) => {
     if (!Array.isArray(params)) return 0
     let total = 0
     for (const p of params) {
@@ -119,7 +119,7 @@ const readConfig = (env) => ({
 
 const defaultAlertFetch = (url, init) => guardedFetch(url, { ...init, discardBody: true, totalTimeoutMs: 10000 })
 
-export function createWriteTripwire({ env = process.env, now = () => Date.now(), fetch: alertFetch = defaultAlertFetch, logger = console } = {}) {
+function createWriteTripwire({ env = process.env, now = () => Date.now(), fetch: alertFetch = defaultAlertFetch, logger = console } = {}) {
     let config = null
     const cfg = () => (config ??= readConfig(env))
     let log = logger
@@ -243,7 +243,7 @@ export function createWriteTripwire({ env = process.env, now = () => Date.now(),
 
 // Rolling per-owner budget for user-initiated writes, in 5-minute buckets. Owners are kept in LRU order and
 // idle owners fall off after an hour, so the map stays bounded by maxOwners.
-export function createOwnerBudget({ env = process.env, now = () => Date.now(), maxOwners = OWNER_BUDGET_DEFAULTS.maxOwners } = {}) {
+function createOwnerBudget({ env = process.env, now = () => Date.now(), maxOwners = OWNER_BUDGET_DEFAULTS.maxOwners } = {}) {
     let config = null
     const cfg = () => (config ??= {
         enabled: tripwireEnabled(env),
@@ -400,7 +400,7 @@ const guardConn = (conn, gate) => ({
 
 // The only db handle the engine sees. Calls resolve on the target at call time so test instrumentation still
 // applies; the raw SQLite client and statement cache are not reachable through it.
-export function guardDb(target, gate = gated) {
+function guardDb(target, gate = gated) {
     return Object.freeze({
         get type() { return target.type },
         get isHealthy() { return target.isHealthy },

@@ -5,7 +5,7 @@ interface TickerEnv {
     onVisible: (fn: () => void) => () => void
 }
 
-export interface SharedTicker {
+interface SharedTicker {
     subscribe: (fn: () => void) => () => void
     size: () => number
 }

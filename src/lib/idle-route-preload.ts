@@ -5,7 +5,7 @@
 // route stays covered by hover/intent prefetch. Skipped on Save-Data and slow
 // connections.
 
-export const IDLE_PRELOAD_ROUTES: readonly string[] = [
+const IDLE_PRELOAD_ROUTES: readonly string[] = [
     '/saved-addons',
     '/activity',
     '/',
@@ -29,7 +29,7 @@ export function shouldSkipIdlePreload(connection: IdlePreloadConnection | undefi
 
 export const INTENT_PREFETCH_DELAY_MS = 100
 
-export interface IntentPrefetchOptions {
+interface IntentPrefetchOptions {
     /** Sustained-hover/focus dwell before firing; rapid leave cancels (default 100). */
     delayMs?: number
     connection?: () => IdlePreloadConnection | undefined
@@ -80,7 +80,7 @@ export function createIntentPrefetchScheduler(options: IntentPrefetchOptions): I
     }
 }
 
-export interface IdlePreloadOptions {
+interface IdlePreloadOptions {
     routes?: readonly string[]
     /** Returns the route loader's promise when it exposes one; the next route waits for it. */
     preload: (path: string) => unknown

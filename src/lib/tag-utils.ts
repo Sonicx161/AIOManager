@@ -1,4 +1,4 @@
-export const TAG_PALETTE = [
+const TAG_PALETTE = [
     { bg: 'rgba(99,102,241,0.2)', text: 'color-mix(in srgb, #a5b4fc var(--tag-color-strength, 100%), hsl(var(--card-foreground)))', border: 'rgba(99,102,241,0.3)' },
     { bg: 'rgba(8,145,178,0.2)', text: 'color-mix(in srgb, #67e8f9 var(--tag-color-strength, 100%), hsl(var(--card-foreground)))', border: 'rgba(8,145,178,0.3)' },
     { bg: 'rgba(5,150,105,0.2)', text: 'color-mix(in srgb, #6ee7b7 var(--tag-color-strength, 100%), hsl(var(--card-foreground)))', border: 'rgba(5,150,105,0.3)' },

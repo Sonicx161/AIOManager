@@ -141,7 +141,7 @@ const dnsCache = new Map()
 
 const inFlightLookups = new Map()
 
-export const resolveAndValidateHost = async (hostname) => {
+const resolveAndValidateHost = async (hostname) => {
     if (ALLOW_PRIVATE) return true
     const host = String(hostname || '').toLowerCase().replace(/^\[(.+)\]$/, '$1')
     if (!host) return false

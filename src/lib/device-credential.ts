@@ -8,7 +8,7 @@ const MAGIC = new Uint8Array([0x41, 0x49, 0x44, 0x31])
 const FORMAT_VERSION = 1
 const HEADER_LENGTH = MAGIC.length + 1 + 4
 
-export class DeviceCredentialError extends Error {
+class DeviceCredentialError extends Error {
     constructor(message: string) {
         super(message)
         this.name = 'DeviceCredentialError'
@@ -22,22 +22,12 @@ export interface DeviceSecretBundle {
     syncKey?: Uint8Array
 }
 
-export interface DeviceBlobAad {
+interface DeviceBlobAad {
     v: 1
     alg: 'A256GCM'
     accountUUID: string
     deviceId: string
     createdAt: string
-}
-
-export interface DeviceSecretEnrollmentResult {
-    deviceSecret: Uint8Array
-    credentialId?: Uint8Array
-}
-
-export interface DeviceSecretSource {
-    tier: 'idb' | 'prf'
-    create(accountUUID: string): Promise<DeviceSecretEnrollmentResult>
 }
 
 

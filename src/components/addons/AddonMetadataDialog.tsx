@@ -446,7 +446,6 @@ export function AddonMetadataDialog({
                             </div>
 
                             <ManifestJSONEditor
-                                embedded
                                 manifest={addon.manifest}
                                 onSave={async (newManifest) => {
                                     await useAccountStore.getState().updateAddonSettings(

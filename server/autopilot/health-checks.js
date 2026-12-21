@@ -52,7 +52,7 @@ const UNDICI_CONNECT_TIMEOUT_MS = 5000
 
 // Default probe transport: connect-time SSRF guard (no fail-open), no redirect following, headers plus the
 // first PEEK_BYTES of the body. The caller's abort rejects as an AbortError; transport failures keep their code.
-export const guardedProbeFetch = async (url, { method = 'GET', headers, signal, redirect = 'manual', timeoutMs = PROBE_TIMEOUT_MS, onLookup = null } = {}) => {
+const guardedProbeFetch = async (url, { method = 'GET', headers, signal, redirect = 'manual', timeoutMs = PROBE_TIMEOUT_MS, onLookup = null } = {}) => {
     try {
         return await guardedFetch(String(url), {
             method, headers, signal, redirect, maxHops: 0, peekBytes: PEEK_BYTES, clockFromLookup: true, onLookup,
@@ -65,7 +65,7 @@ export const guardedProbeFetch = async (url, { method = 'GET', headers, signal, 
 }
 
 // Manifest transport: the same connect-time guard, reading the body up to the size cap.
-export const guardedManifestProbeFetch = async (url, { method = 'GET', headers, signal, redirect = 'manual', timeoutMs = PROBE_TIMEOUT_MS } = {}) => {
+const guardedManifestProbeFetch = async (url, { method = 'GET', headers, signal, redirect = 'manual', timeoutMs = PROBE_TIMEOUT_MS } = {}) => {
     try {
         return await guardedFetch(String(url), {
             method, headers, signal, redirect, maxHops: 0, maxBytes: MANIFEST_PROBE_MAX_BYTES,
@@ -78,7 +78,7 @@ export const guardedManifestProbeFetch = async (url, { method = 'GET', headers, 
 }
 
 // The URL Stremio installs from: chain entries are transport URLs, normally already ending in manifest.json.
-export const manifestUrlFor = (url) => {
+const manifestUrlFor = (url) => {
     if (/\/manifest\.json(?:[?#]|$)/i.test(String(url))) return String(url)
     try {
         const u = new URL(url)

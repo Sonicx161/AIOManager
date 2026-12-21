@@ -48,7 +48,7 @@ export function recentChangesFor(changelog: AddonChangelogEntry[], accountId: st
 }
 
 // Same lookup as AddonChangelog: current addon by normalized URL, then by manifest id.
-export function resolveChangelogAddon<T extends ChipAddon>(entry: AddonChangelogEntry, addons: readonly T[]): T | null {
+function resolveChangelogAddon<T extends ChipAddon>(entry: AddonChangelogEntry, addons: readonly T[]): T | null {
   if (!entry.addonUrl && !entry.addonId) return null
   const entryUrl = entry.addonUrl ? normalizeAddonUrl(entry.addonUrl) : null
   if (entryUrl) {
@@ -62,7 +62,7 @@ export function resolveChangelogAddon<T extends ChipAddon>(entry: AddonChangelog
   return null
 }
 
-export function changeActionLabel(action: AddonChangelogEntry['action']): string {
+function changeActionLabel(action: AddonChangelogEntry['action']): string {
   if (action === 'installed') return 'Newly installed'
   if (action === 'removed') return 'Removed from account'
   if (action === 'replaced') return 'URL replaced'
@@ -70,7 +70,7 @@ export function changeActionLabel(action: AddonChangelogEntry['action']): string
 }
 
 // Always masked: first host label only, never protocol, path, query or credentials.
-export function maskChangeUrl(url: string): string {
+function maskChangeUrl(url: string): string {
   try {
     const parts = new URL(url).hostname.split('.')
     const rest = parts.slice(1).map(p => '*'.repeat(p.length)).join('.')
@@ -80,7 +80,7 @@ export function maskChangeUrl(url: string): string {
   }
 }
 
-export interface ChangeEntryView {
+interface ChangeEntryView {
   id: string
   name: string
   logo?: string
@@ -106,7 +106,7 @@ export function changeCountLabel(count: number): string {
   return `${count} change${count !== 1 ? 's' : ''} in the last 24h`
 }
 
-export interface RuleStatusView {
+interface RuleStatusView {
   id: string
   name: string
   failedOver: boolean
@@ -120,7 +120,7 @@ function addonNameFor(url: string | undefined, addons: readonly ChipAddon[]): st
   return match?.metadata?.customName || match?.manifest?.name || null
 }
 
-export function isRuleFailedOver(rule: ChipRule): boolean {
+function isRuleFailedOver(rule: ChipRule): boolean {
   return rule.activeUrl !== rule.priorityChain?.[0]
 }
 

@@ -4,7 +4,7 @@ export type OriginalDetails = { name?: string; logo?: string; description?: stri
 type DetailKey = keyof OriginalDetails
 type CustomKey = 'customName' | 'customLogo' | 'customDescription'
 
-export const DETAIL_FIELD_MAP: Record<CustomKey, DetailKey> = {
+const DETAIL_FIELD_MAP: Record<CustomKey, DetailKey> = {
     customName: 'name',
     customLogo: 'logo',
     customDescription: 'description',

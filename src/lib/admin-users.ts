@@ -7,7 +7,7 @@
 
 export type StatusTone = 'ok' | 'info' | 'muted' | 'idle' | 'warn'
 
-export interface UserStatus {
+interface UserStatus {
     label: string
     tone: StatusTone
 }

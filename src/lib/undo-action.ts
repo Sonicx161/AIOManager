@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_TOAST_DURATION, dismissToast, toast } from '../hooks/use-toast.ts'
 
-export interface UndoableOptions {
+interface UndoableOptions {
   scope: string
   ids: string[]
   title: string
@@ -14,7 +14,7 @@ export interface UndoableOptions {
   onUnload?: 'cancel' | 'commit'
 }
 
-export interface UndoHandle {
+interface UndoHandle {
   cancel: () => boolean
   commitNow: () => Promise<void>
   settled: () => boolean
@@ -83,7 +83,7 @@ function bindUnload() {
   window.addEventListener('pagehide', () => flushUndoables())
 }
 
-export function flushUndoables() {
+function flushUndoables() {
   for (const p of [...active]) {
     if (p.unload === 'commit') p.commitNow().catch(() => {})
     else p.cancel()

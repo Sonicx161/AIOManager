@@ -10,14 +10,14 @@ function coarsePointerMedia(): MediaQueryList | null {
 }
 
 /** Subscribe to primary-pointer changes so the UI reacts when a device is docked or undocked. */
-export function subscribeCoarsePointer(onChange: () => void): () => void {
+function subscribeCoarsePointer(onChange: () => void): () => void {
     const media = coarsePointerMedia()
     if (!media) return () => {}
     media.addEventListener('change', onChange)
     return () => media.removeEventListener('change', onChange)
 }
 
-export function coarsePointerSnapshot(): boolean {
+function coarsePointerSnapshot(): boolean {
     return coarsePointerMedia()?.matches ?? false
 }
 

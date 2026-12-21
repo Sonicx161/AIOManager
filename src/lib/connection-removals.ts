@@ -21,7 +21,7 @@ export const CONNECTION_REMOVAL_MAX_ENTRIES = 200
 export const PERMANENT_CONNECTION_REMOVAL = Number.MAX_SAFE_INTEGER
 
 // The stored/synced removal state (a structural slice of Account).
-export interface ConnectionRemovalState {
+interface ConnectionRemovalState {
     deletedConnections: ConnectionRemovals
     restoredConnections: ConnectionRestores
 }
@@ -63,7 +63,7 @@ export function acknowledgeConnectionRestores(state: PartialConnectionRemovalSta
 // mergeAddonDeletionState: an acknowledgement at or past a removal drops it, so a
 // restore on one device cannot be undone by a stale marker from another. The joint
 // bounds (TTL + count cap) are applied at the end.
-export function mergeConnectionRemovalState(
+function mergeConnectionRemovalState(
     local: PartialConnectionRemovalState | undefined,
     remote: PartialConnectionRemovalState | undefined,
     now = Date.now(),

@@ -3,29 +3,27 @@ import { AlertCircle, Loader2, Lock, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-export function SectionCard({ title, description, action, footer, children, className, tone = 'default' }: {
+export function SectionCard({ title, description, action, footer, children, className }: {
     title?: ReactNode
     description?: ReactNode
     action?: ReactNode
     footer?: ReactNode
     children?: ReactNode
     className?: string
-    tone?: 'default' | 'destructive'
 }) {
     return (
         <section
             data-theme-part="panel"
-            data-theme-tone={tone === 'destructive' ? 'status' : undefined}
             className={cn(
                 'flex min-w-0 flex-col rounded-2xl border shadow-sm',
-                tone === 'destructive' ? 'border-destructive/30 bg-destructive/5' : 'border-border/40 bg-card/50',
+                'border-border/40 bg-card/50',
                 className,
             )}
         >
             {(title || action) && (
                 <div className="flex flex-wrap items-start gap-3 px-4 pt-4">
                     <div className="min-w-0 flex-1">
-                        {title && <h3 className={cn('text-sm font-semibold', tone === 'destructive' && 'text-destructive')}>{title}</h3>}
+                        {title && <h3 className="text-sm font-semibold">{title}</h3>}
                         {description && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>}
                     </div>
                     {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}

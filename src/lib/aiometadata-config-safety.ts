@@ -15,6 +15,8 @@
 //     dead OAuth token references (traktTokenId/simklTokenId/simklUser and
 //     jellyfinUsers card token refs) during validation.
 
+import { stableStringify } from './stable-stringify'
+
 export type AIOMetadataConfig = Record<string, unknown>
 
 export const AIOMETADATA_SESSION_KEYS = ['sessionId', 'configHash', 'configVersion', 'lastModified'] as const
@@ -73,7 +75,7 @@ export class AIOMetadataConfigConflictError extends Error {
 }
 
 
-export interface AIOMetadataUpstreamResponse {
+interface AIOMetadataUpstreamResponse {
     success?: boolean
     code?: unknown
     configVersion?: unknown
@@ -147,31 +149,6 @@ export function interpretAIOMetadataUpdateFailure(json: AIOMetadataUpstreamRespo
 
 // -- Readback verification ----------------------------------------------------
 
-function stableStringify(value: unknown): string {
-    const normalize = (input: unknown, ancestors = new WeakSet<object>()): unknown => {
-        if (input === undefined) return undefined
-        if (input === null || typeof input !== 'object') return input
-        const objectInput = input as object
-        if (ancestors.has(objectInput)) return '[Circular]'
-        ancestors.add(objectInput)
-        try {
-            if (Array.isArray(input)) {
-                return input.map((item) => normalize(item, ancestors)).filter((item) => item !== undefined)
-            }
-            return Object.keys(input as Record<string, unknown>)
-                .sort()
-                .reduce<Record<string, unknown>>((acc, key) => {
-                    const next = normalize((input as Record<string, unknown>)[key], ancestors)
-                    if (next !== undefined) acc[key] = next
-                    return acc
-                }, {})
-        } finally {
-            ancestors.delete(objectInput)
-        }
-    }
-    return JSON.stringify(normalize(value))
-}
-
 function readPath(config: AIOMetadataConfig | undefined, path: string): unknown {
     if (!config) return undefined
     let current: unknown = config
@@ -223,7 +200,7 @@ function isServerRewritten(path: string): boolean {
     return (AIOMETADATA_SERVER_REWRITTEN_KEYS as readonly string[]).includes(top)
 }
 
-export interface AIOMetadataReadbackVerification {
+interface AIOMetadataReadbackVerification {
     ok: boolean
     /** Requested fields whose stored value differs from the planned value. */
     mismatchedFields: string[]

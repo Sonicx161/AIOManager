@@ -22,7 +22,7 @@
 //   - There is no compare-and-swap: every apply re-opens the session (remote-user pin), re-reads
 //     the row immediately before the Put, and verifies the saved row with an exact readback.
 import type { MigrationWriteResult, WatchStateDestination, WatchStatePatch, WatchStateRecord } from './types.ts'
-import { canonicalWatchIdentity, hasSavedWatchState, sourceTime, watchFingerprint } from './records.ts'
+import { canonicalWatchIdentity, epochMs, finiteNumber, hasSavedWatchState, intOrUndefined, isRecord, positiveDuration, watchFingerprint } from './records.ts'
 import { skippedNoIdRowsNote } from './source-stremio.ts'
 import { decodeStremioVisibleIndices, encodeWatchedBitfield } from '../watched-bitfield.ts'
 import { isLiveLibraryRow } from '../stremio-liveness.ts'
@@ -79,29 +79,7 @@ const ALREADY_SAVED = 'The destination already has the selected state. Nothing w
 const BAD_TARGET = 'The destination target could not be interpreted. Preview again.'
 const BAD_RESUME = 'The resume point could not be copied exactly.'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function finiteNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function intOrUndefined(value: unknown): number | undefined {
-    return Number.isSafeInteger(value) ? (value as number) : undefined
-}
-
-function positiveDuration(value: unknown): number | null {
-    const number = finiteNumber(value)
-    return number !== null && number > 0 ? number : null
-}
-
 /** Millisecond epochs only; values before 1973 cannot be honest playback dates. */
-function epochMs(value: unknown): number | null {
-    const time = sourceTime(value)
-    return time !== null && time >= 100_000_000_000 ? time : null
-}
-
 function libraryEntries(result: unknown): unknown[] {
     if (Array.isArray(result)) return result
     if (isRecord(result) && Array.isArray(result.library)) return result.library

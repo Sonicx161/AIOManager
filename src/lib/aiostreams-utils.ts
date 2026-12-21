@@ -2,6 +2,7 @@ import { AddonDescriptor } from '@/types/addon'
 import { useVaultStore } from '@/store/vaultStore'
 import type { VaultKey } from '@/types/vault'
 import { findAddonVaultEntry } from './addon-vault-entry'
+import { sortConfigSections } from './config-section-sort'
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { useAccountStore } from '@/store/accountStore'
@@ -188,18 +189,6 @@ export async function fetchAIOStreamsStatus(
     }
 }
 
-export const SERVICE_VAULT_MAP: Record<string, string> = {
-    realdebrid: 'real-debrid',
-    premiumize: 'premiumize',
-    torbox: 'torbox',
-    alldebrid: 'alldebrid',
-    debridlink: 'debrid-link',
-    putio: 'other',
-    easydebrid: 'other',
-    offcloud: 'other',
-    pikpak: 'other',
-}
-
 
 const SYSTEM_KEYS = new Set([
     ...AIOSTREAMS_RUNTIME_CONFIG_KEYS,
@@ -311,19 +300,7 @@ export function getConfigSections(config: Record<string, unknown>): ConfigSectio
     }
 
     const categoryOrder: ConfigCategory[] = ['section', 'toggle', 'filter', 'key']
-    sections.sort((a, b) => {
-        const ai = categoryOrder.indexOf(a.category)
-        const bi = categoryOrder.indexOf(b.category)
-        if (ai !== bi) return ai - bi
-        if (a.category === 'section' && b.category === 'section') {
-            const aKnown = a.key in KNOWN_SECTIONS ? 0 : 1
-            const bKnown = b.key in KNOWN_SECTIONS ? 0 : 1
-            if (aKnown !== bKnown) return aKnown - bKnown
-        }
-        return a.label.localeCompare(b.label)
-    })
-
-    return sections
+    return sortConfigSections(sections, categoryOrder, KNOWN_SECTIONS)
 }
 
 export function getConfigStats(config: Record<string, unknown>): { sections: number; filters: number; toggles: number; keys: number; total: number } {
@@ -569,13 +546,3 @@ export async function removeAIOStreamsAccessKey(baseUrl: string, uuid: string): 
     const existing = findAIOStreamsAccessKeyEntry(useVaultStore.getState().keys, baseUrl, uuid)
     if (existing) await useVaultStore.getState().removeKey(existing.id)
 }
-
-export const PREDEFINED_FORMATTERS = [
-    { id: 'torrentio', label: 'Torrentio', description: 'Classic format with resolution, tags, and service info' },
-    { id: 'torbox', label: 'TorBox', description: 'Clean format with quality, size, and language details' },
-    { id: 'gdrive', label: 'GDrive', description: 'Detailed format with emojis for quality, tags, and technical info' },
-    { id: 'light-gdrive', label: 'Light GDrive', description: 'Compact GDrive variant with title and essential info' },
-    { id: 'minimalistic-gdrive', label: 'Minimalistic', description: 'Ultra-minimal resolution and quality only' },
-    { id: 'prism', label: 'Prism', description: 'Resolution-focused with comprehensive technical breakdown' },
-    { id: 'tamtaro', label: 'Tamtaro', description: 'Unicode-styled with small caps and detailed metadata' },
-] as const

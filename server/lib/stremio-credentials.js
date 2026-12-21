@@ -9,14 +9,14 @@ const STREMIO_CRED_PREDICATE = "(credential_type = 'stremio' OR credential_type 
 // 'realstream' rows are ignored, and keyless rows are not usable credentials.
 const PLATFORM_CRED_PREDICATE = "(credential_type IS NULL OR credential_type <> 'realstream') AND auth_key IS NOT NULL AND auth_key <> ''"
 
-export function normalizeCredentialPlatform(credentialType) {
+function normalizeCredentialPlatform(credentialType) {
     const platform = String(credentialType || '').trim().toLowerCase()
     return platform || 'stremio'
 }
 
 // A sealed native bundle carries its own enabled flag; a disabled or unreadable
 // bundle is stored but not usable, so it never advertises server readability.
-export function platformCredentialEnabled(credentialType, authKey) {
+function platformCredentialEnabled(credentialType, authKey) {
     const platform = normalizeCredentialPlatform(credentialType)
     if (platform === 'stremio') return true
     if (!authKey) return false

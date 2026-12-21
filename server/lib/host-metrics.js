@@ -10,7 +10,7 @@ const mb = (n) => Math.round((n / 1048576) * 10) / 10
 const share = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
 
 // Busy share of CPU time between two os.cpus() snapshots; null when not computable.
-export function cpuBusyPct(prev, next) {
+function cpuBusyPct(prev, next) {
     if (!Array.isArray(prev) || !Array.isArray(next) || prev.length === 0 || prev.length !== next.length) return null
     let busy = 0
     let total = 0

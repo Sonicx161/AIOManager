@@ -10,7 +10,7 @@ export function isStaleKeptResult(result: Pick<MigrationResult, 'status' | 'stal
     return result.status === 'conflict' && result.stale === true
 }
 
-export interface MigrationResultCounts {
+interface MigrationResultCounts {
     imported: number
     kept: number
     unconfirmed: number
@@ -48,7 +48,7 @@ export function resultExplanation(result: MigrationResult): string {
     return resultDescriptions[result.status]
 }
 
-export interface RatingFavoriteFieldCounts {
+interface RatingFavoriteFieldCounts {
     /** Written and confirmed by the destination's own readback. */
     copied: number
     /** The destination already had the requested value; nothing was written. */
@@ -63,7 +63,7 @@ export interface RatingFavoriteFieldCounts {
     notRun: number
 }
 
-export interface RatingFavoriteCounts {
+interface RatingFavoriteCounts {
     ratings: RatingFavoriteFieldCounts
     favorites: RatingFavoriteFieldCounts
 }

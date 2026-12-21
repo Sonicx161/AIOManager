@@ -12,7 +12,7 @@ type PaletteComponent = ComponentType<{ initiallyOpen?: boolean }>
 // Extracted for tests: dedupe concurrent loads into one in-flight promise. A
 // failed load clears the cache so the next open retries instead of caching the
 // rejection for the whole tab session.
-export function createPaletteChunkLoader(load: () => Promise<PaletteComponent>): () => Promise<PaletteComponent> {
+function createPaletteChunkLoader(load: () => Promise<PaletteComponent>): () => Promise<PaletteComponent> {
     let promise: Promise<PaletteComponent> | null = null
     return () => {
         if (promise) return promise

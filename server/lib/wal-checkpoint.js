@@ -14,7 +14,7 @@ export const WAL_CHECKPOINT_BYTES_THRESHOLD = 8 * 1024 * 1024
 
 const state = { lastCheckpointAt: Date.now(), bytesSinceCheckpoint: 0, checkpointScheduled: false }
 
-export function shouldCheckpointWal({ now, lastCheckpointAt, bytesSinceCheckpoint }) {
+function shouldCheckpointWal({ now, lastCheckpointAt, bytesSinceCheckpoint }) {
     if (bytesSinceCheckpoint <= 0) return false
     if (bytesSinceCheckpoint >= WAL_CHECKPOINT_BYTES_THRESHOLD) return true
     return now - lastCheckpointAt >= WAL_CHECKPOINT_MIN_INTERVAL_MS

@@ -3,7 +3,7 @@ export const POLL_MAX_MS = 300_000
 export const POLL_STABLE_THRESHOLD = 3
 export const STATE_PULL_MAX_AGE_MS = 270_000
 
-export interface PollCadence {
+interface PollCadence {
     intervalMs: () => number
     recordCycle: (switched: boolean) => void
     reset: () => void
@@ -63,7 +63,7 @@ export function readReportedCount(value: unknown): number | null {
     return Math.floor(value)
 }
 
-export interface AutopilotPullDecision {
+interface AutopilotPullDecision {
     /** Total owner rules reported by the pulse (active + inactive); null on older servers. */
     ruleCount: number | null
     /** Active-only count, the only presence signal older servers report. */

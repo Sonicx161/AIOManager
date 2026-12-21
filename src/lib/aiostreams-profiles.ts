@@ -4,7 +4,7 @@ export type AIOStreamsProfilesLayout = 'profiles' | 'legacy' | 'none'
 
 type RecordValue = Record<string, unknown>
 
-export interface AIOStreamsProfile {
+interface AIOStreamsProfile {
     id: string
     owner: boolean
     name?: string
@@ -23,7 +23,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const isOwnerEntry = (entry: unknown) => isRecord(entry) && entry.id === OWNER_PROFILE_ID
 const stringList = (value: unknown): string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
 
-export function profilesLayout(userData: unknown): AIOStreamsProfilesLayout {
+function profilesLayout(userData: unknown): AIOStreamsProfilesLayout {
     if (!isRecord(userData)) return 'none'
     if (Array.isArray(userData.profiles)) return 'profiles'
     const jellyfin = userData.jellyfin
@@ -134,7 +134,7 @@ export function addProfile(userData: RecordValue, profile: RecordValue & { id: s
 }
 
 // Port of upstream migrateProfiles (AIOStreams packages/core/src/utils/profiles.ts); mutates config.
-export function migrateLegacyProfiles(config: unknown): void {
+function migrateLegacyProfiles(config: unknown): void {
     if (!isRecord(config)) return
     const jellyfin = config.jellyfin
     if (!isRecord(jellyfin) || (!jellyfin.primary && !jellyfin.personas)) return
@@ -226,7 +226,7 @@ function lockedProfileIds(userData: unknown): Set<string> {
     return locked
 }
 
-export interface AIOStreamsQuickAddUser {
+interface AIOStreamsQuickAddUser {
     id: string
     owner: boolean
     name: string

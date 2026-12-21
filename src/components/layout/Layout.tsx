@@ -62,7 +62,7 @@ export function Layout({ children }: LayoutProps) {
       <SyncIdReminder />
       <ReauthBanner />
       <Header />
-      <main id="main-content" className="relative z-10 max-w-[1800px] mx-auto w-full px-4 py-6 md:py-10 flex-1 overflow-y-auto md:overflow-visible">{children}</main>
+      <main id="main-content" className="relative z-10 max-w-[1800px] mx-auto w-full px-4 py-6 md:py-10 flex-1 overflow-y-auto md:overflow-visible md:min-h-[calc(100dvh-10rem)]">{children}</main>
       <MobileBottomNav />
       <Footer className="hidden md:block" />
       <LazyCommandPalette />

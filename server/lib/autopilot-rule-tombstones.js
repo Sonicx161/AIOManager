@@ -69,7 +69,7 @@ export async function recordRuleTombstones(conn, owner, entries, now = Date.now(
     return recorded
 }
 
-export async function purgedRuleIds(conn, owner, ruleIds) {
+async function purgedRuleIds(conn, owner, ruleIds) {
     const ids = [...new Set((ruleIds || []).filter(id => typeof id === 'string' && id))]
     const purged = new Set()
     if (!owner || ids.length === 0) return purged

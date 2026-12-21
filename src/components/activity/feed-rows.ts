@@ -221,11 +221,6 @@ export function sortFeedItems(items: ActivityItem[], nowStatuses?: NowStatusMap)
     return sorted
 }
 
-/** Same grouping semantics the feed always had: newest-first, one bucket per calendar day, invalid timestamps last; undated saved state gets its own explicit trailing bucket instead of borrowing the observation-time day. */
-export function groupByDate(items: ActivityItem[], nowStatuses?: NowStatusMap): DateGroup[] {
-    return groupSortedByDate(sortFeedItems(items, nowStatuses), localTimeZoneKey())
-}
-
 /** Group already-sorted items without re-sorting (a sorted prefix stays sorted). */
 // Calendar-day strings are pure per (item, zone); the overlay republishes the
 // feed with replaced copies, so a WeakMap keeps grouping O(n) cheap lookups.

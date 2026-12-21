@@ -64,7 +64,7 @@ const SEASON_EPISODE_SUFFIX = /:\d+:\d+$/
 
 // Leftover series event from an older build: no season, episode 0/missing, video_id equal to
 // the item id and no playback of any kind. It is a saved-state shadow, never a watch.
-export function isBareSeriesEvent(e: Pick<WatchEvent, 'type' | 'itemId' | 'video_id' | 'season' | 'episode' | 'time_watched' | 'time_watched_delta' | 'duration' | 'backfill' | 'flaggedWatched'>): boolean {
+function isBareSeriesEvent(e: Pick<WatchEvent, 'type' | 'itemId' | 'video_id' | 'season' | 'episode' | 'time_watched' | 'time_watched_delta' | 'duration' | 'backfill' | 'flaggedWatched'>): boolean {
     if (e.type !== 'series' && e.type !== 'anime' && e.type !== 'episode') return false
     if (e.backfill) return false
     if (e.season != null) return false

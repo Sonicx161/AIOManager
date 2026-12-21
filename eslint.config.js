@@ -10,7 +10,7 @@ export default [
   {
     // The old `eslint . --ext ts,tsx` only ever linted TypeScript. ESLint 10
     // lints JS by default, so keep the same file scope explicitly.
-    ignores: ['dist/**', '**/*.js', '**/*.mjs', '**/*.cjs', '**/*.jsx'],
+    ignores: ['dist/**', '.source/**', '**/*.js', '**/*.mjs', '**/*.cjs', '**/*.jsx'],
   },
   {
     ...js.configs.recommended,

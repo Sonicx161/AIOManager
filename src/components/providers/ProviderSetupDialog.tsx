@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/select'
 import { testHydraEndpoint } from '@/api/hydra-providers'
 import { friendlyError } from './friendly-error'
+import { StepIndicators } from './StepIndicators'
 import type { HydraDriverConfig, HydraStatus } from '@/types/provider'
 import {
     Check,
@@ -29,7 +30,7 @@ import {
     Plug,
 } from 'lucide-react'
 import { useState, useCallback, useRef } from 'react'
-import { cn, maskUrlLevel } from '@/lib/utils'
+import { maskUrlLevel } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
 
 type WizardStep = 'details' | 'test' | 'confirm'
@@ -146,8 +147,6 @@ export function ProviderSetupDialog({ open, onOpenChange, onComplete, onBackToPi
         }
     }
 
-    const stepIndex = STEP_INDICATORS.findIndex(s => s.step === step)
-
     return (
         <Dialog open={open} onOpenChange={handleClose}>
             <DialogContent className="max-w-lg">
@@ -158,38 +157,7 @@ export function ProviderSetupDialog({ open, onOpenChange, onComplete, onBackToPi
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="flex items-center gap-2 mt-2">
-                    {STEP_INDICATORS.map((s, i) => {
-                        const active = s.step === step
-                        const done = i < stepIndex
-                        return (
-                            <div key={s.step} className="flex items-center gap-2 flex-1">
-                                <div
-                                    className={cn(
-                                        'flex items-center justify-center h-7 w-7 rounded-full text-xs font-bold shrink-0 transition-colors',
-                                        active ? 'bg-primary text-primary-foreground' :
-                                        done ? 'bg-success/20 text-success' :
-                                        'bg-muted text-muted-foreground'
-                                    )}
-                                >
-                                    {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
-                                </div>
-                                <span className={cn(
-                                    'text-xs font-medium truncate',
-                                    active ? 'text-foreground' : 'text-muted-foreground'
-                                )}>
-                                    {s.label}
-                                </span>
-                                {i < STEP_INDICATORS.length - 1 && (
-                                    <div className={cn(
-                                        'flex-1 h-px',
-                                        done ? 'bg-success/40' : 'bg-border'
-                                    )} />
-                                )}
-                            </div>
-                        )
-                    })}
-                </div>
+                <StepIndicators steps={STEP_INDICATORS} step={step} />
 
                 <div className="min-h-[200px]">
                     {step === 'details' && (

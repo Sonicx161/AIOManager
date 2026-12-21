@@ -3,11 +3,11 @@ import { useAccountStore } from '@/store/accountStore'
 import { useVaultStore } from '@/store/vaultStore'
 import { isAIOMetadataAddon, parseAIOMetadataUrl, getStoredAIOMetadataPassword } from '@/lib/aiometadata-utils'
 
-export interface AIOMetadataInstanceAccount {
+interface AIOMetadataInstanceAccount {
     accountId: string
 }
 
-export interface AIOMetadataInstance {
+interface AIOMetadataInstance {
     baseUrl: string
     uuid: string
     addonName: string

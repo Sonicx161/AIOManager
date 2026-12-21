@@ -12,7 +12,7 @@ export interface MetaDiff {
     unchangedIds: string[]
 }
 
-export function diffMeta(
+function diffMeta(
     cached: Record<string, number> | undefined,
     meta: Array<[string, number]> | null | undefined
 ): MetaDiff {
@@ -40,7 +40,7 @@ export const DEFAULT_DIFF_RATIO_THRESHOLD = 0.35
 
 export type FullReadReason = 'no-meta' | 'empty-meta' | 'periodic' | 'large-diff' | 'generation'
 
-export interface DeltaPlanInput {
+interface DeltaPlanInput {
     cachedMeta: Record<string, number> | undefined
     meta: Array<[string, number]> | null | undefined
     lastFullReadAt?: number
@@ -51,7 +51,7 @@ export interface DeltaPlanInput {
     diffRatioThreshold?: number
 }
 
-export type DeltaPlan =
+type DeltaPlan =
     | { kind: 'skip'; diff: MetaDiff }
     | { kind: 'delta'; diff: MetaDiff }
     | { kind: 'full'; reason: FullReadReason; diff?: MetaDiff }
@@ -84,7 +84,7 @@ export function planMetaDelta(input: DeltaPlanInput): DeltaPlan {
     return { kind: 'delta', diff }
 }
 
-export interface ByIdRow {
+interface ByIdRow {
     _id?: string
     _mtime?: string | number
     name?: unknown
@@ -94,7 +94,7 @@ export interface ByIdRow {
 
 export type ByIdValidationReason = 'missing' | 'duplicate' | 'id-mismatch' | 'mtime-mismatch' | 'malformed'
 
-export type ByIdValidation =
+type ByIdValidation =
     | { ok: true; rows: ByIdRow[] }
     | { ok: false; reason: ByIdValidationReason; id?: string }
 

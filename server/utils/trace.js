@@ -111,7 +111,7 @@ export const hostOf = (url) => {
 // Addon URLs carry config and keys in their path and query: trace lines keep the host only.
 // Keys are redacted like values; anything deeper than the limit or not plain data
 // becomes a marker rather than passing through unredacted.
-export function redactTraceValue(value, depth = 0) {
+function redactTraceValue(value, depth = 0) {
     if (typeof value === 'string') return value.replace(URL_IN_TEXT, hostOf)
     if (value === null || typeof value !== 'object') return typeof value === 'function' || typeof value === 'symbol' ? '[unsupported]' : value
     if (depth > 8) return '[truncated]'

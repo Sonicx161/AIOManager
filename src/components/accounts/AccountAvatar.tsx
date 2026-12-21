@@ -45,7 +45,7 @@ const STATUS_BG: Record<string, string> = {
  * of losing a saved avatar on local-only installs. The direct fallback never
  * applies while signed in, keeping the proxy privacy promise there.
  */
-export function resolveAccountAvatarSrc(
+function resolveAccountAvatarSrc(
     avatar: string | null | undefined,
     state: { signedSrc: string | null; hasSyncSession: boolean },
 ): string | null {

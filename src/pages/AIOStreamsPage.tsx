@@ -1,9 +1,6 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, Suspense } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -11,18 +8,12 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { TabsContent } from '@/components/ui/tabs'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
+import { AddonCredentialsGate } from '@/components/addons/shared/addon-workspace-ui'
 import { AddonIcon } from '@/components/ui/addon-icon'
-import {
-    Card,
-    CardHeader,
-    CardTitle,
-    CardDescription,
-    CardContent,
-    CardFooter,
-} from '@/components/ui/card'
 import { useAccountStore, getAccountEmail } from '@/store/accountStore'
 import { useAddonStore } from '@/store/addonStore'
-import { normalizeUrl } from '@/lib/addon-storage'
+import { SectionHeader } from '@/components/common/SectionHeader'
+import { resolveLinkedSavedAddonId } from '@/lib/linked-saved-addon'
 import { useVaultStore } from '@/store/vaultStore'
 import { useToast } from '@/hooks/use-toast'
 import {
@@ -44,10 +35,13 @@ import {
     findAIOStreamsQuerySelectorCollisions,
 } from '@/lib/aiostreams-utils'
 import { extractAddonParams, buildVariantUrl, extractVariantsFromConfig, getVariantSelectorLocation, NO_SELECTION } from '@/lib/addon-params'
-import { AIOStreamsSyncTab, TargetOption, MissingTargetAccount } from '@/components/addons/aiostreams/AIOStreamsSyncTab'
-import { AIOStreamsActionsTab } from '@/components/addons/aiostreams/AIOStreamsActionsTab'
-import { AIOStreamsDiffTab } from '@/components/addons/aiostreams/AIOStreamsDiffTab'
+import type { TargetOption, MissingTargetAccount } from '@/components/addons/aiostreams/AIOStreamsSyncTab'
 import { PresetsEditor } from '@/components/addons/aiostreams/PresetsEditor'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+const AIOStreamsSyncTab = lazyChunk(() => import('@/components/addons/aiostreams/AIOStreamsSyncTab').then(m => ({ default: m.AIOStreamsSyncTab })))
+const AIOStreamsActionsTab = lazyChunk(() => import('@/components/addons/aiostreams/AIOStreamsActionsTab').then(m => ({ default: m.AIOStreamsActionsTab })))
+const AIOStreamsDiffTab = lazyChunk(() => import('@/components/addons/aiostreams/AIOStreamsDiffTab').then(m => ({ default: m.AIOStreamsDiffTab })))
 import { BulkAccountPicker } from '@/components/accounts/BulkAccountPicker'
 import { cn, maskNameLevel, maskUrlLevel } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
@@ -55,8 +49,8 @@ import { PopoverFacts, VaultLockedNotice, WorkspaceAction, WorkspaceError, Works
 import { aiostreamsInstallUrl } from '@/components/providers/workspace/workspace-model'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
 import {
-    ArrowLeft, Loader2, AlertTriangle, ExternalLink,
-    Eye, ArrowRightLeft, EyeOff, Lock, Shield,
+    ArrowLeft, Loader2, ExternalLink,
+    Eye, ArrowRightLeft,
     RefreshCw, Pencil,
     Tv, Users,
     Link2, Server, Layers,
@@ -340,7 +334,11 @@ export function AIOStreamsPage() {
             </ToolbarShell>
 
             {!connected ? (
-                <CredentialsGate
+                <AddonCredentialsGate
+                    description="Enter the AIOStreams instance password to manage this user."
+                    passwordLabel="Password"
+                    passwordPlaceholder="Instance password"
+                    openLabel="Open in AIOStreams"
                     password={password}
                     setPassword={setPassword}
                     showPassword={showPassword}
@@ -452,115 +450,10 @@ export function AIOStreamsPage() {
     )
 }
 
-function CredentialsGate({ password, setPassword, showPassword, setShowPassword, rememberPassword, setRememberPassword, loading, error, passwordRef, onConnect, configureUrl }: {
-    password: string
-    setPassword: (v: string) => void
-    showPassword: boolean
-    setShowPassword: (v: boolean) => void
-    rememberPassword: boolean
-    setRememberPassword: (v: boolean) => void
-    loading: boolean
-    error: string
-    passwordRef: React.RefObject<HTMLInputElement | null>
-    onConnect: () => void
-    configureUrl: string | null
-}) {
-    return (
-        <div className="max-w-md mx-auto my-12">
-            <Card className="border border-border/40 shadow-sm bg-card relative overflow-hidden">
-                <CardHeader className="text-center relative z-10">
-                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-muted/35 text-muted-foreground ring-1 ring-border/40">
-                        <Lock className="w-5 h-5" />
-                    </div>
-                    <CardTitle className="text-xl">Authentication Required</CardTitle>
-                    <CardDescription>
-                        Enter the AIOStreams instance password to manage this user.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4 relative z-10">
-                    <div className="space-y-2">
-                        <Label htmlFor="password" className="text-xs font-medium text-muted-foreground uppercase">Password</Label>
-                        <div className="relative">
-                            <Shield className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                            <Input
-                                id="password"
-                                ref={passwordRef}
-                                type={showPassword ? 'text' : 'password'}
-                                placeholder="Instance password"
-                                value={password}
-                                onChange={e => setPassword(e.target.value)}
-                                onKeyDown={e => e.key === 'Enter' && onConnect()}
-                                disabled={loading}
-                                className="pl-9 pr-10 h-11"
-                            />
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="absolute right-0 top-0 h-full px-3 text-muted-foreground hover:text-foreground"
-                                onClick={() => setShowPassword(!showPassword)}
-                                tabIndex={-1}
-                                aria-label={showPassword ? "Hide password" : "Show password"}
-                            >
-                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </Button>
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <Checkbox id="remember" checked={rememberPassword} onCheckedChange={(c) => setRememberPassword(!!c)} />
-                        <Label htmlFor="remember" className="text-sm font-normal cursor-pointer">Remember password locally</Label>
-                    </div>
-                    {error && (
-                        <div data-theme-tone="status" data-theme-part="panel" className="flex items-center gap-2 text-destructive text-sm bg-destructive/10 p-3 rounded-lg border border-destructive/20" role="alert">
-                            <AlertTriangle className="w-4 h-4 shrink-0" />
-                            <p>{error}</p>
-                        </div>
-                    )}
-                </CardContent>
-                <CardFooter className="relative z-10 flex flex-col gap-2">
-                    <Button onClick={onConnect} disabled={loading || !password.trim()} className="w-full shine-sweep gap-2" size="xl">
-                        {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                        {loading ? 'Connecting...' : 'Connect'}
-                    </Button>
-                    {configureUrl && (
-                        <Button variant="outline" size="lg" className="w-full gap-2" asChild>
-                            <a href={configureUrl} target="_blank" rel="noopener noreferrer">
-                                <ExternalLink className="w-4 h-4" />
-                                Open in AIOStreams
-                            </a>
-                        </Button>
-                    )}
-                </CardFooter>
-            </Card>
-        </div>
-    )
-}
-
-function SectionHeader({ title, description }: { title: string; description: string }) {
-    return (
-        <div className="mb-4">
-            <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-            <p className="text-sm text-muted-foreground mt-0.5">{description}</p>
-        </div>
-    )
-}
-
 // Writes edit the child's own (raw) config so inherited parent values stay inherited.
 // The effective view is never a fallback: it would bake parent values into the child.
 function presetWriteConfig(raw: Record<string, unknown> | null | undefined, presets: unknown[]): Record<string, unknown> | null {
     return raw && typeof raw === 'object' ? { ...raw, presets } : null
-}
-
-function resolveLinkedSavedAddonId(accountId: string, oldUrl: string): string | null {
-    const { accountStates, library } = useAddonStore.getState()
-    const viaAccountState = accountStates[accountId]?.installedAddons.find(
-        (installed) => installed.savedAddonId && normalizeUrl(installed.installUrl) === normalizeUrl(oldUrl)
-    )
-    if (viaAccountState?.savedAddonId && library[viaAccountState.savedAddonId]) return viaAccountState.savedAddonId
-    const viaLibraryUrl = Object.values(library).find(
-        (savedAddon) => normalizeUrl(savedAddon.installUrl) === normalizeUrl(oldUrl)
-    )
-    return viaLibraryUrl?.id ?? null
 }
 
 function SectionContent({
@@ -1086,15 +979,17 @@ function SectionContent({
             return (
                 <div className="space-y-4">
                     <SectionHeader title="Users" description="Advanced AIOStreams user creation and deletion tools" />
-                    <AIOStreamsActionsTab
-                        sourceConfig={sourceConfig}
-                        baseUrl={baseUrl}
-                        uuid={uuid}
-                        targetOptions={targetOptions}
-                        accountId={accountId}
-                        transportUrl={transportUrl}
-                        onClose={onClose}
-                    />
+                    <Suspense fallback={<div className="h-40 animate-pulse rounded-2xl bg-muted/30" />}>
+                        <AIOStreamsActionsTab
+                            sourceConfig={sourceConfig}
+                            baseUrl={baseUrl}
+                            uuid={uuid}
+                            targetOptions={targetOptions}
+                            accountId={accountId}
+                            transportUrl={transportUrl}
+                            onClose={onClose}
+                        />
+                    </Suspense>
                 </div>
             )
 
@@ -1102,20 +997,22 @@ function SectionContent({
             return (
                 <div className="space-y-4">
                     <SectionHeader title="Sync Set" description="Copy this setup to existing or new targets; everything moves unless you choose groups." />
-                    <AIOStreamsSyncTab
-                        sourceConfig={sourceConfig}
-                        targetOptions={targetOptions}
-                        sourceName={typeof sourceConfig.addonName === 'string' ? sourceConfig.addonName : 'AIOStreams setup'}
-                        sourceAccountName={accountName}
-                        sourceBaseUrl={baseUrl}
-                        sourceUuid={uuid}
-                        missingAccountCount={missingAccounts.length}
-                        missingAccounts={missingAccounts}
-                        sameUserAccounts={sameUserAccounts.map(acc => ({
-                            accountId: acc.id,
-                            accountName: `${acc.emoji ? `${acc.emoji} ` : ''}${acc.name || acc.email || acc.id}`,
-                        }))}
-                    />
+                    <Suspense fallback={<div className="h-40 animate-pulse rounded-2xl bg-muted/30" />}>
+                        <AIOStreamsSyncTab
+                            sourceConfig={sourceConfig}
+                            targetOptions={targetOptions}
+                            sourceName={typeof sourceConfig.addonName === 'string' ? sourceConfig.addonName : 'AIOStreams setup'}
+                            sourceAccountName={accountName}
+                            sourceBaseUrl={baseUrl}
+                            sourceUuid={uuid}
+                            missingAccountCount={missingAccounts.length}
+                            missingAccounts={missingAccounts}
+                            sameUserAccounts={sameUserAccounts.map(acc => ({
+                                accountId: acc.id,
+                                accountName: `${acc.emoji ? `${acc.emoji} ` : ''}${acc.name || acc.email || acc.id}`,
+                            }))}
+                        />
+                    </Suspense>
                 </div>
             )
 
@@ -1123,12 +1020,14 @@ function SectionContent({
             return (
                 <div className="space-y-4">
                     <SectionHeader title="Config Diff" description="Compare this instance's addon presets against another target. Read-only." />
-                    <AIOStreamsDiffTab
-                        sourceConfig={sourceConfig}
-                        targetOptions={targetOptions}
-                        vaultLocked={vaultLocked}
-                        onOpenSync={onOpenSync}
-                    />
+                    <Suspense fallback={<div className="h-40 animate-pulse rounded-2xl bg-muted/30" />}>
+                        <AIOStreamsDiffTab
+                            sourceConfig={sourceConfig}
+                            targetOptions={targetOptions}
+                            vaultLocked={vaultLocked}
+                            onOpenSync={onOpenSync}
+                        />
+                    </Suspense>
                 </div>
             )
     }

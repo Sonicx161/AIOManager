@@ -45,19 +45,6 @@ export function ttIdOf(itemId: string | null | undefined): string | null {
 // lifetime, so a new item object (a fresh name) always recomputes.
 const watcherKeysCache = new WeakMap<WatcherItemIdentity, readonly string[]>()
 
-export function watcherMatchesItem(item: WatcherItemIdentity, show: WatcherItemIdentity): boolean {
-    if (item.itemId === show.itemId) return true
-    const ttItem = ttIdOf(item.itemId)
-    const ttShow = ttIdOf(show.itemId)
-    if (ttItem && ttShow) return ttItem === ttShow
-    const itemSeries = seriesLike(item.type)
-    const showSeries = seriesLike(show.type)
-    if (itemSeries !== showSeries) return false
-    const nameItem = normalizeWatcherTitle(item.name)
-    const nameShow = normalizeWatcherTitle(show.name)
-    return nameItem.length > 0 && nameItem === nameShow
-}
-
 /** Safe identity keys shared by display enrichment and watcher cross-linking. */
 export function watcherIdentityKeys(item: WatcherItemIdentity): readonly string[] {
     const cached = watcherKeysCache.get(item)

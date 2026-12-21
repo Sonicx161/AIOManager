@@ -8,7 +8,7 @@ import type { Catalog } from '@/types/addon'
  * These helpers are deliberately pure and only ever touch `extra`:
  * names, ordering, deletions and every other catalog field are preserved.
  */
-export type HomeVisibilityCatalog = Pick<Catalog, 'id' | 'extra'> & {
+type HomeVisibilityCatalog = Pick<Catalog, 'id' | 'extra'> & {
   extraRequired?: readonly string[]
   extraSupported?: readonly string[]
 }
@@ -33,7 +33,7 @@ export function isCatalogHiddenFromHome(catalog: HomeVisibilityCatalog): boolean
  * They exist to back search, not to render a Home row, so they are never
  * force-enabled by the bulk actions.
  */
-export function isSearchOnlyCatalog(catalog: HomeVisibilityCatalog): boolean {
+function isSearchOnlyCatalog(catalog: HomeVisibilityCatalog): boolean {
   return typeof catalog.id === 'string' && /(^|[.])search$/i.test(catalog.id)
 }
 
@@ -112,7 +112,7 @@ export function applyHomeVisibility<T extends HomeVisibilityCatalog>(
   return catalogs.map((catalog) => setCatalogHomeVisibility(catalog, showOnHome))
 }
 
-export interface HomeVisibilityBulkState {
+interface HomeVisibilityBulkState {
   /** Catalogs the bulk actions may change. */
   eligibleCount: number
   hiddenCount: number

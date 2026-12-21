@@ -17,7 +17,7 @@ const DAY_MS = 86400000
 const SESSION_SWEEP_MS = 60 * 60 * 1000
 
 // Session keys of closed tabs are never revoked by anyone, so expired ones are removed here.
-export async function sweepExpiredSessionKeys(now = Date.now()) {
+async function sweepExpiredSessionKeys(now = Date.now()) {
     if (isReadOnlyReplica()) return 0
     const result = await db.run('DELETE FROM device_credentials WHERE substr(device_id, 1, 8) = $1 AND expires_at < $2', [SESSION_DEVICE_PREFIX, now])
     return result?.changes || 0

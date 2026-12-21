@@ -88,7 +88,7 @@ ${exp}
 ${width || ''}
 ${url}`
 
-export const normalizeAvatarUrl = (raw) => {
+const normalizeAvatarUrl = (raw) => {
     try {
         const u = new URL(raw)
         if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
@@ -133,7 +133,7 @@ export const ifNoneMatchSatisfies = (header, etag) => {
 // Beyond this skew a future Last-Modified is bogus and would pin stale bytes.
 const LAST_MODIFIED_SKEW_MS = 5 * 60_000
 
-export function parseLastModified(value, now = Date.now()) {
+function parseLastModified(value, now = Date.now()) {
     if (typeof value !== 'string' || !value) return null
     const ms = Date.parse(value)
     if (!Number.isFinite(ms) || ms > now + LAST_MODIFIED_SKEW_MS) return null

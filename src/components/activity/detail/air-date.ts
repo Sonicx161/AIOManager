@@ -1,7 +1,7 @@
 // Parsing a bare day as UTC shifts its local date west of Greenwich.
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 
-export function parseAirDate(value?: string | null): Date | null {
+function parseAirDate(value?: string | null): Date | null {
     if (typeof value !== 'string') return null
     const raw = value.trim()
     if (!raw) return null

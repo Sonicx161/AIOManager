@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useMemo, useId, type KeyboardEvent } from 
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, ChevronDown, Search } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useDismissOnOutsideClick } from '@/hooks/useDismissOnOutsideClick'
 import { maskNameLevel, maskEmailLevel, normalizeForSearch } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
 
@@ -174,18 +175,7 @@ function SearchableDropdown({
         }
     }, [open, dropdownMinWidth])
 
-    useEffect(() => {
-        const handler = (e: MouseEvent) => {
-            if (
-                containerRef.current && !containerRef.current.contains(e.target as Node) &&
-                (!dropdownRef.current || !dropdownRef.current.contains(e.target as Node))
-            ) {
-                setOpen(false)
-            }
-        }
-        if (open) document.addEventListener('mousedown', handler)
-        return () => document.removeEventListener('mousedown', handler)
-    }, [open])
+    useDismissOnOutsideClick(open, setOpen, containerRef, dropdownRef)
 
     const filtered = useMemo(() => {
         if (!search.trim()) return accounts

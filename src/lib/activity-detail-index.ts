@@ -4,7 +4,7 @@
 import { buildEpisodeWatcherIndex, type EpisodeWatcherIndex } from './episode-watchers.ts'
 import { crossLinkWatcherIndex, normalizeWatcherTitle, ttIdOf, type WatcherItemIdentity } from './watcher-identity.ts'
 
-export interface ActivityDetailHistoryRow {
+interface ActivityDetailHistoryRow {
     itemId: string
     name?: string | null
     type?: string | null
@@ -20,7 +20,7 @@ export interface ActivityDetailHistoryRow {
     poster?: string | null
 }
 
-export interface ActivityDetailAccountLike {
+interface ActivityDetailAccountLike {
     id: string
     name?: string
     email?: string
@@ -29,7 +29,7 @@ export interface ActivityDetailAccountLike {
     hideLastWatched?: boolean
 }
 
-export interface ActivityDetailItemLike {
+interface ActivityDetailItemLike {
     itemId?: string | null
     name?: string | null
     type?: string | null
@@ -37,14 +37,14 @@ export interface ActivityDetailItemLike {
     sourceConnectionId?: string | null
 }
 
-export interface ActivityDetailRailWatcher {
+interface ActivityDetailRailWatcher {
     id: string
     name: string
     emoji?: string
     avatar?: string
 }
 
-export interface ActivityDetailFilm {
+interface ActivityDetailFilm {
     id: string
     title: string
     poster?: string
@@ -52,7 +52,7 @@ export interface ActivityDetailFilm {
     lastWatched: Date
 }
 
-export interface ActivityDetailIndex {
+interface ActivityDetailIndex {
     otherWatchers: Array<ActivityDetailRailWatcher & { lastWatched: Date }>
     watchersByItemId: Map<string, ActivityDetailRailWatcher[]>
     seriesWatchedEpisodes: Array<{ season: number; episode: number }> | undefined

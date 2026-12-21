@@ -511,7 +511,6 @@ export function SavedAddonDetails({ savedAddon, deployedAccounts = [], onClose }
         <TabsContent value="advanced" forceMount className="min-w-0 data-[state=inactive]:hidden">
           <div className="py-2">
             <ManifestJSONEditor
-              embedded
               manifest={savedAddon.manifest}
               onSave={async (newManifest) => {
                 await updateSavedAddon(savedAddon.id, { manifest: newManifest, name: newManifest.name })

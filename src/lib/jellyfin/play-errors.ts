@@ -1,6 +1,6 @@
 import { JellyfinError } from './client.ts'
 
-export type PlayErrorKind =
+type PlayErrorKind =
     | 'locked'
     | 'sign-in'
     | 'title-unavailable'
@@ -28,7 +28,7 @@ export class PlayMenuError extends Error {
     }
 }
 
-export function classifyPlayError(error: unknown): PlayErrorKind {
+function classifyPlayError(error: unknown): PlayErrorKind {
     if (error instanceof PlayMenuError) return error.code
     if (!(error instanceof JellyfinError)) return 'unknown'
     const status = error.status
@@ -88,7 +88,7 @@ export function describeNoAvailablePlayersToggle(serverCount: number): string {
         : `${serverCount} servers have no available players`
 }
 
-export interface NoAvailablePlayersDetail {
+interface NoAvailablePlayersDetail {
     accountName: string
     offlineCount: number
     silent: number

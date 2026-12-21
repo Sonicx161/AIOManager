@@ -5,7 +5,7 @@ export interface RailProgressEvent {
     backfill?: boolean
 }
 
-export interface RailProgressItem {
+interface RailProgressItem {
     key: string
     timestamp: number | Date
     progress: number
@@ -16,27 +16,6 @@ export interface RailProgressItem {
 const toMs = (value: number | Date): number => (value instanceof Date ? value.getTime() : value)
 
 const FINISHED_PROGRESS = 95
-
-/** Newest non-backfill event per rail key; the map reconcileRailProgressFromLatest consumes. */
-export function latestRailProgress(events: readonly RailProgressEvent[]): Map<string, RailProgressEvent> {
-    const latestByKey = new Map<string, RailProgressEvent>()
-    for (const event of events) {
-        if (event.backfill) continue
-        const current = latestByKey.get(event.key)
-        if (!current || toMs(event.timestamp) > toMs(current.timestamp)) latestByKey.set(event.key, event)
-    }
-    return latestByKey
-}
-
-// Rail (live library state) and the activity feed (event log) compute progress differently;
-// the event log wins unless the live item is newer (actively being watched) or the event is
-// a synthetic backfill, so both surfaces never disagree for the same movie.
-export function reconcileRailProgress<T extends RailProgressItem>(
-    liveItems: readonly T[],
-    events: readonly RailProgressEvent[]
-): T[] {
-    return reconcileRailProgressFromLatest(liveItems, latestRailProgress(events))
-}
 
 export function reconcileRailProgressFromLatest<T extends RailProgressItem>(
     liveItems: readonly T[],

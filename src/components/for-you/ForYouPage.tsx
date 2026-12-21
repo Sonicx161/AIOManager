@@ -1,10 +1,10 @@
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, AnimatePresence } from 'framer-motion'
 import { Link } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, RefreshCw, AlertCircle, Sparkles, ArrowRight, Dice3, Info, Search, Bookmark, LayoutGrid, Upload } from 'lucide-react'
 
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
-import { ContentRail, ContentRailCard, ContentRailSkeleton } from '@/components/ui/content-rail'
+import { ContentRailSkeleton } from '@/components/ui/content-rail'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { Button } from '@/components/ui/button'
 import { SearchDialog } from '@/components/search/SearchDialog'
@@ -13,6 +13,7 @@ import { useDocumentTitle } from '@/hooks/use-document-title'
 import { useAccountStore } from '@/store/accountStore'
 import { useDiscoveryPrefs, useHouseholdSettings, HOUSEHOLD_CONTEXT } from '@/store/discoveryStore'
 import { DiscoveryPreferencesModal } from '@/components/for-you/DiscoveryPreferencesModal'
+import { RecommendationRails } from '@/components/for-you/RecommendationRails'
 import { historyEntryToActivityItem } from '@/lib/activity-utils'
 import { cn, maskNameLevel, formatStaleAgo, loadImdbTmdbCache, saveImdbTmdbCache, loadUnresolvedImdbIds, saveUnresolvedImdbIds, IMDB_UNRESOLVED_RETRY_MS } from '@/lib/utils'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -36,9 +37,10 @@ import { TMDB_AMBIENT_BLUR_SIZE, TMDB_HERO_BACKDROP_SIZE, sizedForDisplay } from
 import { TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceTabs } from '@/components/ui/workspace-tabs'
 import { PublishToPmdbDialog } from '@/components/for-you/PublishToPmdbDialog'
-import { checkPmdbKeyConfigured, getLastPublishTime } from '@/lib/pmdb-list-publisher'
+import { getLastPublishTime } from '@/lib/pmdb-list-publisher'
+import { usePmdbKeyConfigured } from '@/hooks/usePmdbKeyConfigured'
 import { getWatchlist, type WatchlistItem } from '@/lib/watchlist'
-import { bucketize, bucketsToPmdbRails, itemIdFromCanonical, type BucketItem } from '@/lib/rail-buckets'
+import { bucketize, bucketsToPmdbRails, enrichWatchlistWithPosters, itemIdFromCanonical, type BucketItem } from '@/lib/rail-buckets'
 import type { ActivityItem } from '@/types/activity'
 import type { Account } from '@/types/account'
 import { useDropStaleDetailParam } from '@/hooks/useDropStaleDetailParam'
@@ -47,7 +49,7 @@ const ActivityDetailModal = lazyChunk(() => import('@/components/activity/Activi
 
 const HOUSEHOLD_RAIL_MAX = 12
 
-export interface ForYouPageProps {
+interface ForYouPageProps {
     onAccountClick?: (accountId: string) => void
     onItemClick?: (item: { itemId: string; type: string; name: string }) => void
     /** False while hidden under the account page: no pending pick may open a sheet, and the URL belongs to that page. */
@@ -113,7 +115,7 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
 
             <AnimatePresence mode="wait">
                 {loading || !item ? (
-                    <motion.div
+                    <m.div
                         key="hero-skeleton"
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
@@ -121,9 +123,9 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
                         className="absolute inset-0 bg-white/5"
                     >
                         <div className="absolute inset-0 animate-pulse bg-white/5" />
-                    </motion.div>
+                    </m.div>
                 ) : (
-                    <motion.div
+                    <m.div
                         key={`hero-${item.itemId}`}
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
@@ -162,7 +164,7 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
                         ) : (
                             <div className="absolute inset-0 bg-black/90" />
                         )}
-                    </motion.div>
+                    </m.div>
                 )}
             </AnimatePresence>
 
@@ -177,7 +179,7 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
                         <div className="h-4 w-48 animate-pulse rounded bg-white/10" />
                     </div>
                 ) : (
-                    <motion.div
+                    <m.div
                         key={`hero-content-${item.itemId}`}
                         initial={{ opacity: 0, y: 12 }}
                         animate={{ opacity: 1, y: 0 }}
@@ -232,7 +234,7 @@ function ForYouHero({ item, loading, onMoreInfo, onSurpriseMe, surpriseSpinning 
                                 </button>
                             )}
                         </div>
-                    </motion.div>
+                    </m.div>
                 )}
             </div>
         </div>
@@ -534,20 +536,10 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
     }, [])
     useEffect(() => { refreshWatchlist() }, [refreshWatchlist])
 
-    const enrichedWatchlist = useMemo(() => {
-        if (!recsResult) return watchlistItems
-        const posterById = new Map<string, string>()
-        for (const rail of recsResult.rails) {
-            for (const item of rail.items) {
-                const id = itemIdFromCanonical(item.id)
-                if (item.poster) posterById.set(id, item.poster)
-            }
-        }
-        return watchlistItems.map(w => {
-            const poster = posterById.get(w.itemId)
-            return poster ? { ...w, poster } : w
-        })
-    }, [watchlistItems, recsResult])
+    const enrichedWatchlist = useMemo(
+        () => enrichWatchlistWithPosters(watchlistItems, recsResult?.rails ?? []),
+        [watchlistItems, recsResult],
+    )
 
     const buckets = useMemo(() => {
         if (!recsResult) return { movies: [] as BucketItem[], series: [] as BucketItem[], anime: [] as BucketItem[], watchlist: enrichedWatchlist }
@@ -594,20 +586,8 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
     useEffect(() => { if (detailItem) setDetailModalSeen(true) }, [detailItem])
     useDropStaleDetailParam(detailItem !== null, active)
     const [pmdbDialogOpen, setPmdbDialogOpen] = useState(false)
-    const [hasPmdbKey, setHasPmdbKey] = useState(false)
+    const hasPmdbKey = usePmdbKeyConfigured()
     const [pmdbLastPublished, setPmdbLastPublished] = useState<number | null>(null)
-
-    useEffect(() => {
-        let cancelled = false
-        const check = async (attempt: number) => {
-            const result = await checkPmdbKeyConfigured()
-            if (cancelled) return
-            if (result) { setHasPmdbKey(true); return }
-            if (attempt < 5) setTimeout(() => check(attempt + 1), 1500 * (attempt + 1))
-        }
-        check(0)
-        return () => { cancelled = true }
-    }, [])
 
     useEffect(() => {
         if (!pmdbDialogOpen) {
@@ -934,90 +914,15 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                                         </div>
                                     )
                                 }
-                                const makeClick = (item: BucketItem, type: string) => () => setDetailItem({
-                                    itemId: item.id,
-                                    type: type === 'series' || type === 'anime' ? 'series' : 'movie',
-                                    name: item.title,
-                                    poster: item.poster,
-                                    genres: item.genres,
-                                    year: item.year,
-                                    voteAverage: item.voteAverage,
-                                    backdrop: item.backdrop,
-                                })
                                 return (
-                                    <>
-                                        {enrichedWatchlist.length > 0 && (
-                                            <ContentRail title="Watchlist" icon={<Bookmark className="h-4 w-4" />}>
-                                                {enrichedWatchlist.map((item, i) => (
-                                                    <ContentRailCard
-                                                        key={`wl-${item.itemId}`}
-                                                        title={item.name || 'Unknown'}
-                                                        poster={item.poster}
-                                                        itemId={item.itemId}
-                                                        itemType={item.type === 'movie' ? 'movie' : 'series'}
-                                                        index={i}
-                                                        onClick={() => setDetailItem({
-                                                            itemId: item.itemId,
-                                                            type: item.type === 'movie' ? 'movie' : 'series',
-                                                            name: item.name || 'Unknown',
-                                                            poster: item.poster,
-                                                        })}
-                                                    />
-                                                ))}
-                                            </ContentRail>
-                                        )}
-
-                                        {buckets.movies.length > 0 && (
-                                            <ContentRail title="Movies" subtitle={isColdStart ? 'Trending now' : 'Recommended for your household'} showGridToggle>
-                                                {buckets.movies.map((item, i) => (
-                                                    <ContentRailCard
-                                                        key={`mv-${item.id}`}
-                                                        title={item.title}
-                                                        poster={item.poster}
-                                                        itemId={item.id}
-                                                        itemType="movie"
-                                                        subtitle={[item.year, item.genres?.[0]].filter(Boolean).join(' · ')}
-                                                        index={i}
-                                                        onClick={makeClick(item, 'movie')}
-                                                    />
-                                                ))}
-                                            </ContentRail>
-                                        )}
-
-                                        {buckets.series.length > 0 && (
-                                            <ContentRail title="Series" subtitle={isColdStart ? 'Trending now' : 'Recommended for your household'} showGridToggle>
-                                                {buckets.series.map((item, i) => (
-                                                    <ContentRailCard
-                                                        key={`sr-${item.id}`}
-                                                        title={item.title}
-                                                        poster={item.poster}
-                                                        itemId={item.id}
-                                                        itemType="series"
-                                                        subtitle={[item.year, item.genres?.[0]].filter(Boolean).join(' · ')}
-                                                        index={i}
-                                                        onClick={makeClick(item, 'series')}
-                                                    />
-                                                ))}
-                                            </ContentRail>
-                                        )}
-
-                                        {buckets.anime.length > 0 && (
-                                            <ContentRail title="Anime" subtitle={isColdStart ? 'Trending now' : 'Recommended for your household'} showGridToggle>
-                                                {buckets.anime.map((item, i) => (
-                                                    <ContentRailCard
-                                                        key={`an-${item.id}`}
-                                                        title={item.title}
-                                                        poster={item.poster}
-                                                        itemId={item.id}
-                                                        itemType="series"
-                                                        subtitle={[item.year, item.genres?.[0]].filter(Boolean).join(' · ')}
-                                                        index={i}
-                                                        onClick={makeClick(item, 'anime')}
-                                                    />
-                                                ))}
-                                            </ContentRail>
-                                        )}
-                                    </>
+                                    <RecommendationRails
+                                        buckets={buckets}
+                                        watchlist={enrichedWatchlist}
+                                        onSelect={setDetailItem}
+                                        subtitle="Recommended for your household"
+                                        isColdStart={isColdStart}
+                                        watchlistIcon={<Bookmark className="h-4 w-4" />}
+                                    />
                                 )
                             })()}
                         </div>

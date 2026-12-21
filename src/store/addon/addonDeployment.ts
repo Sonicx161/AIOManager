@@ -4,10 +4,11 @@ import { ACCOUNT_CONTEXT_BULK_OP } from '@/lib/account-contexts'
 import { getAddons, updateAddons, fetchAddonManifest } from '@/api/addons'
 import { identifyAddon } from '@/lib/addon-identifier'
 import { mergeAddons, removeAddons } from '@/lib/addon-merger'
-import { dedupeAddonsByUrl, findInstallSlot, getAddonUrlKey } from '@/lib/addon-dedupe'
+import { dedupeAddonsByUrl, createInstallSlotFinder, getAddonUrlKey } from '@/lib/addon-dedupe'
 import { normalizeAddonUrl, getAddonVersionKey, maskAccountLabel } from '@/lib/utils'
 import { askDeployDecision } from '@/store/deployDecisionStore'
-import { normalizeUrl, saveAccountAddonStates, saveAddonLibrary } from '@/lib/addon-storage'
+import { normalizeUrl, saveAddonLibrary } from '@/lib/addon-storage'
+import { accountStateGeneration, queueAccountState, pendingAccountState, flushAccountStates, isAccountStateBatched, withAccountStateBatch } from '@/lib/account-state-batch'
 import { useAuthStore } from '@/store/authStore'
 import { getCachedAuthKey, persistAccounts } from '@/store/accountStore'
 import type { AddonDescriptor } from '@/types/addon'
@@ -27,6 +28,7 @@ import type {
 import type { AddonStore } from '../addonStore'
 import type { ReplaceTransportUrlResult } from '@/store/accountStore'
 import { getEffectiveManifest } from '@/lib/addon-utils'
+import { stableStringify } from '@/lib/stable-stringify-seen'
 import { getCachedManifest, setCachedManifest } from '@/lib/manifest-cache'
 import { mapConcurrent } from '@/lib/concurrency'
 import { getStremioConnection } from '@/lib/account-compat'
@@ -149,33 +151,18 @@ const createEmptyMergeResult = (): MergeResult => ({
   protected: [],
 })
 
+const createEmptyBulkResult = (): BulkResult => ({
+  success: 0,
+  failed: 0,
+  errors: [],
+  details: [],
+})
+
 const getAddonName = (addon: AddonDescriptor) => addon.metadata?.customName || addon.manifest?.name || 'Add-on'
 
 const haveSameAddonOrder = (left: AddonDescriptor[], right: AddonDescriptor[]) => {
   if (left.length !== right.length) return false
   return left.every((addon, index) => getAddonUrlKey(addon.transportUrl) === getAddonUrlKey(right[index]?.transportUrl || ''))
-}
-
-const stableStringify = (value: unknown, seen: WeakSet<object> = new WeakSet()): string => {
-  if (value === undefined) return 'undefined'
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-
-  if (seen.has(value)) return '"[Circular]"'
-  seen.add(value)
-
-  try {
-    if (Array.isArray(value)) {
-      return `[${value.map(entry => stableStringify(entry, seen)).join(',')}]`
-    }
-
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b))
-
-    return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue, seen)}`).join(',')}}`
-  } finally {
-    seen.delete(value)
-  }
 }
 
 const getComparableAddonFlags = (flags: AddonDescriptor['flags'], manifestId: string) => ({
@@ -301,21 +288,18 @@ const createOrderMergeResult = (
   return result
 }
 
-export async function applySavedAddonToAccount(
-  savedAddonId: string,
+async function applySavedAddonSet(
   accountId: string,
-  accountAuthKey: string
+  accountAuthKey: string,
+  resolveSavedAddons: () => SavedAddon[],
+  options: { traceId?: string; errorFallback: string }
 ): Promise<MergeResult> {
   const useAddonStore = await getStore()
   useAddonStore.setState({ loading: true, error: null })
   const { acquireSyncMutex } = await import('../accountStore')
   const release = await acquireSyncMutex(accountId)
   try {
-    const savedAddon = useAddonStore.getState().library[savedAddonId]
-    if (!savedAddon) {
-      throw new Error('Saved addon not found')
-    }
-
+    const savedAddons = resolveSavedAddons()
     const authKey = await getCachedAuthKey(accountAuthKey, getEncryptionKey())
     const platformRead = await getAddons(authKey, accountId)
     // The hub is the deploy's source of truth: platform rows only add, hub flags and
@@ -324,11 +308,11 @@ export async function applySavedAddonToAccount(
     const { mergeRemoteIntoHub } = await import('../account/accountSync')
     const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
     const currentAddons = account ? mergeRemoteIntoHub(account, platformRead, { keepLocalFlags: true }) : platformRead
-    trace('deploy.apply', 'read', { savedAddonId, accountId, current: currentAddons.length })
+    if (options.traceId) trace('deploy.apply', 'read', { savedAddonId: options.traceId, accountId, current: currentAddons.length })
 
     const { addons: updatedAddons, result } = await mergeAddons(
       currentAddons,
-      [savedAddon],
+      savedAddons,
       accountId,
       true,
       Object.values(useAddonStore.getState().library),
@@ -344,12 +328,14 @@ export async function applySavedAddonToAccount(
       useAccountStore.setState({ accounts: current.accounts.map(a => a.id === accountId ? updatedAccount : a) })
       persistAccounts(useAccountStore.getState().accounts)
     }
-    trace('deploy.apply', 'pushed', { savedAddonId, accountId, count: updatedAddons.length })
+    if (options.traceId) trace('deploy.apply', 'pushed', { savedAddonId: options.traceId, accountId, count: updatedAddons.length })
     const { pushToConnections } = await import('../account/accountAddonOps')
     pushToConnections(accountId, { addons: updatedAddons }).catch(() => { toast({ variant: 'destructive', title: 'Cross-platform sync failed', description: 'Addon changes saved locally but not pushed to connected platforms.', href: `/account/${encodeURIComponent(accountId)}` }) })
 
     const library = { ...useAddonStore.getState().library }
-    library[savedAddonId] = { ...savedAddon, lastUsed: new Date() }
+    for (const savedAddon of savedAddons) {
+      library[savedAddon.id] = { ...savedAddon, lastUsed: new Date() }
+    }
     useAddonStore.setState({ library })
     await saveAddonLibrary(library)
 
@@ -357,14 +343,27 @@ export async function applySavedAddonToAccount(
 
     return result
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to apply saved addon'
-    trace('deploy.apply', 'failed', { savedAddonId, accountId, error: message })
+    const message = error instanceof Error ? error.message : options.errorFallback
+    if (options.traceId) trace('deploy.apply', 'failed', { savedAddonId: options.traceId, accountId, error: message })
     useAddonStore.setState({ error: message })
     throw error
   } finally {
     release()
     useAddonStore.setState({ loading: false })
   }
+}
+
+export async function applySavedAddonToAccount(
+  savedAddonId: string,
+  accountId: string,
+  accountAuthKey: string
+): Promise<MergeResult> {
+  const useAddonStore = await getStore()
+  return applySavedAddonSet(accountId, accountAuthKey, () => {
+    const savedAddon = useAddonStore.getState().library[savedAddonId]
+    if (!savedAddon) throw new Error('Saved addon not found')
+    return [savedAddon]
+  }, { traceId: savedAddonId, errorFallback: 'Failed to apply saved addon' })
 }
 
 export async function applySavedAddonToAccounts(
@@ -390,59 +389,7 @@ export async function applyTagToAccount(
   if (savedAddons.length === 0) {
     throw new Error(`No saved addons found with tag: ${tag} `)
   }
-
-  useAddonStore.setState({ loading: true, error: null })
-  const { acquireSyncMutex } = await import('../accountStore')
-  const release = await acquireSyncMutex(accountId)
-  try {
-    const authKey = await getCachedAuthKey(accountAuthKey, getEncryptionKey())
-    const platformRead = await getAddons(authKey, accountId)
-    // The hub is the deploy's source of truth: platform rows only add, hub flags and
-    // policy win regardless of lastUpdated, tombstoned remote rows stay suppressed (R3-01, DC-01).
-    const { useAccountStore } = await import('../accountStore')
-    const { mergeRemoteIntoHub } = await import('../account/accountSync')
-    const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
-    const currentAddons = account ? mergeRemoteIntoHub(account, platformRead, { keepLocalFlags: true }) : platformRead
-
-    const { addons: updatedAddons, result } = await mergeAddons(
-      currentAddons,
-      savedAddons,
-      accountId,
-      true,
-      Object.values(useAddonStore.getState().library),
-      () => 'keep'
-    )
-
-    await pushHubToStremio(accountId, authKey, updatedAddons)
-    await acknowledgeExplicitInstall(accountId, result, updatedAddons)
-    const current = useAccountStore.getState()
-    const hubAccount = current.accounts.find(a => a.id === accountId)
-    if (hubAccount) {
-      const updatedAccount = updateActiveProfile({ ...hubAccount, addons: updatedAddons, lastSync: new Date() }, updatedAddons)
-      useAccountStore.setState({ accounts: current.accounts.map(a => a.id === accountId ? updatedAccount : a) })
-      persistAccounts(useAccountStore.getState().accounts)
-    }
-    const { pushToConnections } = await import('../account/accountAddonOps')
-    pushToConnections(accountId, { addons: updatedAddons }).catch(() => { toast({ variant: 'destructive', title: 'Cross-platform sync failed', description: 'Addon changes saved locally but not pushed to connected platforms.', href: `/account/${encodeURIComponent(accountId)}` }) })
-
-    const library = { ...useAddonStore.getState().library }
-    savedAddons.forEach((savedAddon) => {
-      library[savedAddon.id] = { ...savedAddon, lastUsed: new Date() }
-    })
-    useAddonStore.setState({ library })
-    await saveAddonLibrary(library)
-
-    await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, updatedAddons)
-
-    return result
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to apply tag'
-    useAddonStore.setState({ error: message })
-    throw error
-  } finally {
-    release()
-    useAddonStore.setState({ loading: false })
-  }
+  return applySavedAddonSet(accountId, accountAuthKey, () => savedAddons, { errorFallback: 'Failed to apply tag' })
 }
 
 export async function applyTagToAccounts(
@@ -475,12 +422,7 @@ export async function bulkApplySavedAddons(
       throw new Error('No valid saved addons found')
     }
 
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
 
     type Awaiting = { pending: DeployDecisionItem[]; candidates: Record<string, DeployCandidate> }
     const awaiting = new Map<string, Awaiting>()
@@ -489,7 +431,7 @@ export async function bulkApplySavedAddons(
     // A cancelled batch (Cancel on any of its questions, or the batch's own Cancel) stops
     // every account before its first write; 'stopped' marks an account it stopped.
     const batchCancelled = () => !!options.batch?.signal.aborted
-    const deployToAccount = async ({ id: accountId, authKey: accountAuthKey }: { id: string; authKey: string }, decide?: DeployDecider): Promise<Awaiting | 'stopped' | undefined> => {
+    const deployToAccount = async ({ id: accountId, authKey: accountAuthKey }: { id: string; authKey: string }, decide?: DeployDecider, generation = accountStateGeneration()): Promise<Awaiting | 'stopped' | undefined> => {
       try {
         const { useAccountStore } = await import('../accountStore')
         const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
@@ -636,7 +578,7 @@ export async function bulkApplySavedAddons(
         result.success++
         result.details.push({ accountId, result: mergeResult })
 
-        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, updatedAddons)
+        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, updatedAddons, generation)
       } catch (error) {
         result.failed++
         result.errors.push({
@@ -649,17 +591,18 @@ export async function bulkApplySavedAddons(
     // Every read, merge and write runs under the account's sync mutex; an account that
     // must ask releases it while the question is open and re-reads under it to write.
     const { acquireSyncMutex: lockAccount } = await import('../accountStore')
-    await mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async target => {
+    const sweepGeneration = accountStateGeneration()
+    await withAccountStateBatch(() => mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async target => {
       const release = await lockAccount(target.id)
       let held: Awaiting | 'stopped' | undefined
       try {
-        held = batchCancelled() ? 'stopped' : await deployToAccount(target)
+        held = batchCancelled() ? 'stopped' : await deployToAccount(target, undefined, sweepGeneration)
       } finally {
         release()
       }
       if (held === 'stopped') result.cancelled = (result.cancelled || 0) + 1
       else if (held) awaiting.set(target.id, held)
-    })
+    }))
 
     // Accounts holding an older different-config copy ask one question per copy,
     // in account order; each account is written right after its answers.
@@ -706,7 +649,7 @@ export async function bulkApplySavedAddons(
           trace('deploy', 'decided', { accountId: target.id, round, choices: [...approvals.values()].map(a => a.choice) })
           const release = await acquireSyncMutex(target.id)
           try {
-            const outcome = batchCancelled() ? 'stopped' : await deployToAccount(target, decide)
+            const outcome = batchCancelled() ? 'stopped' : await deployToAccount(target, decide, sweepGeneration)
             if (outcome === 'stopped') cancelled = true
             else held = outcome
           } finally {
@@ -761,16 +704,11 @@ export async function bulkRemoveAddons(
   const useAddonStore = await getStore()
   useAddonStore.setState({ loading: true, error: null })
   try {
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
     const targetManifestIds = new Set(addonIds)
     const targetUrlKeys = new Set(addonIds.map((target) => normalizeAddonUrl(target)))
 
-    await mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
+    await withAccountStateBatch((generation) => mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
       try {
         if (!accountAuthKey) {
           const { useAccountStore } = await import('../accountStore')
@@ -895,7 +833,7 @@ export async function bulkRemoveAddons(
         }
 
         if (hasRemoteRemoval) {
-          await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, updatedAddons)
+          await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, updatedAddons, generation)
         }
 
         result.success++
@@ -919,7 +857,7 @@ export async function bulkRemoveAddons(
           error: error instanceof Error ? error.message : 'Unknown error',
         })
       }
-    })
+    }))
 
     return result
   } catch (error) {
@@ -963,14 +901,14 @@ export async function bulkReplaceUrl(
   replace: string,
   accountIds: Array<{ id: string; authKey: string }>,
 ): Promise<BulkResult> {
-  const result: BulkResult = { success: 0, failed: 0, errors: [], details: [] }
+  const result = createEmptyBulkResult()
   if (!find) return result
 
   const m = await import('../addonStore') as typeof import('../addonStore')
   const useAddonStore: StoreRef = m.useAddonStore
   const { useAccountStore } = await import('../accountStore')
 
-  const workerResults = await mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId }) => {
+  const workerResults = await withAccountStateBatch(() => mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId }) => {
     try {
       const addons = useAccountStore.getState().accounts.find(a => a.id === accountId)?.addons ?? []
 
@@ -1028,7 +966,7 @@ export async function bulkReplaceUrl(
     } catch (error) {
       return { success: 0, failed: 1, error: { accountId, error: error instanceof Error ? error.message : 'Unknown error' } }
     }
-  })
+  }))
 
   for (const wr of workerResults) {
     result.success += wr.success
@@ -1052,12 +990,7 @@ export async function bulkReinstallAddons(
   const _saveLibraryDebounced = m._saveLibraryDebounced as (getState: () => AddonStore) => void
   useAddonStore.setState({ loading: true, error: null })
   try {
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
 
     if (addonIds.length > 0 && addonIds[0] !== '*') {
       await mapConcurrent(
@@ -1073,7 +1006,9 @@ export async function bulkReinstallAddons(
     }
 
     let completedAccounts = 0
-    const workerResults = await mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
+    const latestVersionUpdates: Record<string, string> = {}
+    const sweepGeneration = accountStateGeneration()
+    const workerResults = await withAccountStateBatch((generation) => mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
       try {
         const { useAccountStore } = await import('@/store/accountStore')
         const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
@@ -1232,7 +1167,7 @@ export async function bulkReinstallAddons(
         const { pushToConnections } = await import('../account/accountAddonOps')
         pushToConnections(accountId, { addons: updateResults.length > 0 ? targetCollection : undefined, skipPlatforms: options.skipConnectionPlatforms }).catch(() => { toast({ variant: 'destructive', title: 'Cross-platform sync failed', description: 'Addon changes saved locally but not pushed to connected platforms.', href: `/account/${encodeURIComponent(accountId)}` }) })
 
-        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, targetCollection)
+        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, targetCollection, generation)
 
         if (updateResults.length > 0) {
           const targetByUrl = new Map(targetCollection.map(a => [normalizeAddonUrl(a.transportUrl), a]))
@@ -1259,16 +1194,11 @@ export async function bulkReinstallAddons(
             })
             persistAccounts(acctStore.getState().accounts)
 
-            const latestVersionUpdates: Record<string, string> = {}
             for (const [url, descriptor] of updatedByUrl) {
               if (descriptor.manifest?.id && descriptor.manifest?.version) {
                 latestVersionUpdates[descriptor.manifest.id] = descriptor.manifest.version
                 latestVersionUpdates[getAddonVersionKey({ transportUrl: url, manifest: descriptor.manifest })] = descriptor.manifest.version
               }
-            }
-            if (Object.keys(latestVersionUpdates).length > 0) {
-              const { useAddonStore } = await import('../addonStore')
-              useAddonStore.getState().updateLatestVersions(latestVersionUpdates)
             }
           }
         }
@@ -1339,6 +1269,12 @@ export async function bulkReinstallAddons(
         completedAccounts++
         if (onProgress) onProgress(completedAccounts, accountIds.length)
       }
+    })).finally(() => {
+      // A failed sweep keeps the versions it already completed, but a reset in
+      // the meantime drops them with the session that produced them.
+      if (Object.keys(latestVersionUpdates).length > 0) {
+        useAddonStore.getState().updateLatestVersions(latestVersionUpdates, () => sweepGeneration === accountStateGeneration())
+      }
     })
 
     for (const wr of workerResults) {
@@ -1385,14 +1321,9 @@ export async function bulkInstallFromUrls(
       throw new Error(`Failed to fetch manifests from: ${invalidUrls.join(', ')} `)
     }
 
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
 
-    const workerResults = await mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
+    const workerResults = await withAccountStateBatch((generation) => mapConcurrent(accountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
       try {
         const { useAccountStore } = await import('../accountStore')
         const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
@@ -1423,8 +1354,9 @@ export async function bulkInstallFromUrls(
 
         const preExisting = updatedAddons.length
         const taken = new Set<number>()
+        const slots = createInstallSlotFinder(updatedAddons, preExisting)
         for (const newAddon of validDescriptors) {
-          const existingIndex = findInstallSlot(updatedAddons, newAddon, preExisting, taken)
+          const existingIndex = slots.find(newAddon, taken)
 
           if (existingIndex >= 0) {
             taken.add(existingIndex)
@@ -1446,6 +1378,7 @@ export async function bulkInstallFromUrls(
             }
 
             updatedAddons[existingIndex] = finalDescriptor
+            slots.replace(existingIndex, finalDescriptor)
             mergeResultDetails.updated.push({
               addonId: finalDescriptor.manifest.id,
               oldUrl: existing.transportUrl,
@@ -1453,6 +1386,7 @@ export async function bulkInstallFromUrls(
             })
           } else {
             updatedAddons.push(newAddon)
+            slots.append(newAddon)
             mergeResultDetails.added.push({
               addonId: newAddon.manifest.id,
               name: newAddon.manifest.name,
@@ -1498,7 +1432,7 @@ export async function bulkInstallFromUrls(
           scheduleSyncAccount(accountId)
         }
 
-        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, dedupedAddons)
+        await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, dedupedAddons, generation)
         return { success: 1, failed: 0, detail: { accountId, result: mergeResultDetails } }
       } catch (error) {
         return {
@@ -1507,7 +1441,7 @@ export async function bulkInstallFromUrls(
           error: { accountId, error: error instanceof Error ? error.message : 'Unknown error' },
         }
       }
-    })
+    }))
 
     for (const wr of workerResults) {
       result.success += wr.success
@@ -1546,14 +1480,9 @@ export async function bulkCloneAccount(
 
     const sourceAddons = localSourceAccount ? localSourceAccount.addons : await getAddons(await getCachedAuthKey(sourceAccount.authKey, getEncryptionKey()), sourceAccount.id)
 
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
 
-    const workerResults = await mapConcurrent(targetAccountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
+    const workerResults = await withAccountStateBatch((generation) => mapConcurrent(targetAccountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
       if (accountId === sourceAccount.id) return { success: 0, failed: 0 }
 
       try {
@@ -1579,7 +1508,7 @@ export async function bulkCloneAccount(
         }
 
         if (addonListChanged) {
-          await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, newAddons)
+          await useAddonStore.getState().syncAccountState(accountId, accountAuthKey, newAddons, generation)
         }
 
         return {
@@ -1597,7 +1526,7 @@ export async function bulkCloneAccount(
           error: { accountId, error: error instanceof Error ? error.message : 'Unknown error' },
         }
       }
-    })
+    }))
 
     for (const wr of workerResults) {
       result.success += wr.success
@@ -1633,14 +1562,9 @@ export async function bulkSyncOrder(
       throw new Error('Source account not found in local state')
     }
 
-    const result: BulkResult = {
-      success: 0,
-      failed: 0,
-      errors: [],
-      details: [],
-    }
+    const result = createEmptyBulkResult()
 
-    const workerResults = await mapConcurrent(targetAccountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
+    const workerResults = await withAccountStateBatch(() => mapConcurrent(targetAccountIds, SAVED_ADDON_ACCOUNT_CONCURRENCY, async ({ id: accountId, authKey: accountAuthKey }) => {
       if (accountId === sourceAccountId) return { success: 0, failed: 0, changed: false }
 
       try {
@@ -1710,7 +1634,7 @@ export async function bulkSyncOrder(
           error: { accountId, error: error instanceof Error ? error.message : 'Unknown error' },
         }
       }
-    })
+    }))
 
     let didChangeOrder = false
     for (const wr of workerResults) {
@@ -1736,7 +1660,10 @@ export async function bulkSyncOrder(
   }
 }
 
-export async function syncAccountState(accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[]): Promise<void> {
+export async function syncAccountState(accountId: string, accountAuthKeyOrAddons?: string | AddonDescriptor[], addons?: AddonDescriptor[], expectedGeneration?: number): Promise<void> {
+  // The generation this sync started under: a sweep passes its own so work that
+  // outlives a reset cannot queue into the new session.
+  const startedAt = expectedGeneration ?? accountStateGeneration()
   const m = await import('../addonStore') as typeof import('../addonStore')
   const useAddonStore: StoreRef = m.useAddonStore
   const _outboundSyncInProgress: Set<string> = m._outboundSyncInProgress
@@ -1756,7 +1683,7 @@ export async function syncAccountState(accountId: string, accountAuthKeyOrAddons
     }
 
     const get = useAddonStore.getState
-    const existingState = get().accountStates[accountId]
+    const existingState = pendingAccountState(accountId) ?? get().accountStates[accountId]
     const existingInstalled = existingState?.installedAddons || []
     const existingByInstallUrl = new Map(existingInstalled.map(addon => [addon.installUrl, addon]))
     const linkedSavedAddonIds = new Set(
@@ -1880,14 +1807,11 @@ export async function syncAccountState(accountId: string, accountAuthKeyOrAddons
       lastSync: new Date(),
     }
 
-    const accountStates = { ...get().accountStates, [accountId]: state }
-    useAddonStore.setState({ accountStates })
+    queueAccountState(accountId, state, isDirty, startedAt)
+    // Outside a batch the update is published before the caller resumes.
+    if (!isAccountStateBatched(startedAt)) await flushAccountStates(startedAt)
 
-    if (isDirty) {
-      await saveAccountAddonStates(accountStates)
-
-      triggerSync()
-    }
+    if (isDirty && startedAt === accountStateGeneration()) triggerSync()
   } catch (error) {
     if (import.meta.env.DEV) console.error('Failed to sync account state:', error)
     throw error
@@ -1895,15 +1819,15 @@ export async function syncAccountState(accountId: string, accountAuthKeyOrAddons
 }
 
 export async function syncAllAccountStates(accounts: Account[]) {
-  await mapConcurrent(accounts, SAVED_ADDON_ACCOUNT_CONCURRENCY, async (account) => {
+  await withAccountStateBatch((generation) => mapConcurrent(accounts, SAVED_ADDON_ACCOUNT_CONCURRENCY, async (account) => {
     try {
       // The hub list is the source of truth; an empty hub falls back to the
       // stored account list instead of wiping derived installed addons.
-      await syncAccountState(account.id, hubAddonsOrUndefined(account.addons))
+      await syncAccountState(account.id, hubAddonsOrUndefined(account.addons), undefined, generation)
     } catch (error) {
       if (import.meta.env.DEV) console.error(`Failed to sync account ${account.id}: `, error)
     }
-  })
+  }))
 }
 
 export async function replaceTransportUrlUniversally(

@@ -6,7 +6,7 @@ const keyOf = (segment: string) => {
 }
 
 // Removes the detail sheet's parameters from a raw search string, leaving every other segment exactly as written.
-export function withoutDetailParams(search: string): string {
+function withoutDetailParams(search: string): string {
     const body = search.startsWith('?') ? search.slice(1) : search
     if (!body) return search
     const segments = body.split('&')

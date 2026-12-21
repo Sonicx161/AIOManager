@@ -4,9 +4,6 @@
  * Specifically helps avoid "Zombie Addons" by tracking deletions.
  */
 
-export type OperationType = 'remove' | 'add' | 'update'
-
-
 class SyncManager {
     private pendingRemovals: Map<string, Map<string, number>> = new Map()
     private observers: Set<() => void> = new Set()

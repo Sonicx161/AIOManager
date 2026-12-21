@@ -4,7 +4,7 @@ import { cachedRead, peekDisplayCache } from '@/lib/display-read-cache'
 import { readNuvioProfiles } from '@/lib/nuvio-data'
 import { nuvioReadIdentity } from './NuvioWorkspace'
 
-export interface NuvioProfileRowSummary {
+interface NuvioProfileRowSummary {
     id: string
     profile_index: number
     name?: string

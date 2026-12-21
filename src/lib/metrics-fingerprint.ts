@@ -2,7 +2,7 @@
 // perf benches load it without the hook's React/store graph.
 
 /** Every row field the worker reads; MetricsWorkerItem is structurally assignable. */
-export interface FingerprintItem {
+interface FingerprintItem {
     id: string
     accountId: string
     accountName: string
@@ -71,13 +71,13 @@ function mixField(h: number, value: unknown): number {
     return mixString(h, String(value ?? ''))
 }
 
-export function timestampMs(value: FingerprintItem['timestamp']): number {
+function timestampMs(value: FingerprintItem['timestamp']): number {
     const time = value instanceof Date ? value.getTime() : new Date(value).getTime()
     return Number.isFinite(time) ? time : 0
 }
 
 /** Per-item hash over the exact fields the old gate mixed, usable as a memo value. */
-export function hashMetricsWorkerItem(item: FingerprintItem): number {
+function hashMetricsWorkerItem(item: FingerprintItem): number {
     let h = FNV_OFFSET
     h = mixString(h, item.id)
     h = mixString(h, item.accountId)
@@ -106,25 +106,8 @@ export function hashMetricsWorkerItem(item: FingerprintItem): number {
 interface ItemHashMemo { canonical: unknown; hash: number }
 const itemHashCache = new WeakMap<object, ItemHashMemo>()
 
-/**
- * Array fingerprint: length prefix plus a running mix of each item's hash and its
- * period bit, exactly the inputs the old gate keyed on. Same items (any identity)
- * produce the same key; any field change produces a different one.
- */
-export function createItemsFingerprint(items: ReadonlyArray<FingerprintItem>, periodStart: number | null | undefined): string {
-    let hash = Math.imul(FNV_OFFSET ^ items.length, FNV_PRIME)
-    for (const item of items) {
-        hash = Math.imul(hash ^ hashMetricsWorkerItem(item), FNV_PRIME)
-        hash = Math.imul(hash ^ (periodStart == null || timestampMs(item.timestamp) >= periodStart ? 1 : 0), FNV_PRIME)
-    }
-    return `${items.length}-${hash >>> 0}`
-}
-
-/**
- * Same key as createItemsFingerprint, memoized per source row: mapped worker items
- * are pure functions of their source row and the canonical map, so re-derivations
- * that reuse rows (account/period switches) skip re-hashing every field.
- */
+/** Memoized per source row: mapped worker items are pure functions of their
+ * source row and the canonical map, so re-derivations that reuse rows skip re-hashing. */
 export function createItemsFingerprintMemo(
     sources: ReadonlyArray<object>,
     mapped: ReadonlyArray<FingerprintItem>,
@@ -134,11 +117,6 @@ export function createItemsFingerprintMemo(
 ): string {
     return itemsFingerprintBody(sources, mapped, canonical, periodStart, itemHashCache, itemHashOf)
 }
-
-export interface IsolatedItemsFingerprintMemo {
-    (sources: ReadonlyArray<object>, mapped: ReadonlyArray<FingerprintItem>, canonical: unknown, periodStart: number | null | undefined): string
-}
-
 
 function itemsFingerprintBody(
     sources: ReadonlyArray<object>,
@@ -166,16 +144,4 @@ function itemsFingerprintBody(
         hash = Math.imul(hash ^ (periodStart == null || timestampMs(mapped[i].timestamp) >= periodStart ? 1 : 0), FNV_PRIME)
     }
     return `${mapped.length}-${hash >>> 0}`
-}
-
-export type WorkerSupersedeAction = 'terminate' | 'queue'
-
-/**
- * A request whose underlying data differs from the one still computing must
- * supersede it: the stale run's full-history clone would only stack up behind
- * the new one (the sync-churn path that OOMs WebKit tabs). A selection-only
- * change (same data) keeps queueing, so the in-flight result still lands.
- */
-export function workerSupersedeAction(hasWorker: boolean, pendingCount: number, previousDataKey: string, nextDataKey: string): WorkerSupersedeAction {
-    return hasWorker && pendingCount > 0 && nextDataKey !== previousDataKey ? 'terminate' : 'queue'
 }

@@ -55,7 +55,7 @@ export interface DiscoverAddon {
   updatedAt: string
 }
 
-export interface DiscoverPagination {
+interface DiscoverPagination {
   page: number
   limit: number
   total: number
@@ -65,7 +65,7 @@ export interface DiscoverPagination {
   nextCursor?: string | null
 }
 
-export interface DiscoverAddonsResponse {
+interface DiscoverAddonsResponse {
   addons: DiscoverAddon[]
   pagination: DiscoverPagination
   nextCursor?: string | null
@@ -76,7 +76,7 @@ export interface DiscoverAddonDetail extends DiscoverAddon {
   instances: DiscoverAddon[]
 }
 
-export interface DiscoverQuery {
+interface DiscoverQuery {
   search?: string
   category?: string[]
   sortBy?: DiscoverSortBy

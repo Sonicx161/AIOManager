@@ -3,7 +3,7 @@
 // its own request and replaces the entry. clear() drops the entry on session
 // transitions, and an old completion never clears a newer entry.
 
-export interface ScopedSingleFlight<T> {
+interface ScopedSingleFlight<T> {
     run(scope: string, load: () => Promise<T>): Promise<T>
     clear(): void
 }
