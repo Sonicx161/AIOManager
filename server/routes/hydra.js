@@ -11,10 +11,10 @@ import { VERSION } from '../config.js'
 import { enqueueProxyRequest } from '../proxy-queue.js'
 import { guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
 import { writeEncryptedIfChanged } from '../db-guards.js'
-import { normalizeAddonUrl } from '../utils/addon-url.js'
+import { canonicalAddonSelectorQuery, normalizeAddonUrl } from '../utils/addon-url.js'
 import { normalizeHydraAddonInput } from '../utils/addon-shape.js'
 import { isExcludedFromDestinations } from '../utils/addon-destinations.js'
-import { loadAccountDestinations } from '../lib/addon-destination-store.js'
+import { loadAccountDestinations, migrateAccountDestinationPolicy } from '../lib/addon-destination-store.js'
 import { getLatestStremioCredential, resolveStremioConnectionIdentity } from '../lib/stremio-credentials.js'
 import { resolveCanonicalAuthority } from '../lib/canonical-authority.js'
 import { invalidateCanonicalAddons, readCanonicalCached, rememberCanonicalAuthKey } from '../hydra/canonical-cache.js'
@@ -35,15 +35,102 @@ function isUniqueViolation(err) {
     return code === '23505' || code.startsWith('SQLITE_CONSTRAINT')
 }
 
-function aiostreamsIdentity(raw) {
+function decodeSegment(segment) {
+    try {
+        return decodeURIComponent(segment).toLowerCase()
+    } catch {
+        return segment.toLowerCase()
+    }
+}
+
+export function aiostreamsIdentity(raw) {
     try {
         const url = new URL(raw)
-        const match = url.pathname.match(/^(.*)\/stremio\/(?:u\/([^/]+)|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[^/]+)(?:\/v\/[^/]+)?\/manifest\.json\/?$/i)
+        const match = url.pathname.match(/^(.*)\/stremio\/(?:u\/([^/]+)|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[^/]+)(?:\/v\/([^/]+))?\/manifest\.json\/?$/i)
         if (!match) return null
-        return match[3] ? `uuid:${match[3].toLowerCase()}` : `alias:${url.origin.toLowerCase()}${match[1]}/stremio/u/${decodeURIComponent(match[2]).toLowerCase()}`
+        const base = match[3]
+            ? `uuid:${match[3].toLowerCase()}`
+            : `alias:${url.origin.toLowerCase()}${match[1]}/stremio/u/${decodeSegment(match[2])}`
+        const variant = match[4] ? `/v/${decodeSegment(match[4])}` : ''
+        return `${base}${variant}${canonicalAddonSelectorQuery(url.search.slice(1))}`
     } catch {
         return null
     }
+}
+
+const AIOM_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+// AIOMetadata shares one manifest.id across every config and profile, so identity is the
+// UUID plus its /t/<tag> profile path and any selector query.
+export function aiometadataIdentity(raw) {
+    try {
+        const url = new URL(raw)
+        const match = url.pathname.match(new RegExp(`^(.*)\\/stremio\\/(${AIOM_UUID})(?:\\/t\\/([^/]+))?\\/manifest\\.json\\/?$`, 'i'))
+        if (!match) return null
+        const tag = match[3] ? `/t/${decodeSegment(match[3])}` : ''
+        return `aiom:${url.origin.toLowerCase()}${match[1]}/stremio/${match[2].toLowerCase()}${tag}${canonicalAddonSelectorQuery(url.search.slice(1))}`
+    } catch {
+        return null
+    }
+}
+
+export function addonInstanceIdentity(raw) {
+    const aios = aiostreamsIdentity(raw)
+    if (aios) return { family: aios.startsWith('uuid:') ? 'aios-uuid' : 'aios-alias', key: aios }
+    const aiom = aiometadataIdentity(raw)
+    if (aiom) return { family: 'aiom', key: aiom }
+    return null
+}
+
+const urlOrigin = (normalized) => {
+    try { return new URL(normalized).origin.toLowerCase() } catch { return '' }
+}
+const urlSelector = (normalized) => {
+    const index = normalized.indexOf('?')
+    return index >= 0 ? normalized.slice(index + 1) : ''
+}
+
+// Matches an incoming /hydra/reinstall URL against installed addons without collapsing
+// distinct variants, UUIDs, profiles or selector queries, while still refusing ambiguous
+// legacy/alias swaps and never overwriting a different instance by manifest.id alone.
+export function resolveReinstallTarget(current, fetchUrl, manifest) {
+    const target = normalizeAddonUrl(fetchUrl)
+    const exactIdx = current.findIndex(a => normalizeAddonUrl(a.transportUrl || a.url || '') === target)
+    if (exactIdx >= 0) return { matchIdx: exactIdx }
+
+    const incoming = addonInstanceIdentity(fetchUrl)
+    if (incoming) {
+        const matches = current.map((a, i) => addonInstanceIdentity(a.transportUrl || a.url || '')?.key === incoming.key ? i : -1).filter(i => i >= 0)
+        if (matches.length > 1) return { conflict: 'Multiple addons share this addon identity.' }
+        if (matches.length === 1) return { matchIdx: matches[0] }
+    }
+
+    if (manifest?.id) {
+        const matches = current.map((a, i) => (a.manifest?.id || a.id) === manifest.id ? i : -1).filter(i => i >= 0)
+        if (matches.length > 0) {
+            if (incoming) {
+                // A known instance may only share a manifest.id with other known, distinct
+                // instances of its own family; anything else could be a different addon
+                // behind the same id.
+                const existingIdentities = matches.map(i => addonInstanceIdentity(current[i].transportUrl || current[i].url || ''))
+                const ambiguous = existingIdentities.some(existing => !existing || existing.family !== incoming.family) ||
+                    new Set(existingIdentities.map(existing => existing.key)).size !== existingIdentities.length
+                if (ambiguous) return { conflict: 'The matching addon instance could not be determined.' }
+                return { matchIdx: -1 }
+            }
+            if (matches.length > 1) return { conflict: 'Multiple addons share this manifest ID; provide a matching addon URL.' }
+            const existing = current[matches[0]]
+            const existingKey = normalizeAddonUrl(existing.transportUrl || existing.url || '')
+            if (addonInstanceIdentity(existing.transportUrl || existing.url || '') ||
+                urlOrigin(existingKey) !== urlOrigin(target) ||
+                urlSelector(existingKey) !== urlSelector(target)) {
+                return { conflict: 'The matching addon instance could not be determined.' }
+            }
+            return { matchIdx: matches[0] }
+        }
+    }
+
+    return { matchIdx: -1 }
 }
 
 const isValidAddonUrl = (url) =>
@@ -427,6 +514,16 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
     await assertAccountActive(syncUser)
     const now = Date.now()
     await db.tx(async (tx) => {
+        // Policy must move with the URL before any propagation leg reads it, in this same
+        // transaction as the canonical write and the Autopilot rule migration.
+        if (migration && normalizeAddonUrl(migration[0]) !== normalizeAddonUrl(migration[1])) {
+            const migratedDestinations = await migrateAccountDestinationPolicy(tx, accountId, syncUser, migration[0], migration[1])
+            if (migratedDestinations !== undefined) {
+                const newKey = normalizeAddonUrl(migration[1])
+                const idx = addons.findIndex(a => normalizeAddonUrl(a?.transportUrl || a?.url || '') === newKey)
+                if (idx >= 0 && !addons[idx].destinations) addons[idx].destinations = migratedDestinations
+            }
+        }
         // Upsert first so the write always lands; the update is scoped to sync_user
         // so another owner's row (account_id is the PK) is never overwritten.
         await tx.run(
@@ -570,7 +667,8 @@ export async function validateManifest(manifestUrl) {
         }))
     } catch (err) {
         if (err.code === 'ssrf-blocked') return { valid: false, errors: ['Unsafe or private manifest URL'] }
-        throw err
+        // Transport failures (DNS, timeout, refused/reset) are retryable upstream outages.
+        return { valid: false, errors: ['Could not reach addon manifest URL'], upstreamStatus: 503 }
     }
     if (!res.ok) {
         const retryAfter = res.headers.get('retry-after')
@@ -925,7 +1023,7 @@ export function registerHydraRoutes(fastify, reconciler = null) {
 
     fastify.post('/hydra/reinstall', {
         bodyLimit: 1024 * 100,
-        config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+        config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
     }, async (request, reply) => {
         const account = await lookupAccountByApiKey(request, reply)
         if (!account) return
@@ -949,9 +1047,9 @@ export function registerHydraRoutes(fastify, reconciler = null) {
                 const preRead = await readFreshCanonical(account, reply, reconciler)
                 if (!preRead) return UNAVAILABLE
                 const matches = preRead.filter(a => (a.manifest?.id || a.id) === addonId)
-                if (matches.length > 1 && aiostreamsIdentity(matches[0].transportUrl || matches[0].url || '')) {
+                if (matches.length > 1) {
                     reply.code(409)
-                    return { error: 'conflict', message: 'Multiple AIOStreams addons share this ID; provide an addon URL.' }
+                    return { error: 'conflict', message: 'Multiple installed addons share this ID; provide an addon URL.' }
                 }
                 const existing = matches[0]
                 if (!existing) {
@@ -970,24 +1068,12 @@ export function registerHydraRoutes(fastify, reconciler = null) {
                 if (!current) return UNAVAILABLE
 
                 const target = normalizeAddonUrl(fetchUrl)
-                let matchIdx = current.findIndex(a => normalizeAddonUrl(a.transportUrl || a.url || '') === target)
-                const identity = aiostreamsIdentity(fetchUrl)
-                if (identity && matchIdx < 0) {
-                    const matches = current.map((a, i) => aiostreamsIdentity(a.transportUrl || a.url || '') === identity ? i : -1).filter(i => i >= 0)
-                    if (matches.length > 1) {
-                        reply.code(409)
-                        return { error: 'conflict', message: 'Multiple addons share this AIOStreams identity.' }
-                    }
-                    if (matches.length > 0) matchIdx = matches[0]
+                const resolved = resolveReinstallTarget(current, fetchUrl, manifest)
+                if (resolved.conflict) {
+                    reply.code(409)
+                    return { error: 'conflict', message: resolved.conflict }
                 }
-                if (matchIdx < 0 && manifest?.id) {
-                    const matches = current.map((a, i) => (a.manifest?.id || a.id) === manifest.id ? i : -1).filter(i => i >= 0)
-                    if (identity && matches.length > 0) {
-                        reply.code(409)
-                        return { error: 'conflict', message: 'The matching AIOStreams instance could not be determined.' }
-                    }
-                    if (matches.length > 0) matchIdx = matches[0]
-                }
+                const matchIdx = resolved.matchIdx
 
                 let updated
                 let actions

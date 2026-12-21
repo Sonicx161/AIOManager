@@ -1,5 +1,5 @@
-import { decrypt } from '../crypto.js'
-import { FALLBACK_KEYS } from '../keys.js'
+import { decrypt, encrypt } from '../crypto.js'
+import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 
 function readPolicyJson(encrypted) {
@@ -55,4 +55,33 @@ export async function loadAccountDestinations(db, accountId, syncUser) {
     )
     if (!canonical?.addon_list) return null
     return policyMapFrom(readPolicyJson(canonical.addon_list))
+}
+
+// Moves the stored policy for oldUrl onto newUrl inside the caller's transaction, so an
+// in-place URL rotation never drops a destination exclusion. Returns the destinations now
+// effective for newUrl, if any.
+export async function migrateAccountDestinationPolicy(conn, accountId, syncUser, oldUrl, newUrl) {
+    const owner = syncUser || ''
+    const oldKey = normalizeAddonUrl(oldUrl).toLowerCase()
+    const newKey = normalizeAddonUrl(newUrl).toLowerCase()
+    if (!oldKey || !newKey || oldKey === newKey) return undefined
+    const row = await conn.get(
+        'SELECT policy FROM account_addon_destinations WHERE account_id = $1 AND sync_user = $2',
+        [accountId, owner],
+    )
+    if (!row?.policy) return undefined
+    const policy = readPolicyJson(row.policy)
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy)) throw new Error('Invalid stored destination rules')
+    const oldEntryKey = Object.keys(policy).find(key => normalizeAddonUrl(key).toLowerCase() === oldKey)
+    if (oldEntryKey === undefined) return undefined
+    const moved = policy[oldEntryKey]
+    const next = { ...policy }
+    delete next[oldEntryKey]
+    const newEntryKey = Object.keys(next).find(key => normalizeAddonUrl(key).toLowerCase() === newKey)
+    if (newEntryKey === undefined) next[newKey] = moved
+    await conn.run(
+        'UPDATE account_addon_destinations SET policy = $1, updated_at = $2 WHERE account_id = $3 AND sync_user = $4',
+        [encrypt(JSON.stringify(next), PRIMARY_KEY), Date.now(), accountId, owner],
+    )
+    return newEntryKey === undefined ? moved : next[newEntryKey]
 }

@@ -12,7 +12,7 @@
 // deploy merge (addon-merger.ts). Never a general dedupe of arbitrary
 // collections.
 import type { AddonDescriptor } from '@/types/addon'
-import { normalizeAddonUrl } from './addon-url.ts'
+import { canonicalAddonSelectorQuery, normalizeAddonUrl } from './addon-url.ts'
 
 const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // A path segment that is not UUID-shaped and exceeds this length is an
@@ -70,33 +70,41 @@ export function getAddonIdentity(addon: Pick<AddonDescriptor, 'transportUrl' | '
     .replace(/\/+$/, '')
     .split('/')
     .filter(Boolean)
-  // stremio/u/<alias> is server-resolved routing for the same instance - drop the pair.
-  const withoutAlias: string[] = []
-  for (let i = 0; i < allSegments.length; i++) {
-    if (allSegments[i] === 'u' && i + 1 < allSegments.length) { i++; continue }
-    withoutAlias.push(allSegments[i])
-  }
-  const configSegments = withoutAlias.filter(
-    (segment) => !UUID_SEGMENT.test(segment) && segment.length > MAX_STABLE_SEGMENT_LENGTH
-  )
-  // manifest.id embedding the instance uuid (AIOStreams truncates it) makes the matching uuid path segment redundant.
-  const idCompact = manifestId.toLowerCase().replace(/[^0-9a-z]/g, '')
-  const stableSegments = withoutAlias.filter((segment) => {
-    if (UUID_SEGMENT.test(segment) && idCompact.includes(segment.replace(/-/g, '').slice(0, 8))) return false
-    return UUID_SEGMENT.test(segment) || segment.length <= MAX_STABLE_SEGMENT_LENGTH
-  })
-  const stablePath = stableSegments.map((segment) => segment.toLowerCase()).join('/')
-  // Query is identity unless config lives in the path - dropping it would collapse dual-config addons.
-  const querySuffix = configSegments.length > 0 ? '' : parsed.search
-  const base = `${origin.toLowerCase()}|${manifestId}|${stablePath}${querySuffix}`
-  if (configSegments.length === 0) return plain(base)
-
   const idLower = manifestId.toLowerCase()
-  const uuidAnchored =
-    withoutAlias.some((segment) => UUID_SEGMENT.test(segment)) ||
+  const manifestAnchorsUuid =
     EMBEDDED_UUID_DASHED.test(idLower) ||
     EMBEDDED_UUID_COMPACT.test(idLower) ||
     AIOSTREAMS_SHORT_TAIL.test(idLower)
+
+  // Drop stremio/u/<alias> only when manifest.id already anchors the instance UUID;
+  // otherwise distinct aliases sharing manifest.id must keep separate keys.
+  const withoutAlias: string[] = []
+  for (let i = 0; i < allSegments.length; i++) {
+    if (manifestAnchorsUuid && allSegments[i] === 'u' && i + 1 < allSegments.length) { i++; continue }
+    withoutAlias.push(allSegments[i])
+  }
+  const isSelectorSegment = (index: number) =>
+    index > 0 && (withoutAlias[index - 1].toLowerCase() === 'v' || withoutAlias[index - 1].toLowerCase() === 't')
+  const configSegments = withoutAlias.filter(
+    (segment, index) => !UUID_SEGMENT.test(segment) && !isSelectorSegment(index) && segment.length > MAX_STABLE_SEGMENT_LENGTH
+  )
+  // manifest.id embedding the instance uuid (AIOStreams truncates it) makes the matching uuid path segment redundant.
+  const idCompact = idLower.replace(/[^0-9a-z]/g, '')
+  const stableSegments = withoutAlias
+    .map((segment, index) => ({ segment, index }))
+    .filter(({ segment, index }) => {
+      if (UUID_SEGMENT.test(segment) && idCompact.includes(segment.replace(/-/g, '').slice(0, 8))) return false
+      return UUID_SEGMENT.test(segment) || isSelectorSegment(index) || segment.length <= MAX_STABLE_SEGMENT_LENGTH
+    })
+  const stablePath = stableSegments
+    .map(({ segment, index }) => (isSelectorSegment(index) ? decodeWithinBoundaries(segment) : segment).toLowerCase())
+    .join('/')
+  // Keep selector params (v/viewer/tag) even when an encrypted config blob is in the path.
+  const querySuffix = configSegments.length > 0 ? canonicalAddonSelectorQuery(parsed.search.slice(1)) : parsed.search
+  const base = `${origin.toLowerCase()}|${manifestId}|${stablePath}${querySuffix}`
+  if (configSegments.length === 0) return plain(base)
+
+  const uuidAnchored = withoutAlias.some((segment) => UUID_SEGMENT.test(segment)) || manifestAnchorsUuid
   if (uuidAnchored) return plain(base)
   // Config text keeps its case (base64 configs differ by case); + in the query is a space.
   const config = JSON.stringify([
