@@ -101,7 +101,11 @@ if (!fs.existsSync(mainPath)) {
     console.error('boot-budget: server/main.js not found')
     process.exit(1)
 }
-const csp = fs.readFileSync(mainPath, 'utf8').match(/Content-Security-Policy',\s*"([^"]+)"/)?.[1]
+const mainSource = fs.readFileSync(mainPath, 'utf8')
+// The policy is either inline in a header call or held in the CONTENT_SECURITY_POLICY
+// constant; accept both so moving it cannot silently turn this check into a no-op.
+const csp = mainSource.match(/Content-Security-Policy',\s*"([^"]+)"/)?.[1]
+    ?? mainSource.match(/CONTENT_SECURITY_POLICY\s*=\s*"([^"]+)"/)?.[1]
 if (!csp) {
     console.error('boot-budget: could not find the Content-Security-Policy header string in server/main.js')
     process.exit(1)

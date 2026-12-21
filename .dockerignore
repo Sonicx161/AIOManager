@@ -23,6 +23,8 @@ server/tests
 
 # Runtime state / database (never bake into the image)
 data
+server/data
+server/data/**
 
 # OS files
 .DS_Store

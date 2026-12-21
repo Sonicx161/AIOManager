@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { motion, animate, useInView, useReducedMotion } from 'framer-motion'
+import { m, animate, useInView, useReducedMotion } from 'framer-motion'
 import { ReplayData } from '@/types/ReplayTypes'
 
 interface ReplayStatsProps {
@@ -18,7 +18,7 @@ export function ReplayStats({ data, estimatedHours = 0 }: ReplayStatsProps) {
     return (
         <section className="min-h-screen w-full flex flex-col items-center justify-center py-24 px-6 relative">
             <div className="container max-w-5xl">
-                <motion.div
+                <m.div
                     initial={{ opacity: 0, x: -20 }}
                     whileInView={{ opacity: 1, x: 0 }}
                     viewport={{ once: true, margin: "0px" }}
@@ -26,11 +26,11 @@ export function ReplayStats({ data, estimatedHours = 0 }: ReplayStatsProps) {
                 >
                     <h2 className="text-5xl md:text-7xl font-bold text-white tracking-tight leading-tight">By the Numbers</h2>
                     <p className="text-white/70 font-bold mt-2 uppercase text-sm">Streaming metrics, codified</p>
-                </motion.div>
+                </m.div>
 
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
                     {stats.map((stat, i) => (
-                        <motion.div
+                        <m.div
                             key={i}
                             initial={{ opacity: 0, y: 30 }}
                             whileInView={{ opacity: 1, y: 0 }}
@@ -47,7 +47,7 @@ export function ReplayStats({ data, estimatedHours = 0 }: ReplayStatsProps) {
                             <div className="mt-8 text-xs font-bold text-white/50 group-hover:text-primary transition-colors uppercase tracking-tight">
                                 {stat.sub}
                             </div>
-                        </motion.div>
+                        </m.div>
                     ))}
                 </div>
             </div>

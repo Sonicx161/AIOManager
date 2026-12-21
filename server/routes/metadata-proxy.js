@@ -4,10 +4,10 @@ import { kvHeadSource } from '../lib/kv-head.js'
 import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { verifyAuth } from '../auth.js'
-import { metadataCache, PERMANENT_TTL } from '../lib/metadata-cache.js'
+import { metadataCache, PERMANENT_TTL, credentialFingerprint } from '../lib/metadata-cache.js'
 import { loadUserKey } from '../lib/user-key-cache.js'
 import { maskContext } from '../utils/log-helpers.js'
-import { guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
+import { APP_USER_AGENT, guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
 
 const TMDB_V3_API_BASE = 'https://api.themoviedb.org/3'
 const SUPPORTED_PROVIDERS = new Set(['tmdb'])
@@ -17,6 +17,11 @@ const DEFAULT_TTL_LONG_MS = 7 * 24 * 60 * 60 * 1000
 const DEFAULT_TTL_FIND_MS = 60 * 60 * 1000
 
 const RATE_LIMIT_PROXY = { max: 300, timeWindow: '1 minute' }
+// A bad id or a title TMDB has no season/episode for keeps 404ing on every open. Cache that
+// answer briefly (never for find, whose empty buckets are already handled by findTtlFromValue).
+const NEGATIVE_CACHE_TTL_MS = 60 * 1000
+const NEGATIVE_CACHE_MARK = '__metadataProxyNotFound'
+const NEGATIVE_CACHE_KINDS = new Set(['details', 'season', 'episode'])
 
 const ErrorResponse = {
     type: 'object',
@@ -73,6 +78,7 @@ function buildTmdbRequest(pathParts, query, key, keyFormat) {
                 headers: {
                     Authorization: `Bearer ${key}`,
                     Accept: 'application/json',
+                    'User-Agent': APP_USER_AGENT,
                 },
             },
         }
@@ -84,21 +90,36 @@ function buildTmdbRequest(pathParts, query, key, keyFormat) {
         url,
         init: {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
         },
     }
 }
 
 // Empty find buckets can be transient upstream lag; non-empty finds are immutable — pick TTL per value.
 const FIND_RESULT_BUCKETS = ['movie_results', 'tv_results', 'tv_episode_results', 'tv_season_results']
-function findTtlFromValue(text) {
-    try {
-        const data = JSON.parse(text)
-        const hit = FIND_RESULT_BUCKETS.some(b => Array.isArray(data?.[b]) && data[b].length > 0)
-        return hit ? PERMANENT_TTL : DEFAULT_TTL_FIND_MS
-    } catch {
-        return DEFAULT_TTL_FIND_MS
+export function findHasHit(value) {
+    let data = value
+    if (typeof value === 'string') {
+        try { data = JSON.parse(value) } catch { return false }
     }
+    return FIND_RESULT_BUCKETS.some(b => Array.isArray(data?.[b]) && data[b].length > 0)
+}
+function findTtlFromValue(text) {
+    return findHasHit(text) ? PERMANENT_TTL : DEFAULT_TTL_FIND_MS
+}
+// `fresh=1` is a client hint for an explicit retry: it must never reach TMDB or
+// fork the cache key, so it is stripped before the query is sorted or sent.
+export function splitFreshQuery(incomingQuery) {
+    const rest = {}
+    let fresh = false
+    for (const [key, value] of Object.entries(incomingQuery || {})) {
+        if (key === 'fresh') {
+            fresh = value === '1' || value === 'true' || value === true || value === 1
+            continue
+        }
+        rest[key] = value
+    }
+    return { fresh, query: rest }
 }
 
 function classifyTmdbKey(pathParts, query) {
@@ -129,7 +150,11 @@ function tmdbVariantSuffix(query) {
     return parts.length ? `:${parts.join('&')}` : ''
 }
 
-function buildCacheKey(provider, pathParts, query) {
+function buildCacheKey(provider, pathParts, query, credential = 'none') {
+    return `${buildBaseCacheKey(provider, pathParts, query)}:cred=${credentialFingerprint(credential)}`
+}
+
+function buildBaseCacheKey(provider, pathParts, query) {
     const resource = (pathParts[0] || '').toLowerCase()
     if (provider === 'tmdb') {
         if (resource === 'find') {
@@ -223,22 +248,19 @@ export function registerMetadataProxyRoutes(fastify) {
         }
 
         const incomingQuery = request.query && typeof request.query === 'object' ? request.query : {}
-        const sortedQuery = Object.keys(incomingQuery)
+        const { fresh, query: upstreamQuery } = splitFreshQuery(incomingQuery)
+        const sortedQuery = Object.keys(upstreamQuery)
             .sort()
-            .filter(k => k && typeof incomingQuery[k] !== 'undefined' && incomingQuery[k] !== null)
-            .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(incomingQuery[k]))}`)
+            .filter(k => k && typeof upstreamQuery[k] !== 'undefined' && upstreamQuery[k] !== null)
+            .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(upstreamQuery[k]))}`)
             .join('&')
 
         const classification = classifyTmdbKey(pathParts, sortedQuery)
-        const cacheKey = buildCacheKey(provider, pathParts, sortedQuery)
 
         const binding = await workspaceBinding(authUser)
         if (binding === null) {
             reply.status(401); return { error: 'Unauthorized' }
         }
-
-        const peeked = await metadataCache.peek(cacheKey)
-        if (peeked) return (peeked.value !== undefined) ? peeked.value : null
 
         let keyRecord
         try {
@@ -252,10 +274,17 @@ export function registerMetadataProxyRoutes(fastify) {
             reply.status(401); return { error: 'Provider key not configured' }
         }
 
+        // Namespaced by the credential so a rotated key never reads the old key's entries.
+        const cacheKey = buildCacheKey(provider, pathParts, sortedQuery, keyRecord.key)
+
+        const peeked = await metadataCache.peek(cacheKey)
+        const freshFind = fresh && classification.kind === 'find'
+        if (peeked && !(freshFind && !findHasHit(peeked.value))) return (peeked.value !== undefined) ? peeked.value : null
+
         const requestDescriptor = buildTmdbRequest(pathParts, sortedQuery, keyRecord.key, keyRecord.format)
 
         const options = classification.kind === 'find'
-            ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue }
+            ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue, ...(freshFind ? { bypass: value => !findHasHit(value) } : {}) }
             : { ttl: classification.ttl }
 
         let result
@@ -263,6 +292,9 @@ export function registerMetadataProxyRoutes(fastify) {
             result = await metadataCache.get(cacheKey, () => fetchUpstream(requestDescriptor), options)
         } catch (err) {
             const status = err && err.status ? err.status : 502
+            if (status === 404 && NEGATIVE_CACHE_KINDS.has(classification.kind)) {
+                await metadataCache.get(cacheKey, async () => ({ [NEGATIVE_CACHE_MARK]: true }), { ttl: NEGATIVE_CACHE_TTL_MS }).catch(() => {})
+            }
             const safeMessage = err && err.name === 'AbortError'
                 ? 'upstream timeout'
                 : _redactKey((err && err.message) || 'upstream fetch failed')
@@ -412,7 +444,7 @@ export function registerMetadataProxyRoutes(fastify) {
 
         const owner = { id: authUser, password: binding }
         const version = createHash('sha256').update(String(binding)).digest('hex')
-        const cacheKey = JSON.stringify(['private-v2', authUser, version, 'pmdb', url])
+        const cacheKey = JSON.stringify(['private-v2', authUser, version, 'pmdb', url, credentialFingerprint(keyRecord.key)])
         try {
             const { value, hit } = await auxMetadataGet('pmdb', cacheKey, async () => {
                 const controller = new AbortController()
@@ -423,6 +455,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     headers: {
                         Authorization: `Bearer ${keyRecord.key}`,
                         Accept: 'application/json',
+                        'User-Agent': APP_USER_AGENT,
                     },
                     signal: controller.signal,
                     timeout: UPSTREAM_TIMEOUT_MS,
@@ -478,6 +511,7 @@ export function registerMetadataProxyRoutes(fastify) {
                 headers: {
                     Authorization: `Bearer ${keyRecord.key}`,
                     Accept: 'application/json',
+                    'User-Agent': APP_USER_AGENT,
                 },
                 signal: controller.signal,
             }
@@ -554,12 +588,12 @@ export function registerMetadataProxyRoutes(fastify) {
             .join('&')
         const owner = { id: authUser, password: binding }
         const version = createHash('sha256').update(String(binding)).digest('hex')
-        const cacheKey = JSON.stringify(['private-v2', authUser, version, 'mdblist', pathParts, mdbKeyQuery])
+        const cacheKey = JSON.stringify(['private-v2', authUser, version, 'mdblist', pathParts, mdbKeyQuery, credentialFingerprint(keyRecord.key)])
 
         try {
             const { value, hit } = await auxMetadataGet('mdblist', cacheKey, async () => {
                 const response = await guardedResilientFetch(url, {
-                    headers: { Accept: 'application/json' },
+                    headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
                 })
@@ -602,11 +636,11 @@ export function registerMetadataProxyRoutes(fastify) {
             ? `${TVDB_BASE}/${cleanPath}?${queryString}`
             : `${TVDB_BASE}/${cleanPath}`
 
-        const cacheKey = JSON.stringify(['tvdb', String(authUser), url])
+        const cacheKey = JSON.stringify(['tvdb', String(authUser), url, credentialFingerprint(keyRecord.key)])
         try {
             const { value, hit } = await auxMetadataGet('tvdb', cacheKey, async () => {
                 const response = await guardedResilientFetch(url, {
-                    headers: { Authorization: `Bearer ${keyRecord.key}`, Accept: 'application/json' },
+                    headers: { Authorization: `Bearer ${keyRecord.key}`, Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
                 })
@@ -645,9 +679,9 @@ export function registerMetadataProxyRoutes(fastify) {
         const url = `${FANART_BASE}/${cleanPath}?api_key=${keyRecord.key}`
 
         try {
-            const { value, hit } = await auxMetadataGet('fanart', JSON.stringify(['fanart', String(authUser), cleanPath]), async () => {
+            const { value, hit } = await auxMetadataGet('fanart', JSON.stringify(['fanart', String(authUser), cleanPath, credentialFingerprint(keyRecord.key)]), async () => {
                 const response = await guardedResilientFetch(url, {
-                    headers: { Accept: 'application/json' },
+                    headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
                 })
@@ -683,9 +717,8 @@ export function registerMetadataProxyRoutes(fastify) {
             try { tmdbKeyRecord = await loadUserKey(authUser, 'tmdb', binding) } catch {}
         }
 
-        const cacheKey = `comments:${imdbId || tmdbId}:${type || 'movie'}`
-
-        const mediaPath = (type === 'series' || type === 'anime' || type === 'tv') ? 'shows' : 'movies'
+        const tmdbCredential = tmdbKeyRecord ? tmdbKeyRecord.key : ''
+        const cacheKey = `comments:${imdbId || tmdbId}:${type || 'movie'}:cred=${credentialFingerprint(tmdbCredential)}`
 
         const buildComments = async () => {
             const comments = []
@@ -696,7 +729,7 @@ export function registerMetadataProxyRoutes(fastify) {
                 try {
                     const findReq = buildTmdbRequest(['find', imdbId], 'external_source=imdb_id', tmdbKeyRecord.key, tmdbKeyRecord.format)
                     const findResult = await metadataCache.get(
-                        buildCacheKey('tmdb', ['find', imdbId], 'external_source=imdb_id'),
+                        buildCacheKey('tmdb', ['find', imdbId], 'external_source=imdb_id', tmdbCredential),
                         () => fetchUpstream(findReq),
                         { ttl: DEFAULT_TTL_FIND_MS, ttlFromValue: findTtlFromValue }
                     )
@@ -711,7 +744,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     const tmdbType = (type === 'series' || type === 'anime' || type === 'tv') ? 'tv' : 'movie'
                     const reviewsReq = buildTmdbRequest([tmdbType, String(tmdbNumericId), 'reviews'], '', tmdbKeyRecord.key, tmdbKeyRecord.format)
                     const reviewsResult = await metadataCache.get(
-                        buildCacheKey('tmdb', [tmdbType, String(tmdbNumericId), 'reviews'], ''),
+                        buildCacheKey('tmdb', [tmdbType, String(tmdbNumericId), 'reviews'], '', tmdbCredential),
                         () => fetchUpstream(reviewsReq),
                         { ttl: DEFAULT_TTL_DETAILS_MS }
                     )

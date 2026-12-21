@@ -20,6 +20,23 @@ export type AIOMetadataConfig = Record<string, unknown>
 export const AIOMETADATA_SESSION_KEYS = ['sessionId', 'configHash', 'configVersion', 'lastModified'] as const
 export const AIOMETADATA_TARGET_LOCAL_KEYS = ['catalogSetupComplete'] as const
 
+// OAuth token/credential references are database-local to each AIOMetadata
+// instance, so a source id is dead on the target: always destination-owned.
+export const AIOMETADATA_TRACKER_CREDENTIAL_PATHS = [
+    'apiKeys.traktTokenId',
+    'apiKeys.simklTokenId',
+    'apiKeys.anilistTokenId',
+    'apiKeys.malTokenId',
+    'apiKeys.movieLensCredId',
+    'simklUser',
+] as const
+
+const TRACKER_CREDENTIAL_PATHS: readonly string[] = AIOMETADATA_TRACKER_CREDENTIAL_PATHS
+
+export function isAIOMetadataTrackerCredentialPath(path: string): boolean {
+    return TRACKER_CREDENTIAL_PATHS.includes(path)
+}
+
 // Fields the AIOM server rewrites on every save; never assert them equal.
 export const AIOMETADATA_SERVER_REWRITTEN_KEYS = [...AIOMETADATA_SESSION_KEYS] as const
 
@@ -165,6 +182,42 @@ function readPath(config: AIOMetadataConfig | undefined, path: string): unknown 
     return current
 }
 
+function writePath(config: AIOMetadataConfig, path: string, value: unknown): void {
+    const segments = path.split('.')
+    let current: Record<string, unknown> = config
+    for (const segment of segments.slice(0, -1)) {
+        const next = current[segment]
+        if (next === null || typeof next !== 'object' || Array.isArray(next)) {
+            if (value === undefined) return
+            current[segment] = {}
+        }
+        current = current[segment] as Record<string, unknown>
+    }
+    const last = segments[segments.length - 1]
+    if (value === undefined) delete current[last]
+    else current[last] = value
+}
+
+// Keep the destination's tracker credential references, whatever the source says.
+// Mutates and returns `next`.
+export function preserveAIOMetadataTrackerCredentials(
+    next: AIOMetadataConfig,
+    target: AIOMetadataConfig,
+): AIOMetadataConfig {
+    for (const path of AIOMETADATA_TRACKER_CREDENTIAL_PATHS) {
+        writePath(next, path, readPath(target, path))
+    }
+    return next
+}
+
+/** Drop database-local tracker credential references, e.g. when creating a new user. */
+export function stripAIOMetadataTrackerCredentials(config: AIOMetadataConfig): AIOMetadataConfig {
+    for (const path of AIOMETADATA_TRACKER_CREDENTIAL_PATHS) {
+        writePath(config, path, undefined)
+    }
+    return config
+}
+
 function isServerRewritten(path: string): boolean {
     const top = path.split('.')[0]
     return (AIOMETADATA_SERVER_REWRITTEN_KEYS as readonly string[]).includes(top)
@@ -183,11 +236,8 @@ export interface AIOMetadataReadbackVerification {
  *
  * - `fields` are the top-level keys the caller asked to persist (deletions
  *   included: absent in planned => absent in readback).
- * - `preWrite` + `protectedPaths` catch collateral damage: unknown fields and
- *   destination-owned credentials (e.g. `apiKeys.traktTokenId`,
- *   `apiKeys.simklTokenId`, `simklUser`) must survive unless they were part of
- *   the requested fields. The server may legitimately strip dead token refs,
- *   so a `lostFields` hit is surfaced as a warning, never silently ignored.
+ * - `preWrite` + `protectedPaths` catch collateral damage: destination-owned
+ *   credentials must survive even when their parent field is synced.
  */
 export function verifyAIOMetadataWriteReadback(args: {
     planned: AIOMetadataConfig
@@ -215,7 +265,6 @@ export function verifyAIOMetadataWriteReadback(args: {
     if (preWrite && protectedPaths?.length) {
         for (const path of protectedPaths) {
             if (isServerRewritten(path)) continue
-            if (fields.some(field => path === field || path.startsWith(`${field}.`))) continue
             const before = readPath(preWrite, path)
             if (before === undefined) continue
             const after = readPath(readback, path)

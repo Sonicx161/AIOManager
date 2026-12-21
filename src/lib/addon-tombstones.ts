@@ -19,13 +19,22 @@ interface AddonLike { transportUrl?: string }
 // this module has no relative imports and stays loadable by the node:test runner; a drift-guard
 // test asserts it matches the canonical version, since a normalization mismatch would silently
 // make the tombstone filter miss.
+function stripManifestSuffix(path: string): string {
+    // One backward scan: O(n) for trailing slashes and repeated manifest suffixes.
+    let end = path.length
+    for (;;) {
+        while (end > 0 && path.charCodeAt(end - 1) === 47) end--
+        if (end < 14 || path.charCodeAt(end - 14) !== 47) break
+        if (path.slice(end - 13, end).toLowerCase() !== 'manifest.json') break
+        end -= 14
+    }
+    return path.slice(0, end)
+}
+
 export function normUrl(url: string | undefined): string {
     if (!url) return ''
-    let n = url.trim()
-    n = n.replace(/^stremio:\/\//i, 'https://')
-    n = n.replace(/\/manifest\.json$/i, '')
-    n = n.replace(/\/+$/, '')
-    return n.toLowerCase()
+    const n = url.trim().replace(/^stremio:\/\//i, 'https://')
+    return stripManifestSuffix(n).toLowerCase()
 }
 
 const key = (url: string | undefined) => normUrl(url)

@@ -13,7 +13,7 @@ const canonicalInFlight = new Map()
 const keysByAuthHash = new Map()
 
 const cacheKey = (accountId, syncUser) => JSON.stringify([String(syncUser || ''), String(accountId)])
-const ownerOf = (key) => JSON.parse(key)[0]
+const ownerString = (syncUser) => String(syncUser || '')
 const hashAuthKey = (authKey) => createHash('sha256').update(String(authKey)).digest('hex')
 
 function invalidateKey(key) {
@@ -34,8 +34,8 @@ export function invalidateCanonicalForOwner(syncUser) {
     // The union of cached and in-flight keys: an in-flight read whose entry is
     // dropped here fails the identity check in refresh() and cannot repopulate.
     const keys = new Set()
-    for (const key of canonicalCache.keys()) if (ownerOf(key) === owner) keys.add(key)
-    for (const key of canonicalInFlight.keys()) if (ownerOf(key) === owner) keys.add(key)
+    for (const [key, entry] of canonicalCache) if (entry.owner === owner) keys.add(key)
+    for (const [key, entry] of canonicalInFlight) if (entry.owner === owner) keys.add(key)
     for (const key of keys) invalidateKey(key)
     return keys.size
 }
@@ -44,8 +44,8 @@ export function canonicalCacheCountForOwner(syncUser) {
     if (!syncUser) return 0
     const owner = String(syncUser)
     const keys = new Set()
-    for (const key of canonicalCache.keys()) if (ownerOf(key) === owner) keys.add(key)
-    for (const key of canonicalInFlight.keys()) if (ownerOf(key) === owner) keys.add(key)
+    for (const [key, entry] of canonicalCache) if (entry.owner === owner) keys.add(key)
+    for (const [key, entry] of canonicalInFlight) if (entry.owner === owner) keys.add(key)
     return keys.size
 }
 
@@ -70,14 +70,16 @@ export function invalidateCanonicalByAuthKey(authKey) {
     return keys.size
 }
 
-function refresh(key, load) {
+function refresh(key, owner, load) {
     const existing = canonicalInFlight.get(key)
-    if (existing) return existing
-    let p
-    p = Promise.resolve().then(load).then(value => {
-        if (canonicalInFlight.get(key) === p) {
+    if (existing) return existing.promise
+    // The record is the identity token: invalidating the key deletes it, and the
+    // read below then refuses to repopulate the cache with pre-write data.
+    const record = { promise: null, owner }
+    const p = Promise.resolve().then(load).then(value => {
+        if (canonicalInFlight.get(key) === record) {
             canonicalCache.delete(key)
-            canonicalCache.set(key, { value, at: Date.now() })
+            canonicalCache.set(key, { value, at: Date.now(), owner })
             if (canonicalCache.size > CANONICAL_CACHE_MAX) {
                 const oldest = canonicalCache.keys().next().value
                 if (oldest !== undefined) canonicalCache.delete(oldest)
@@ -85,14 +87,16 @@ function refresh(key, load) {
         }
         return value
     }).finally(() => {
-        if (canonicalInFlight.get(key) === p) canonicalInFlight.delete(key)
+        if (canonicalInFlight.get(key) === record) canonicalInFlight.delete(key)
     })
-    canonicalInFlight.set(key, p)
+    record.promise = p
+    canonicalInFlight.set(key, record)
     return p
 }
 
 export async function readCanonicalCached(accountId, syncUser, load) {
     const key = cacheKey(accountId, syncUser)
+    const owner = ownerString(syncUser)
     const entry = canonicalCache.get(key)
     const age = entry ? Date.now() - entry.at : Infinity
     if (entry && age < CANONICAL_TTL_MS) {
@@ -101,22 +105,9 @@ export async function readCanonicalCached(accountId, syncUser, load) {
         return entry.value
     }
     if (entry && age < CANONICAL_MAX_STALE_MS) {
-        refresh(key, load).catch(() => {})
+        refresh(key, owner, load).catch(() => {})
         return entry.value
     }
     if (entry) canonicalCache.delete(key)
-    return refresh(key, load)
+    return refresh(key, owner, load)
 }
-
-export function _resetCanonicalCacheForTests() {
-    canonicalCache.clear()
-    canonicalInFlight.clear()
-    keysByAuthHash.clear()
-}
-
-export function _ageCanonicalEntryForTests(accountId, syncUser, ms) {
-    const entry = canonicalCache.get(cacheKey(accountId, syncUser))
-    if (entry) entry.at -= ms
-}
-
-

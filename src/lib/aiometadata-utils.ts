@@ -15,12 +15,16 @@ import {
 export {
     AIOMETADATA_SESSION_KEYS,
     AIOMETADATA_TARGET_LOCAL_KEYS,
+    AIOMETADATA_TRACKER_CREDENTIAL_PATHS,
     AIOMetadataConfigConflictError,
     buildAIOMetadataUpdateBody,
     cloneAIOMetadataConfig,
     getAIOMetadataConfigVersion,
     interpretAIOMetadataUpdateFailure,
+    isAIOMetadataTrackerCredentialPath,
+    preserveAIOMetadataTrackerCredentials,
     sanitizeAIOMetadataConfigForCreate,
+    stripAIOMetadataTrackerCredentials,
     verifyAIOMetadataWriteReadback,
 } from './aiometadata-config-safety.ts'
 

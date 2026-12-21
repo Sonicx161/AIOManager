@@ -23,8 +23,29 @@ let _workspaceScope: (() => string) | null = null
 export function setAddonStorageScope(scope: (() => string) | null): void {
   _workspaceScope = scope
 }
-const writeOptions = (): Pick<ChunkWriteOptions<SavedAddon>, 'scope'> | undefined =>
-  _workspaceScope ? { scope: _workspaceScope } : undefined
+
+// The addon store binds a revision to the exact library snapshot it published, so
+// an unchanged library save can skip every storage read and write.
+let _libraryRevision: ((library: Record<string, SavedAddon>) => unknown) | null = null
+export function setAddonLibraryRevisionSource(
+  source: ((library: Record<string, SavedAddon>) => unknown) | null
+): void {
+  _libraryRevision = source
+}
+
+const writeOptions = (
+  library?: Record<string, SavedAddon>,
+  extra?: ChunkWriteOptions<SavedAddon>
+): ChunkWriteOptions<SavedAddon> | undefined => {
+  const merged: ChunkWriteOptions<SavedAddon> = { ...extra }
+  if (_workspaceScope) merged.scope = _workspaceScope
+  // A partial save cannot prove the whole snapshot reached disk, so it must not
+  // claim the snapshot revision and mask a later full save. Never replace a
+  // revision the caller passed explicitly.
+  const revision = library && !merged.dirtyIds ? _libraryRevision?.(library) : undefined
+  if (revision !== undefined && merged.revision === undefined) merged.revision = revision
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
 
 // A corrupt chunked read leaves the real library unreadable: until a sync,
 // import or reset resolves it, no save may publish an empty library over it.
@@ -99,26 +120,23 @@ export async function loadAddonLibraryWithStatus(kv?: ChunkStorageKV): Promise<A
   }
 }
 
-export async function loadAddonLibrary(kv?: ChunkStorageKV): Promise<Record<string, SavedAddon>> {
-  return (await loadAddonLibraryWithStatus(kv)).library
-}
-
 export async function saveAddonLibrary(
   library: Record<string, SavedAddon>,
-  kv?: ChunkStorageKV
+  kv?: ChunkStorageKV,
+  options?: ChunkWriteOptions<SavedAddon>
 ): Promise<void> {
   // A corrupt read must never be persisted as an empty (or partial) library.
   if (_corruptReadBlocked) return
   try {
-    await libraryStoreFor(kv ?? await defaultKV()).save(Object.values(library), writeOptions())
+    await libraryStoreFor(kv ?? await defaultKV()).save(Object.values(library), writeOptions(library, options))
   } catch (error) {
     if (import.meta.env.DEV) console.error('Failed to save addon library to storage:', error)
     throw new Error('Failed to save addon library')
   }
 }
 
-export async function clearAddonLibrary(kv?: ChunkStorageKV): Promise<void> {
-  await libraryStoreFor(kv ?? await defaultKV()).clear(writeOptions())
+export async function clearAddonLibrary(kv?: ChunkStorageKV): Promise<boolean> {
+  return libraryStoreFor(kv ?? await defaultKV()).clear(writeOptions())
 }
 
 // Debounced library save owned by the storage layer: it captures the workspace (and
@@ -192,15 +210,78 @@ export async function loadAccountAddonStates(): Promise<
   }
 }
 
-export async function saveAccountAddonStates(
-  states: Record<string, AccountAddonState>
-): Promise<void> {
+let _accountStatesTimer: ReturnType<typeof setTimeout> | null = null
+let _pendingAccountStates: Record<string, AccountAddonState> | null = null
+let _pendingAccountStatesFence: (() => boolean) | null = null
+// A reset invalidates snapshots queued before it, even ones already in the write
+// chain, and reset() awaits that chain so its delete is the last word.
+let _accountStatesEpoch = 0
+let _accountWriteChain: Promise<void> = Promise.resolve()
+
+async function writeAccountAddonStates(states: Record<string, AccountAddonState>, epoch: number): Promise<void> {
+  if (epoch !== _accountStatesEpoch) return
   try {
     await (await defaultKV()).setItem(STORAGE_KEYS.ACCOUNT_ADDONS, states)
   } catch (error) {
     if (import.meta.env.DEV) console.error('Failed to save account addon states to storage:', error)
     throw new Error('Failed to save account addon states')
   }
+}
+
+// A bulk sweep updates the map once per batch; the write itself is coalesced so
+// the structured clone of the whole map runs at most once, not once per account.
+// The fence is checked at write time, so a snapshot from a superseded session is
+// dropped instead of landing in the next workspace's storage.
+export function saveAccountAddonStates(states: Record<string, AccountAddonState>, fence?: () => boolean): void {
+  const workspace = _workspaceScope ? _workspaceScope() : null
+  _pendingAccountStates = states
+  _pendingAccountStatesFence = () => {
+    if (workspace !== null && _workspaceScope && _workspaceScope() !== workspace) return false
+    return !fence || fence()
+  }
+  if (_accountStatesTimer) clearTimeout(_accountStatesTimer)
+  _accountStatesTimer = setTimeout(() => { void flushAccountAddonStates() }, 300)
+}
+
+// The last scheduled snapshot wins: callers always pass the full merged map.
+export async function flushAccountAddonStates(): Promise<void> {
+  if (_accountStatesTimer) {
+    clearTimeout(_accountStatesTimer)
+    _accountStatesTimer = null
+  }
+  const pending = _pendingAccountStates
+  const fence = _pendingAccountStatesFence
+  _pendingAccountStates = null
+  _pendingAccountStatesFence = null
+  if (!pending || (fence && !fence())) return
+  const epoch = _accountStatesEpoch
+  const write = _accountWriteChain.then(() => writeAccountAddonStates(pending, epoch))
+  _accountWriteChain = write.catch(() => {})
+  await write
+}
+
+// reset() awaits this so a write that started before it cannot outlive its delete.
+export function settleAccountAddonWrites(): Promise<void> {
+  return _accountWriteChain
+}
+
+export function discardAccountAddonStates(): void {
+  if (_accountStatesTimer) {
+    clearTimeout(_accountStatesTimer)
+    _accountStatesTimer = null
+  }
+  _pendingAccountStates = null
+  _pendingAccountStatesFence = null
+  _accountStatesEpoch++
+}
+
+if (typeof window !== 'undefined') {
+  const flush = () => { void flushAccountAddonStates() }
+  window.addEventListener('beforeunload', flush)
+  window.addEventListener('pagehide', flush)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush()
+  })
 }
 
 export function normalizeUrl(url: string): string {

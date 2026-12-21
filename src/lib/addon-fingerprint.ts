@@ -6,6 +6,7 @@ const addonListFingerprintCache = new WeakMap<object, { elements: unknown[]; fp:
 // Identity-cached fingerprints: valid only while addon objects/arrays are treated as
 // immutable. In-place mutation returns a stale fingerprint (documented in the test).
 export function fingerprintAddonList(addons: AddonDescriptor[]): string {
+    if (!Array.isArray(addons)) return ''
     const cached = addonListFingerprintCache.get(addons)
     if (cached && cached.elements.length === addons.length && cached.elements.every((el, i) => el === addons[i])) {
         return cached.fp

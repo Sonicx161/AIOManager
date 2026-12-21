@@ -1,5 +1,5 @@
 export function normalizeTagName(tag: string): string {
-  return tag
+  return String(tag ?? '')
     .toLowerCase()
     .trim()
     .replace(/\s+/g, '-')

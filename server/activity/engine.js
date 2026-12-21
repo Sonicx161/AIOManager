@@ -179,7 +179,7 @@ function clampSeason(season) {
     return (season != null && Number.isFinite(season) && season >= 0 && season <= MAX_PLAUSIBLE_SEASON) ? season : null
 }
 
-export function getSeasonEpisode(item) {
+function getSeasonEpisode(item) {
     if (!item) return { season: null, episode: null }
     const sm = String(item.id || '').match(/=s(\d+):?e(\d+)/i)
     if (sm) return { season: clampSeason(parseInt(sm[1], 10) || null), episode: parseInt(sm[2], 10) || null }
@@ -205,7 +205,7 @@ function isAdvancedEpisodePointer(item) {
     return item.progress === 1 && isSeriesItem(item)
 }
 
-export function isActuallyWatched(item) {
+function isActuallyWatched(item) {
     if (!item) return false
     const isSeries = isSeriesItem(item)
 
@@ -227,7 +227,7 @@ export function isActuallyWatched(item) {
 // Stremio uses placeholder dates such as 0001-01-01 for "never".
 const MIN_PLAUSIBLE_EVENT_MS = Date.UTC(1995, 0, 1)
 
-export function parseEventTime(value) {
+function parseEventTime(value) {
     if (!value) return 0
     const parsed = new Date(value).getTime()
     if (!Number.isFinite(parsed) || parsed < MIN_PLAUSIBLE_EVENT_MS) return 0
@@ -235,7 +235,7 @@ export function parseEventTime(value) {
 }
 
 // A library item's _ctime is when it was added, not when it was watched.
-export function firstWatchTime(item, mtime) {
+function firstWatchTime(item, mtime) {
     const lastWatched = parseEventTime(item.lastWatched)
     if (lastWatched > 0) return lastWatched
     if (mtime > 0) return mtime
@@ -280,6 +280,8 @@ async function getRegisteredAccountsPage(limit, after = null) {
     // the end of the table and prevent later accounts from ever being scanned.
     // Keyset paging (#43): OFFSET over updated_at let rows shift between pages, so a
     // login could be skipped or scanned twice for a whole rotation.
+    // Page the collapsed login keys first, then rank only those groups for their winner:
+    // same rows, order and keyset cursor, without a window over the whole table.
     // Params stay in text order: the db layer rewrites $n positionally for SQLite.
     const keyset = after
         ? {
@@ -288,26 +290,38 @@ async function getRegisteredAccountsPage(limit, after = null) {
             params: [after.syncUser, after.accountId, after.connectionId, limit],
         }
         : { where: '', limitParam: '$1', params: [limit] }
+    const keys = await db.query(
+        `SELECT sync_user, account_id, COALESCE(connection_id, '') AS connection_id
+         FROM server_credentials
+         WHERE (credential_type = 'stremio' OR credential_type IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)${keyset.where}
+         GROUP BY sync_user, account_id, COALESCE(connection_id, '')
+         ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC
+         LIMIT ${keyset.limitParam}`,
+        keyset.params
+    )
+    if (keys.length === 0) return []
+    const tuples = keys.map((_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`).join(', ')
     return db.query(
         `SELECT sync_user, account_id, account_name, auth_key, connection_id
          FROM (
-             SELECT sync_user, account_id, account_name, auth_key, connection_id, updated_at, id,
+             SELECT sync_user, account_id, account_name, auth_key, connection_id,
                     ROW_NUMBER() OVER (
                         PARTITION BY sync_user, account_id, COALESCE(connection_id, '')
                         ORDER BY updated_at DESC, id ASC
                     ) AS login_rank
              FROM server_credentials
              WHERE (credential_type = 'stremio' OR credential_type IS NULL)
-               AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)${keyset.where}
+               AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)
+               AND (sync_user, account_id, COALESCE(connection_id, '')) IN (${tuples})
          ) ranked
          WHERE login_rank = 1
-         ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC
-         LIMIT ${keyset.limitParam}`,
-        keyset.params
+         ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC`,
+        keys.flatMap(k => [k.sync_user, k.account_id, k.connection_id])
     )
 }
 
-export async function getAccountsForCycle() {
+async function getAccountsForCycle() {
     const limit = ACTIVITY_MAX_ACCOUNTS_PER_CYCLE
     let selected = await getRegisteredAccountsPage(limit, credentialCursor)
 
@@ -334,15 +348,21 @@ function getCachedLibraryHash(hashKey) {
     return entry.hash
 }
 
-function setCachedLibraryHash(hashKey, libraryHash) {
-    accountStateHashes.set(hashKey, { hash: libraryHash, ts: Date.now() })
-    if (accountStateHashes.size <= ACTIVITY_HASH_CACHE_MAX) return
+// Evict in insertion order to 90% of the cap: exact oldest-by-timestamp is not
+// a correctness requirement, and sorting 5000 entries per insert was the cost.
+function evictCacheOverflow(map) {
+    if (map.size <= ACTIVITY_HASH_CACHE_MAX) return
+    const target = Math.floor(ACTIVITY_HASH_CACHE_MAX * 0.9)
+    for (const key of map.keys()) {
+        if (map.size <= target) break
+        map.delete(key)
+    }
+}
 
-    const overflow = accountStateHashes.size - ACTIVITY_HASH_CACHE_MAX
-    const oldest = [...accountStateHashes.entries()]
-        .sort((a, b) => a[1].ts - b[1].ts)
-        .slice(0, overflow)
-    for (const [key] of oldest) accountStateHashes.delete(key)
+function setCachedLibraryHash(hashKey, libraryHash) {
+    accountStateHashes.delete(hashKey)
+    accountStateHashes.set(hashKey, { hash: libraryHash, ts: Date.now() })
+    evictCacheOverflow(accountStateHashes)
 }
 
 // DatastoreMeta rows are [[itemId, mtimeMs], ...]. Same shape the proxy validates.
@@ -361,7 +381,7 @@ function isValidMetaRows(rows) {
 
 // One digest covers ids, mtimes and count: a changed mtime on any item, an added
 // item or a removed item all change it.
-export function computeMetaSignature(rows) {
+function computeMetaSignature(rows) {
     const lines = new Array(rows.length)
     for (let i = 0; i < rows.length; i++) {
         const [id, mtime] = rows[i]
@@ -401,13 +421,9 @@ function touchAccountMetaState(entry) {
 }
 
 function setAccountMetaState(metaKey, signature, credentialHash) {
+    accountMetaState.delete(metaKey)
     accountMetaState.set(metaKey, { ...signature, credentialHash, lastFullPullAt: Date.now(), ts: Date.now() })
-    if (accountMetaState.size <= ACTIVITY_HASH_CACHE_MAX) return
-    const overflow = accountMetaState.size - ACTIVITY_HASH_CACHE_MAX
-    const oldest = [...accountMetaState.entries()]
-        .sort((a, b) => a[1].ts - b[1].ts)
-        .slice(0, overflow)
-    for (const [key] of oldest) accountMetaState.delete(key)
+    evictCacheOverflow(accountMetaState)
 }
 
 // Unlink, tombstone and credential rotation make a stored fingerprint unsafe to
@@ -644,7 +660,7 @@ function snapshotToItem(itemId, snap, fallback = {}) {
 
 const WATCH_STATE_COLUMNS = ['video_id', 'season', 'episode', 'duration', 'progress', 'watched', 'times_watched', 'is_in_progress', 'overall_time_watched']
 
-export function hasWatchStateChange(item, snap, syncUser = '', accountId = '') {
+function hasWatchStateChange(item, snap, syncUser = '', accountId = '') {
     const current = buildSnapshot(syncUser, accountId, item.id || item._id || '', item, 0)
     return WATCH_STATE_COLUMNS.some(column => valuesDiffer(column, snap[column], current[column]))
 }
@@ -657,7 +673,7 @@ export function hasWatchStateChange(item, snap, syncUser = '', accountId = '') {
  * plays. A baseline without per-episode time cannot prove one. For a movie the watched flag
  * is its own state, so marking it watched still counts.
  */
-export function isPlaybackChange(item, snap, snapMtime = 0, syncUser = '', accountId = '') {
+function isPlaybackChange(item, snap, snapMtime = 0, syncUser = '', accountId = '') {
     if (isAdvancedEpisodePointer(item)) return false
     const current = buildSnapshot(syncUser, accountId, item.id || item._id || '', item, 0)
     const sameEpisode = !['video_id', 'season', 'episode'].some(column => valuesDiffer(column, snap[column], current[column]))
@@ -671,7 +687,7 @@ export function isPlaybackChange(item, snap, snapMtime = 0, syncUser = '', accou
     return asNumber(current.time_watched) > asNumber(snap.time_watched) && parseEventTime(item.lastWatched) > snapMtime
 }
 
-export function shouldPreserveSnapshotEpisode(itemId, item, snap, mtime, snapMtime) {
+function shouldPreserveSnapshotEpisode(itemId, item, snap, mtime, snapMtime) {
     const itemType = item.type || snap.item_type || ''
     if (itemType !== 'series' && itemType !== 'anime' && itemType !== 'episode') return false
     if (!snapMtime || Number(snap.progress) === 1) return false

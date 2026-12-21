@@ -127,6 +127,8 @@ CREATE INDEX IF NOT EXISTS idx_rules_account ON autopilot_rules (account_id);
 CREATE INDEX IF NOT EXISTS idx_rules_active_check ON autopilot_rules (is_active, last_check, id);
 CREATE INDEX IF NOT EXISTS idx_rules_active_id ON autopilot_rules (is_active, id);
 CREATE INDEX IF NOT EXISTS idx_rules_worker_scan ON autopilot_rules (is_active, is_automatic, id);
+CREATE INDEX IF NOT EXISTS idx_autopilot_rules_owner_id ON autopilot_rules (owner_sync_user, id);
+CREATE INDEX IF NOT EXISTS idx_failover_history_rule_type_ts ON failover_history (rule_id, type, timestamp DESC);
 
 CREATE TABLE IF NOT EXISTS autopilot_rule_stats (
   rule_id TEXT PRIMARY KEY,
@@ -162,7 +164,7 @@ CREATE TABLE IF NOT EXISTS activity_events (
   metadata TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_events_account_ts ON activity_events (account_id, event_ts DESC);
 
 CREATE TABLE IF NOT EXISTS activity_counts (

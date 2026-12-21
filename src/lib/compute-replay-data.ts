@@ -3,10 +3,9 @@ import { ReplayData, RankedTitle, GenreStat, MonthStat, Milestone, HourlyDistrib
 import { getCinemetaPosterUrl } from '@/lib/cinemeta-utils'
 import { cumulativeWatchKey } from '@/lib/activity-utils'
 import { isDatedWatchTimestamp, isPlausibleWatchMs } from './watch-time.ts'
-import { partitionReplayHistory } from './replay-history.ts'
-import { buildRuntimeIndex, computeWatchHours, hoursRowFromItem, msToHours, type RuntimeIndex } from '@/lib/watch-hours'
+import { buildRuntimeIndex, computeWatchHours, hoursRowFromItem, msToHours } from '@/lib/watch-hours'
 import { format } from 'date-fns'
-import { localDayKeyOf, localMonthKey } from './local-date-keys.ts'
+import { localMonthKey } from './local-date-keys.ts'
 
 const GENRE_COLORS: Record<string, string> = {
     'Action': '#ef4444', // Red
@@ -30,44 +29,11 @@ const GENRE_COLORS: Record<string, string> = {
     'Western': '#d97706' // Amber
 }
 
-/**
- * Hours per row from the shared helper, so Replay agrees with Metrics and Activity. Credit is
- * computed over every row given, then `sumOver` totals just a period, so a year never re-seeds
- * a cumulative counter.
- */
-function watchTimeByRow(items: ActivityItem[], runtimes: RuntimeIndex, canonical?: ReadonlyMap<string, string | undefined>) {
-    const result = computeWatchHours(items.map(item => hoursRowFromItem(item, cumulativeWatchKey(item, canonical))), runtimes)
-    const times = new Map<ActivityItem, number>()
-    const estimates = new Map<ActivityItem, number>()
-    items.forEach((item, index) => {
-        times.set(item, result.rowMs[index])
-        estimates.set(item, result.rowEstimatedMs[index])
-    })
-    const sumOver = (rows: ActivityItem[]) => {
-        let totalMs = 0
-        let estimatedMs = 0
-        for (const row of rows) {
-            totalMs += times.get(row) ?? 0
-            estimatedMs += estimates.get(row) ?? 0
-        }
-        return { totalMs, estimatedMs }
-    }
-    return { times, sumOver }
-}
-
-const localDayKey = (timestamp: Date | string | number) => localDayKeyOf(new Date(timestamp))
-
-function localDayNumber(key: string): number {
-    const [y, m, d] = key.split('-').map(Number)
-    return Math.round(new Date(y, m - 1, d).getTime() / 86400000)
-}
-
-function longestRun(dayKeys: string[]): number {
+function longestRun(dayNumbers: number[]): number {
     let longest = 0
     let current = 0
     let last: number | null = null
-    for (const key of dayKeys) {
-        const day = localDayNumber(key)
+    for (const day of dayNumbers) {
         current = last !== null && day - last === 1 ? current + 1 : 1
         longest = Math.max(longest, current)
         last = day
@@ -83,52 +49,111 @@ export function computeReplayData(
     options?: { canonicalConnections?: ReadonlyMap<string, string | undefined>; now?: Date }
 ): ReplayDataWithEstimate {
     const canonical = options?.canonicalConnections
-    // Undated rows keep counter baselines but join no period; date-fns format() throws on them.
-    const countsAsPlay = (item: ActivityItem) => !item.marked || !!item.mediaSources?.length
-    const { context: history, dated: datedHistory } = partitionReplayHistory(rawHistory.filter(countsAsPlay))
-    const isSpecificMonth = typeof targetYear === 'string' && targetYear !== 'all-time' && targetYear.includes('-');
+    const isSpecificMonth = typeof targetYear === 'string' && targetYear !== 'all-time' && targetYear.includes('-')
+    const rowCount = rawHistory.length
 
-    // Parsing each timestamp once per call removes repeated `new Date` allocations; output is unchanged.
-    const parsedDates = new Map<ActivityItem, Date>()
-    const toDate = (item: ActivityItem): Date => {
-        let d = parsedDates.get(item)
-        if (!d) {
-            d = new Date(item.timestamp)
-            parsedDates.set(item, d)
+    // One metadata pass. Every later stage reads these dense arrays by row index
+    // instead of re-parsing timestamps and rebuilding date keys per pass.
+    const countsAsPlay = new Uint8Array(rowCount)
+    const feedsHours = new Uint8Array(rowCount)
+    const dated = new Uint8Array(rowCount)
+    const timestamps = new Float64Array(rowCount)
+    const years = new Int32Array(rowCount)
+    const yearValid = new Uint8Array(rowCount)
+    const hours = new Int8Array(rowCount)
+    const weekdays = new Int8Array(rowCount)
+    const dayNumbers = new Int32Array(rowCount)
+    const monthKeys: string[] = new Array(rowCount)
+    const monthKeyPool = new Map<string, string>()
+    const hoursHistory: ActivityItem[] = []
+    const hoursRows: ReturnType<typeof hoursRowFromItem>[] = []
+    for (let i = 0; i < rowCount; i++) {
+        const item = rawHistory[i]
+        const playable = !item.marked || !!item.mediaSources?.length
+        countsAsPlay[i] = playable ? 1 : 0
+        const feeds = playable || item.watched > 0
+        feedsHours[i] = feeds ? 1 : 0
+        const date = new Date(item.timestamp)
+        const time = date.getTime()
+        timestamps[i] = time
+        dated[i] = isPlausibleWatchMs(time) ? 1 : 0
+        if (feeds) {
+            hoursHistory.push(item)
+            hoursRows.push(hoursRowFromItem(item, cumulativeWatchKey(item, canonical)))
         }
-        return d
+        if (!Number.isFinite(time)) continue
+        const year = date.getFullYear()
+        years[i] = year
+        yearValid[i] = 1
+        hours[i] = date.getHours()
+        weekdays[i] = date.getDay()
+        dayNumbers[i] = Math.round(Date.UTC(year, date.getMonth(), date.getDate()) / 86400000)
+        const monthKey = localMonthKey(date)
+        monthKeys[i] = monthKeyPool.get(monthKey) ?? (monthKeyPool.set(monthKey, monthKey), monthKey)
     }
 
-    const filteredHistory = targetYear === 'all-time'
-        ? history
-        : isSpecificMonth
-            ? datedHistory.filter(item => localMonthKey(toDate(item)) === targetYear)
-            : datedHistory.filter(item => toDate(item).getFullYear() === targetYear)
-
-    const historyBeforeTarget = targetYear === 'all-time'
-        ? []
-        : isSpecificMonth
-            ? (() => {
-                const [dy, dm] = (targetYear as string).split('-').map(Number)
-                const monthStart = new Date(dy, dm - 1, 1)
-                return datedHistory.filter(item => toDate(item) < monthStart)
-            })()
-            : datedHistory.filter(item => toDate(item).getFullYear() < (targetYear as number))
-
-    // Backfilled episodes (recovered from the watched-bitfield) have a synthetic timestamp, so they
-    // count toward titles/episodes/discoveries but are excluded from every time-based stat (monthly
-    // breakdown, streaks, hourly/daily distribution, busiest day, YoY hours).
-    const timeHistory = filteredHistory.filter(item => !item.backfill && isDatedWatchTimestamp(item.timestamp))
-    const hoursHistory = rawHistory.filter(item => countsAsPlay(item) || item.watched > 0)
-    const hoursInPeriod = (item: ActivityItem) => targetYear === 'all-time'
-        || (isDatedWatchTimestamp(item.timestamp) && (isSpecificMonth
-            ? localMonthKey(toDate(item)) === targetYear
-            : toDate(item).getFullYear() === targetYear))
-    const periodHoursRows = hoursHistory.filter(hoursInPeriod)
-    const timedPeriodHoursRows = periodHoursRows.filter(item => !item.backfill && isDatedWatchTimestamp(item.timestamp))
+    // Watch-hours credit stays keyed by row, so counter baselines survive.
     const runtimes = buildRuntimeIndex(hoursHistory)
-    const { times: timeByRow, sumOver } = watchTimeByRow(hoursHistory, runtimes, canonical)
-    const { totalMs: periodMs, estimatedMs: periodEstimatedMs } = sumOver(periodHoursRows)
+    const watchHours = computeWatchHours(hoursRows, runtimes)
+    const timeByIndex = new Float64Array(rowCount)
+    const estimatedByIndex = new Float64Array(rowCount)
+    for (let i = 0, k = 0; i < rowCount; i++) {
+        if (!feedsHours[i]) continue
+        timeByIndex[i] = watchHours.rowMs[k]
+        estimatedByIndex[i] = watchHours.rowEstimatedMs[k]
+        k++
+    }
+
+    const inPeriod = (i: number) => targetYear === 'all-time'
+        || (dated[i] === 1 && (isSpecificMonth ? monthKeys[i] === targetYear : years[i] === targetYear))
+
+    const monthMap = new Map<string, {
+        titles: Set<string>,
+        hours: number,
+        titleCounts: Map<string, { item: ActivityItem, count: number }>
+    }>()
+    const dayCounts = new Array(7).fill(0)
+    const dayHours = new Array(7).fill(0)
+    const availableYears = new Set<number>()
+    const availableMonths = new Set<string>()
+    const prevYearNum = typeof targetYear === 'number' ? targetYear - 1 : null
+    let periodMs = 0
+    let periodEstimatedMs = 0
+    let prevHoursMs = 0
+    let prevHoursRowCount = 0
+
+    // One pass over the hours rows: period totals, month/day breakdown, year and
+    // month options, and previous-year hours all accumulate together.
+    for (let i = 0; i < rowCount; i++) {
+        if (!feedsHours[i]) continue
+        const time = timeByIndex[i]
+        if (dated[i]) {
+            availableYears.add(years[i])
+            availableMonths.add(monthKeys[i])
+        }
+        if (prevYearNum !== null && yearValid[i] && years[i] === prevYearNum) {
+            prevHoursMs += time
+            prevHoursRowCount++
+        }
+        if (!inPeriod(i)) continue
+        periodMs += time
+        periodEstimatedMs += estimatedByIndex[i]
+        if (!dated[i] || rawHistory[i].backfill) continue
+        const item = rawHistory[i]
+        const itemHours = time / 3600000
+        const mKey = monthKeys[i]
+        const mData = monthMap.get(mKey) || { titles: new Set(), hours: 0, titleCounts: new Map() }
+        monthMap.set(mKey, mData)
+        mData.hours += itemHours
+        const weekday = weekdays[i]
+        dayHours[weekday] += itemHours
+        if (!countsAsPlay[i]) continue
+        mData.titles.add(item.itemId)
+        dayCounts[weekday]++
+        const mTitleData = mData.titleCounts.get(item.itemId) || { item, count: 0 }
+        mTitleData.count++
+        mData.titleCounts.set(item.itemId, mTitleData)
+    }
 
     const titleMap = new Map<string, {
         item: ActivityItem,
@@ -136,52 +161,39 @@ export function computeReplayData(
         totalHours: number,
         years: Set<number>
     }>()
-
     const genreMap = new Map<string, number>()
-    const monthMap = new Map<string, {
-        titles: Set<string>,
-        hours: number,
-        titleCounts: Map<string, { item: ActivityItem, count: number }>
-    }>()
+    const hourCounts = new Array(24).fill(0)
+    const streakDays = new Set<number>()
+    let timeHistoryLength = 0
+    let nightOwlHours = 0
+    let weekendHours = 0
+    let totalItems = 0
 
-    filteredHistory.forEach(item => {
-        const hours = (timeByRow.get(item) ?? 0) / 3600000
-
-        const uniqueId = item.itemId;
-        const current = titleMap.get(uniqueId) || {
-            item,
-            count: 0,
-            totalHours: 0,
-            years: new Set<number>()
-        }
-
-        current.count++
-        current.totalHours += hours
-        const watchYear = toDate(item).getFullYear()
-        if (isPlausibleWatchMs(watchYear)) current.years.add(watchYear)
-        titleMap.set(uniqueId, current)
-
-        if (item.genres) {
-            for (const genre of item.genres) {
-                genreMap.set(genre, (genreMap.get(genre) || 0) + 1)
-            }
-        }
-    })
-
-    timedPeriodHoursRows.forEach(item => {
-        const hours = (timeByRow.get(item) ?? 0) / 3600000
+    // One pass over the period rows: titles, genres and every time-based counter.
+    for (let i = 0; i < rowCount; i++) {
+        if (!countsAsPlay[i] || !inPeriod(i)) continue
+        const item = rawHistory[i]
+        totalItems++
+        const itemHours = timeByIndex[i] / 3600000
         const uniqueId = item.itemId
-        const mKey = localMonthKey(toDate(item))
-        const mData = monthMap.get(mKey) || { titles: new Set(), hours: 0, titleCounts: new Map() }
-        monthMap.set(mKey, mData)
-        mData.hours += hours
-        if (!countsAsPlay(item)) return
-        mData.titles.add(uniqueId)
-
-        const mTitleData = mData.titleCounts.get(uniqueId) || { item, count: 0 }
-        mTitleData.count++
-        mData.titleCounts.set(uniqueId, mTitleData)
-    })
+        const current = titleMap.get(uniqueId) || { item, count: 0, totalHours: 0, years: new Set<number>() }
+        current.count++
+        current.totalHours += itemHours
+        if (yearValid[i] && isPlausibleWatchMs(years[i])) current.years.add(years[i])
+        titleMap.set(uniqueId, current)
+        if (item.genres) {
+            for (const genre of item.genres) genreMap.set(genre, (genreMap.get(genre) || 0) + 1)
+        }
+        if (item.backfill || !dated[i]) continue
+        timeHistoryLength++
+        const hour = hours[i]
+        hourCounts[hour]++
+        if (hour >= 0 && hour <= 5) nightOwlHours++
+        const weekday = weekdays[i]
+        if (weekday === 0 || weekday === 6) weekendHours++
+        streakDays.add(dayNumbers[i])
+    }
+    const longestStreak = longestRun([...streakDays].sort((a, b) => a - b))
 
     const rankedTitles: RankedTitle[] = Array.from(titleMap.entries())
         .map(([_, data]) => ({
@@ -198,7 +210,6 @@ export function computeReplayData(
         .sort((a, b) => b.totalHours - a.totalHours || b.watchCount - a.watchCount)
         .map((t, i) => ({ ...t, rank: i + 1 }))
 
-    const totalItems = filteredHistory.length
     const topGenres: GenreStat[] = Array.from(genreMap.entries())
         .map(([genre, count]) => ({
             genre,
@@ -252,7 +263,21 @@ export function computeReplayData(
         })
     }
 
-    const beforeTargetIds = new Set(historyBeforeTarget.map(item => item.itemId))
+    // Discoveries compare this period's titles against everything watched before it.
+    const beforeTargetIds = new Set<string>()
+    if (targetYear !== 'all-time') {
+        if (isSpecificMonth) {
+            const [dy, dm] = (targetYear as string).split('-').map(Number)
+            const monthStart = new Date(dy, dm - 1, 1).getTime()
+            for (let i = 0; i < rowCount; i++) {
+                if (countsAsPlay[i] && dated[i] && timestamps[i] < monthStart) beforeTargetIds.add(rawHistory[i].itemId)
+            }
+        } else {
+            for (let i = 0; i < rowCount; i++) {
+                if (countsAsPlay[i] && dated[i] && years[i] < (targetYear as number)) beforeTargetIds.add(rawHistory[i].itemId)
+            }
+        }
+    }
 
     // Discoveries: New items first seen in this period. Keep the full count separate from the
     // display slice -- persona/milestones/stats below need the true total, not the capped 10.
@@ -269,8 +294,6 @@ export function computeReplayData(
         .sort((a, b) => b.totalHours - a.totalHours)
         .slice(0, 10)
 
-    const longestStreak = longestRun(Array.from(new Set(timeHistory.map(item => localDayKey(toDate(item))))).sort())
-
     const heroPosterArt = rankedTitles.slice(0, 48).map(t => {
         const tt = t.itemId?.match(/tt\d+/i)?.[0]
         return tt ? getCinemetaPosterUrl(tt) : t.poster
@@ -278,17 +301,7 @@ export function computeReplayData(
 
     const calculatePersona = () => {
         const totalHours = msToHours(periodMs)
-        const nightOwlHours = timeHistory.filter(h => {
-            const hour = toDate(h).getHours()
-            return hour >= 0 && hour <= 5
-        }).length
-
-        const weekendHours = timeHistory.filter(h => {
-            const day = toDate(h).getDay()
-            return day === 0 || day === 6
-        }).length
-
-        if (nightOwlHours > timeHistory.length * 0.3) {
+        if (nightOwlHours > timeHistoryLength * 0.3) {
             return {
                 name: 'The Night Owl',
                 description: 'Your best streaming starts when the rest of the world is asleep.'
@@ -306,7 +319,7 @@ export function computeReplayData(
                 description: 'Always on the hunt for something new. Your curiosity knows no bounds.'
             }
         }
-        if (weekendHours > timeHistory.length * 0.4) {
+        if (weekendHours > timeHistoryLength * 0.4) {
             return {
                 name: 'Weekend Warrior',
                 description: 'You save your cinematic adventures for the ultimate weekend escape.'
@@ -343,11 +356,6 @@ export function computeReplayData(
         { id: 'discoveries-25', icon: '🔍', title: 'Trailblazer', description: 'Discovered 25+ new titles', value: discoveryCount, threshold: 25, unlocked: discoveryCount >= 25 },
     ]
 
-    const hourCounts = new Array(24).fill(0)
-    timeHistory.forEach(item => {
-        const hour = toDate(item).getHours()
-        hourCounts[hour]++
-    })
     const maxHourCount = Math.max(...hourCounts, 1)
     const hourlyDistribution: HourlyDistribution[] = hourCounts.map((count, hour) => ({
         hour,
@@ -357,13 +365,6 @@ export function computeReplayData(
     const peakHour = hourCounts.indexOf(Math.max(...hourCounts))
 
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-    const dayCounts = new Array(7).fill(0)
-    const dayHours = new Array(7).fill(0)
-    timedPeriodHoursRows.forEach(item => {
-        const day = toDate(item).getDay()
-        if (countsAsPlay(item)) dayCounts[day]++
-        dayHours[day] += (timeByRow.get(item) ?? 0) / 3600000
-    })
     const maxDayHour = Math.max(...dayHours, 1)
     const dailyDistribution: DailyDistribution[] = dayCounts.map((count, day) => ({
         day,
@@ -377,32 +378,39 @@ export function computeReplayData(
 
     let yearOverYear: YearOverYearDelta | null = null
     if (typeof targetYear === 'number') {
-        const prevYearNum = targetYear - 1
-        const prevYearHistory = datedHistory.filter(item => toDate(item).getFullYear() === prevYearNum)
-        const prevHoursRows = hoursHistory.filter(item => toDate(item).getFullYear() === prevYearNum)
+        const prevYear = targetYear - 1
+        const prevTitles = new Set<string>()
+        const prevSeries = new Set<string>()
+        const prevStreakDays = new Set<number>()
+        for (let i = 0; i < rowCount; i++) {
+            if (!countsAsPlay[i] || !dated[i] || years[i] !== prevYear) continue
+            const item = rawHistory[i]
+            prevTitles.add(item.itemId)
+            if (item.type === 'series') prevSeries.add(item.itemId)
+            if (!item.backfill) prevStreakDays.add(dayNumbers[i])
+        }
 
-        if (prevHoursRows.length > 0) {
-            const prevYearTimeHistory = prevYearHistory.filter(i => !i.backfill)
-            const prevTitles = new Set(prevYearHistory.map(i => i.itemId)).size
-            const prevHours = msToHours(sumOver(prevHoursRows).totalMs)
-            const prevSeriesCount = new Set(prevYearHistory.filter(i => i.type === 'series').map(i => i.itemId)).size
-            const prevLoyalty = prevTitles > 0 ? Math.round((prevSeriesCount / prevTitles) * 100) : 0
+        if (prevHoursRowCount > 0) {
+            const prevTitlesCount = prevTitles.size
+            const prevHours = msToHours(prevHoursMs)
+            const prevSeriesCount = prevSeries.size
+            const prevLoyalty = prevTitlesCount > 0 ? Math.round((prevSeriesCount / prevTitlesCount) * 100) : 0
 
             const currentSeriesCount = Array.from(titleMap.values()).filter(t => t.item.type === 'series').length
             const currentLoyalty = titleMap.size > 0 ? Math.round((currentSeriesCount / titleMap.size) * 100) : 0
 
-            const prevStreak = longestRun(Array.from(new Set(prevYearTimeHistory.map(i => localDayKey(toDate(i))))).sort())
+            const prevStreak = longestRun([...prevStreakDays].sort((a, b) => a - b))
 
             const pctDelta = (current: number, prev: number) => prev === 0 ? (current > 0 ? 100 : 0) : Math.round(((current - prev) / prev) * 100)
 
             yearOverYear = {
-                prevYear: prevYearNum,
+                prevYear: prevYear,
                 currentYear: targetYear,
-                titlesDelta: pctDelta(titleMap.size, prevTitles),
+                titlesDelta: pctDelta(titleMap.size, prevTitlesCount),
                 hoursDelta: pctDelta(totalHoursComputed, prevHours),
                 loyaltyDelta: currentLoyalty - prevLoyalty,
                 streakDelta: longestStreak - prevStreak,
-                prevTitles,
+                prevTitles: prevTitlesCount,
                 prevHours,
                 currentTitles: titleMap.size,
                 currentHours: totalHoursComputed
@@ -413,7 +421,6 @@ export function computeReplayData(
     const totalUniqueDiscoveries = discoveryCount
     const discoveryPercentage = titleMap.size > 0 ? Math.round((totalUniqueDiscoveries / titleMap.size) * 100) : 0
     const monthsWithPlays = Array.from(monthMap.values()).filter(month => month.titles.size > 0).length
-    const datedHoursHistory = hoursHistory.filter(item => isDatedWatchTimestamp(item.timestamp))
 
     return {
         year: targetYear,
@@ -428,8 +435,8 @@ export function computeReplayData(
         discoveries,
         marathonTitles,
         hiddenGems,
-        availableYears: Array.from(new Set(datedHoursHistory.map(item => toDate(item).getFullYear()))).sort((a, b) => b - a),
-        availableMonths: Array.from(new Set(datedHoursHistory.map(item => localMonthKey(toDate(item))))).sort((a, b) => b.localeCompare(a)),
+        availableYears: Array.from(availableYears).sort((a, b) => b - a),
+        availableMonths: Array.from(availableMonths).sort((a, b) => b.localeCompare(a)),
         heroPosterArt,
         persona: persona.name,
         personaDescription: persona.description,
@@ -442,5 +449,23 @@ export function computeReplayData(
         discoveryPercentage,
         totalUniqueDiscoveries,
         estimatedHours: msToHours(periodEstimatedMs),
+    }
+}
+
+// Year/month picker options from one scan, so choosing a period never needs
+// the full all-time report. Matches the options computeReplayData returns.
+export function replayPeriodOptions(rawHistory: ActivityItem[]): { years: number[]; months: string[] } {
+    const years = new Set<number>()
+    const months = new Set<string>()
+    for (const item of rawHistory) {
+        if (!(!item.marked || !!item.mediaSources?.length || item.watched > 0)) continue
+        if (!isDatedWatchTimestamp(item.timestamp)) continue
+        const date = new Date(item.timestamp)
+        years.add(date.getFullYear())
+        months.add(localMonthKey(date))
+    }
+    return {
+        years: Array.from(years).sort((a, b) => b - a),
+        months: Array.from(months).sort((a, b) => b.localeCompare(a)),
     }
 }

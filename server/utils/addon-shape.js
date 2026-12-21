@@ -1,16 +1,20 @@
+const asString = (value) => (typeof value === 'string' ? value : '')
+const asArray = (value) => (Array.isArray(value) ? value : [])
+
 export function normalizeHydraAddonInput(raw) {
     if (!raw || typeof raw !== 'object') return null
-    const m = raw.manifest ?? raw
+    const m = raw.manifest && typeof raw.manifest === 'object' ? raw.manifest : raw
+    const flags = raw.flags && typeof raw.flags === 'object' ? raw.flags : {}
     return {
-        transportUrl: raw.transportUrl || raw.url || '',
+        transportUrl: asString(raw.transportUrl || raw.url),
         manifest: {
-            id: m.id || raw.id || '',
-            name: m.name || raw.name || '',
-            version: m.version || raw.version || '',
-            logo: m.logo || raw.logo || '',
-            types: m.types || raw.types || [],
-            resources: m.resources || raw.resources || []
+            id: asString(m.id || raw.id),
+            name: asString(m.name || raw.name),
+            version: asString(m.version || raw.version),
+            logo: asString(m.logo || raw.logo),
+            types: asArray(m.types || raw.types),
+            resources: asArray(m.resources || raw.resources)
         },
-        flags: { enabled: (raw.flags?.enabled ?? raw.enabled) !== false }
+        flags: { enabled: (flags.enabled ?? raw.enabled) !== false }
     }
 }

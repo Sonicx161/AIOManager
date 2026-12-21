@@ -29,6 +29,19 @@ export function canonicalAddonSelectorQuery(query) {
     return `?${params.map(([key, value]) => `${key}=${value}`).join('&')}`
 }
 
+// Strips trailing slashes and every repeated `/manifest.json` suffix in one
+// backward scan: O(n) instead of the quadratic replace-in-a-while it replaces.
+export function stripManifestSuffix(path) {
+    let end = path.length
+    for (;;) {
+        while (end > 0 && path.charCodeAt(end - 1) === 47) end--
+        if (end < 14 || path.charCodeAt(end - 14) !== 47) break
+        if (path.slice(end - 13, end).toLowerCase() !== 'manifest.json') break
+        end -= 14
+    }
+    return path.slice(0, end)
+}
+
 /**
  * Normalizes an addon URL for consistent comparison and deduplication.
  * Scheme-less input is treated as https, stremio:// maps to https://, http:// upgrades to
@@ -48,7 +61,7 @@ export function normalizeAddonUrl(url) {
     const queryIndex = normalized.indexOf('?')
     const path = queryIndex >= 0 ? normalized.slice(0, queryIndex) : normalized
     const query = queryIndex >= 0 ? normalized.slice(queryIndex + 1) : ''
-    const cleaned = path.replace(/\/manifest\.json$/i, '').replace(/\/+$/, '')
+    const cleaned = stripManifestSuffix(path)
     return `${cleaned}${canonicalAddonSelectorQuery(query)}`.toLowerCase()
 }
 

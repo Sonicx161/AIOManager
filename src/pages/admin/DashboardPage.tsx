@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { Suspense, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endAdminSession, paneErrorCopy, paneView, staleNoteCopy } from '@/lib/admin-queries'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { ChevronLeft, ChevronRight, LogOut, Shield } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { useDocumentTitle } from '@/hooks/use-document-title'
@@ -15,16 +15,20 @@ import { SignInScreen } from '@/components/admin/screens/SignInScreen'
 import { OverviewScreen, useOverviewQuery } from '@/components/admin/screens/OverviewScreen'
 import { SystemScreen, useSystemQuery } from '@/components/admin/screens/SystemScreen'
 import { useMetricsQuery } from '@/components/admin/useMetricsQuery'
-import { UsersScreen } from '@/components/admin/screens/UsersScreen'
-import { UserDetailScreen } from '@/components/admin/screens/UserDetailScreen'
 import { AutopilotScreen, useAutopilotQuery } from '@/components/admin/screens/AutopilotScreen'
 import { ActivityEngineScreen, useActivityEngineQuery } from '@/components/admin/screens/ActivityEngineScreen'
-import { TasksScreen } from '@/components/admin/screens/TasksScreen'
-import { CacheScreen } from '@/components/admin/screens/CacheScreen'
-import { LogsScreen } from '@/components/admin/screens/LogsScreen'
-import { SettingsScreen } from '@/components/admin/screens/SettingsScreen'
-import { AuditScreen } from '@/components/admin/screens/AuditScreen'
-import { SessionsScreen } from '@/components/admin/screens/SessionsScreen'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+// One pane renders at a time and SignInScreen gates the app, so only the gate
+// stays eager; every section screen loads when its pane opens.
+const UsersScreen = lazyChunk(() => import('@/components/admin/screens/UsersScreen').then(m => ({ default: m.UsersScreen })))
+const UserDetailScreen = lazyChunk(() => import('@/components/admin/screens/UserDetailScreen').then(m => ({ default: m.UserDetailScreen })))
+const TasksScreen = lazyChunk(() => import('@/components/admin/screens/TasksScreen').then(m => ({ default: m.TasksScreen })))
+const CacheScreen = lazyChunk(() => import('@/components/admin/screens/CacheScreen').then(m => ({ default: m.CacheScreen })))
+const LogsScreen = lazyChunk(() => import('@/components/admin/screens/LogsScreen').then(m => ({ default: m.LogsScreen })))
+const SettingsScreen = lazyChunk(() => import('@/components/admin/screens/SettingsScreen').then(m => ({ default: m.SettingsScreen })))
+const AuditScreen = lazyChunk(() => import('@/components/admin/screens/AuditScreen').then(m => ({ default: m.AuditScreen })))
+const SessionsScreen = lazyChunk(() => import('@/components/admin/screens/SessionsScreen').then(m => ({ default: m.SessionsScreen })))
 
 function OverviewPane({ readOnlyReplica }: { readOnlyReplica?: boolean }) {
   const query = useOverviewQuery(true)
@@ -67,18 +71,19 @@ function ActivityEnginePane() {
 }
 
 function SectionView({ id }: { id: string }) {
+  const pane = (screen: ReactNode) => <Suspense fallback={<PaneLoading />}>{screen}</Suspense>
   switch (id) {
     case 'overview': return <OverviewPane />
-    case 'users': return <UsersScreen />
+    case 'users': return pane(<UsersScreen />)
     case 'system': return <SystemPane />
     case 'autopilot': return <AutopilotPane />
     case 'activity-engine': return <ActivityEnginePane />
-    case 'tasks': return <TasksScreen />
-    case 'cache': return <CacheScreen />
-    case 'logs': return <LogsScreen />
-    case 'settings': return <SettingsScreen />
-    case 'audit': return <AuditScreen />
-    case 'sessions': return <SessionsScreen />
+    case 'tasks': return pane(<TasksScreen />)
+    case 'cache': return pane(<CacheScreen />)
+    case 'logs': return pane(<LogsScreen />)
+    case 'settings': return pane(<SettingsScreen />)
+    case 'audit': return pane(<AuditScreen />)
+    case 'sessions': return pane(<SessionsScreen />)
     default: return <NotFoundPage />
   }
 }
@@ -106,7 +111,7 @@ function BackHeader({ label }: { label: string }) {
 /** Phone home: Settings-style grouped list, pages slide in from here. */
 function DrillInHome({ userCount }: { userCount: number | null }) {
   return (
-    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+    <m.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <div className="mb-4 flex items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-primary/25 bg-primary/10 text-primary">
           <Shield className="h-4.5 w-4.5" />
@@ -151,7 +156,7 @@ function DrillInHome({ userCount }: { userCount: number | null }) {
       <p className="mt-5 px-1.5 text-xs leading-relaxed text-muted-foreground">
         Every screen states what the dashboard can never do. User contents are never shown here.
       </p>
-    </motion.div>
+    </m.div>
   )
 }
 
@@ -178,7 +183,7 @@ function DashboardShell({ section, userId, readOnlyReplica }: { section?: string
   if (section && !activeSpec) return <NotFoundPage />
 
   const content = userId
-    ? <UserDetailScreen />
+    ? <Suspense fallback={<PaneLoading />}><UserDetailScreen /></Suspense>
     : section
       ? <SectionView id={section} />
       : null
@@ -209,14 +214,14 @@ function DashboardShell({ section, userId, readOnlyReplica }: { section?: string
       {(section || userId) && (
         <>
           <BackHeader label={activeSpec?.label ?? 'Dashboard'} />
-          <motion.div
+          <m.div
             key={`${userId ?? section ?? ''}-${location.key}`}
             initial={{ opacity: 0, x: 24 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ type: 'spring', stiffness: 380, damping: 34 }}
           >
             {content}
-          </motion.div>
+          </m.div>
         </>
       )}
     </div>
@@ -225,49 +230,20 @@ function DashboardShell({ section, userId, readOnlyReplica }: { section?: string
 
 /**
  * The /dashboard route. Renders only when GET /api/admin/status reports enabled;
- * otherwise the normal 404. In dev builds with localStorage 'aiomAdminMock' = '1'
- * the contract-shaped mock serves the data; it never ships.
+ * otherwise the normal 404.
  */
 export function DashboardPage() {
   useDocumentTitle('Dashboard')
-  const [mockReady, setMockReady] = useState(!import.meta.env.DEV)
-
-  useEffect(() => {
-    if (!import.meta.env.DEV) return
-    let cancelled = false
-    let flag = false
-    try {
-      flag = localStorage.getItem('aiomAdminMock') === '1'
-    } catch {
-      // storage unavailable: run against the real server
-    }
-    if (!flag) {
-      // No mock: unblock the status query immediately (a persisted cache from an
-      // earlier mock session must not freeze the gate).
-      setMockReady(true)
-      return
-    }
-    import('@/api/admin-mock')
-      .then(m => {
-        if (cancelled) return
-        m.installAdminMock()
-        setMockReady(true)
-      })
-      .catch(() => setMockReady(true))
-    return () => { cancelled = true }
-  }, [])
-
   const { section, userId } = useParams()
   const status = useQuery({
     queryKey: ['admin-status'],
     queryFn: getAdminStatus,
-    enabled: mockReady,
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 15_000,
   })
 
-  if (!mockReady || status.isPending) {
+  if (status.isPending) {
     return <PaneLoading />
   }
 

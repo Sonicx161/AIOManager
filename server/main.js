@@ -48,11 +48,25 @@ import { registerAccountNoticeRoutes } from './admin/account-actions.js'
 
 import { traceClientBatch, traceEnabled } from './utils/trace.js'
 
+const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'sha256-VN34VPJNWWUVbM4xY2D3keH3SKndwOBBSBXDjlfA5nU=' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://www.youtube.com https://youtube.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
+
 const fastify = Fastify({
     logger: { ...loggerConfig, formatters: logFormatters },
     disableRequestLogging: true,
     bodyLimit: parseInt(process.env.MAX_SYNC_PAYLOAD_SIZE || '104857600'),
-    trustProxy: fastifyTrustProxy()
+    trustProxy: fastifyTrustProxy(),
+    // Malformed URLs and oversized params fail inside the router, before any hook runs,
+    // so the baseline headers are applied here instead of the global onSend hook.
+    frameworkErrors: (error, request, reply) => {
+        reply.header('X-Content-Type-Options', 'nosniff')
+        reply.header('X-Frame-Options', 'DENY')
+        reply.header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+        reply.header('Content-Security-Policy', CONTENT_SECURITY_POLICY)
+        reply.header('Cache-Control', 'private, no-store')
+        const status = error.statusCode || 400
+        reply.code(status).type('application/json; charset=utf-8').send({ error: status >= 500 ? 'Internal Server Error' : 'invalid_request' })
+    }
 })
 
 fastify.setErrorHandler(serverErrorHandler)
@@ -128,7 +142,7 @@ fastify.addHook('onSend', async (request, reply) => {
     reply.header('X-Frame-Options', 'DENY')
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin')
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'sha256-VN34VPJNWWUVbM4xY2D3keH3SKndwOBBSBXDjlfA5nU=' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://www.youtube.com https://youtube.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'")
+    reply.header('Content-Security-Policy', CONTENT_SECURITY_POLICY)
     if (request.protocol === 'https') {
         reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     }
@@ -179,6 +193,7 @@ if (staticEnabled) {
 
     fastify.setNotFoundHandler((request, reply) => {
         if (request.url.startsWith('/api') || (!isAdminEnabled() && isDashboardSpaPath(request.url))) {
+            reply.header('Cache-Control', 'private, no-store')
             reply.status(404);
             return { error: `API route ${request.method}:${request.url} not found` }
         }

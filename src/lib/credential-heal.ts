@@ -8,7 +8,7 @@ export interface NativeCredentialUpload {
     bundle: Record<string, unknown>
 }
 
-export interface CredentialHealAccount {
+interface CredentialHealAccount {
     id: string
     hasClientStremioKey: boolean
     // Other platforms whose credentials this client holds (Nuvio, Hydra, ...).
@@ -53,7 +53,25 @@ export function needsCredentialHeal(
     return accounts.some(a => a.hasClientStremioKey && !credentialed.has(a.id))
 }
 
-export interface CredentialHealOutcome {
+// Stable signature of missing server credentials so an unhealable set is tried
+// once while any newly missing account/platform changes the signature and heals.
+export function credentialHealSignature(
+    serverCredentialedIds: string[] | null,
+    serverPlatforms: Record<string, string[]> | null,
+    accounts: CredentialHealAccount[],
+): string | null {
+    const missing: string[] = []
+    for (const account of accounts) {
+        const server = serverPlatformSet(account.id, serverCredentialedIds, serverPlatforms)
+        for (const platform of heldPlatforms(account)) {
+            if (!server.has(platform)) missing.push(`${account.id}\u0000${platform}`)
+        }
+    }
+    if (missing.length === 0) return null
+    return missing.sort().join('\u0001')
+}
+
+interface CredentialHealOutcome {
     stremioRequested: boolean
     nativeUploaded: Array<{ accountId: string; platform: string }>
 }

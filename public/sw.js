@@ -5,9 +5,10 @@ const MAX_IMAGE_ENTRIES = 250
 
 async function trimCache(cache, maxEntries) {
   const keys = await cache.keys()
-  while (keys.length > maxEntries) {
-    await cache.delete(keys.shift())
-  }
+  const excess = keys.length - maxEntries
+  if (excess <= 0) return
+  // Slice the oldest entries once instead of O(n^2) repeated keys.shift().
+  await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)))
 }
 
 // Cache failures must never fail a valid network response (private mode, quota, denial).
@@ -73,23 +74,21 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     try {
       const names = await caches.keys()
+      // Drop every old cache including ASSETS_CACHE: hashed assets repopulate
+      // on demand from the HTTP immutable cache instead of growing forever.
       await Promise.all(
         names
-          .filter((name) => name.startsWith('aiomanager-') && name !== ASSETS_CACHE && name !== IMAGES_CACHE)
+          .filter((name) => name.startsWith('aiomanager-') && name !== IMAGES_CACHE)
           .map((name) => caches.delete(name).catch(() => {}))
       )
       // Drop signed avatars retained by an older worker so an upgrade purges them from Cache Storage.
-      await Promise.all(
-        names
-          .filter((name) => name === ASSETS_CACHE || name === IMAGES_CACHE)
-          .map(async (name) => {
-            try {
-              const cache = await caches.open(name)
-              const keys = await cache.keys()
-              await Promise.all(keys.filter(isSignedAvatarRequest).map((key) => cache.delete(key)))
-            } catch { /* purge is best-effort */ }
-          })
-      )
+      if (names.includes(IMAGES_CACHE)) {
+        try {
+          const cache = await caches.open(IMAGES_CACHE)
+          const keys = await cache.keys()
+          await Promise.all(keys.filter(isSignedAvatarRequest).map((key) => cache.delete(key)))
+        } catch { /* purge is best-effort */ }
+      }
     } catch { /* activation cleanup is best-effort */ }
     try {
       await self.clients.claim()

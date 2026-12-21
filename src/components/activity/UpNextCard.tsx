@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { PlayCircle, X } from 'lucide-react'
 import { Poster } from '@/components/common/Poster'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
@@ -24,7 +24,7 @@ export function UpNextCard({ item, account, watcherName, peerLabel, index, prefe
     const live = item.mediaObservation?.kind === 'live' ? (item.mediaObservation.isPaused ? 'Paused' : 'Playing') : null
 
     return (
-        <motion.div
+        <m.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: index * 0.04, duration: 0.25, ease: 'easeOut' }}
@@ -101,6 +101,6 @@ export function UpNextCard({ item, account, watcherName, peerLabel, index, prefe
                     <PlatformSourceBadge source={item.source} label={item.mediaObservation?.productName} mediaSources={item.mediaSources} className="left-auto right-2 top-2" />
                 )}
             </div>
-        </motion.div>
+        </m.div>
     )
 }

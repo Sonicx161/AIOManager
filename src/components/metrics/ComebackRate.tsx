@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { RotateCcw } from 'lucide-react'
 import { Poster } from '@/components/common/Poster'
@@ -31,7 +31,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                 const isLong = t.gap > 90
                 const color = isLong ? CHART_PALETTE.orange.text : CHART_PALETTE.purple.text
                 return (
-                    <motion.div
+                    <m.div
                         key={`${t.name}-${i}`}
                         data-theme-part="panel"
                         className="flex items-center gap-3 rounded-2xl border border-border/35 bg-muted/15 p-2.5"
@@ -52,7 +52,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                             <div className="truncate text-sm font-semibold">{t.name}</div>
                             <div className="mt-0.5 flex items-center gap-1.5">
                                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted/50">
-                                    <motion.div
+                                    <m.div
                                         className="h-full rounded-full"
                                         style={{ background: color }}
                                         initial={{ width: '0%' }}
@@ -67,7 +67,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                             <div className="text-lg font-bold tabular-nums leading-none" style={{ color }}>{t.gap}</div>
                             <div className="text-[9px] text-muted-foreground/60">days</div>
                         </div>
-                    </motion.div>
+                    </m.div>
                 )
             })}
         </div>

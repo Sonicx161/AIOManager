@@ -27,6 +27,7 @@ import {
     AIOMETADATA_BRANDING_KEYS,
     AIOMETADATA_SESSION_KEYS,
     AIOMETADATA_TARGET_LOCAL_KEYS,
+    AIOMETADATA_TRACKER_CREDENTIAL_PATHS,
     getSyncGroupFields,
     hasSyncGroupData,
     getSyncGroupSummary,
@@ -34,6 +35,9 @@ import {
     cloneAIOMetadataConfig,
     getAIOMetadataConfigVersion,
     verifyAIOMetadataWriteReadback,
+    isAIOMetadataTrackerCredentialPath,
+    preserveAIOMetadataTrackerCredentials,
+    stripAIOMetadataTrackerCredentials,
     AIOMetadataConfigConflictError,
 } from '@/lib/aiometadata-utils'
 import {
@@ -217,7 +221,9 @@ function buildPlannedConfig(
     // session/setup state rather than the source's (or none at all).
     preserveFields(next, target, AIOMETADATA_SESSION_KEYS)
     preserveFields(next, target, AIOMETADATA_TARGET_LOCAL_KEYS)
-    return next
+    // Token ids point at rows in each instance's own database, so even a full
+    // copy keeps the destination's tracker credentials.
+    return preserveAIOMetadataTrackerCredentials(next, target)
 }
 
 function buildNewConfig(
@@ -232,6 +238,8 @@ function buildNewConfig(
     }
     if (copyBranding) copyFields(next, source, AIOMETADATA_BRANDING_KEYS)
     else for (const key of AIOMETADATA_BRANDING_KEYS) delete next[key]
+    // A new user has no rows behind the source's token ids either.
+    stripAIOMetadataTrackerCredentials(next)
     return sanitizeAIOMetadataConfigForCreate(next)
 }
 
@@ -509,8 +517,33 @@ export function AIOMetadataSyncTab({
                         readback,
                         fields: verifyFields,
                         preWrite: preview.targetConfig,
-                        protectedPaths: ['apiKeys.traktTokenId', 'apiKeys.simklTokenId', 'simklUser'],
+                        protectedPaths: [...AIOMETADATA_TRACKER_CREDENTIAL_PATHS],
                     })
+                    // Losing a tracker credential is not a warning: restore the
+                    // target instead of leaving it with a dead token reference.
+                    const lostTrackerCredentials = verification.lostFields.filter(isAIOMetadataTrackerCredentialPath)
+                    if (lostTrackerCredentials.length > 0) {
+                        const rollbackConfig = cloneAIOMetadataConfig(preview.targetConfig)
+                        try {
+                            await updateAIOMetadataConfig(target.baseUrl, target.uuid, password, rollbackConfig, addonPassword || undefined, { baseVersion: versionAfterWrite ?? undefined })
+                            return {
+                                target,
+                                status: 'failed',
+                                error: `Tracker credentials were lost (${lostTrackerCredentials.join(', ')}); the target was restored.`,
+                                restored: true,
+                                rollbackConfig,
+                            }
+                        } catch (restoreError: unknown) {
+                            const conflict = restoreError instanceof AIOMetadataConfigConflictError
+                            return {
+                                target,
+                                status: 'failed',
+                                error: `Tracker credentials were lost (${lostTrackerCredentials.join(', ')}) and the automatic restore ${conflict ? 'hit a concurrent change' : 'failed'}.`,
+                                conflict: conflict ? { currentVersion: restoreError.currentVersion } : undefined,
+                                rollbackConfig,
+                            }
+                        }
+                    }
                     if (!verification.ok) {
                         verifyWarning = { mismatchedFields: verification.mismatchedFields, lostFields: verification.lostFields }
                     }

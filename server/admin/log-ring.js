@@ -65,8 +65,14 @@ const RULES = [
     [/\bADMIN_CREDENTIALS\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\r\n]*)/gi, 'ADMIN_CREDENTIALS=[redacted]'],
     // URLs keep the scheme; hosts other than the instance's own collapse to [host].
     [/\b([a-z][a-z0-9+.-]{1,15}):\/\/(?:[^\s/?#@"'<>]*@)?([^\s/?#"'<>]+)([^\s"'<>]*)/gi, (_, scheme, host, rest) => `${scheme}://${ownHost(host) ? host : '[host]'}${rest && rest !== '/' ? '/…' : ''}`],
-    [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]'],
+    // The whole header value, scheme included, so no credential outlives the redacted key.
+    [/\b(authorization|proxy-authorization)\s*[:=]\s*[^\r\n]*/gi, '$1: [redacted]'],
+    [/\bDigest\s+(?:"[^"\r\n]*"|[^\s"',;\r\n])+(?:\s*,\s*[A-Za-z][A-Za-z0-9_-]*\s*=\s*(?:"[^"\r\n]*"|[^\s"',;\r\n]+))*/gi, 'Digest [redacted]'],
+    [/\b(Basic|Bearer|NTLM|Negotiate)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]'],
     [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+/g, '[redacted]'],
+    // Opaque device/session tokens are short but still secrets.
+    [/\bv1\.\d{10,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]+)?/g, '[redacted]'],
+    [/\b(?:p1|pd1|c1|i1|d1)\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-]|\.[A-Za-z]{2,})/g, '[redacted]'],
     [/\b(auth[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passphrase|secret|authorization|cookie|session|x-sync-password|x-api-key)(\s*[:=]\s*)(["']?)[^\s"',;&]+\3/gi, '$1$2[redacted]'],
     [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, '[email]'],
     [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]'],

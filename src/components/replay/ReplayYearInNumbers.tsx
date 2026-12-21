@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { motion, animate, useInView, useReducedMotion } from 'framer-motion'
+import { m, animate, useInView, useReducedMotion } from 'framer-motion'
 import { ReplayData } from '@/types/ReplayTypes'
 import { useReplayDisplayMeta } from '@/hooks/useReplayDisplayMeta'
 
@@ -50,7 +50,7 @@ export function ReplayYearInNumbers({ data }: ReplayYearInNumbersProps) {
 
     return (
         <section className="w-full flex flex-col items-center py-8 px-4 relative overflow-visible">
-            <motion.div
+            <m.div
                 initial={{ opacity: 0, y: 30 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, margin: '-50px' }}
@@ -76,7 +76,7 @@ export function ReplayYearInNumbers({ data }: ReplayYearInNumbersProps) {
                     style={{ contain: 'layout' }}
                 >
                     {items.map((item, i) => (
-                        <motion.div
+                        <m.div
                             key={item.label}
                             initial={{ opacity: 0, y: 16 }}
                             whileInView={{ opacity: 1, y: 0 }}
@@ -119,10 +119,10 @@ export function ReplayYearInNumbers({ data }: ReplayYearInNumbersProps) {
                             >
                                 {item.label}
                             </span>
-                        </motion.div>
+                        </m.div>
                     ))}
                 </div>
-            </motion.div>
+            </m.div>
         </section>
     )
 }

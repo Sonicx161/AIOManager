@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { useInView } from '@/hooks/use-in-view'
 
@@ -37,7 +37,7 @@ export function WatchFunnel({ funnel, loading }: WatchFunnelProps) {
                             <div className="text-lg font-bold tabular-nums">{entry.count}</div>
                         </div>
                         <div className="h-2 overflow-hidden rounded-full bg-muted/50">
-                            <motion.div
+                            <m.div
                                 className="h-full rounded-full"
                                 style={{ background: entry.color }}
                                 initial={{ width: '0%' }}

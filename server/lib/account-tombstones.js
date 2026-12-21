@@ -118,14 +118,22 @@ export async function liftAccountTombstone(owner, accountId) {
     return result?.changes || 0
 }
 
+// SQLite allows at most 32,766 bound variables per statement, so large id lists go in batches.
+const TOMBSTONE_ID_CHUNK = 500
+
 export async function tombstonedAccountIds(owner, accountIds, conn = db) {
     const ids = [...new Set((accountIds || []).filter(id => typeof id === 'string' && id))]
     if (!owner || ids.length === 0) return new Set()
-    const rows = await conn.query(
-        `SELECT account_id FROM account_server_tombstones WHERE sync_user = $1 AND account_id IN (${ids.map((_, i) => `$${i + 2}`).join(',')})`,
-        [owner, ...ids]
-    )
-    return new Set(rows.map(r => r.account_id))
+    const tombstoned = new Set()
+    for (let start = 0; start < ids.length; start += TOMBSTONE_ID_CHUNK) {
+        const chunk = ids.slice(start, start + TOMBSTONE_ID_CHUNK)
+        const rows = await conn.query(
+            `SELECT account_id FROM account_server_tombstones WHERE sync_user = $1 AND account_id IN (${chunk.map((_, i) => `$${i + 2}`).join(',')})`,
+            [owner, ...chunk]
+        )
+        for (const row of rows) tombstoned.add(row.account_id)
+    }
+    return tombstoned
 }
 
 export async function isAccountTombstoned(owner, accountId, conn = db) {

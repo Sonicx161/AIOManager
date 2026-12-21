@@ -94,34 +94,36 @@ const urlSelector = (normalized) => {
 // distinct variants, UUIDs, profiles or selector queries, while still refusing ambiguous
 // legacy/alias swaps and never overwriting a different instance by manifest.id alone.
 export function resolveReinstallTarget(current, fetchUrl, manifest) {
-    const target = normalizeAddonUrl(fetchUrl)
-    const exactIdx = current.findIndex(a => normalizeAddonUrl(a.transportUrl || a.url || '') === target)
+    const rows = Array.isArray(current) ? current : []
+    const rowUrl = (a) => typeof a?.transportUrl === 'string' ? a.transportUrl : typeof a?.url === 'string' ? a.url : ''
+    const target = normalizeAddonUrl(typeof fetchUrl === 'string' ? fetchUrl : '')
+    const exactIdx = rows.findIndex(a => normalizeAddonUrl(rowUrl(a)) === target)
     if (exactIdx >= 0) return { matchIdx: exactIdx }
 
-    const incoming = addonInstanceIdentity(fetchUrl)
+    const incoming = typeof fetchUrl === 'string' ? addonInstanceIdentity(fetchUrl) : null
     if (incoming) {
-        const matches = current.map((a, i) => addonInstanceIdentity(a.transportUrl || a.url || '')?.key === incoming.key ? i : -1).filter(i => i >= 0)
+        const matches = rows.map((a, i) => addonInstanceIdentity(rowUrl(a))?.key === incoming.key ? i : -1).filter(i => i >= 0)
         if (matches.length > 1) return { conflict: 'Multiple addons share this addon identity.' }
         if (matches.length === 1) return { matchIdx: matches[0] }
     }
 
     if (manifest?.id) {
-        const matches = current.map((a, i) => (a.manifest?.id || a.id) === manifest.id ? i : -1).filter(i => i >= 0)
+        const matches = rows.map((a, i) => (a?.manifest?.id || a?.id) === manifest.id ? i : -1).filter(i => i >= 0)
         if (matches.length > 0) {
             if (incoming) {
                 // A known instance may only share a manifest.id with other known, distinct
                 // instances of its own family; anything else could be a different addon
                 // behind the same id.
-                const existingIdentities = matches.map(i => addonInstanceIdentity(current[i].transportUrl || current[i].url || ''))
+                const existingIdentities = matches.map(i => addonInstanceIdentity(rowUrl(rows[i])))
                 const ambiguous = existingIdentities.some(existing => !existing || existing.family !== incoming.family) ||
                     new Set(existingIdentities.map(existing => existing.key)).size !== existingIdentities.length
                 if (ambiguous) return { conflict: 'The matching addon instance could not be determined.' }
                 return { matchIdx: -1 }
             }
             if (matches.length > 1) return { conflict: 'Multiple addons share this manifest ID; provide a matching addon URL.' }
-            const existing = current[matches[0]]
-            const existingKey = normalizeAddonUrl(existing.transportUrl || existing.url || '')
-            if (addonInstanceIdentity(existing.transportUrl || existing.url || '') ||
+            const existing = rows[matches[0]]
+            const existingKey = normalizeAddonUrl(rowUrl(existing))
+            if (addonInstanceIdentity(rowUrl(existing)) ||
                 urlOrigin(existingKey) !== urlOrigin(target) ||
                 urlSelector(existingKey) !== urlSelector(target)) {
                 return { conflict: 'The matching addon instance could not be determined.' }

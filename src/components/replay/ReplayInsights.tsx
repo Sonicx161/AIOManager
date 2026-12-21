@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { ReplayData } from '@/types/ReplayTypes'
 
 interface ReplayInsightsProps {
@@ -17,7 +17,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
     return (
         <section className="min-h-screen w-full flex flex-col items-center justify-center py-24 px-6 relative">
             <div className="container max-w-5xl">
-                <motion.div
+                <m.div
                     initial={{ opacity: 0, y: 20 }}
                     whileInView={{ opacity: 1, y: 0 }}
                     viewport={{ once: true, margin: "-100px" }}
@@ -25,7 +25,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                 >
                     <h2 className="text-5xl md:text-7xl font-bold text-white tracking-[-0.04em] leading-tight">Deep Insights</h2>
                     <p className="text-white/70 font-bold mt-2 uppercase text-sm">Patterns hidden in your viewing behavior</p>
-                </motion.div>
+                </m.div>
 
                 <div className="space-y-8">
 
@@ -33,7 +33,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
 
 
-                        <motion.div
+                        <m.div
                             initial={{ opacity: 0, y: 30 }}
                             whileInView={{ opacity: 1, y: 0 }}
                             viewport={{ once: true }}
@@ -77,7 +77,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
 
                             <div className="flex items-end gap-[2px]" style={{ height: '100px' }}>
                                 {data.hourlyDistribution.map((h, i) => (
-                                    <motion.div
+                                    <m.div
                                         key={h.hour}
                                         initial={{ height: 0 }}
                                         whileInView={{ height: `${Math.max(h.percentage, 3)}%` }}
@@ -100,7 +100,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                         >
                                             {formatHour(h.hour)}{h.count > 0 ? `: ${h.count}` : ''}
                                         </div>
-                                    </motion.div>
+                                    </m.div>
                                 ))}
                             </div>
 
@@ -117,10 +117,10 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                 <span>6PM</span>
                                 <span>12AM</span>
                             </div>
-                        </motion.div>
+                        </m.div>
 
 
-                        <motion.div
+                        <m.div
                             initial={{ opacity: 0, y: 30 }}
                             whileInView={{ opacity: 1, y: 0 }}
                             viewport={{ once: true }}
@@ -166,7 +166,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                 {data.dailyDistribution.map((d, i) => {
                                     const isPeak = d.dayName === data.peakDay
                                     return (
-                                        <motion.div
+                                        <m.div
                                             key={d.day}
                                             initial={{ opacity: 0, x: -20 }}
                                             whileInView={{ opacity: 1, x: 0 }}
@@ -184,7 +184,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                                 letterSpacing: '0.05em',
                                             }}>{d.dayName.slice(0, 3)}</div>
                                             <div className="flex-1 h-5 bg-white/5 rounded-full overflow-hidden">
-                                                <motion.div
+                                                <m.div
                                                     initial={{ width: 0 }}
                                                     whileInView={{ width: `${d.percentage}%` }}
                                                     viewport={{ once: true }}
@@ -206,11 +206,11 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                                 width: '48px',
                                                 textAlign: 'right',
                                             }}>{d.hours > 0 ? `${d.hours}h` : '0h'}</div>
-                                        </motion.div>
+                                        </m.div>
                                     )
                                 })}
                             </div>
-                        </motion.div>
+                        </m.div>
                     </div>
 
 
@@ -218,7 +218,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
 
 
                         {yoy ? (
-                            <motion.div
+                            <m.div
                                 initial={{ opacity: 0, y: 30 }}
                                 whileInView={{ opacity: 1, y: 0 }}
                                 viewport={{ once: true }}
@@ -258,7 +258,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                         { label: 'Streak', delta: yoy.streakDelta, prev: null, curr: null, isSuffix: true, suffix: ' days' },
                                         { label: 'Loyalty', delta: yoy.loyaltyDelta, prev: null, curr: null },
                                     ].map((stat, i) => (
-                                        <motion.div
+                                        <m.div
                                             key={stat.label}
                                             initial={{ opacity: 0, y: 10 }}
                                             whileInView={{ opacity: 1, y: 0 }}
@@ -298,12 +298,12 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                                     marginTop: '4px',
                                                 }}>{stat.prev} → {stat.curr}</div>
                                             )}
-                                        </motion.div>
+                                        </m.div>
                                     ))}
                                 </div>
-                            </motion.div>
+                            </m.div>
                         ) : (
-                            <motion.div
+                            <m.div
                                 initial={{ opacity: 0, y: 30 }}
                                 whileInView={{ opacity: 1, y: 0 }}
                                 viewport={{ once: true }}
@@ -332,11 +332,11 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                     marginTop: '6px',
                                     maxWidth: '200px',
                                 }}>Select a specific year with prior data to unlock comparisons</div>
-                            </motion.div>
+                            </m.div>
                         )}
 
 
-                        <motion.div
+                        <m.div
                             initial={{ opacity: 0, y: 30 }}
                             whileInView={{ opacity: 1, y: 0 }}
                             viewport={{ once: true }}
@@ -393,7 +393,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
 
 
                             <div className="flex gap-[2px] h-6 rounded-full overflow-hidden">
-                                <motion.div
+                                <m.div
                                     initial={{ width: 0 }}
                                     whileInView={{ width: `${data.discoveryPercentage}%` }}
                                     viewport={{ once: true }}
@@ -410,7 +410,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                             letterSpacing: '0.1em',
                                         }}>NEW</span>
                                     )}
-                                </motion.div>
+                                </m.div>
                                 <div
                                     className="flex-1 h-full rounded-r-full flex items-center justify-center"
                                     style={{ background: 'rgba(255,255,255,0.06)' }}
@@ -451,7 +451,7 @@ export function ReplayInsights({ data }: ReplayInsightsProps) {
                                     }}>{data.personaDescription}</div>
                                 </div>
                             </div>
-                        </motion.div>
+                        </m.div>
                     </div>
                 </div>
             </div>

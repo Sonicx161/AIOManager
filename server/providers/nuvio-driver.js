@@ -21,7 +21,9 @@ const NUVIO_READ_LIMIT = NUVIO_MAX_PAGES * NUVIO_PAGE_SIZE + 1
 
 function contentRangeTotal(value) {
     const match = /\/(\d+)\s*$/.exec(value ?? '')
-    return match ? Number(match[1]) : null
+    if (!match) return null
+    const total = Number(match[1])
+    return Number.isSafeInteger(total) && total >= 0 ? total : null
 }
 
 function progressRowKey(row) {

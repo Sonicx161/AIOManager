@@ -24,7 +24,7 @@ import { deleteAccountIds, mergeAccountMembership, type AccountMembership, type 
 import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { rememberKnownManifests, restoreKnownManifests } from '@/lib/manifest-placeholder'
-import { clearAccounts, loadAccounts, saveAccounts } from '@/lib/account-storage'
+import { clearAccounts, isAccountStorageCorruptRead, loadAccounts, loadAccountsWithStatus, saveAccounts, setAccountStorageCorruptRead } from '@/lib/account-storage'
 
 import { create } from 'zustand'
 
@@ -127,6 +127,8 @@ export async function applyVerifiedCloudAccountNote(args: {
             const updated = accounts.map(row => row === account ? { ...row, note } : row)
             const previousDisk = await loadAccounts(localforage)
             ownership.assert()
+            // A corrupt read blocks the save below; do not report a write that did not happen.
+            if (isAccountStorageCorruptRead()) return false
             if (accounts !== useAccountStore.getState().accounts) return false
             if (previousDisk?.length) await localforage.setItem(BACKUP_KEY, previousDisk)
             ownership.assert()
@@ -596,17 +598,23 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
             try {
                   // Independent localforage keys: one IDB round trip each, so
                   // read them concurrently instead of serially.
-                  const [storedAccountsRead, storedChangelog, storedMembership] = await Promise.all([
-                        loadAccounts(localforage),
+                  const [storedAccountsLoad, storedChangelog, storedMembership] = await Promise.all([
+                        loadAccountsWithStatus(localforage),
                         localforage.getItem<AddonChangelogEntry[]>(CHANGELOG_KEY),
                         localforage.getItem<AccountMembership>(ACCOUNT_MEMBERSHIP_KEY),
                   ])
-                  let storedAccounts = storedAccountsRead
+                  let storedAccounts = storedAccountsLoad.accounts
                   const membership = mergeAccountMembership(storedMembership || {})
                   ownership.assert()
 
+                  if (storedAccountsLoad.corrupt) {
+                        // A torn read fell back to a stale list: never hydrate or
+                        // republish it (or an old backup) over the newer records.
+                        if (import.meta.env.DEV) console.warn('[AccountStore] Account storage is corrupt; keeping it untouched until an explicit import or reset.')
+                        storedAccounts = null
+                        set({ error: 'Saved accounts could not be read safely. Import a backup or reset to recover them.' })
                   // This catches the case where a corrupted re-login wiped accounts between sessions.
-                  if (!storedAccounts || !Array.isArray(storedAccounts)) {
+                  } else if (!storedAccounts || !Array.isArray(storedAccounts)) {
                         const backup = await localforage.getItem<Account[]>(BACKUP_KEY)
                         ownership.assert()
                         if (backup && Array.isArray(backup) && backup.length > 0) {
@@ -1418,6 +1426,8 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   ownership.assert()
                   set({ accounts: [], ...membership, loadingAccounts: new Set<string>(), error: null, changelog: [] })
                   resetAuthKeyHashes()
+                  // A full wipe is authoritative: it also ends a corrupt-read latch.
+                  setAccountStorageCorruptRead(false)
                   triggerSync()
             } finally {
                   releaseMembership()

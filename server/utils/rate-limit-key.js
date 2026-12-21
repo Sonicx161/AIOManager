@@ -1,5 +1,5 @@
 import { hashApiKey } from '../api-keys.js'
-import { forwardedInfo } from '../admin/net.js'
+import { forwardedInfo, limiterKey } from '../admin/net.js'
 
 const first = (v) => (Array.isArray(v) ? v[0] : v)
 
@@ -21,7 +21,10 @@ export function rateLimitKey(request) {
     // rules, but it also rejects short or malformed X-Forwarded-For chains instead
     // of trusting them, so one client cannot spend another's bucket by claiming
     // its address through a proxy topology mismatch.
-    const ip = forwardedInfo(request).ip
+    const clientIp = forwardedInfo(request).ip
+    // One subscriber owns a /64: keying by the full IPv6 address would hand it a
+    // fresh bucket for every address it rotates to. IPv4 keys stay unchanged.
+    const ip = clientIp.includes(':') ? limiterKey(clientIp) : clientIp
     const path = (request.url || '').split('?')[0]
     const device = request.deviceAuth?.accountUuid
 
@@ -29,7 +32,7 @@ export function rateLimitKey(request) {
     // Only Hydra routes read that header, so no other route lets it pick a bucket.
     if (path.startsWith('/hydra/')) {
         const apiKey = first(request.headers['x-api-key'])
-        return apiKey ? `k:${hashApiKey(apiKey)}` : ip
+        return typeof apiKey === 'string' && apiKey ? `k:${hashApiKey(apiKey)}` : ip
     }
 
     // The id comes from the URL; the ip part stops a caller who knows the id from

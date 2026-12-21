@@ -1,4 +1,4 @@
-export interface ResilientFetchOptions extends RequestInit {
+interface ResilientFetchOptions extends RequestInit {
     timeout?: number;
     retries?: number;
     retryDelay?: number;
@@ -57,11 +57,14 @@ export async function resilientFetch(
         const id = setTimeout(() => controller.abort(new DOMException(`Request timed out after ${Math.round(timeout / 1000)}s`, 'TimeoutError')), timeout);
 
         let combinedSignal: AbortSignal;
+        let detachCallerAbort: (() => void) | null = null;
         if (fetchOptions.signal) {
             try {
                 combinedSignal = AbortSignal.any([fetchOptions.signal, controller.signal]);
             } catch {
-                fetchOptions.signal.addEventListener('abort', () => controller.abort(), { once: true });
+                const onCallerAbort = () => controller.abort();
+                detachCallerAbort = () => fetchOptions.signal?.removeEventListener('abort', onCallerAbort);
+                fetchOptions.signal.addEventListener('abort', onCallerAbort, { once: true });
                 combinedSignal = controller.signal;
             }
         } else {
@@ -123,6 +126,8 @@ export async function resilientFetch(
                 }
             }
             throw lastError;
+        } finally {
+            detachCallerAbort?.();
         }
     }
 

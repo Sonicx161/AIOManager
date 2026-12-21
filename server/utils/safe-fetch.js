@@ -13,7 +13,11 @@ const isCredentialHeader = (name) => { const n = name.toLowerCase(); return CRED
 export const stripCredentialHeaders = (headers) =>
     Object.fromEntries(Object.entries(headers || {}).filter(([k]) => !isCredentialHeader(k)))
 
-const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+// A current browser UA: metadata and anime providers put three-year-old
+// Chrome versions (and bare `node`) behind bot challenges.
+const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+// Honest identity for official metadata APIs; browser UA stays the default for generic hosts.
+export const APP_USER_AGENT = `AIOManager/${pkg.version}`
 
 export async function safeFetchWithRedirects(url, { signal, headers, method = 'HEAD', maxHops = 3, methodFallback = false } = {}) {
     if (!(await isSafeUrlResolved(url))) return null
@@ -127,7 +131,7 @@ const omitHeaders = (headers, names) => {
 
 // Identify our own requests, including redirect hops, without changing other hosts.
 const headersForHost = (host, headers) => /(^|\.)anilist\.co\.?$/i.test(host)
-    ? { ...omitHeaders(headers, ['user-agent']), 'User-Agent': `AIOManager/${pkg.version}` }
+    ? { ...omitHeaders(headers, ['user-agent']), 'User-Agent': APP_USER_AGENT }
     : headers
 
 const buildResult = (status, res, buffer) => {
@@ -147,28 +151,40 @@ const buildResult = (status, res, buffer) => {
 // plus burst protection. Space starts per process and share server backoff
 // across callers, including redirects and retries with shorter timeouts.
 const ANILIST_INTERVAL_MS = 60_000 / 30
+// Normal spacing is under 2 s, so wait it out instead of surfacing a synthetic
+// 429; longer shared backoffs still return 429 + Retry-After (bounded wait).
+const ANILIST_MAX_WAIT_MS = 5000
 let aniListNextRequest = 0
 
-function admitAniListRequest(protocol, method) {
-    if (protocol !== 'https:') return buildResult(400, { headers: {} }, Buffer.alloc(0))
-    if (method.toUpperCase() !== 'POST') return buildResult(405, { headers: { allow: 'POST' } }, Buffer.alloc(0))
-    const now = Date.now()
-    if (now < aniListNextRequest) {
-        const seconds = Math.ceil((aniListNextRequest - now) / 1000)
-        return buildResult(429, { headers: { 'retry-after': seconds } }, Buffer.alloc(0))
-    }
+export function resetAniListLimiter() {
+    aniListNextRequest = 0
+}
+
+// Returns the wait before a start is allowed, or null once a slot is reserved.
+export function admitAniListRequest(now = Date.now()) {
+    if (now < aniListNextRequest) return { waitMs: aniListNextRequest - now }
     aniListNextRequest = now + ANILIST_INTERVAL_MS
     return null
 }
 
-function observeAniListLimit(status, headers) {
+export function observeAniListLimit(status, headers, now = Date.now()) {
     if (status !== 429 && headers['x-ratelimit-remaining'] !== '0') return
-    const now = Date.now()
     const seconds = Number(headers['retry-after'])
     const retry = Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(headers['retry-after'])
     const reset = Number(headers['x-ratelimit-reset']) * 1000
     const until = Math.max(Number.isFinite(retry) ? retry : 0, Number.isFinite(reset) ? reset : 0)
     aniListNextRequest = Math.max(aniListNextRequest, until > now ? until : now + 60_000)
+}
+
+function aniListRefusal(now = Date.now()) {
+    const admission = admitAniListRequest(now)
+    if (!admission) return null
+    return {
+        waitMs: admission.waitMs,
+        response: buildResult(429, {
+            headers: { 'retry-after': String(Math.max(1, Math.ceil(admission.waitMs / 1000))) },
+        }, Buffer.alloc(0)),
+    }
 }
 
 const PASS_CODES = new Set(['ssrf-blocked', 'dns-failed', 'timeout', 'connect-timeout', 'too-large', 'too-many-redirects'])
@@ -189,6 +205,7 @@ export function guardedFetch(url, {
         let done = false
         let current = null
         let total = null
+        const waitTimers = new Set()
         // queued (waiting for one of our sockets), lookup, connect, headers or body
         let phase = 'queued'
         // In peek mode a timeout after the headers keeps them: the caller classifies what did arrive.
@@ -199,6 +216,8 @@ export function guardedFetch(url, {
             if (done) return
             done = true
             clearTimeout(total)
+            for (const timer of waitTimers) clearTimeout(timer)
+            waitTimers.clear()
             signal?.removeEventListener('abort', onAbort)
             fn(value)
         }
@@ -225,8 +244,20 @@ export function guardedFetch(url, {
             if (net.isIP(host) && !allowPrivate() && isReservedAddress(host)) return fail('ssrf-blocked')
             const aniListApi = /^graphql\.anilist\.co\.?$/i.test(host)
             if (aniListApi) {
-                const refusal = admitAniListRequest(u.protocol, reqMethod)
-                if (refusal) return finish(resolve, refusal)
+                if (u.protocol !== 'https:') return finish(resolve, buildResult(400, { headers: {} }, Buffer.alloc(0)))
+                if (reqMethod.toUpperCase() !== 'POST') return finish(resolve, buildResult(405, { headers: { allow: 'POST' } }, Buffer.alloc(0)))
+                const refusal = aniListRefusal()
+                if (refusal) {
+                    // Wait out normal spacing instead of failing the caller with a
+                    // synthetic 429; the total timeout still caps the whole request.
+                    if (refusal.waitMs > ANILIST_MAX_WAIT_MS) return finish(resolve, refusal.response)
+                    const timer = setTimeout(() => {
+                        waitTimers.delete(timer)
+                        if (!done) hop(target, n)
+                    }, refusal.waitMs + 25)
+                    waitTimers.add(timer)
+                    return
+                }
             }
             const pool = agentPoolFor({ lookup, allowPrivate })
             const mod = u.protocol === 'https:' ? https : http
@@ -347,7 +378,7 @@ const withFetchDefaults = (headers) => {
     const given = {}
     for (const [k, v] of new Headers(headers || {})) given[k] = v
     return {
-        'user-agent': 'node', 'accept': '*/*', 'accept-language': '*', 'accept-encoding': 'gzip, deflate',
+        'user-agent': DEFAULT_USER_AGENT, 'accept': '*/*', 'accept-language': 'en-US,en;q=0.9', 'accept-encoding': 'gzip, deflate',
         ...given,
     }
 }

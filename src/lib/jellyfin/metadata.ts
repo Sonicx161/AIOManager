@@ -27,11 +27,18 @@ export function jellyfinCanonicalId(providers: unknown): string | undefined {
         const value = entries.find(([key]) => key.toLowerCase() === provider)?.[1]
         return typeof value === 'string' && pattern.test(value) ? value : undefined
     }
+    // Numeric ids must be positive and safe, or placeholder zeros collide on one identity.
+    const readPositive = (provider: string): string | undefined => {
+        const value = read(provider, /^\d+$/)
+        if (!value) return undefined
+        const id = Number(value)
+        return Number.isSafeInteger(id) && id > 0 ? value : undefined
+    }
     const imdb = read('imdb', /^tt\d+$/)
     if (imdb) return imdb
-    const tmdb = read('tmdb', /^\d+$/)
+    const tmdb = readPositive('tmdb')
     if (tmdb) return `tmdb:${tmdb}`
-    const tvdb = read('tvdb', /^\d+$/)
+    const tvdb = readPositive('tvdb')
     return tvdb ? `tvdb:${tvdb}` : undefined
 }
 

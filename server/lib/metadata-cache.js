@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import db from '../db.js'
 
 const MAX_ENTRIES = 10_000
@@ -7,6 +8,13 @@ const PERMANENT_TTL = 10 * 365 * 24 * 60 * 60 * 1000
 
 let logger = console
 
+
+// Short, non-reversible credential fingerprint for cache-key namespacing: the
+// raw key never enters a cache key, and a rotated key gets a fresh namespace.
+export function credentialFingerprint(secret) {
+    if (typeof secret !== 'string' || secret.length === 0) return 'none'
+    return createHash('sha256').update(secret).digest('hex').slice(0, 16)
+}
 
 export function jitteredTtl(baseTtl) {
     if (!Number.isFinite(baseTtl) || baseTtl <= 0) return baseTtl

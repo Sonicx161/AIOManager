@@ -8,7 +8,6 @@ import type {
     JellyfinRemoteDeviceRead,
     JellyfinRemotePlayItem,
 } from './types.ts'
-import { liveObservationFresh } from './now-status.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -31,10 +30,50 @@ function parseSessionTime(value: unknown): number | undefined {
     return parsed > 0 ? parsed : undefined
 }
 
+// Cast-target reachability stays separate from now-status.ts playback checks:
+// open desktop/TV apps can sit idle without bumping LastActivityDate.
+const REMOTE_IDLE_WINDOW_MS = 15 * 60_000
+const REMOTE_HARD_STALE_MS = 24 * 60 * 60_000
+const REMOTE_FUTURE_SKEW_MS = 5 * 60_000
+const REMOTE_LIVE_WINDOW_MS = 120_000
+
+function remoteSessionAge(now: number, lastSeenMs: number | undefined): number | undefined {
+    if (lastSeenMs === undefined) return undefined
+    if (!Number.isFinite(lastSeenMs)) return Number.POSITIVE_INFINITY
+    if (lastSeenMs > now) {
+        // Homelab clocks drift: a timestamp minutes ahead is "just now", not dead.
+        return lastSeenMs - now <= REMOTE_FUTURE_SKEW_MS ? 0 : Number.POSITIVE_INFINITY
+    }
+    return now - lastSeenMs
+}
+
+interface RemoteSessionReachability {
+    now: number
+    lastSeenMs: number | undefined
+    isPlaying: boolean
+    isPaused: boolean
+    /** Explicit /Sessions IsActive when the server reports it. */
+    isActive: boolean | undefined
+    /** The row advertises a command we can send (play or open details). */
+    addressable: boolean
+}
+
+function remoteSessionOnline({ now, lastSeenMs, isPlaying, isPaused, isActive, addressable }: RemoteSessionReachability): boolean {
+    // An explicit false is authoritative, even for a just-checked-in row.
+    if (isActive === false) return false
+    const age = remoteSessionAge(now, lastSeenMs)
+    // Facades may omit timestamps: a controllable, non-inactive row is live.
+    if (age === undefined) return addressable
+    if (age > REMOTE_HARD_STALE_MS) return false
+    if (isActive === true) return true
+    if (isPlaying || isPaused || addressable) return age <= REMOTE_IDLE_WINDOW_MS
+    return age <= REMOTE_LIVE_WINDOW_MS
+}
+
 const UNKNOWN_CLIENTS = new Set(['', 'unknown'])
 
 /** A client name that carries no identity is not a cast target. */
-export function usableClientName(value: unknown): string | undefined {
+function usableClientName(value: unknown): string | undefined {
     const name = nonEmptyString(value)
     if (name === undefined) return undefined
     return UNKNOWN_CLIENTS.has(name.toLowerCase()) ? undefined : name
@@ -55,7 +94,7 @@ export function normalizeGuid(value: string): string {
     return trimmed.replace(/-/g, '').toLowerCase()
 }
 
-export interface RemoteDeviceParseOptions {
+interface RemoteDeviceParseOptions {
     /** This client's own device id; its session is never offered back to it. */
     ownDeviceId?: string
     now?: number
@@ -84,7 +123,7 @@ function isOwnSession(row: Record<string, unknown>, ownDeviceId?: string): boole
 }
 
 /** Describe one /Sessions row for the requested user; unaddressable rows are dropped. */
-export function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDeviceParseOptions = {}): JellyfinRemoteDevice | null {
+function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDeviceParseOptions = {}): JellyfinRemoteDevice | null {
     if (!isRecord(row)) return null
     const scoped = options.scoped !== false
     const now = options.now ?? Date.now()
@@ -134,7 +173,15 @@ export function remoteDeviceFromSession(row: unknown, userId: string, options: R
     // Paused sessions stay online on the poll itself; .NET zero-date check-ins
     // parse to undefined above, so idle live clients use LastActivityDate.
     const isPaused = isRecord(row.PlayState) && row.PlayState.IsPaused === true
-    const online = liveObservationFresh(now, lastSeenMs, isPaused, now)
+    const isActive = row.IsActive === true ? true : row.IsActive === false ? false : undefined
+    const online = remoteSessionOnline({
+        now,
+        lastSeenMs,
+        isPlaying,
+        isPaused,
+        isActive,
+        addressable: canPlay || canOpen,
+    })
     const userPrimaryImageTag = rowUser && nonEmptyString(row.UserPrimaryImageTag)
     const userName = rowUser && nonEmptyString(row.UserName)
     return {
@@ -188,7 +235,86 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
     return { devices: [...byDevice.values()], silentClients }
 }
 
-export interface LastUsedDeviceHint {
+/** One connection's online view of a remote device, before cross-connection dedupe. */
+export interface RemoteDevicePairCandidate {
+    /** Verified server id; shared by every user of one Jellyfin server. */
+    serverId?: string
+    /** Connection origin; shared by every user of one facade. */
+    serverOrigin?: string
+    /** Connection id, used only when neither server identity is known. */
+    serverKey?: string
+    /** The device's profile is this connection's own signed-in user. */
+    isOwnProfile: boolean
+    lastUsed: boolean
+    device: JellyfinRemoteDevice
+}
+
+function remoteDeviceKey(device: JellyfinRemoteDevice): string {
+    const id = device.deviceId === undefined ? '' : normalizeGuid(device.deviceId)
+    return id === '' ? `session:${device.sessionId}` : `device:${id}`
+}
+
+// Match a physical player by shared serverId, or by shared origin + profile
+// (handles facades that report a per-user serverId on one origin).
+function serverIdentityKeys(pair: RemoteDevicePairCandidate, deviceKey: string): string[] {
+    const keys: string[] = []
+    const serverId = pair.serverId === undefined ? '' : normalizeGuid(pair.serverId)
+    if (serverId !== '') keys.push(`sid:${serverId}|${deviceKey}`)
+    const origin = pair.serverOrigin?.trim().toLowerCase() ?? ''
+    const userId = normalizeGuid(pair.device.userId)
+    if (origin !== '' && userId !== '') keys.push(`origin:${origin}|user:${userId}|${deviceKey}`)
+    const fallback = pair.serverKey?.trim() ?? ''
+    if (keys.length === 0 && fallback !== '') keys.push(`server:${fallback}|${deviceKey}`)
+    return keys
+}
+
+// Precedence: remembered target, own profile, then the most capable session.
+function pairRank(pair: RemoteDevicePairCandidate): number {
+    return (pair.lastUsed ? 32 : 0)
+        + (pair.isOwnProfile ? 16 : 0)
+        + (pair.device.isPlaying ? 8 : 0)
+        + (pair.device.canPlay ? 4 : 0)
+        + (pair.device.canOpen ? 2 : 0)
+}
+
+/** Collapse the same physical player reported by several household connections, keeping the best view. */
+export function dedupeRemoteDevicePairs<T extends RemoteDevicePairCandidate>(pairs: readonly T[]): T[] {
+    const parent = pairs.map((_, index) => index)
+    const find = (start: number): number => {
+        let root = start
+        while (parent[root] !== root) root = parent[root]
+        let index = start
+        while (parent[index] !== root) {
+            const next = parent[index]
+            parent[index] = root
+            index = next
+        }
+        return root
+    }
+    const owner = new Map<string, number>()
+    pairs.forEach((pair, index) => {
+        for (const key of serverIdentityKeys(pair, remoteDeviceKey(pair.device))) {
+            const seen = owner.get(key)
+            if (seen === undefined) {
+                owner.set(key, index)
+                continue
+            }
+            const left = find(index)
+            const right = find(seen)
+            if (left !== right) parent[left] = right
+        }
+    })
+    const winners = new Map<number, number>()
+    pairs.forEach((pair, index) => {
+        const root = find(index)
+        const current = winners.get(root)
+        if (current === undefined || pairRank(pair) > pairRank(pairs[current])) winners.set(root, index)
+    })
+    const kept = new Set(winners.values())
+    return pairs.filter((_, index) => kept.has(index))
+}
+
+interface LastUsedDeviceHint {
     deviceId?: string
     deviceName?: string
 }
@@ -236,7 +362,7 @@ export function effectivePlayType(type: string, episode: number | undefined): st
     return episode !== undefined ? 'episode' : type
 }
 
-export interface ParsedPlayItemId {
+interface ParsedPlayItemId {
     imdbId?: string
     tmdbId?: string
     tvdbId?: string
@@ -350,15 +476,26 @@ export function pickEpisodeMatch(items: readonly JellyfinItem[], item: JellyfinR
     return episodes.length === 1 ? episodes[0] : null
 }
 
+// JSON may legally carry a lone surrogate; encodeURIComponent throws on one. Replace it with
+// U+FFFD instead of failing the whole command.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+function toWellFormed(value: string): string {
+    const s = String(value)
+    const native = (s as { toWellFormed?: () => string }).toWellFormed
+    return typeof native === 'function' ? native.call(s) : s.replace(LONE_SURROGATE, '\uFFFD')
+}
+
 /** Exact remote-control URL for one command. */
 export function buildRemoteCommandPath(command: JellyfinRemoteCommand): string {
-    const session = encodeURIComponent(command.sessionId)
+    const encode = (value: string) => encodeURIComponent(toWellFormed(value))
+    const session = encode(command.sessionId)
     if (command.mode === 'play') {
         const resume = command.startPositionTicks
         const resumeParam = typeof resume === 'number' && Number.isFinite(resume) && resume > 0 ? `&StartPositionTicks=${Math.floor(resume)}` : ''
-        return `/Sessions/${session}/Playing?PlayCommand=PlayNow&ItemIds=${encodeURIComponent(command.itemId)}${resumeParam}`
+        return `/Sessions/${session}/Playing?PlayCommand=PlayNow&ItemIds=${encode(command.itemId)}${resumeParam}`
     }
-    return `/Sessions/${session}/Viewing?ItemType=${encodeURIComponent(command.itemType)}&ItemId=${encodeURIComponent(command.itemId)}&ItemName=${encodeURIComponent(command.itemName)}`
+    return `/Sessions/${session}/Viewing?ItemType=${encode(command.itemType)}&ItemId=${encode(command.itemId)}&ItemName=${encode(command.itemName)}`
 }
 
 /** Web fallback for a server's item detail page. */

@@ -40,13 +40,24 @@ function isRecord(value: unknown): value is NuvioRow {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// JSON can carry a lone surrogate, which encodeURIComponent rejects; replace it instead.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+function toWellFormed(value: string): string {
+    const s = String(value)
+    const native = (s as { toWellFormed?: () => string }).toWellFormed
+    return typeof native === 'function' ? native.call(s) : s.replace(LONE_SURROGATE, '\uFFFD')
+}
+
 export function nuvioPageQuery(page: NuvioPageRequest): string {
-    return `order=id.asc${page.after ? `&id=gt.${encodeURIComponent(page.after)}` : ''}${page.offset ? `&offset=${page.offset}` : ''}&limit=${page.limit}`
+    return `order=id.asc${page.after ? `&id=gt.${encodeURIComponent(toWellFormed(page.after))}` : ''}${page.offset ? `&offset=${page.offset}` : ''}&limit=${page.limit}`
 }
 
 export function contentRangeTotal(value: string | null | undefined): number | null {
     const match = /\/(\d+)\s*$/.exec(value ?? '')
-    return match ? Number(match[1]) : null
+    if (!match) return null
+    const total = Number(match[1])
+    return Number.isSafeInteger(total) && total >= 0 ? total : null
 }
 
 export function progressRowKey(row: NuvioRow): string {

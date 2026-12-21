@@ -84,29 +84,32 @@ export function connectionExcludedUrls(addons, connection) {
 //    drop) must survive the merge steps.
 // An excluded row appearing in `postList` never satisfies any requirement.
 export function chainGuardFailureWithExclusions(preList, postList, managedChains, excludedUrls, deliberatelyAbsentUrls = null) {
+    const preRows = Array.isArray(preList) ? preList : []
+    const postRows = Array.isArray(postList) ? postList : []
+    const chains = Array.isArray(managedChains) ? managedChains : []
     const excluded = excludedUrls instanceof Set && excludedUrls.size > 0 ? excludedUrls : new Set()
     const byDesign = deliberatelyAbsentUrls instanceof Set && deliberatelyAbsentUrls.size > 0 ? deliberatelyAbsentUrls : null
-    const urlOf = (a) => normalizeAddonUrl(a?.transportUrl || '')
-    const pre = new Set((preList || []).map(urlOf).filter(Boolean))
-    const post = new Set((postList || []).filter(row => row?.flags?.enabled !== false && row?.enabled !== false).map(urlOf).filter(Boolean))
+    const urlOf = (a) => normalizeAddonUrl(typeof a?.transportUrl === 'string' ? a.transportUrl : '')
+    const pre = new Set(preRows.map(urlOf).filter(Boolean))
+    const post = new Set(postRows.filter(row => row?.flags?.enabled !== false && row?.enabled !== false).map(urlOf).filter(Boolean))
     // A provider can return a chain member under a swapped transport URL while
     // retaining its unique manifest id. Treat that as the same member as the
     // one-active derivation does. Duplicate ids remain deliberately ambiguous.
     const preIdCounts = new Map()
     const postIdCounts = new Map()
-    for (const row of preList || []) {
+    for (const row of preRows) {
         const id = row?.manifest?.id
         if (id) preIdCounts.set(id, (preIdCounts.get(id) || 0) + 1)
     }
-    for (const row of postList || []) {
+    for (const row of postRows) {
         if (row?.flags?.enabled === false || row?.enabled === false) continue
         const id = row?.manifest?.id
         if (id) postIdCounts.set(id, (postIdCounts.get(id) || 0) + 1)
     }
     const uniqueChainIds = new Map()
-    for (const chain of managedChains || []) {
-        const members = new Set((chain?.urls || []).map((u) => normalizeAddonUrl(u)).filter(Boolean))
-        for (const row of preList || []) {
+    for (const chain of chains) {
+        const members = new Set((Array.isArray(chain?.urls) ? chain.urls : []).map((u) => normalizeAddonUrl(typeof u === 'string' ? u : '')).filter(Boolean))
+        for (const row of preRows) {
             const id = row?.manifest?.id
             const url = urlOf(row)
             if (!id || preIdCounts.get(id) !== 1 || !members.has(url)) continue
@@ -114,15 +117,15 @@ export function chainGuardFailureWithExclusions(preList, postList, managedChains
         }
     }
     const postEffective = new Set(post)
-    for (const row of postList || []) {
+    for (const row of postRows) {
         const id = row?.manifest?.id
         const mapped = id && postIdCounts.get(id) === 1 ? uniqueChainIds.get(id) : null
         if (mapped) postEffective.add(mapped)
     }
-    for (const chain of managedChains || []) {
-        const members = (chain?.urls || []).map((u) => normalizeAddonUrl(u)).filter(Boolean)
+    for (const chain of chains) {
+        const members = (Array.isArray(chain?.urls) ? chain.urls : []).map((u) => normalizeAddonUrl(typeof u === 'string' ? u : '')).filter(Boolean)
         if (members.length === 0) continue
-        const target = normalizeAddonUrl(chain?.target || '')
+        const target = normalizeAddonUrl(typeof chain?.target === 'string' ? chain.target : '')
         const carried = members.filter((u) => pre.has(u))
         const carriedDeliberatelyExcluded = carried.length > 0 && carried.every((u) => excluded.has(u))
         if (!carriedDeliberatelyExcluded) {

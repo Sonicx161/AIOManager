@@ -133,14 +133,20 @@ export function WhatsNewModal({ triggerOpen, onOpenChange }: {
         const elements: React.ReactNode[] = []
 
         function applyInlineFormatting(text: string): string {
-            // Strip any raw HTML tags from input before processing -
-            // release note content should only contain markdown, not HTML.
-            const stripped = text.replace(/<[^>]*>/g, '')
-            return stripped
+            // Release notes are remote text: escape all markup first, then format the
+            // escaped text. hrefs are http(s)-only and already entity-escaped.
+            const escaped = String(text ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+            const safeUrl = (url: string): string => (/^https?:\/\//i.test(url) ? url : '#')
+            return escaped
                 .replace(/\*\*(.*?)\*\*/g, '<strong class="text-foreground font-semibold">$1</strong>')
                 .replace(/`(.*?)`/g, '<code class="text-[11px] bg-muted/70 border border-border/40 px-1.5 py-0.5 rounded-md break-all">$1</code>')
-                .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">$1</a>')
-                .replace(/(^|[\s])((https?:\/\/)[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline break-all">$2</a>')
+                .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (_match, label, url) => `<a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">${label}</a>`)
+                .replace(/(^|[\s])(https?:\/\/[^\s<]+)/g, (_match, lead, url) => `${lead}<a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline break-all">${url}</a>`)
         }
 
         for (let i = 0; i < lines.length; i++) {
@@ -170,7 +176,7 @@ export function WhatsNewModal({ triggerOpen, onOpenChange }: {
             }
 
             if (line.startsWith('> ')) {
-                const text = line.replace('> ', '').replace('[!NOTE]', '<strong>NOTE</strong>')
+                const text = line.replace('> ', '').replace('[!NOTE]', '**NOTE**')
                 elements.push(
                     <blockquote key={i} className="my-2 rounded-r-xl border-l-2 border-primary/30 bg-muted/30 py-2 pl-3 text-sm text-muted-foreground italic break-words min-w-0">
                         <span dangerouslySetInnerHTML={{

@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { ReplayData } from '@/types/ReplayTypes'
 
 interface ReplayMilestonesProps {
@@ -21,7 +21,7 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
     return (
         <section className="min-h-screen w-full flex flex-col items-center justify-center py-24 px-6 relative">
             <div className="container max-w-5xl">
-                <motion.div
+                <m.div
                     initial={{ opacity: 0, y: 20 }}
                     whileInView={{ opacity: 1, y: 0 }}
                     viewport={{ once: true, margin: "-100px" }}
@@ -31,13 +31,13 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
                     <p className="text-white/70 font-bold mt-2 uppercase text-sm">
                         {unlocked.length} of {data.milestones.length} achievements unlocked
                     </p>
-                </motion.div>
+                </m.div>
 
 
                 {sortedUnlocked.length > 0 && (
                     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 mb-12">
                         {sortedUnlocked.map((milestone, i) => (
-                            <motion.div
+                            <m.div
                                 key={milestone.id}
                                 initial={{ opacity: 0, scale: 0.85, y: 20 }}
                                 whileInView={{ opacity: 1, scale: 1, y: 0 }}
@@ -76,7 +76,7 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
                                         marginTop: '6px',
                                     }}>{milestone.description}</div>
                                 </div>
-                            </motion.div>
+                            </m.div>
                         ))}
                     </div>
                 )}
@@ -84,7 +84,7 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
 
                 {nextUp.length > 0 && (
                     <>
-                        <motion.div
+                        <m.div
                             initial={{ opacity: 0 }}
                             whileInView={{ opacity: 1 }}
                             viewport={{ once: true }}
@@ -98,12 +98,12 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
                                 textTransform: 'uppercase',
                                 color: 'rgba(255,255,255,0.5)',
                             }}>Next Milestones</span>
-                        </motion.div>
+                        </m.div>
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             {nextUp.map((milestone, i) => {
                                 const progress = Math.min(Math.round((milestone.value / milestone.threshold) * 100), 99)
                                 return (
-                                    <motion.div
+                                    <m.div
                                         key={milestone.id}
                                         initial={{ opacity: 0, y: 20 }}
                                         whileInView={{ opacity: 1, y: 0 }}
@@ -145,7 +145,7 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
                                                 }}>{milestone.value} / {milestone.threshold}</div>
 
                                                 <div className="mt-3 h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                                                    <motion.div
+                                                    <m.div
                                                         initial={{ width: 0 }}
                                                         whileInView={{ width: `${progress}%` }}
                                                         transition={{ duration: 1.2, ease: [0.23, 1, 0.32, 1] }}
@@ -161,7 +161,7 @@ export function ReplayMilestones({ data }: ReplayMilestonesProps) {
                                                 color: 'rgba(255,255,255,0.6)',
                                             }}>{progress}%</div>
                                         </div>
-                                    </motion.div>
+                                    </m.div>
                                 )
                             })}
                         </div>

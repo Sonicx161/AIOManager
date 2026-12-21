@@ -1,4 +1,4 @@
-import type { AddonManifest, Catalog, CatalogOverrides } from '@/types/addon'
+import type { AddonManifest, CatalogOverrides } from '@/types/addon'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 
 export interface PreservedCatalogOverrides {
@@ -8,7 +8,17 @@ export interface PreservedCatalogOverrides {
 }
 
 function normalizeText(value: unknown): string {
-  return String(value || '').trim().toLowerCase()
+  if (typeof value === 'string') return value.trim().toLowerCase()
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value).trim().toLowerCase()
+  return ''
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {}
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
 }
 
 function stableStringify(value: unknown, seen: WeakSet<object> = new WeakSet()): string {
@@ -41,22 +51,24 @@ function getResourceKey(resource: unknown): string {
   return stableStringify(resource)
 }
 
-function getCatalogKey(catalog: Catalog): string {
-  return `${normalizeText(catalog.type)}:${normalizeText(catalog.id)}`
+function getCatalogKey(catalog: unknown): string {
+  const record = asRecord(catalog)
+  return `${normalizeText(record.type)}:${normalizeText(record.id)}`
 }
 
-function getCatalogSemanticKey(catalog: Catalog): string | null {
-  const extraNames = (catalog.extra || [])
-    .map(extra => normalizeText(extra.name))
+function getCatalogSemanticKey(catalog: unknown): string | null {
+  const record = asRecord(catalog)
+  const extraNames = asArray(record.extra)
+    .map(extra => normalizeText(asRecord(extra).name))
     .filter(Boolean)
     .sort()
     .join(',')
-  const name = normalizeText(catalog.name)
+  const name = normalizeText(record.name)
 
   if (!name && !extraNames) return null
 
   return [
-    normalizeText(catalog.type),
+    normalizeText(record.type),
     name,
     extraNames,
   ].join(':')
@@ -76,14 +88,19 @@ function countDelta(previousKeys: Set<string>, nextKeys: Set<string>) {
   return { added, removed }
 }
 
+function catalogId(catalog: unknown): string {
+  const id = asRecord(catalog).id
+  return typeof id === 'string' ? id : ''
+}
+
 export function compareManifestShape(
   previousManifest: AddonManifest | undefined,
   nextManifest: AddonManifest | undefined
 ): SavedAddonManifestChangeSummary {
-  const previousCatalogKeys = new Set((previousManifest?.catalogs || []).map(getCatalogKey))
-  const nextCatalogKeys = new Set((nextManifest?.catalogs || []).map(getCatalogKey))
-  const previousResourceKeys = new Set((previousManifest?.resources || []).map(getResourceKey))
-  const nextResourceKeys = new Set((nextManifest?.resources || []).map(getResourceKey))
+  const previousCatalogKeys = new Set(asArray(previousManifest?.catalogs).map(getCatalogKey))
+  const nextCatalogKeys = new Set(asArray(nextManifest?.catalogs).map(getCatalogKey))
+  const previousResourceKeys = new Set(asArray(previousManifest?.resources).map(getResourceKey))
+  const nextResourceKeys = new Set(asArray(nextManifest?.resources).map(getResourceKey))
 
   const catalogDelta = countDelta(previousCatalogKeys, nextCatalogKeys)
   const resourceDelta = countDelta(previousResourceKeys, nextResourceKeys)
@@ -106,7 +123,9 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
   nextManifest: AddonManifest | undefined,
   previousOverrides: CatalogOverrides | undefined
 ): PreservedCatalogOverrides {
-  const previousRemovedIds = previousOverrides?.removed || []
+  const previousRemovedIds = Array.isArray(previousOverrides?.removed)
+    ? previousOverrides.removed.filter((removedId): removedId is string => typeof removedId === 'string')
+    : []
   if (previousRemovedIds.length === 0) {
     return {
       catalogOverrides: previousOverrides,
@@ -115,10 +134,10 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
     }
   }
 
-  const nextCatalogs = nextManifest?.catalogs || []
-  const nextIds = new Set(nextCatalogs.map(catalog => catalog.id))
+  const nextCatalogs = asArray(nextManifest?.catalogs).filter(Boolean)
+  const nextIds = new Set(nextCatalogs.map(catalogId))
   const exactPreservedRemovedIds = new Set(previousRemovedIds.filter(removedId => nextIds.has(removedId)))
-  const nextBySemanticKey = new Map<string, Catalog[]>()
+  const nextBySemanticKey = new Map<string, unknown[]>()
 
   for (const catalog of nextCatalogs) {
     const semanticKey = getCatalogSemanticKey(catalog)
@@ -143,7 +162,7 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
       continue
     }
 
-    const oldRemovedCatalogs = (previousManifest?.catalogs || []).filter(catalog => catalog.id === removedId)
+    const oldRemovedCatalogs = asArray(previousManifest?.catalogs).filter(catalog => catalogId(catalog) === removedId)
     let remappedCurrentId = false
     for (const oldCatalog of oldRemovedCatalogs) {
       if (remappedCurrentId) break
@@ -153,13 +172,13 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
       let cursor = nextSemanticCursorByKey.get(semanticKey) || 0
       while (
         cursor < candidates.length &&
-        (removedIds.has(candidates[cursor].id) || exactPreservedRemovedIds.has(candidates[cursor].id))
+        (removedIds.has(catalogId(candidates[cursor])) || exactPreservedRemovedIds.has(catalogId(candidates[cursor])))
       ) {
         cursor += 1
       }
       const match = candidates[cursor]
       if (match) {
-        removedIds.add(match.id)
+        removedIds.add(catalogId(match))
         nextSemanticCursorByKey.set(semanticKey, cursor + 1)
         remappedRemovedCatalogs++
         remappedCurrentId = true
@@ -168,7 +187,10 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
   }
 
   return {
-    catalogOverrides: { ...previousOverrides, removed: Array.from(removedIds) },
+    catalogOverrides: {
+      ...(previousOverrides && typeof previousOverrides === 'object' ? previousOverrides : {}),
+      removed: Array.from(removedIds),
+    },
     preservedRemovedCatalogs,
     remappedRemovedCatalogs,
   }
@@ -185,6 +207,7 @@ export function getManifestFingerprint(
 }
 
 export function describeManifestChanges(summary: SavedAddonManifestChangeSummary): string {
+  if (!summary || typeof summary !== 'object') return 'manifest structure changed'
   const parts: string[] = []
 
   if (summary.catalogsAdded > 0) parts.push(`${summary.catalogsAdded} catalog${summary.catalogsAdded !== 1 ? 's' : ''} added`)

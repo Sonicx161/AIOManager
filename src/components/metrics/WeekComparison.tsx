@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { useInView } from '@/hooks/use-in-view'
@@ -58,7 +58,7 @@ export function WeekComparison({ thisWeekCount, lastWeekCount, weekOverWeek, loa
                             <div className="mb-2 text-2xl font-bold tabular-nums">{entry.count}</div>
                             <div className="text-[10px] text-muted-foreground/70 mb-2">items watched</div>
                             <div className="flex h-16 items-end rounded-xl bg-background/40 p-1.5">
-                                <motion.div
+                                <m.div
                                     className="w-full mt-auto rounded-lg"
                                     style={{ background: entry.color }}
                                     initial={{ height: '0%' }}

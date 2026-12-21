@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useInView } from '@/hooks/use-in-view'
@@ -62,7 +62,7 @@ export function ActivityHeatmap({ itemsByHour, loading }: ActivityHeatmapProps) 
                     const height = Math.max(8, (entry.count / maxVal) * 100)
                     return (
                         <Tooltip key={entry.hour} content={`${entry.hour}: ${entry.count} plays`} delayDuration={100}>
-                            <motion.div
+                            <m.div
                                 className="rounded-full transition-opacity hover:opacity-100"
                                 style={{
                                     background: entry.color,

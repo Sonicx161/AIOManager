@@ -18,15 +18,64 @@ const isPrivateIPv4 = (ip) => {
     if (a === 192 && b === 168) return true
     if (a === 100 && b >= 64 && b <= 127) return true
     if (a === 198 && (b === 18 || b === 19)) return true
+    if (a >= 224) return true // multicast 224/4, reserved 240/4, broadcast
     return false
 }
 
+// Expand any IPv6 spelling (compressed, dotted-quad tail, bracketed, zone id) into
+// eight 16-bit groups, or null when it is not an IPv6 literal.
+const parseIPv6 = (ip) => {
+    let s = String(ip || '').toLowerCase().trim()
+    if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1)
+    const zone = s.indexOf('%')
+    if (zone >= 0) s = s.slice(0, zone)
+    if (!s.includes(':')) return null
+    let tail = []
+    const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+    if (v4) {
+        const o = v4.slice(1).map(Number)
+        if (o.some(n => n > 255)) return null
+        tail = [(o[0] << 8) | o[1], (o[2] << 8) | o[3]]
+        s = s.slice(0, -v4[0].length)
+        // Drop the single separator before the tail, but keep a compression '::'.
+        if (s.endsWith(':') && !s.endsWith('::')) s = s.slice(0, -1)
+    }
+    const halves = s.split('::')
+    if (halves.length > 2) return null
+    const head = halves[0] ? halves[0].split(':').filter(Boolean) : []
+    const rest = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : []
+    const fill = halves.length === 2 ? 8 - tail.length - head.length - rest.length : 0
+    if (fill < 0) return null
+    const groups = [...head, ...Array(fill).fill('0'), ...rest].map(g => parseInt(g, 16))
+    if (groups.some(g => !Number.isInteger(g) || g < 0 || g > 0xffff)) return null
+    groups.push(...tail)
+    return groups.length === 8 ? groups : null
+}
+
 const isPrivateIPv6 = (ip) => {
-    const h = ip.toLowerCase()
-    if (h === '::1' || h === '::') return true
-    if (/^f[cd]/.test(h)) return true          // unique local fc00::/7
-    if (h.startsWith('fe80')) return true        // link-local
-    if (h.startsWith('::ffff:')) return isPrivateIPv4(h.slice(7))  // IPv4-mapped
+    const g = parseIPv6(ip)
+    if (!g) return false
+    const [a, b, c, d] = g
+    // IPv4-mapped ::ffff:a.b.c.d keeps the reachability of the embedded address.
+    if (g.slice(0, 5).every(x => x === 0) && g[5] === 0xffff) {
+        return isPrivateIPv4(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`)
+    }
+    // IPv4-translated ::ffff:0:a.b.c.d is deprecated; block the whole range.
+    if (g.slice(0, 4).every(x => x === 0) && g[4] === 0xffff && g[5] === 0) return true
+    // Unspecified, loopback and the deprecated IPv4-compatible ::/96.
+    if (g.slice(0, 6).every(x => x === 0)) return true
+    // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48 embed IPv4.
+    if (a === 0x64 && b === 0xff9b) return true
+    // 6to4 (2002::/16) and Teredo (2001::/32) embed IPv4.
+    if (a === 0x2002) return true
+    if (a === 0x2001 && b === 0) return true
+    if ((a & 0xff00) === 0xff00) return true // multicast ff00::/8
+    if (a === 0x2001 && b === 0xdb8) return true // documentation
+    if (a === 0x100 && b === 0 && c === 0 && d === 0) return true // discard 100::/64
+    if ((a & 0xfe00) === 0xfc00) return true // unique local fc00::/7
+    if ((a & 0xffc0) === 0xfe80) return true // link-local fe80::/10
+    // Only global unicast 2000::/3 is routable; the rest is IETF-reserved space.
+    if ((a & 0xe000) !== 0x2000) return true
     return false
 }
 
@@ -37,9 +86,12 @@ export const isSafeUrl = (url) => {
         const u = new URL(url)
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
 
-        const hostname = u.hostname.toLowerCase().replace(/^\[(.+)\]$/, '$1')
+        // A trailing dot is the same DNS name: 'localhost.' resolves to loopback.
+        // Normalize once so every literal, suffix and rebind check sees one spelling.
+        const hostname = u.hostname.toLowerCase().replace(/^\[(.+)\]$/, '$1').replace(/\.+$/, '')
 
-        if (hostname === 'localhost' || hostname === '0.0.0.0' || hostname === '::1' || hostname === '::' || hostname === '[::]') return false
+        if (hostname === 'localhost' || hostname.startsWith('localhost.') || hostname.endsWith('.localhost')) return false
+        if (hostname === '0.0.0.0' || hostname === '::1' || hostname === '::' || hostname === '[::]') return false
         if (hostname === 'host.docker.internal' || hostname === 'host.internal') return false
         if (/^127\./.test(hostname)) return false
         if (/^10\./.test(hostname)) return false
@@ -59,6 +111,9 @@ export const isSafeUrl = (url) => {
         }
         if (/^0[0-7]+(\.|$)/.test(hostname)) return false
         if (/^0x[0-9a-f]+(\.|$)/i.test(hostname)) return false
+        // One classifier for every literal: IPv4 special-use, and IPv6 ranges that
+        // embed an IPv4 target or are otherwise non-routable. Domains parse as neither.
+        if (isPrivateIp(hostname)) return false
 
         const domain = hostname.split('.').slice(-2).join('.')
         if (DNS_REBIND_DOMAINS.some(d => domain === d || hostname.endsWith('.' + d))) return false

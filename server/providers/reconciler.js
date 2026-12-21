@@ -7,7 +7,6 @@ import { connectionEffectiveAddons, connectionExcludedUrls, chainGuardFailureWit
 import { orderRowEnabled, planNuvioRows, orderManagedGroups } from '../utils/addon-order.js'
 import { pruneUnmanagedLive } from '../utils/live-addon-prune.js'
 import { REFRESH_BUFFER_MS, baseUrlOutranks, readNuvioSealedBundles } from './token-refresh.js'
-import { invalidateCredentialBundleCache } from './credential-bundle-cache.js'
 import { invalidateAccountPlatformReads, clearAllPlatformReads } from '../autopilot/v1/cycle-cache.js'
 import { isLocalHostname } from '../hydra/client.js'
 import { invalidateCanonicalByAuthKey } from '../hydra/canonical-cache.js'
@@ -21,6 +20,8 @@ const isStateRefusal = (err) => err instanceof AuthStateError || err instanceof 
 
 const BACKOFF_THRESHOLD = 3
 const BACKOFF_SLOTS = [1, 2, 4, 8, 16]
+// Bounded warm-up of per-connection reads; writes stay serial in target order.
+const CONNECTION_READ_CONCURRENCY = 4
 
 // Cache owner-scoped connections briefly; credential writes invalidate the cache.
 const connectionCache = new Map()
@@ -30,7 +31,6 @@ let connectionCacheGeneration = 0
 
 export function invalidateConnectionCache(syncUser = null) {
     connectionCacheGeneration++
-    invalidateCredentialBundleCache(syncUser)
     if (!syncUser) {
         connectionCache.clear()
         clearAllPlatformReads()
@@ -917,6 +917,9 @@ export function createReconciler(fastify) {
         // canonical list only reaches platforms with explicit allowCollectionShrink.
         const changes = []
 
+        // Skips first (they mutate backoff state in the original order), then bounded parallel
+        // reads. Writes still run strictly in target order, so fences and health stay ordered.
+        const eligibleConnections = []
         for (const connection of targetConnections) {
             const connId = connection.id
             const skipReason = skipReasonFor(accountId, connId, connection.syncUser, stremioKeyFingerprint(connection), healthOwner(connection))
@@ -925,9 +928,39 @@ export function createReconciler(fastify) {
                 fastify.log.debug({ category: 'Reconciler' }, `[${accountId}] Skipping ${connection.platform} (${connId}): ${skipReason}`)
                 continue
             }
+            eligibleConnections.push(connection)
+        }
+        const prefetched = new Map()
+        {
+            let cursor = 0
+            const worker = async () => {
+                while (cursor < eligibleConnections.length) {
+                    const connection = eligibleConnections[cursor++]
+                    try {
+                        const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
+                        if (!driver) { prefetched.set(connection.id, { driver: null }); continue }
+                        try {
+                            prefetched.set(connection.id, { driver, platformAddons: await readPlatformAddons(driver, connection, opts.platformRead) })
+                        } catch {
+                            prefetched.set(connection.id, { driver, readFailed: true })
+                        }
+                    } catch (error) {
+                        prefetched.set(connection.id, { error })
+                    }
+                }
+            }
+            const workers = Math.min(CONNECTION_READ_CONCURRENCY, eligibleConnections.length)
+            await Promise.all(Array.from({ length: workers }, worker))
+        }
+
+        for (const connection of targetConnections) {
+            const connId = connection.id
+            if (outcomes[connId]) continue
 
             try {
-                const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
+                const prefetchedRead = prefetched.get(connId)
+                if (prefetchedRead?.error) throw prefetchedRead.error
+                const driver = prefetchedRead?.driver
                 if (!driver) { outcomes[connId] = { outcome: 'skipped', reason: 'no-driver' }; continue }
 
                 const hydraOutbound = isHydraOutbound(connection)
@@ -940,7 +973,8 @@ export function createReconciler(fastify) {
                 let needsWrite = true
                 let nuvioWriteList = null
                 try {
-                    const platformAddons = await readPlatformAddons(driver, connection, opts.platformRead)
+                    const platformAddons = prefetchedRead?.readFailed ? null : prefetchedRead?.platformAddons
+                    if (platformAddons === null || platformAddons === undefined) throw new Error('addon read failed')
                     if (connection.platform === 'nuvio' && opts.managedChains?.length) {
                         nuvioWriteList = planNuvioRows({
                             out: effective,
@@ -1171,8 +1205,9 @@ export function createReconciler(fastify) {
             const targetIds = (connections || []).filter(c => c.enabled && c.platform !== 'realstream').map(c => c.id)
             const states = targetIds.map(id => pruneStates.get(id))
             if (states.length > 0 && states.every(s => s && s.liveCount > 0)) {
-                let common = new Set(states[0].pruned)
-                for (const s of states.slice(1)) common = new Set([...common].filter(u => s.pruned.includes(u)))
+                const prunedSets = states.map(s => new Set(s.pruned))
+                let common = prunedSets[0]
+                for (let i = 1; i < prunedSets.length; i++) common = new Set([...common].filter(u => prunedSets[i].has(u)))
                 prunedUrls = [...common]
             }
         }

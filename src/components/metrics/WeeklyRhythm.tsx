@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { useInView } from '@/hooks/use-in-view'
 
@@ -45,7 +45,7 @@ export function WeeklyRhythm({ weeklyRhythm, loading }: WeeklyRhythmProps) {
                     return (
                         <div key={day} className="flex flex-col items-center">
                             <div className="flex h-24 items-end rounded-xl bg-background/30 p-1 w-full">
-                                <motion.div
+                                <m.div
                                     className="w-full mt-auto rounded-lg"
                                     style={{ background: isWeekend ? CHART_PALETTE.orange.text : CHART_PALETTE.blue.text }}
                                     initial={{ height: '0%' }}

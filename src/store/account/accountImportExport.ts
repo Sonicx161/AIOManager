@@ -23,7 +23,7 @@ import type { PictureRowState } from '@/lib/connection-pictures/types'
 import { mergeConnectionPictures, migrateConnectionPictures, staleConnectionPictureRowIds, CONNECTION_PICTURES_SCHEMA_VERSION } from '@/lib/connection-pictures/sync-merge'
 import { useProfileStore } from '@/store/profileStore'
 import localforage from 'localforage'
-import { loadAccounts } from '@/lib/account-storage'
+import { loadAccounts, setAccountStorageCorruptRead } from '@/lib/account-storage'
 import { triggerSync } from '@/lib/sync-trigger'
 import { toast } from '@/hooks/use-toast'
 import { applySyncedSettings } from '@/lib/synced-settings'
@@ -1351,6 +1351,8 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         if (accountList === 'restore' && (finalAccounts.length !== accountsToImport.length || new Set(finalAccounts.map(a => a.id)).size !== finalAccounts.length)) {
             throw new Error('The backup account list could not be restored exactly; no account changes were saved')
         }
+        // An explicit import/reset is authoritative over a torn read; a sync pull is not.
+        if (accountList !== 'sync') setAccountStorageCorruptRead(false)
         await persistAccountMembership(finalAccounts, membership, own)
         const accountsPrev = store.getState().accounts
         store.setState({ accounts: reuseUnchanged(accountsPrev, finalAccounts), ...membership, hydrated: true })

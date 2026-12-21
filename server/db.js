@@ -60,11 +60,11 @@ class DB {
     }
 
     _prepare(sql) {
-        const sqliteSql = sql.replace(/\$\d+/g, '?')
-        let stmt = this._stmtCache.get(sqliteSql)
+        // Keyed by the original SQL so the $n -> ? rewrite only runs on a miss.
+        let stmt = this._stmtCache.get(sql)
         if (!stmt) {
-            stmt = this.client.prepare(sqliteSql)
-            this._stmtCache.set(sqliteSql, stmt)
+            stmt = this.client.prepare(sql.replace(/\$\d+/g, '?'))
+            this._stmtCache.set(sql, stmt)
             if (this._stmtCache.size > SQLITE_STMT_CACHE_MAX) {
                 const oldest = this._stmtCache.keys().next().value
                 if (oldest !== undefined) this._stmtCache.delete(oldest)
@@ -88,13 +88,23 @@ class DB {
                 console.warn('[Database] PostgreSQL SSL certificate verification is disabled by DB_SSL_REJECT_UNAUTHORIZED=false.')
             }
 
+            // Empty or whitespace means unset; only an explicit 0 disables the guard.
+            const idleInTxRaw = process.env.DB_IDLE_IN_TX_TIMEOUT_MS
+            const idleInTxTimeout = idleInTxRaw && idleInTxRaw.trim() !== '' ? Number(idleInTxRaw) : NaN
             this.pool = new Pool({
                 connectionString,
                 ssl: conn.ssl,
-                application_name: 'aiomanager',
+                application_name: process.env.DB_APPLICATION_NAME || 'aiomanager',
                 max: parseInt(process.env.DB_POOL_SIZE, 10) || 20,
                 idleTimeoutMillis: 30000,
                 connectionTimeoutMillis: conn.connectionTimeoutMillis,
+                // A leaked transaction must not hold a client forever; 0 disables it.
+                idle_in_transaction_session_timeout: Number.isFinite(idleInTxTimeout) && idleInTxTimeout >= 0 ? idleInTxTimeout : 60000,
+                keepAlive: true,
+                // Opt-in only: boot migrations can legitimately run for minutes.
+                ...(Number(process.env.DB_STATEMENT_TIMEOUT_MS) > 0
+                    ? { statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS) }
+                    : {}),
             })
 
             this.pool.on('error', (err) => {

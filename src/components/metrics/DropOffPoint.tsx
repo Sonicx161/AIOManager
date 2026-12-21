@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { TrendingDown } from 'lucide-react'
 import { useInView } from '@/hooks/use-in-view'
@@ -50,7 +50,7 @@ export function DropOffPoint({ avgEpisodes, loading }: DropOffPointProps) {
                                 <stop offset="100%" stopColor="hsl(var(--muted))" stopOpacity={0.4} />
                             </linearGradient>
                         </defs>
-                        <motion.rect
+                        <m.rect
                             x="0" y="8" width="100" height="16" rx="8"
                             fill="url(#dropoffGrad)"
                             initial={{ scaleX: 0 }}
@@ -58,7 +58,7 @@ export function DropOffPoint({ avgEpisodes, loading }: DropOffPointProps) {
                             transition={{ type: 'spring', stiffness: 100, damping: 20 }}
                             style={{ transformOrigin: 'left' }}
                         />
-                        <motion.line
+                        <m.line
                             x1={`${(fillCount / maxEps) * 100}`} y1="4" x2={`${(fillCount / maxEps) * 100}`} y2="28"
                             stroke={color} strokeWidth="0.8" strokeLinecap="round"
                             initial={{ opacity: 0 }}

@@ -1327,8 +1327,6 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     // A timer armed before the reset must never write the old library after it.
     cancelAddonLibrarySave()
     _libraryOwnership = null
-    // An explicit reset is allowed to replace a corrupt library.
-    setAddonLibraryCorruptRead(false)
     set({
       library: {},
       latestVersions: {},
@@ -1337,10 +1335,13 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
       error: null,
       loading: false,
     })
-    await Promise.all([
+    const [cleared] = await Promise.all([
       clearAddonLibrary(),
       localforage.removeItem('aioman:account-addons'),
     ])
+    // An explicit reset may replace a corrupt library, but only after the clear
+    // actually ran: a fenced-out clear must keep saves blocked.
+    if (cleared) setAddonLibraryCorruptRead(false)
   },
   replaceTransportUrlUniversally: async (savedAddonId, oldUrl, newUrl, accountId, descriptor) => {
     const deployment = await loadAddonDeployment()

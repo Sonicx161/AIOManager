@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { useInView } from '@/hooks/use-in-view'
 
@@ -42,7 +42,7 @@ export function SessionDepth({ sessionDepths, loading }: SessionDepthProps) {
                             <div className="mb-1 text-lg font-bold tabular-nums">{s.count}</div>
                             <div className="mb-2 text-[10px] text-muted-foreground">{s.label}</div>
                             <div className="flex h-16 items-end rounded-xl bg-muted/40 p-1">
-                                <motion.div
+                                <m.div
                                     className="w-full mt-auto rounded-lg"
                                     style={{ background: COLORS[i % COLORS.length] }}
                                     initial={{ height: '0%' }}

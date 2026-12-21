@@ -6,7 +6,7 @@ import { ADMIN_TABLES } from '../admin/schema.js'
 import { registerTask } from '../lib/ops-metrics.js'
 import { domainLastRequestTime, globalHealthCache, proxyQueue, serverState } from '../state.js'
 
-export async function migrateKvStoreColumns(log = console) {
+async function migrateKvStoreColumns(log = console) {
     const kvTableInfo = await db.query(`PRAGMA table_info(kv_store)`)
     const hasContentHash = kvTableInfo.some(col => col.name === 'content_hash')
     const hasContentHint = kvTableInfo.some(col => col.name === 'content_hint')
@@ -309,20 +309,29 @@ export async function initializeDatabase(fastify) {
         }
     }
 
+    // The account page orders by event_ts DESC, id DESC, so the old 3-column
+    // index forced a temp B-tree. Rebuild it under the same INDEXED BY name.
+    if (db.type === 'sqlite') {
+        const info = await db.pragma(`index_info('idx_activity_events_user_account_ts')`)
+        if (Array.isArray(info) && info.length > 0 && info.length < 4) {
+            await db.exec('DROP INDEX IF EXISTS idx_activity_events_user_account_ts')
+        }
+    }
+
     // Activity reads are scoped by sync_user and ordered by event_ts; the type
     // filter rides the same key order, so PostgreSQL keeps those three scans.
     const activityEventIndexes = db.type === 'postgres'
         ? [
-            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC)`,
+            `DROP INDEX IF EXISTS idx_activity_events_user_ts`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_type ON activity_events (sync_user, event_type, event_ts DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
         ]
         : [
-            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts ON activity_events (sync_user, event_ts DESC)`,
+            `DROP INDEX IF EXISTS idx_activity_events_user_ts`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_account_ts ON activity_events (account_id, event_ts DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_type ON activity_events (sync_user, event_type, event_ts DESC)`,
-            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC)`,
+            `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_ts ON activity_events (sync_user, account_id, event_ts DESC, id DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_user_account_type_ts ON activity_events (sync_user, account_id, event_type, event_ts DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_source ON activity_events (sync_user, source, event_ts DESC)`,
             `CREATE INDEX IF NOT EXISTS idx_activity_events_user_ts_id ON activity_events (sync_user, event_ts DESC, id DESC)`,
@@ -814,6 +823,8 @@ export async function initializeDatabase(fastify) {
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_active_check ON autopilot_rules (is_active, last_check, id)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_active_id ON autopilot_rules (is_active, id)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_worker_scan ON autopilot_rules (is_active, is_automatic, id)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
+            try { await db.run(`CREATE INDEX IF NOT EXISTS idx_autopilot_rules_owner_id ON autopilot_rules (owner_sync_user, id)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
+            try { await db.run(`CREATE INDEX IF NOT EXISTS idx_failover_history_rule_type_ts ON failover_history (rule_id, type, timestamp DESC)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_owner ON autopilot_rules (owner_sync_user)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_platform ON autopilot_rules (platform)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try { await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_connection ON autopilot_rules (connection_id)`) } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
@@ -955,6 +966,12 @@ export async function initializeDatabase(fastify) {
             } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try {
                 await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_worker_scan ON autopilot_rules (is_active, is_automatic, id)`)
+            } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
+            try {
+                await db.run(`CREATE INDEX IF NOT EXISTS idx_autopilot_rules_owner_id ON autopilot_rules (owner_sync_user, id)`)
+            } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
+            try {
+                await db.run(`CREATE INDEX IF NOT EXISTS idx_failover_history_rule_type_ts ON failover_history (rule_id, type, timestamp DESC)`)
             } catch (e) { fastify.log.warn({ category: 'Database' }, `Migration step failed: ${e.message}`) }
             try {
                 await db.run(`CREATE INDEX IF NOT EXISTS idx_rules_owner ON autopilot_rules (owner_sync_user)`)
@@ -1273,7 +1290,7 @@ export async function initializeDatabase(fastify) {
 }
 
 // Seeds account-level credentials from rules into an empty table; a joined id held by another workspace is skipped, never updated.
-export async function backfillServerCredentialsFromRules(db) {
+async function backfillServerCredentialsFromRules(db) {
     const credsCount = await db.get('SELECT COUNT(*) as c FROM server_credentials')
     if (Number(credsCount?.c || 0) !== 0) return { seeded: 0, skipped: 0 }
     const rules = await db.query(

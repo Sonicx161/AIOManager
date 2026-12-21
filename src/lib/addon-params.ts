@@ -82,21 +82,31 @@ export function extractAddonParams(url: string): { base: string; params: AddonPa
     return { base, params: { tag, variant } }
 }
 
+function safelyEncode(value: string): string {
+    const text = typeof value === 'string' ? value : String(value ?? '')
+    try {
+        return encodeURIComponent(text)
+    } catch {
+        // encodeURIComponent throws on lone surrogates; replace only those.
+        return encodeURIComponent(text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD'))
+    }
+}
+
 function applyVariantToBase(base: string, variantId: string, location: 'path' | 'query'): string {
     if (location === 'path') {
         const manifestIdx = base.indexOf('/manifest.json')
         if (manifestIdx >= 0) {
-            return `${base.substring(0, manifestIdx)}/v/${variantId}${base.substring(manifestIdx)}`
+            return `${base.substring(0, manifestIdx)}/v/${safelyEncode(variantId)}${base.substring(manifestIdx)}`
         }
-        return `${base}/v/${variantId}/manifest.json`
+        return `${base}/v/${safelyEncode(variantId)}/manifest.json`
     }
     const sep = base.includes('?') ? '&' : '?'
-    return `${base}${sep}v=${encodeURIComponent(variantId)}`
+    return `${base}${sep}v=${safelyEncode(variantId)}`
 }
 
 function applyTagToBase(base: string, tag: string): string {
     const sep = base.includes('?') ? '&' : '?'
-    return `${base}${sep}tag=${encodeURIComponent(tag)}`
+    return `${base}${sep}tag=${safelyEncode(tag)}`
 }
 
 export function buildTaggedUrl(baseUrl: string, tag: string | null): string {
@@ -105,8 +115,9 @@ export function buildTaggedUrl(baseUrl: string, tag: string | null): string {
     if (params.variant) {
         result = applyVariantToBase(result, params.variant, 'query')
     }
-    if (tag && tag.trim()) {
-        result = applyTagToBase(result, tag.trim())
+    const tagText = typeof tag === 'string' ? tag.trim() : ''
+    if (tagText) {
+        result = applyTagToBase(result, tagText)
     }
     return result
 }
@@ -121,8 +132,9 @@ export function buildVariantUrl(
     if (params.tag) {
         result = applyTagToBase(result, params.tag)
     }
-    if (variantId && variantId.trim()) {
-        result = applyVariantToBase(result, variantId.trim(), location)
+    const variantText = typeof variantId === 'string' ? variantId.trim() : ''
+    if (variantText) {
+        result = applyVariantToBase(result, variantText, location)
     }
     return result
 }

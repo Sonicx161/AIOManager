@@ -37,7 +37,7 @@ export interface RuntimeIndex {
     longest: ReadonlyMap<string, number>
 }
 
-export interface WatchHoursResult {
+interface WatchHoursResult {
     rowMs: Float64Array
     rowEstimatedMs: Float64Array
     totalMs: number
@@ -105,8 +105,23 @@ export function computeWatchHours(rows: ReadonlyArray<WatchHoursRow>, runtimes: 
     const rowMs = new Float64Array(count)
     const rowEstimatedMs = new Float64Array(count)
     const fromCounter = new Uint8Array(count)
-    const order = Array.from({ length: count }, (_, i) => i)
-        .sort((a, b) => rows[a].timestamp - rows[b].timestamp || a - b)
+    // Timestamps are read once into a typed array: the sort comparator then does
+    // two typed loads instead of two object property chains per comparison.
+    const timestamps = new Float64Array(count)
+    for (let i = 0; i < count; i++) timestamps[i] = rows[i].timestamp
+    // History usually arrives oldest first; an ascending scan is then enough and
+    // the 100k sort disappears entirely.
+    let isSorted = true
+    for (let i = 1; i < count; i++) {
+        if (!(timestamps[i] >= timestamps[i - 1])) { isSorted = false; break }
+    }
+    let order: Uint32Array | null = null
+    if (!isSorted) {
+        order = new Uint32Array(count)
+        for (let i = 0; i < count; i++) order[i] = i
+        // The index tie-break keeps equal timestamps in their original order.
+        order.sort((a, b) => timestamps[a] - timestamps[b] || a - b)
+    }
     const seen = new Map<string, number>()
     const sums = new Map<string, number>()
     const plays = new Map<string, number>()
@@ -117,7 +132,8 @@ export function computeWatchHours(rows: ReadonlyArray<WatchHoursRow>, runtimes: 
         if (row.timestamp > (lastPlayed.get(row.mediaKey) ?? -Infinity)) lastPlayed.set(row.mediaKey, row.timestamp)
     }
 
-    for (const index of order) {
+    for (let at = 0; at < count; at++) {
+        const index = order ? order[at] : at
         const row = rows[index]
         if (row.excluded) continue
         const progress = row.progress && row.progress > 0 ? Math.min(100, row.progress) : 0

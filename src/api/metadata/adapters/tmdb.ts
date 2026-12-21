@@ -140,6 +140,16 @@ function isTmdbAbortError(err: unknown): boolean {
     return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
 }
 
+// A hung upstream metadata server must not stall the UI: every request gets a
+// default deadline, still honoring the caller's own cancellation.
+const TMDB_REQUEST_TIMEOUT_MS = 15_000
+
+export function withRequestTimeout(signal?: AbortSignal, timeoutMs = TMDB_REQUEST_TIMEOUT_MS): AbortSignal {
+    const timeout = AbortSignal.timeout(timeoutMs)
+    if (!signal) return timeout
+    return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal
+}
+
 function withCallerAbort<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return shared
     if (signal.aborted) return Promise.reject(tmdbAbortError())
@@ -377,11 +387,12 @@ function releaseTmdb() {
 export async function proxyFetch<T>(path: string, signal?: AbortSignal): Promise<T | null> {
     if (signal?.aborted) return null
     const headers = await getAuthHeaders()
+    const requestSignal = withRequestTimeout(signal)
     const response = await fetchWithTmdbRetry(async () => {
         await acquireTmdb()
         try {
-            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-            return await fetch(`/api/metadata/tmdb/${path}`, { headers, signal })
+            if (requestSignal.aborted) throw new DOMException('Aborted', 'AbortError')
+            return await fetch(`/api/metadata/tmdb/${path}`, { headers, signal: requestSignal })
         } catch (err) {
             if (!isAbortError(err) && import.meta.env?.DEV) {
                 console.error('[TMDB proxyFetch] network error:', path, err)
@@ -390,7 +401,7 @@ export async function proxyFetch<T>(path: string, signal?: AbortSignal): Promise
         } finally {
             releaseTmdb()
         }
-    }, { signal })
+    }, { signal: requestSignal })
     if (!response) return null
     if (!response.ok) {
         if (import.meta.env?.DEV) console.warn(`[TMDB proxyFetch] ${response.status} for ${path}`)
@@ -938,8 +949,9 @@ export interface SearchResult {
 }
 
 export async function searchCinemeta(query: string, signal?: AbortSignal, mediaType?: 'movie' | 'series'): Promise<SearchResult[]> {
-    if (!query.trim()) return []
+    if (!query.trim() || signal?.aborted) return []
     const q = encodeURIComponent(query.trim())
+    const requestSignal = withRequestTimeout(signal)
     const mapMeta = (m: Record<string, unknown>): SearchResult | null => {
         if (!m || (m.type !== 'movie' && m.type !== 'series')) return null
         return {
@@ -956,7 +968,7 @@ export async function searchCinemeta(query: string, signal?: AbortSignal, mediaT
     try {
         const tryEndpoint = async (url: string): Promise<SearchResult[] | null> => {
             try {
-                const res = await fetch(url, { signal })
+                const res = await fetch(url, { signal: requestSignal })
                 if (!res.ok) return null
                 const data = await res.json()
                 if (Array.isArray(data?.metas) && data.metas.length > 0) {

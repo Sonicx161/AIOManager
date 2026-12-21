@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { useInView } from '@/hooks/use-in-view'
 
@@ -49,7 +49,7 @@ export function VelocityChart({ contentVelocity, loading }: VelocityChartProps) 
                         </div>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-muted/50">
-                        <motion.div
+                        <m.div
                             className="h-full rounded-full"
                             style={{ background: index < 3 ? CHART_PALETTE.green.text : CHART_PALETTE.blue.text }}
                             initial={{ width: '0%' }}

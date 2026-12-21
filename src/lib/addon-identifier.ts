@@ -73,7 +73,7 @@ const URL_PATTERNS = [
     { pattern: 'watchly', key: 'watchly' },
 ]
 
-const normalizeDisplayName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+const normalizeDisplayName = (value: unknown) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
 function shouldUseCanonicalName(currentName: string, canonicalName: string): boolean {
     if (!currentName || currentName === 'Unknown Addon') return true
@@ -95,9 +95,9 @@ export function getHostnameIdentifier(transportUrl: string): string {
 }
 
 export function identifyAddon(transportUrl: string, manifest?: Partial<AddonDescriptor['manifest']>): AddonDescriptor['manifest'] {
-    const url = transportUrl.toLowerCase()
-    const id = (manifest?.id || '').toLowerCase()
-    const name = manifest?.name || ''
+    const url = typeof transportUrl === 'string' ? transportUrl.toLowerCase() : ''
+    const id = (typeof manifest?.id === 'string' ? manifest.id : '').toLowerCase()
+    const name = typeof manifest?.name === 'string' ? manifest.name : ''
     const normalizedId = normalizeDisplayName(id)
     const normalizedName = normalizeDisplayName(name)
 

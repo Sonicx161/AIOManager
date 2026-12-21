@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { motion } from 'framer-motion'
+import { m } from 'framer-motion'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useInView } from '@/hooks/use-in-view'
@@ -48,7 +48,7 @@ export function ActivitySparkline({ streakMap, loading }: ActivitySparklineProps
                     const active = d.count > 0
                     return (
                         <Tooltip key={`${d.day}-${i}`} content={`${d.day}: ${d.count} plays`} delayDuration={100}>
-                            <motion.div
+                            <m.div
                                 className="flex-1 rounded-full transition-opacity hover:opacity-100"
                                 style={{
                                     background: active ? CHART_PALETTE.blue.text : 'hsl(var(--muted))',

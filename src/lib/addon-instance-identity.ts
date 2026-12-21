@@ -7,12 +7,10 @@
 // ONE key, while a different uuid or origin still yields a different key.
 //
 // Pure leaf math on the addon object — no side effects, node:test importable.
-// Scope: used ONLY by the sync-replace/dedupe decisions in mergeAddons
-// (utils.ts), dedupeAddonsByTransportUrl (addon-dedupe.ts) and the saved-addon
-// deploy merge (addon-merger.ts). Never a general dedupe of arbitrary
-// collections.
+// Scope: addon identity for sync-replace/dedupe, pairing and deploy decisions in
+// mergeAddons (utils.ts), addon-dedupe, account sync and the saved-addon index.
 import type { AddonDescriptor } from '@/types/addon'
-import { canonicalAddonSelectorQuery, normalizeAddonUrl } from './addon-url.ts'
+import { ADDON_SELECTOR_PARAMS, canonicalAddonSelectorQuery, normalizeAddonUrl, normalizeAddonUrlForMatch, stripManifestSuffix } from './addon-url.ts'
 
 const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // A path segment that is not UUID-shaped and exceeds this length is an
@@ -49,38 +47,54 @@ export type AddonIdentity = { configless: string; instance: string; unanchoredCo
 
 const plain = (key: string): AddonIdentity => ({ configless: key, instance: key, unanchoredConfig: false })
 
+// True when the raw query carries only non-empty selector params, so the
+// canonical selector suffix already represents it. Any other param is config.
+function isSelectorOnlyQuery(query: string): boolean {
+  for (const [rawKey, rawValue] of new URLSearchParams(query)) {
+    if (!rawValue.trim()) return false
+    if (!(ADDON_SELECTOR_PARAMS as readonly string[]).includes(rawKey.trim().toLowerCase())) return false
+  }
+  return true
+}
+
 // Both keys from one parse. configless is shared by every config of one addon
 // on one host; unanchoredConfig marks a URL whose config is part of identity.
 export function getAddonIdentity(addon: Pick<AddonDescriptor, 'transportUrl' | 'manifest'>): AddonIdentity {
   const manifestId = addon.manifest?.id
   const url = addon.transportUrl
-  if (!manifestId || !url) return plain(normalizeAddonUrl(url || ''))
+  if (typeof manifestId !== 'string' || !manifestId || typeof url !== 'string' || !url) {
+    return plain(normalizeAddonUrlForMatch(typeof url === 'string' ? url : ''))
+  }
+
+  // Same scheme rules as normalizeAddonUrlForMatch / the server normalizer, so a
+  // schemeless or http:// spelling partitions exactly like its https form.
+  let matchable = url.trim()
+  if (!/^(?:https?|stremio):\/\//i.test(matchable)) matchable = `https://${matchable}`
+  matchable = matchable.replace(/^stremio:\/\//i, 'https://').replace(/^http:\/\//i, 'https://')
 
   let parsed: URL
   try {
-    parsed = new URL(url.replace(/^stremio:\/\//i, 'https://'))
+    parsed = new URL(matchable)
   } catch {
-    return plain(normalizeAddonUrl(url))
+    return plain(normalizeAddonUrlForMatch(url))
   }
-  if (!parsed.hostname) return plain(normalizeAddonUrl(url))
+  if (!parsed.hostname) return plain(normalizeAddonUrlForMatch(url))
 
   const origin = `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`
-  const allSegments = parsed.pathname
-    .replace(/\/manifest\.json$/i, '')
-    .replace(/\/+$/, '')
-    .split('/')
-    .filter(Boolean)
+  const cleanedPath = stripManifestSuffix(parsed.pathname)
+  const allSegments = cleanedPath.split('/').filter(Boolean)
   const idLower = manifestId.toLowerCase()
   const manifestAnchorsUuid =
     EMBEDDED_UUID_DASHED.test(idLower) ||
     EMBEDDED_UUID_COMPACT.test(idLower) ||
     AIOSTREAMS_SHORT_TAIL.test(idLower)
 
-  // Drop stremio/u/<alias> only when manifest.id already anchors the instance UUID;
-  // otherwise distinct aliases sharing manifest.id must keep separate keys.
+  // Drop only the /stremio/u/<alias> route, and only when manifest.id anchors
+  // the UUID: any other `u` segment (e.g. .../manifest/u/torbox) is config.
   const withoutAlias: string[] = []
   for (let i = 0; i < allSegments.length; i++) {
-    if (manifestAnchorsUuid && allSegments[i] === 'u' && i + 1 < allSegments.length) { i++; continue }
+    const stremioAlias = allSegments[i] === 'u' && i > 0 && allSegments[i - 1].toLowerCase() === 'stremio'
+    if (manifestAnchorsUuid && stremioAlias && i + 1 < allSegments.length) { i++; continue }
     withoutAlias.push(allSegments[i])
   }
   const isSelectorSegment = (index: number) =>
@@ -99,10 +113,13 @@ export function getAddonIdentity(addon: Pick<AddonDescriptor, 'transportUrl' | '
   const stablePath = stableSegments
     .map(({ segment, index }) => (isSelectorSegment(index) ? decodeWithinBoundaries(segment) : segment).toLowerCase())
     .join('/')
-  // Keep selector params (v/viewer/tag) even when an encrypted config blob is in the path.
-  const querySuffix = configSegments.length > 0 ? canonicalAddonSelectorQuery(parsed.search.slice(1)) : parsed.search
+  // Base keeps only the canonical selector query, like the server; the raw
+  // query still feeds the config part below so unanchored configs stay distinct.
+  const querySuffix = canonicalAddonSelectorQuery(parsed.search.slice(1))
   const base = `${origin.toLowerCase()}|${manifestId}|${stablePath}${querySuffix}`
-  if (configSegments.length === 0) return plain(base)
+  // A query the selector suffix does not fully represent is config, so
+  // unanchored `?token=aaa` and `?token=bbb` stay distinct instances.
+  if (configSegments.length === 0 && isSelectorOnlyQuery(parsed.search.slice(1))) return plain(base)
 
   const uuidAnchored = withoutAlias.some((segment) => UUID_SEGMENT.test(segment)) || manifestAnchorsUuid
   if (uuidAnchored) return plain(base)
@@ -189,6 +206,35 @@ export function createRemoteIdentityMatcher<T extends Pick<AddonDescriptor, 'tra
   const localNorms = new Set(localAddons.map((a) => normalizeAddonUrl(a.transportUrl)))
   const spare = remoteAddons.filter((r) => !claimed.has(r) && !localNorms.has(normalizeAddonUrl(r.transportUrl)))
 
+  // Index the spares once instead of re-parsing every remote inside findIndex;
+  // both match rules keep spare order, and a bucket cursor skips consumed entries.
+  const spareFixed = spare.map((remote) => Boolean(remote.flags?.official || remote.flags?.protected))
+  const consumed = new Uint8Array(spare.length)
+  const byInstanceKey = new Map<string, number[]>()
+  const byManifestId = new Map<string, number[]>()
+  const byFixedManifestId = new Map<string, number[]>()
+  const push = (map: Map<string, number[]>, key: string | undefined, index: number) => {
+    if (key === undefined) return
+    const bucket = map.get(key)
+    if (bucket) bucket.push(index)
+    else map.set(key, [index])
+  }
+  spare.forEach((remote, index) => {
+    push(byInstanceKey, schemeless(getAddonInstanceKey(remote)), index)
+    push(byManifestId, remote.manifest?.id, index)
+    if (spareFixed[index]) push(byFixedManifestId, remote.manifest?.id, index)
+  })
+  const instanceCursor = new Map<string, number>()
+  const idCursor = new Map<string, number>()
+  const fixedIdCursor = new Map<string, number>()
+  const nextUnconsumed = (bucket: number[] | undefined, cursor: Map<string, number>, key: string): number => {
+    if (!bucket) return -1
+    let i = cursor.get(key) ?? 0
+    while (i < bucket.length && consumed[bucket[i]]) i++
+    cursor.set(key, i)
+    return i < bucket.length ? bucket[i] : -1
+  }
+
   return (local) => {
     const exact = byUrl.get(normalizeAddonUrl(local.transportUrl))
     if (exact) return exact
@@ -196,11 +242,17 @@ export function createRemoteIdentityMatcher<T extends Pick<AddonDescriptor, 'tra
     if (claim) return claim
     const localKey = schemeless(getAddonInstanceKey(local))
     const localId = local.manifest?.id
-    const idx = spare.findIndex((remote) => {
-      if (schemeless(getAddonInstanceKey(remote)) === localKey) return true
-      const fixed = local.flags?.official || local.flags?.protected || remote.flags?.official || remote.flags?.protected
-      return Boolean(fixed && localId && localId !== 'unknown' && remote.manifest?.id === localId)
-    })
-    return idx === -1 ? undefined : spare.splice(idx, 1)[0]
+    const localFixed = Boolean(local.flags?.official || local.flags?.protected)
+
+    let candidate = nextUnconsumed(byInstanceKey.get(localKey), instanceCursor, localKey)
+    if (localId && localId !== 'unknown') {
+      const bucket = localFixed ? byManifestId.get(localId) : byFixedManifestId.get(localId)
+      const cursor = localFixed ? idCursor : fixedIdCursor
+      const idCandidate = nextUnconsumed(bucket, cursor, localId)
+      if (idCandidate !== -1 && (candidate === -1 || idCandidate < candidate)) candidate = idCandidate
+    }
+    if (candidate === -1) return undefined
+    consumed[candidate] = 1
+    return spare[candidate]
   }
 }

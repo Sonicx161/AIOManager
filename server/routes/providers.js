@@ -31,6 +31,29 @@ async function accountBelongsTo(accountId, syncUser) {
     return Boolean(canon)
 }
 
+const NUVIO_DEFAULT_ORIGIN = 'https://api.nuvio.tv'
+
+function nuvioOrigin(connection) {
+    const raw = (connection.credentials?.baseUrl || NUVIO_DEFAULT_ORIGIN).trim()
+    try {
+        return new URL(raw).origin
+    } catch {
+        return raw.replace(/\/+$/, '')
+    }
+}
+
+// Bounded pool for independent origin groups; a group's own writes stay serial.
+async function mapConcurrent(items, limit, worker) {
+    let next = 0
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const index = next++
+            await worker(items[index], index)
+        }
+    })
+    await Promise.all(runners)
+}
+
 export function registerProviderRoutes(fastify, reconciler) {
     // Spec F3 (managed-chain blindness): an active automatic rule's chain members
     // are engine-owned. A client-driven reconcile must neither drop them nor
@@ -153,9 +176,19 @@ export function registerProviderRoutes(fastify, reconciler) {
                 fastify.log.info({ category: 'Reconciler' }, `[${accountId}] Reconciled: ${result.changes.length} changes`)
             }
 
+            // One write per backend origin, independent origins in parallel.
+            const nuvioByOrigin = new Map()
             for (const conn of resolvedConnections.filter(c => c.platform === 'nuvio')) {
-                await reconciler.reconcilePlugins(accountId, conn, { canWrite: ownerCanWriteState })
+                const origin = nuvioOrigin(conn)
+                const group = nuvioByOrigin.get(origin)
+                if (group) group.push(conn)
+                else nuvioByOrigin.set(origin, [conn])
             }
+            await mapConcurrent([...nuvioByOrigin.values()], 4, async (connections) => {
+                for (const conn of connections) {
+                    await reconciler.reconcilePlugins(accountId, conn, { canWrite: ownerCanWriteState })
+                }
+            })
 
             const states = await reconciler.currentConnectionStates(accountId, authUser)
 

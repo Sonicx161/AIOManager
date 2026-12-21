@@ -21,13 +21,23 @@ export function canonicalAddonSelectorQuery(query: string): string {
   return `?${params.map(([key, value]) => `${key}=${value}`).join('&')}`
 }
 
+// Trailing slashes and every repeated `/manifest.json` suffix, in one backward
+// scan: O(n) instead of the quadratic replace-in-a-while it replaces.
+export function stripManifestSuffix(path: string): string {
+  let end = path.length
+  for (;;) {
+    while (end > 0 && path.charCodeAt(end - 1) === 47) end--
+    if (end < 14 || path.charCodeAt(end - 14) !== 47) break
+    if (path.slice(end - 13, end).toLowerCase() !== 'manifest.json') break
+    end -= 14
+  }
+  return path.slice(0, end)
+}
+
 export function normalizeAddonUrl(url: string): string {
   if (!url) return ''
-  let normalized = url.trim()
-  normalized = normalized.replace(/^stremio:\/\//i, 'https://')
-  normalized = normalized.replace(/\/manifest\.json$/i, '')
-  normalized = normalized.replace(/\/+$/, '')
-  return normalized.toLowerCase()
+  const normalized = url.trim().replace(/^stremio:\/\//i, 'https://')
+  return stripManifestSuffix(normalized).toLowerCase()
 }
 
 // Invariant: must stay in lockstep with the server normalizer (server/utils/addon-url.js).
@@ -40,6 +50,6 @@ export function normalizeAddonUrlForMatch(url: string): string {
   const queryIndex = normalized.indexOf('?')
   const path = queryIndex >= 0 ? normalized.slice(0, queryIndex) : normalized
   const query = queryIndex >= 0 ? normalized.slice(queryIndex + 1) : ''
-  const cleaned = path.replace(/\/manifest\.json$/i, '').replace(/\/+$/, '')
+  const cleaned = stripManifestSuffix(path)
   return `${cleaned}${canonicalAddonSelectorQuery(query)}`.toLowerCase()
 }

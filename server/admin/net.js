@@ -264,10 +264,12 @@ export function compileAllowlist(entries) {
     const list = new net.BlockList()
     const invalid = []
     for (const entry of entries) {
-        const [addr, bits] = entry.split('/')
+        const [addr, bits, ...extra] = entry.split('/')
         const family = net.isIPv4(addr) ? 'ipv4' : net.isIPv6(addr) ? 'ipv6' : null
         if (!family) { invalid.push(entry); continue }
         if (bits === undefined) { list.addAddress(addr, family); continue }
+        // A bare trailing slash would make Number('') === 0, silently widening the entry to /0.
+        if (extra.length > 0 || !/^\d+$/.test(bits)) { invalid.push(entry); continue }
         const prefix = Number(bits)
         const max = family === 'ipv4' ? 32 : 128
         if (!Number.isInteger(prefix) || prefix < 0 || prefix > max) { invalid.push(entry); continue }
