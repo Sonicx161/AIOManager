@@ -1,4 +1,5 @@
 import { sourceTime } from './records.ts'
+import { isExternalRow } from './source-identity.ts'
 
 export interface WatchEventDateLike {
     accountId: string
@@ -43,7 +44,9 @@ function eventScope(event: Pick<WatchEventDateLike, 'accountId' | 'sourceConnect
 export function stremioScopedEvents(events: readonly WatchEventDateLike[], accountId: string, connectionId: string, canonical: boolean): WatchEventDateLike[] {
     const own = `${accountId}::${connectionId}`
     return events.filter(event => {
-        if (event.source !== undefined && event.source !== 'stremio') return false
+        // A row with no source is legacy Stremio; an external id still names its
+        // platform when the source field is missing.
+        if (isExternalRow(event)) return false
         const scope = eventScope(event)
         return scope === own || (canonical && scope === accountId)
     })

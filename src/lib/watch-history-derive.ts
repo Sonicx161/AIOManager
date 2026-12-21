@@ -15,6 +15,7 @@ import { canonicalEpisodeIdentity, aliasDeletedAt } from '@/lib/activity-id-alia
 import { dedupWatchEntryWinners } from '@/lib/watch-history-final-dedup'
 import { removedAccountLabels } from '@/lib/removed-account-label'
 import { isSyntheticBackfillEvent } from '@/lib/event-tombstones'
+import { LEGACY_SOURCE, isExternalRow, isStremioSource, resolveEventSource } from '@/lib/watch-state/source-identity'
 
 type WatchEvents = ReturnType<typeof useWatchEventStore.getState>['events']
 type WatchEvent = WatchEvents[number]
@@ -218,10 +219,13 @@ export function planWatchScopes(
 }
 
 // Classify a checked film from the time measured on that observation.
-// Stremio's playback completion threshold is 70% of a known runtime.
+// Stremio's playback completion threshold is 70% of a known runtime. An explicit
+// provider verdict is trusted for every platform; the threshold heuristic is
+// Stremio's, applied only to Stremio and legacy rows that predate the source field.
 export function isMarkedFilm(e: HistoryEntry): boolean {
-    if ((e.source ?? 'stremio') !== 'stremio' || e.type !== 'movie') return false
+    if (e.type !== 'movie') return false
     if (e.marked !== undefined) return e.marked
+    if (!isStremioSource(e.source)) return false
     if (!((e.timesWatched ?? 0) > 0 || (e.flaggedWatched ?? 0) > 0)) return false
     const measured = e.isFromEventLog ? e.timeWatched ?? 0 : Math.max(e.overallTimeWatched ?? 0, e.timeWatched ?? 0)
     return !(e.duration > 0 && measured >= 0.7 * e.duration)
@@ -465,6 +469,7 @@ export function deriveWatchScope(
         const liveWatchState = event.type === 'movie' && liveOverlay?.timestamp.getTime() !== event.event_ts ? undefined : liveOverlay
         const meta = accountMeta.get(event.accountId)
         const duration = event.duration || live?.duration || 0
+        const resolvedSource = resolveEventSource(event)
         const watchedProgress = event.time_watched || 0
         const watched = event.type === 'movie' && event.time_watched_delta === 0
             ? watchedProgress : event.time_watched_delta ?? watchedProgress
@@ -497,7 +502,7 @@ export function deriveWatchScope(
             marked: event.marked,
             isInProgress: live?.isInProgress ?? false,
             isFromEventLog: true,
-            source: event.source || live?.source || 'stremio',
+            source: resolvedSource.source ?? live?.source,
             sourceConnectionId: event.sourceConnectionId ?? live?.sourceConnectionId,
             backfill: event.backfill,
             genres: undefined,
@@ -549,7 +554,7 @@ export function deriveWatchScope(
                     return false
                 }
             }
-            if (item.source && item.source !== 'stremio') return true
+            if (isExternalRow(item)) return true
             if (isStremioSeriesAdvance(item.type, item.liveResume ?? item.watched)) {
                 const total = item.overallTimeWatched
                 if (total && Number.isFinite(total) && total > 0 && !showsWithPlayEvents.has(`${ctx}:${item.itemId}`)
@@ -574,7 +579,7 @@ export function deriveWatchScope(
                             isInProgress: false,
                             isFromEventLog: false,
                             marked: true,
-                            source: 'stremio',
+                            source: item.source ?? LEGACY_SOURCE,
                             sourceConnectionId: item.sourceConnectionId,
                         },
                     })

@@ -1,5 +1,6 @@
 import { IMPORT_BURST_MIN_ITEMS as BURST_MIN_ITEMS, IMPORT_BURST_GAP_MS } from '../watch-time.ts'
 import { correctedDate, dateCorrections } from '../watch-state/date-corrections.ts'
+import { LEGACY_SOURCE } from '../watch-state/source-identity.ts'
 import type { ActivityItem } from '../../types/activity.ts'
 import type { Connection } from '../../types/connection.ts'
 import type { JellyfinMediaReads } from './reads.ts'
@@ -352,7 +353,10 @@ export function mergeMediaItems(existing: ActivityItem[], incoming: ActivityItem
 }
 
 const CROSS_SOURCE_WINDOW_MS = 36 * 3_600_000
-const sourceOf = (item: Pick<ActivityItem, 'source'>) => item.source || 'stremio'
+/** Explicit platform only: a missing source is a legacy row, not Stremio. */
+const sourceOf = (item: Pick<ActivityItem, 'source'>) => item.source
+/** Merge origin: legacy rows predate the source field and were Stremio's. */
+const originOf = (item: Pick<ActivityItem, 'source'>) => sourceOf(item) ?? LEGACY_SOURCE
 
 /** Preserve watch events on different days; snapshots can only augment the same reported watch day (or, across sources, the same play within a UTC window). */
 export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityItem[]): ActivityItem[] {
@@ -380,7 +384,7 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
         const key = identity(item)
         const day = item.timestamp.toDateString()
         const time = item.timestamp.getTime()
-        const origin = sourceOf(item)
+        const origin = originOf(item)
         const legacy = legacyKeyOf(item)
         const keys = [key, legacy, aliases.get(key)].filter((value, at, all): value is string => !!value && all.indexOf(value) === at)
         let match = -1
@@ -390,7 +394,7 @@ export function mergeMediaHistory(existing: ActivityItem[], incoming: ActivityIt
                 const prior = history[index]
                 const difference = Math.abs(prior.timestamp.getTime() - time)
                 // Another platform's record of one play can straddle a local-day or timezone boundary.
-                const same = prior.timestamp.toDateString() === day || (sourceOf(prior) !== origin && difference <= CROSS_SOURCE_WINDOW_MS)
+                const same = prior.timestamp.toDateString() === day || (originOf(prior) !== origin && difference <= CROSS_SOURCE_WINDOW_MS)
                 if (same && difference < distance) { match = index; distance = difference }
             }
         }
@@ -549,7 +553,10 @@ export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
     for (const item of items) {
         const shape = copyShape(item)
         if (!shape) continue
-        if (sourceOf(item) === 'stremio') {
+        const source = sourceOf(item)
+        // Stremio rows are the originals; a legacy row (no source) predates the
+        // source field and was also Stremio. Every other platform is a copy.
+        if (source === 'stremio' || source === undefined) {
             if (item.isInProgress || item.mediaObservation?.kind === 'live') continue
             const scope = `${item.accountId}|${shape.cls}|`
             push(byId, `${scope}id:${item.itemId}|${shape.episode}`, item)
@@ -583,7 +590,7 @@ export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
             if (title && titleIds.get(`${scope}${title}`)?.size === 1) originals = byTitle.get(`${scope}${title}|${shape.episode}`)
         }
         if (!originals) continue
-        const usedKey = `${sourceOf(copy)}|${copy.mediaObservation?.connectionId || copy.sourceConnectionId || ''}|${scope}${copy.itemId}|${shape.episode}`
+        const usedKey = `${sourceOf(copy) ?? LEGACY_SOURCE}|${copy.mediaObservation?.connectionId || copy.sourceConnectionId || ''}|${scope}${copy.itemId}|${shape.episode}`
         const taken = used.get(usedKey) || new Set<ActivityItem>()
         const time = copy.timestamp.getTime()
         const flagged = isUndated(copy) && (copy as BurstItem).importBurst !== 'series'
@@ -599,7 +606,8 @@ export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
         taken.add(target)
         used.set(usedKey, taken)
         const base = replaced.get(target) || target
-        const label = copy.mediaObservation?.productName || COPY_SOURCE_LABELS[sourceOf(copy)] || sourceOf(copy)
+        const copySource = sourceOf(copy)
+        const label = copy.mediaObservation?.productName || (copySource ? COPY_SOURCE_LABELS[copySource] || copySource : LEGACY_SOURCE)
         const mediaSources = [...new Set([...(base.mediaSources || []), ...(copy.mediaSources || []), label])]
         const mediaTargets = [...new Map([...(base.mediaTargets || []), ...(copy.mediaTargets || [])].map(entry => [JSON.stringify([entry.connectionId, entry.itemId]), entry])).values()]
         replaced.set(target, { ...base, poster: copy.poster || base.poster, mediaSources, ...(mediaTargets.length ? { mediaTargets } : {}) })

@@ -1,5 +1,6 @@
 import { getLocalDayKey } from '@/lib/activity-utils'
 import { canonicalEpisodeIdentity } from '@/lib/activity-id-alias'
+import { isExternalRow } from '@/lib/watch-state/source-identity'
 
 export interface CollapsibleEvent {
     id?: string
@@ -25,7 +26,9 @@ const EPISODE_DEDUP_WINDOW_MS = 172800000
 // follows the previous within this window.
 const REPEAT_CHAIN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 
-const isExternal = (e: CollapsibleEvent) => !!e.id?.startsWith('ext:') || (e.source !== undefined && e.source !== 'stremio')
+// Explicit source first; a sourceless row is legacy Stremio unless its external id
+// names another platform. Never default an unknown row to Stremio.
+const isExternal = (e: CollapsibleEvent) => isExternalRow(e)
 
 // Positive evidence only: a server row whose accumulated watch time did not move, or a client
 // row that recorded zero watch-time growth, with the same measures as the copy before it.

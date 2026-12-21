@@ -14,6 +14,8 @@ const SOURCE_LABELS: Record<string, string> = { stremio: 'Stremio', nuvio: 'Nuvi
 const REQUEST_TIMEOUT_MS = 30_000
 const NUVIO_READ_RPCS = ['sync_pull_profiles', 'sync_pull_watched_items', 'sync_pull_watch_progress']
 const isNativeConnection = (connection: Connection) => !connection.connectionType || connection.connectionType === 'native'
+/** Synthetic source for a legacy account-level Stremio key that has no stored login yet. */
+export const LEGACY_STREMIO_SOURCE_ID = 'native-stremio'
 
 function object(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The remote service returned an invalid response.')
@@ -26,11 +28,14 @@ function sanitizedError(error: unknown, fallback: string): Error {
     return new Error(!message || /https?:\/\//.test(message) || message.length > 200 ? fallback : message)
 }
 
-export function watchMigrationSources(account: Pick<Account, 'authKey' | 'connections'>): Connection[] {
+export function watchMigrationSources(account: Pick<Account, 'authKey' | 'connections'> & { email?: string }): Connection[] {
     const stored = account.connections || []
     const connections = stored.filter(connection => SOURCE_PLATFORMS.includes(connection.platform) && connection.enabled && isNativeConnection(connection))
+    // The legacy account key is only a source while no stored Stremio login exists:
+    // account load already migrates it into a real connection once, and registering
+    // the shim beside that login would count the same account twice.
     if (account.authKey && !stored.some(connection => connection.platform === 'stremio' && isNativeConnection(connection))) {
-        connections.unshift({ id: 'native-stremio', platform: 'stremio', connectionType: 'native', enabled: true, status: 'active', credentials: { authKey: account.authKey }, lastSync: 0, lastKnownAddonCount: 0, capabilities: [], consecutiveFailures: 0 })
+        connections.unshift({ id: LEGACY_STREMIO_SOURCE_ID, platform: 'stremio', connectionType: 'native', enabled: true, status: 'active', credentials: { authKey: account.authKey, ...(account.email ? { email: account.email } : {}) }, lastSync: 0, lastKnownAddonCount: 0, capabilities: [], consecutiveFailures: 0 })
     }
     return connections
 }
@@ -113,8 +118,10 @@ function normalizedBaseUrl(value: string): string {
 export async function stremioWatchSession(account: Account, connection: Connection, key: CryptoKey, signal: AbortSignal, assertCurrent: () => void = () => {}): Promise<StremioWatchSourceOptions> {
     const { decrypt } = await import('../crypto.ts')
     const { getDeviceAwareAuthHeaders } = await import('../device-session.ts')
-    const stremioConnections = (account.connections || []).filter(item => item.platform === 'stremio' && isNativeConnection(item))
-    const legacyCredential = connection.id === 'native-stremio' || stremioConnections.length === 1 && stremioConnections[0].id === connection.id
+    // Only the synthetic legacy source may read the account-level key. A stored
+    // login must carry its own sealed key: falling back to the root key for a real
+    // connection could read a different login's data and write it under this one.
+    const legacyCredential = connection.id === LEGACY_STREMIO_SOURCE_ID
     const sealed = connection.credentials.authKey || (legacyCredential ? account.authKey : undefined)
     if (!sealed) throw new Error('Reconnect the Stremio account before importing watch state.')
     const authKey = await decrypt(sealed, key)
@@ -356,7 +363,7 @@ async function stremioEventLog(account: Account, connection: Connection): Promis
         const [{ useWatchEventStore }, { stremioScopedEvents }] = await Promise.all([import('../../store/watchEventStore.ts'), import('./event-dates.ts')])
         const native = (account.connections || []).filter(item => item.platform === 'stremio' && isNativeConnection(item))
         const canonicalId = native.find(item => item.id === account.primaryConnectionId)?.id ?? native[0]?.id
-        const canonical = connection.id === 'native-stremio' || canonicalId === undefined || canonicalId === connection.id
+        const canonical = connection.id === LEGACY_STREMIO_SOURCE_ID || canonicalId === undefined || canonicalId === connection.id
         return () => stremioScopedEvents(useWatchEventStore.getState().events, account.id, connection.id, canonical)
     } catch {
         return undefined
@@ -379,7 +386,7 @@ async function stremioActivityDeletionGuard(account: Account): Promise<StremioWa
             if (!deletedAtByKey.has(key)) deletedAtByKey.set(key, Date.now())
         }
         if (deletedAtByKey.size === 0) return undefined
-        const keyScopes = ['', 'stremio:native-stremio', ...(account.connections || [])
+        const keyScopes = ['', `stremio:${LEGACY_STREMIO_SOURCE_ID}`, ...(account.connections || [])
             .filter(item => item.platform === 'stremio' && isNativeConnection(item))
             .map(item => `stremio:${item.id}`)]
         return (itemId, rowMtimeMs) => {

@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AccountSwitcher } from '@/components/common/AccountSwitcher'
 import { ActivityItem, LibraryItem } from '@/types/activity'
-import { useAccountStore, getStremioAuthKey, getStremioConnection, getAccountEmail, hasPlatformConnection } from '@/store/accountStore'
+import { useAccountStore, getStremioAuthKey, getStremioConnection, getStremioConnections, getAccountEmail, hasPlatformConnection } from '@/store/accountStore'
 import { useDiscoveryPrefs, useDiscoveryStore, CONTINUE_WATCHING_CONTEXT } from '@/store/discoveryStore'
 import { useLibraryCache } from '@/store/libraryCache'
 import { useWatchHistory } from '@/hooks/useWatchHistory'
@@ -60,6 +60,7 @@ import { UpNextCard } from '@/components/activity/UpNextCard'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { mapConcurrent } from '@/lib/concurrency'
 import { getPlatformEntry } from '@/lib/platform-registry'
+import { resolveStremioDeleteRoute, type StremioDeleteKeptReason } from '@/lib/activity-delete-target'
 import { trace } from '@/lib/trace'
 
 const ACTIVITY_ACCOUNT_DELETE_CONCURRENCY = 4
@@ -71,16 +72,27 @@ const ActivityDetailModal = lazyChunk(() => import('@/components/activity/Activi
 /**
  * The sealed Stremio key + request context a delete/writeback must use for one item:
  * the EXACT connection the watch came from when the item carries attribution, the
- * canonical/legacy login otherwise. A secondary whose connection no longer exists
- * resolves to nothing — its rows are never routed through another login's key.
+ * single stored login (or legacy account key) otherwise. A secondary whose
+ * connection no longer exists, a foreign platform, or an unattributed row on an
+ * account with several Stremio logins resolves to nothing - rows are never routed
+ * through another login's key.
  */
-function resolveStremioDeleteTarget(account: Account, origin: { sourceConnectionId?: string }): { sealedKey?: string; ctx: string } {
-    if (origin.sourceConnectionId) {
-        const conn = (account.connections || []).find(c => c.id === origin.sourceConnectionId && c.platform === 'stremio')
-        if (!conn?.credentials?.authKey) return { ctx: watchContextKey(account.id, origin.sourceConnectionId) }
-        return { sealedKey: conn.credentials.authKey, ctx: watchContextKey(account.id, origin.sourceConnectionId) }
-    }
-    return { sealedKey: getStremioAuthKey(account) || undefined, ctx: account.id }
+function resolveStremioDeleteTarget(account: Account, origin: { source?: string; sourceConnectionId?: string; id?: string }): { sealedKey?: string; ctx: string; keptReason?: StremioDeleteKeptReason } {
+    const connections = getStremioConnections(account)
+    const route = resolveStremioDeleteRoute(
+        origin,
+        connections.map(connection => ({ id: connection.id, sealedKey: connection.credentials?.authKey || undefined, enabled: connection.enabled })),
+        getStremioAuthKey(account) || undefined,
+    )
+    // Canonical-attributed rows live under the bare account scope everywhere else
+    // (library reads, snapshots, tombstones), so their delete context folds to it too;
+    // only a non-canonical login scopes as accountId::connectionId. The synthesized
+    // legacy id is not a stored canonical login, so it never folds.
+    const canonicalId = connections.length > 0 ? getStremioConnection(account)?.id : undefined
+    const ctx = origin.sourceConnectionId && origin.sourceConnectionId !== canonicalId
+        ? watchContextKey(account.id, origin.sourceConnectionId)
+        : account.id
+    return { sealedKey: route.sealedKey, keptReason: route.keptReason, ctx }
 }
 
 // platformsPhrase retired in favor of originTargetsSummary: bulk-delete copy names the
@@ -336,7 +348,7 @@ export function ActivityPage() {
     const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
     const pendingUndoIds = usePendingUndoIds('activity')
     const runDeleteRef = useRef<(items: ActivityItem[], ids: string[], success: { title: string; description: string }) => Promise<void>>(async () => {})
-    const [pendingWholeShow, setPendingWholeShow] = useState<Array<{ accountId: string; itemId: string; id: string; sourceConnectionId?: string }> | null>(null)
+    const [pendingWholeShow, setPendingWholeShow] = useState<Array<{ accountId: string; itemId: string; id: string; source?: string; sourceConnectionId?: string }> | null>(null)
     const [isDeletingWholeShow, setIsDeletingWholeShow] = useState(false)
     const [isBulkMode, setIsBulkMode] = useState(false)
     const [detailItem, setDetailItem] = useState<ActivityItem | null>(null)
@@ -606,7 +618,7 @@ export function ActivityPage() {
         })
     }, [detailParamId, history, searchParams])
 
-    const deletePlatformItems = useCallback(async (items: ActivityItem[]): Promise<{ failed: boolean; keptIds: Set<string>; keptReasons: Map<string, number>; noVideos: Array<{ accountId: string; itemId: string; id: string; sourceConnectionId?: string }> }> => {
+    const deletePlatformItems = useCallback(async (items: ActivityItem[]): Promise<{ failed: boolean; keptIds: Set<string>; keptReasons: Map<string, number>; noVideos: Array<{ accountId: string; itemId: string; id: string; source?: string; sourceConnectionId?: string }> }> => {
         const deleteWorkspace = getActiveWorkspaceId()
         if (items.length === 0) return { failed: false, keptIds: new Set<string>(), keptReasons: new Map<string, number>(), noVideos: [] }
         const byAccount: Record<string, ActivityItem[]> = {}
@@ -617,7 +629,7 @@ export function ActivityPage() {
         const keptIds = new Set<string>(items.filter(isReadOnlyMediaActivity).map(item => item.id))
         const keptReasons = new Map<string, number>()
         if (keptIds.size) keptReasons.set('This source does not support deleting history.', keptIds.size)
-        const noVideos: Array<{ accountId: string; itemId: string; id: string; sourceConnectionId?: string }> = []
+        const noVideos: Array<{ accountId: string; itemId: string; id: string; source?: string; sourceConnectionId?: string }> = []
         const countKeep = (reason: string, n: number = 1) => keptReasons.set(reason, (keptReasons.get(reason) || 0) + n)
         let failed = false
         await mapConcurrent(Object.entries(byAccount), ACTIVITY_ACCOUNT_DELETE_CONCURRENCY, async ([accountId, accItems]) => {
@@ -656,10 +668,11 @@ export function ActivityPage() {
                 for (const item of stremioItems) {
                     const target = resolveStremioDeleteTarget(account, item)
                     if (!target.sealedKey) {
+                        const reason = target.keptReason ?? (item.sourceConnectionId ? 'missing-connection' : 'no-auth-key')
                         keptIds.add(item.id)
-                        countKeep(item.sourceConnectionId ? 'connection-missing' : 'no-auth-key')
+                        countKeep(reason)
                         failed = true
-                        trace('activityDelete', 'stremio.item.kept', { accountId, itemId: item.itemId, connectionId: item.sourceConnectionId, reason: item.sourceConnectionId ? 'connection-missing' : 'no-auth-key' })
+                        trace('activityDelete', 'stremio.item.kept', { accountId, itemId: item.itemId, connectionId: item.sourceConnectionId, reason })
                         continue
                     }
                     const groupKey = item.sourceConnectionId ?? ''
@@ -745,7 +758,7 @@ export function ActivityPage() {
                                         keptIds.add(item.id)
                                         countKeep(plan.reason === 'unsafe-list' || plan.reason === 'non-tt' ? UNSAFE_EPISODE_LIST : plan.reason)
                                         failed = true
-                                        if (plan.reason === 'no-videos') noVideos.push({ accountId, itemId: item.itemId, id: item.id, sourceConnectionId: group.connectionId })
+                                        if (plan.reason === 'no-videos') noVideos.push({ accountId, itemId: item.itemId, id: item.id, source: item.source, sourceConnectionId: group.connectionId })
                                         trace('activityDelete', 'stremio.item.kept', { accountId, connectionId: group.connectionId, itemId: item.itemId, reason: plan.reason })
                                         return
                                     }
@@ -840,7 +853,11 @@ export function ActivityPage() {
         'rows-unavailable': 'watch history rows unavailable',
         'account-error': 'account sync error',
         'item-error': 'Stremio API error',
-        'connection-missing': 'the login this watch came from was removed; reconnect it to delete its history',
+        'missing-connection': 'the login this watch came from was removed; reconnect it to delete its history',
+        'connection-disabled': 'the login this watch came from is disabled; re-enable it to delete its history',
+        'no-auth-key': 'the Stremio login for this watch has no usable sign-in key; sign in again to delete its history',
+        'ambiguous-login': 'several Stremio logins are linked and this watch has no login attribution',
+        'foreign-source': 'this watch belongs to another platform, not Stremio',
         'platform-error': 'platform sync error',
         'media-error': 'media-server watched state or progress could not be cleared; check the connection and retry',
     }
@@ -914,7 +931,7 @@ export function ActivityPage() {
         const workspace = getActiveWorkspaceId()
         try {
             const { encryptionKey } = useAuthStore.getState()
-            const deleted: Array<{ accountId: string; itemId: string; id: string; sourceConnectionId?: string }> = []
+            const deleted: Array<{ accountId: string; itemId: string; id: string; source?: string; sourceConnectionId?: string }> = []
             const byAccount: Record<string, typeof pendingWholeShow> = {}
             for (const entry of pendingWholeShow) {
                 (byAccount[entry.accountId] ||= []).push(entry)
@@ -925,11 +942,14 @@ export function ActivityPage() {
                 // Whole-show deletes resolve the same per-origin keys as item deletes: the
                 // entry's own connection when attributed, the canonical login otherwise.
                 for (const entry of entries) {
-                    const sealedKey = resolveStremioDeleteTarget(account, entry).sealedKey
-                    if (!sealedKey) continue
+                    // Re-resolve against the CURRENT account at confirm time: a login
+                    // removed/disabled since the prompt was queued must not be written
+                    // through, and the entry's captured source keeps foreign rows out.
+                    const target = resolveStremioDeleteTarget(account, entry)
+                    if (!target.sealedKey) continue
                     try {
-                        const authKey = await decrypt(sealedKey, encryptionKey)
-                        const ctx = entry.sourceConnectionId ? watchContextKey(accountId, entry.sourceConnectionId) : accountId
+                        const authKey = await decrypt(target.sealedKey, encryptionKey)
+                        const ctx = target.ctx
                         await clearStremioRowHistory(entry.itemId, () => stremioClient.getLibraryItemsByIds(authKey, [entry.itemId], ctx, true), row => stremioClient.pushLibraryItems(authKey, [row], ctx))
                         deleted.push(entry)
                     } catch {
