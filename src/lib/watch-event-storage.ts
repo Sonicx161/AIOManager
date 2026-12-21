@@ -18,6 +18,10 @@ const MANIFEST_KEY = `${WATCH_STORAGE_PREFIX}:manifest`
 const MANIFEST_VERSION = 3
 export const WATCH_STORAGE_TARGET_CHUNK = 512
 const WATCH_STORAGE_MAX_CHUNK = 1024
+// Tail-append policy: an append of at most SHORT events writes only the new events,
+// and the accumulated short run is compacted once it reaches SHORT_RUN segments.
+const SHORT_APPEND = 32
+const SHORT_RUN = 8
 
 export interface WatchStorageKV {
     getItem<T = unknown>(key: string): Promise<T | null>
@@ -135,22 +139,38 @@ function splitSegment(events: WatchEvent[]): WatchEvent[][] {
     return pieces
 }
 
+// Tail compaction keeps full target-sized segments and at most one short remainder,
+// so the tail region stays bounded and the next appends start from a clean segment.
+function splitTailSegment(events: WatchEvent[]): WatchEvent[][] {
+    const pieces: WatchEvent[][] = []
+    for (let start = 0; start < events.length; start += WATCH_STORAGE_TARGET_CHUNK) {
+        pieces.push(events.slice(start, start + WATCH_STORAGE_TARGET_CHUNK))
+    }
+    return pieces
+}
+
 function randomWriterId(): string {
     const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
     if (cryptoObj?.randomUUID) return cryptoObj.randomUUID()
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
-function sameManifest(left: WatchManifest | null, right: WatchManifest | null): boolean {
-    if (left === right) return true
-    if (!left || !right) return false
-    if (left.generation !== right.generation || left.eventCount !== right.eventCount
+// Everything a manifest references, excluding the generation counter (which is a
+// per-instance fence, not content).
+function sameManifestContent(left: WatchManifest, right: WatchManifest): boolean {
+    if (left.eventCount !== right.eventCount
         || left.rollupsKey !== right.rollupsKey || left.metaKey !== right.metaKey) return false
     if (left.segments.length !== right.segments.length) return false
     for (let i = 0; i < left.segments.length; i++) {
         if (left.segments[i].k !== right.segments[i].k || left.segments[i].n !== right.segments[i].n) return false
     }
     return sameRecord(left.snapshotChunks, right.snapshotChunks)
+}
+
+function sameManifest(left: WatchManifest | null, right: WatchManifest | null): boolean {
+    if (left === right) return true
+    if (!left || !right) return false
+    return left.generation === right.generation && sameManifestContent(left, right)
 }
 
 function referencedKeys(m: WatchManifest | null): string[] {
@@ -207,6 +227,9 @@ export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: W
     let lastRollups: EventRollups | null = null
     let lastMeta: WatchMetaChunk | null = null
     let nextKeyId = 0
+    // Trailing append segments since the last compaction: in-memory bookkeeping
+    // that bounds the short run (a reload resets it), never used for correctness.
+    let tailRun = 0
 
     const chunkKey = (kind: string) => `${WATCH_STORAGE_PREFIX}:${kind}:${nextKeyId++}:${writerId}`
 
@@ -305,6 +328,7 @@ export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: W
             }
             manifest = current
             segments = loadedSegments
+            tailRun = 0
             lastEvents = state.events
             lastSnapshot = state.snapshot
             lastRollups = state.rollups
@@ -377,55 +401,96 @@ export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: W
                 const previousEnd = previous.length - suffix
                 const nextEnd = next.length - suffix
                 if (forceFull || prefix !== previousEnd || prefix !== nextEnd) {
-                    // Segment range of the previous array that overlaps the change.
-                    let first = segments.length
-                    let last = -1
-                    let offset = 0
-                    for (let index = 0; index < segments.length; index++) {
-                        const start = offset
-                        const end = offset + segments[index].events.length
-                        offset = end
-                        if (end > prefix && start < Math.max(previousEnd, prefix + 1)) {
-                            if (first === segments.length) first = index
-                            last = index
-                        }
-                    }
-                    if (last === -1) {
-                        // Appending past the end (or saving an empty array).
-                        if (segments.length === 0) {
-                            first = 0
-                            last = -1
+                    const delta = next.length - previous.length
+                    if (!forceFull && delta > 0 && delta <= SHORT_APPEND && prefix === previous.length) {
+                        // Pure append: grow the active short tail while it fits, else
+                        // start a new segment, and compact the run at SHORT_RUN.
+                        const appended = next.slice(prefix)
+                        const active = tailRun > 0 ? nextSegments[nextSegments.length - 1] : undefined
+                        const grow = !!active && active.events.length + delta <= SHORT_APPEND
+                        if (tailRun + (grow ? 0 : 1) >= SHORT_RUN) {
+                            const first = Math.max(0, nextSegments.length - tailRun - 1)
+                            let rebuildStart = 0
+                            for (let index = 0; index < first; index++) rebuildStart += nextSegments[index].events.length
+                            const rebuilt = splitTailSegment(next.slice(rebuildStart)).map(events => {
+                                const key = chunkKey('e')
+                                writes.push([key, events])
+                                return { key, events }
+                            })
+                            for (let index = first; index < nextSegments.length; index++) deletes.push(nextSegments[index].key)
+                            nextSegments = [...nextSegments.slice(0, first), ...rebuilt]
+                            tailRun = 0
+                        } else if (grow) {
+                            const key = chunkKey('e')
+                            const grown = active.events.concat(appended)
+                            writes.push([key, grown])
+                            deletes.push(active.key)
+                            nextSegments = [...nextSegments.slice(0, -1), { key, events: grown }]
                         } else {
-                            first = segments.length - 1
-                            last = first
+                            const key = chunkKey('e')
+                            writes.push([key, appended])
+                            nextSegments = [...nextSegments, { key, events: appended }]
+                            tailRun++
                         }
+                    } else {
+                        const pendingTail = tailRun
+                        tailRun = 0
+                        // Segment range of the previous array that overlaps the change.
+                        let first = segments.length
+                        let last = -1
+                        let offset = 0
+                        for (let index = 0; index < segments.length; index++) {
+                            const start = offset
+                            const end = offset + segments[index].events.length
+                            offset = end
+                            if (end > prefix && start < Math.max(previousEnd, prefix + 1)) {
+                                if (first === segments.length) first = index
+                                last = index
+                            }
+                        }
+                        if (last === -1) {
+                            // Appending past the end (or saving an empty array).
+                            if (segments.length === 0) {
+                                first = 0
+                                last = -1
+                            } else {
+                                first = segments.length - 1
+                                last = first
+                            }
+                        }
+                        // Absorb any pending short tail run so it can never linger
+                        // as extra segments after this rebuild.
+                        if (pendingTail > 0) {
+                            first = Math.min(first, Math.max(0, segments.length - pendingTail - 1))
+                            last = Math.max(last, segments.length - 1)
+                        }
+                        let newStart = 0
+                        for (let index = 0; index < first && index < segments.length; index++) newStart += segments[index].events.length
+                        let newEnd = newStart
+                        if (last >= first) {
+                            for (let index = first; index <= last; index++) newEnd += segments[index].events.length
+                        }
+                        newEnd += next.length - previous.length
+                        newStart = Math.max(0, Math.min(newStart, next.length))
+                        newEnd = Math.max(newStart, Math.min(newEnd, next.length))
+                        if (forceFull) {
+                            newStart = 0
+                            newEnd = next.length
+                            first = 0
+                            last = segments.length - 1
+                            if (segments.length === 0) last = -1
+                        }
+                        const replaced = forceFull ? [] : segments.slice(first, last + 1)
+                        const rebuilt = splitSegment(next.slice(newStart, newEnd)).map(events => {
+                            const key = chunkKey('e')
+                            writes.push([key, events])
+                            return { key, events }
+                        })
+                        for (const segment of replaced) deletes.push(segment.key)
+                        nextSegments = forceFull
+                            ? rebuilt
+                            : [...segments.slice(0, first), ...rebuilt, ...segments.slice(last + 1)]
                     }
-                    let newStart = 0
-                    for (let index = 0; index < first && index < segments.length; index++) newStart += segments[index].events.length
-                    let newEnd = newStart
-                    if (last >= first) {
-                        for (let index = first; index <= last; index++) newEnd += segments[index].events.length
-                    }
-                    newEnd += next.length - previous.length
-                    newStart = Math.max(0, Math.min(newStart, next.length))
-                    newEnd = Math.max(newStart, Math.min(newEnd, next.length))
-                    if (forceFull) {
-                        newStart = 0
-                        newEnd = next.length
-                        first = 0
-                        last = segments.length - 1
-                        if (segments.length === 0) last = -1
-                    }
-                    const replaced = forceFull ? [] : segments.slice(first, last + 1)
-                    const rebuilt = splitSegment(next.slice(newStart, newEnd)).map(events => {
-                        const key = chunkKey('e')
-                        writes.push([key, events])
-                        return { key, events }
-                    })
-                    for (const segment of replaced) deletes.push(segment.key)
-                    nextSegments = forceFull
-                        ? rebuilt
-                        : [...segments.slice(0, first), ...rebuilt, ...segments.slice(last + 1)]
                 }
             }
 
@@ -476,6 +541,9 @@ export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: W
                 rollupsKey,
                 metaKey,
             }
+            // Live manifest still matches (checked above) and nothing changed: a no-op
+            // save must not rewrite the stored bytes.
+            if (writes.length === 0 && deletes.length === 0 && manifest && sameManifestContent(nextManifest, manifest)) return
             // A batch commits segments and manifest together; otherwise segments are
             // durable before the manifest swap and stale keys are removed after it.
             const batched = writes.length > 0 && batch ? await batch([...writes, [MANIFEST_KEY, nextManifest]], deletes) : false
@@ -503,6 +571,7 @@ export function createWatchEventStorage(kv: WatchStorageKV, options: { batch?: W
         await withLock(lockName, async () => {
             manifest = null
             segments = []
+            tailRun = 0
             lastEvents = []
             lastSnapshot = {}
             lastRollups = null

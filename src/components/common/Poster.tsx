@@ -6,6 +6,7 @@ import { fetchKitsuMeta, parseKitsuId } from '@/lib/kitsu-meta'
 import { imdbIdFromPosterUrl, pickUniqueTmdbTitleMatch, type TmdbTitleCandidate, type TmdbTitleMatch } from '@/lib/activity-artwork'
 import { clampProxyWidth, posterImageCandidates, proxyImageUrl, retargetImageUrl, sizeTmdbUrl, versionedProxyUrl } from '@/lib/image-proxy'
 import { artIdentity, artSnapshot, clearArtFailures, markArtFailed, markArtLoaded, orderArtCandidates, publishedArt, subscribeArt, type ArtCandidate } from '@/lib/poster-art'
+import { BoundedPromiseCache } from '@/lib/bounded-promise-cache'
 
 interface PosterProps extends React.ImgHTMLAttributes<HTMLImageElement> {
     itemId?: string
@@ -39,7 +40,13 @@ function getCinemetaItemId(itemId: string | undefined): string | undefined {
 }
 
 const TMDB_TV_TYPES = new Set(['series', 'anime', 'episode', 'tv'])
-const tmdbPosterCache = new Map<string, Promise<string | undefined>>()
+// Long sessions can see tens of thousands of distinct titles: keep the dedupe
+// benefit of the lookup caches without retaining every entry forever.
+const TMDB_CACHE_LIMIT = 2000
+// A resolved miss (no art, no key, transport failure) is cached briefly: it stops
+// every mount of a no-art title from re-requesting, yet expires so a retry can succeed.
+const TMDB_MISS_TTL_MS = 2 * 60_000
+const tmdbPosterCache = new BoundedPromiseCache<string, string | undefined>(TMDB_CACHE_LIMIT, undefined, { missTtlMs: TMDB_MISS_TTL_MS })
 
 /** Poster path by TMDB id through the keyed TMDB proxy; undefined when no key or no art exists. */
 function fetchTmdbPosterUrl(tmdbId: number, itemType?: string): Promise<string | undefined> {
@@ -57,12 +64,11 @@ function fetchTmdbPosterUrl(tmdbId: number, itemType?: string): Promise<string |
             return path ? `${TMDB_IMAGE_BASE}/w500${path}` : undefined
         })()
         tmdbPosterCache.set(key, request)
-        request.catch(() => tmdbPosterCache.delete(key))
     }
     return request
 }
 
-const tmdbTitleCache = new Map<string, Promise<TmdbTitleMatch | undefined>>()
+const tmdbTitleCache = new BoundedPromiseCache<string, TmdbTitleMatch | undefined>(TMDB_CACHE_LIMIT, undefined, { missTtlMs: TMDB_MISS_TTL_MS })
 
 /**
  * Strict last-resort artwork by exact title search through the keyed TMDB proxy.
@@ -91,7 +97,6 @@ export function fetchTmdbArtworkByTitle(
             return pickUniqueTmdbTitleMatch(title, knownYear, data?.results)
         })()
         tmdbTitleCache.set(key, request)
-        request.catch(() => tmdbTitleCache.delete(key))
     }
     return request
 }

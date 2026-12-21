@@ -10,6 +10,7 @@ import {
 import { useAccountStore } from '@/store/accountStore'
 import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { useDiscoveryStore, useDiscoveryPrefs, useHouseholdSettings, HOUSEHOLD_CONTEXT } from '@/store/discoveryStore'
+import { useShallow } from 'zustand/react/shallow'
 
 const SHELF_SIZE_OPTIONS = [10, 20, 30, 40, 50, 75, 100]
 const DEFAULT_RAIL_SIZE = 20
@@ -64,7 +65,22 @@ export function DiscoveryPreferencesModal({ open, onOpenChange, accountId }: Dis
 
     const ctx = accountId || HOUSEHOLD_CONTEXT
     const _prefs = useDiscoveryPrefs(ctx)
-    const _store = useDiscoveryStore()
+    const _store = useDiscoveryStore(useShallow(s => ({
+        setObscurity: s.setObscurity,
+        setMinRating: s.setMinRating,
+        setEraRange: s.setEraRange,
+        setTypeMix: s.setTypeMix,
+        setGenreBoost: s.setGenreBoost,
+        removeGenreBoost: s.removeGenreBoost,
+        toggleExcludedGenre: s.toggleExcludedGenre,
+        dismissItem: s.dismissItem,
+        undismissItem: s.undismissItem,
+        loveItem: s.loveItem,
+        unloveItem: s.unloveItem,
+        resetContext: s.resetContext,
+        setEnabledAccounts: s.setEnabledAccounts,
+        setMergeMode: s.setMergeMode,
+    })))
     const _household = useHouseholdSettings()
     const discoveryPrefs = {
         ..._prefs,

@@ -5,6 +5,7 @@ import { ZoomIn, ZoomOut, Maximize, Minimize, Settings2, Target, Search } from '
 import { cn } from '@/lib/utils'
 import { SYNCED_SETTINGS_EVENT, type NotesGraphSettings } from '@/lib/synced-settings'
 import { createForceLayout, type LayoutEdge } from '@/lib/notes-graph-layout'
+import { createFontSetter, strokeGraphLinks } from '@/lib/notes-graph-paint'
 
 interface NotesGraphProps {
     notes: NoteMeta[]
@@ -371,16 +372,14 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
                 return (matchingIds.has(id1) || (id2 && matchingIds.has(id2))) ? 1 : 0.15
             }
 
-            ctx.lineWidth = 1.5
-            links.forEach(link => {
-                const alpha = getAlpha(link.source.id, link.target.id)
-                ctx.strokeStyle = alpha === 1 ? palette.linkFull : palette.linkDim
-                ctx.beginPath(); ctx.moveTo(link.source.x, link.source.y); ctx.lineTo(link.target.x, link.target.y); ctx.stroke()
-            })
+            strokeGraphLinks(ctx, links, palette, isSearching
+                ? link => getAlpha(link.source.id, link.target.id) !== 1
+                : undefined)
 
             const showText = view.scale > 0.6
             const hovered = hoveredNodeRef.current
             const focused = focusedNodeRef.current
+            const setFont = createFontSetter(ctx)
             nodes.forEach(n => {
                 const isHovered = hovered === n.id
                 const isFocused = focused === n.id
@@ -393,7 +392,7 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
                 ctx.lineWidth = 1.5; ctx.stroke()
                 if (showText || isHovered || isFocused || (isSearching && alpha === 1)) {
                     ctx.fillStyle = (isHovered || isFocused) ? palette.foreground : palette.muted
-                    ctx.font = `${(isHovered || isFocused) ? 'bold ' : ''}12px Inter, sans-serif`
+                    setFont(`${(isHovered || isFocused) ? 'bold ' : ''}12px Inter, sans-serif`)
                     ctx.textAlign = 'center'
                     ctx.fillText(n.title, n.x, n.y + n.radius + 14)
                 }

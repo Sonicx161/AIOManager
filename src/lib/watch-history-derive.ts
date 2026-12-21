@@ -452,7 +452,9 @@ export function deriveWatchScope(
         }
     }
 
-    const newestLiveEventIds = newestLiveOverlayEventIds(seriesDedupedEvents, ctxOf)
+    const newestLiveEventIds = liveByAccountItem.size > 0
+        ? newestLiveOverlayEventIds(seriesDedupedEvents, ctxOf)
+        : EMPTY_IDS
     const showsWithPlayEvents = new Set<string>()
 
     const eventEntries: HistoryEntry[] = seriesDedupedEvents.map(event => {
@@ -1109,3 +1111,4 @@ export function deriveWatchHistory(input: WatchHistoryInput): DerivedWatchHistor
 
 const EMPTY_EVENTS: WatchEvents = []
 const EMPTY_LIVE: ActivityItem[] = []
+const EMPTY_IDS: Set<string> = new Set()

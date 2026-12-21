@@ -1,5 +1,6 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { ReplayData, RankedTitle, Milestone } from '@/types/ReplayTypes'
+import { bytesToBase64 } from './base64.ts'
 
 export const SHARE_CODEC_VERSION = 7
 export const SHARE_FRAGMENT_SEGMENT = 'v7'
@@ -30,9 +31,7 @@ const ttDigits = (id: string | undefined): string | null => id?.match(/^tt(\d+)$
 const metahubPoster = (digits: string) => `https://live.metahub.space/poster/small/tt${digits}/img`
 
 function toBase64Url(bytes: Uint8Array): string {
-    let binary = ''
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
+    return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
 }
 
 function fromBase64Url(token: string): Uint8Array {

@@ -9,7 +9,7 @@ export interface TrailerResolverInput {
     cinemetaTrailers?: Array<{ source?: string }> | null
     imdbId?: string
     type?: string
-    tmdbDetails?: { trailerYouTubeId?: string } | null
+    tmdbDetails?: { trailerYouTubeId?: string | null } | null
 }
 
 export function resolveTrailer(input: TrailerResolverInput): TrailerResult | null {
@@ -31,9 +31,15 @@ export async function resolveTrailerAsync(params: {
     imdbId: string
     type?: string
     cinemetaMeta?: { trailers?: Array<{ source?: string }> } | null
+    /** The modal's own TMDB enrich request (videos included), reused instead of a second call. */
+    tmdbDetails?: Promise<{ trailerYouTubeId?: string | null } | null> | { trailerYouTubeId?: string | null } | null
 }): Promise<TrailerResult | null> {
     const cinemetaResult = resolveTrailer({ cinemetaTrailers: params?.cinemetaMeta?.trailers ?? null })
     if (cinemetaResult) return cinemetaResult
+
+    const sharedDetails = await Promise.resolve(params?.tmdbDetails).catch(() => null)
+    const sharedResult = resolveTrailer({ tmdbDetails: sharedDetails })
+    if (sharedResult) return sharedResult
 
     const imdbId = params?.imdbId
     if (!imdbId || !imdbId.trim()) return null

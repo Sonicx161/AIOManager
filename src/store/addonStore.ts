@@ -13,6 +13,7 @@ import {
   hasPendingAddonLibrarySave,
   scheduleAddonLibrarySave,
   setAddonStorageScope,
+  setAddonLibraryRevisionSource,
   setAddonLibraryCorruptRead,
 } from '@/lib/addon-storage'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
@@ -146,6 +147,11 @@ const selfRepairBackoff = {
 selfRepairBackoff._load()
 
 let _libraryOwnership: SyncOwnership | null = null
+
+// Revisions are bound to the exact library snapshot that was published, so a
+// stale snapshot can never claim a newer revision.
+let libraryRevisionCounter = 0
+const libraryRevisions = new WeakMap<object, number>()
 
 export const _saveLibraryDebounced = (getState: () => AddonStore) => {
   scheduleAddonLibrarySave(() => getState().library, {
@@ -591,8 +597,8 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
         delete updatedSavedAddon.pendingUrlSync
         const library = { ...get().library, [id]: updatedSavedAddon }
         set({ library })
-        if (updates.syncWithInstalled !== undefined) {
-          await saveAddonLibrary(library)
+        if (updates.syncWithInstalled !== undefined && !hasPendingAddonLibrarySave()) {
+          await saveAddonLibrary(library, undefined, { dirtyIds: new Set([id]) })
         } else {
           _saveLibraryDebounced(get)
         }
@@ -1348,6 +1354,12 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     return deployment.replaceTransportUrlUniversally(savedAddonId, oldUrl, newUrl, accountId, descriptor)
   },
 }))
+
+libraryRevisions.set(useAddonStore.getState().library, ++libraryRevisionCounter)
+useAddonStore.subscribe((state) => {
+  libraryRevisions.set(state.library, ++libraryRevisionCounter)
+})
+setAddonLibraryRevisionSource((library) => libraryRevisions.get(library))
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {

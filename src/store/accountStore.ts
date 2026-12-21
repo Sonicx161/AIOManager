@@ -47,6 +47,12 @@ const accountPersist = {
     queue: Promise.resolve() as Promise<void>,
 }
 
+// A revision is bound to the exact accounts array the store published: a stale
+// snapshot can never claim a newer revision, and every setState advances it.
+let accountRevisionCounter = 0
+const accountRevisions = new WeakMap<object, number>()
+const revisionOfAccounts = (accounts: Account[]): number | undefined => accountRevisions.get(accounts)
+
 // A placeholder manifest never reaches disk over a known-good one. Rows keep count and order.
 export const protectAccountsForWrite = (accounts: Account[]): Account[] => {
     for (const acc of accounts) rememberKnownManifests(acc.addons)
@@ -82,7 +88,7 @@ export const persistAccounts = (accounts: Account[], options?: { current?: () =>
         if (!current()) return
         accountPersist.queue = accountPersist.queue.then(async () => {
             if (!current()) return
-            await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+            await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
         }).catch(e => { if (import.meta.env.DEV) console.error('[persistAccounts] Failed to save accounts:', e) })
     }
     if (options?.immediate) enqueue()
@@ -97,7 +103,7 @@ export async function persistAccountMembership(accounts: Account[], membership: 
         ownership.assert()
         await localforage.setItem(ACCOUNT_MEMBERSHIP_KEY, membership)
         ownership.assert()
-        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
         ownership.assert()
     })
     accountPersist.queue = write.catch(() => {})
@@ -132,7 +138,14 @@ export async function applyVerifiedCloudAccountNote(args: {
             if (accounts !== useAccountStore.getState().accounts) return false
             if (previousDisk?.length) await localforage.setItem(BACKUP_KEY, previousDisk)
             ownership.assert()
-            await saveAccounts(localforage, updated, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+            await saveAccounts(localforage, updated, {
+                prepare: protectAccountForWrite,
+                scope: getActiveWorkspaceId,
+                dirtyIds: new Set([id]),
+                // No debounced save is pending (checked above), so the snapshot
+                // revision is still bound and must not be erased from the head.
+                revision: revisionOfAccounts(accounts),
+            })
             ownership.assert()
             if (accounts !== useAccountStore.getState().accounts) return false
             useAccountStore.setState({ accounts: updated })
@@ -154,7 +167,7 @@ export const flushPendingAccountPersist = (): boolean => {
     const { accounts } = useAccountStore.getState()
     // Same queue as every other write: a flush must never interleave with one.
     accountPersist.queue = accountPersist.queue.then(async () => {
-        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
     }).catch((e) => { if (import.meta.env.DEV) console.error('[accountStore] unload persist failed:', e) })
     return true
 }
@@ -1610,3 +1623,8 @@ async function healOversizedAvatars(): Promise<void> {
         if (import.meta.env.DEV) console.warn('[AccountStore] Avatar heal failed:', e)
     }
 }
+
+accountRevisions.set(useAccountStore.getState().accounts, ++accountRevisionCounter)
+useAccountStore.subscribe((state) => {
+    accountRevisions.set(state.accounts, ++accountRevisionCounter)
+})

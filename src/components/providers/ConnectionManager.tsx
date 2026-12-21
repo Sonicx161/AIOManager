@@ -9,7 +9,6 @@ import { ProviderSetupDialog } from '@/components/providers/ProviderSetupDialog'
 import { NuvioSetupDialog, type NuvioBackend } from '@/components/providers/NuvioSetupDialog'
 import { JellyfinSetupDialog } from './JellyfinSetupDialog'
 import { StremioSetupDialog, type StremioSignIn } from './StremioSetupDialog'
-import { HouseholdSetupDialog } from './HouseholdSetupDialog'
 import { WatchMigrationPicker } from './WatchMigrationPicker'
 import { isAIOStreamsAddon } from '@/lib/aiostreams-utils'
 import { JellyfinConnectionPanel } from './JellyfinConnectionPanel'
@@ -39,7 +38,7 @@ import { isAddonConnection, type Connection } from '@/types/connection'
 import type { Account } from '@/types/account'
 import type { HydraDriverConfig } from '@/types/provider'
 import { RefreshCw, Plus, Zap, Link2, Key, ChevronRight, Users, History, AlertTriangle } from 'lucide-react'
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import { countActiveConnections } from './connection-state'
 import { cn } from '@/lib/utils'
 import { PLATFORM_REGISTRY } from '@/lib/platform-registry'
@@ -47,7 +46,6 @@ import type { HydraSubscriber } from '@/api/hydra-providers'
 import { stremioClient } from '@/api/stremio-client'
 import { PlatformLogo, connectionLabel } from './ConnectionPrimitives'
 import { ConnectionCard } from './ConnectionCard'
-import { ConnectionEditPanel } from './ConnectionEditPanel'
 import { SubscriberCard } from './SubscriberCard'
 import { HydraPullPanel } from './HydraPullPanel'
 import { workspaceKind } from './workspace/workspace-model'
@@ -55,6 +53,19 @@ import { nuvioMembershipCacheKey } from './NuvioOverview'
 import { NuvioTierBadge, StremioSupportersBadge, type StremioMembershipState } from './ConnectionMembershipTab'
 import { connectionGroupNotice, groupConnections, type ConnectionGroupKey } from '@/lib/connection-grouping'
 import { mapConcurrent } from '@/lib/concurrency'
+import { lazyChunk } from '@/lib/lazy-chunk'
+
+const ConnectionEditPanel = lazyChunk(() => import('./ConnectionEditPanel').then(m => ({ default: m.ConnectionEditPanel })))
+const HouseholdSetupDialog = lazyChunk(() => import('./HouseholdSetupDialog').then(m => ({ default: m.HouseholdSetupDialog })))
+
+function EditPanelFallback() {
+    return (
+        <div className="space-y-4" aria-busy="true">
+            <div data-theme-part="skeleton" className="h-12 w-36 animate-pulse rounded-xl bg-muted/40" />
+            <div data-theme-part="skeleton" className="h-[420px] w-full animate-pulse rounded-2xl bg-muted/30" />
+        </div>
+    )
+}
 
 const GROUP_DOT: Record<ConnectionGroupKey, string> = {
     connected: 'bg-success',
@@ -733,7 +744,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
     )
 
     const personPanel = statusAccount?.addons.some(isAIOStreamsAddon)
-        ? <HouseholdSetupDialog accountId={accountId} open embedded onSavingChange={setPersonSaving} onOpenChange={value => { if (!value) setSubTab('connections') }} />
+        ? <Suspense fallback={null}><HouseholdSetupDialog accountId={accountId} open embedded onSavingChange={setPersonSaving} onOpenChange={(value: boolean) => { if (!value) setSubTab('connections') }} /></Suspense>
         : <div data-theme-part="panel" className="space-y-3 rounded-2xl border border-border/40 bg-card/50 p-5"><h3 className="text-base font-semibold">Set up a person with AIOS / AIOM</h3><p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">Set up their Jellyfin playback here without switching between AIOStreams and AIOMetadata. Create or choose their AIOStreams user, optionally connect AIOMetadata, then attach their verified sign-in to a local account you manage. Advanced setup can also add a variant.</p><p className="text-xs leading-relaxed text-muted-foreground">Start by adding an AIOStreams configuration to this account’s addons. To connect an existing Jellyfin, AIOS or AIOM user, use Add Connection in Linked accounts.</p></div>
 
     const connectionTabTriggers = <>
@@ -791,6 +802,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                         </div>
                     )
                     return (
+                        <Suspense fallback={<EditPanelFallback />}>
                         <ConnectionEditPanel
                             key={editing.id}
                             accountId={accountId}
@@ -805,6 +817,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                             onBack={panelBack}
                             onShowInstalledAddons={onShowInstalledAddons ? () => { openConnectionPanel(null, null); onShowInstalledAddons() } : undefined}
                         />
+                        </Suspense>
                     )
                 })()}
                 </div>

@@ -5,7 +5,8 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { EPISODE_WATCHER_AVATAR_CAP, episodeWatcherLabel, type EpisodeWatcherIndex } from '@/lib/episode-watchers'
-import { fetchSeasonEpisodes, fetchSeasonsList, proxyFetch, type SeasonInfo, type EpisodeInfo } from '@/api/metadata/adapters/tmdb'
+import { fetchSeasonEpisodes, fetchSeasonsList, fetchTmdbImdbId, type SeasonInfo, type EpisodeInfo } from '@/api/metadata/adapters/tmdb'
+import { fetchCinemetaDetail, searchCinemetaCatalog } from '@/lib/cinemeta-cache'
 import { SeasonControl } from '@/components/activity/detail/SeasonControl'
 import { shouldUseCompactSeasonPicker, watchedSeasonNumbers } from '@/components/activity/detail/season-picker'
 import type { DetailItem } from '@/components/activity/detail/types'
@@ -121,17 +122,14 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
         const isSeries = activeItem.type === 'series' || activeItem.type === 'anime' || activeItem.type === 'episode'
         if (!isSeries) return
         let active = true
-        const cinemetaController = new AbortController()
-        const cinemetaTimeout = setTimeout(() => cinemetaController.abort(), 8000)
         const fetchCinemeta = (imdb: string) => {
-            fetch(`https://cinemeta-live.strem.io/meta/series/${encodeURIComponent(imdb)}.json`, { signal: cinemetaController.signal })
-                .then(res => res.ok ? res.json() : null)
-                .then(data => {
-                    if (!active || !data?.meta?.videos) return
-                    if (typeof data.meta.moviedb_id === 'number' && data.meta.moviedb_id > 0) {
-                        setCinemetaTmdbId(data.meta.moviedb_id)
+            fetchCinemetaDetail(imdb, 'series')
+                .then(meta => {
+                    if (!active || !meta?.videos) return
+                    if (typeof meta.tmdbId === 'number' && meta.tmdbId > 0) {
+                        setCinemetaTmdbId(meta.tmdbId)
                     }
-                    const vids: Array<Record<string, unknown>> = data.meta.videos
+                    const vids = meta.videos
                     const bySeason = new Map<number, EpisodeInfo[]>()
                     const seasonSet = new Set<number>()
                     for (const v of vids) {
@@ -169,27 +167,19 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
         if (itemId.startsWith('tt')) {
             fetchCinemeta(itemId)
         } else if (seriesTmdbId && tmdbSeasonsFailed) {
-            proxyFetch<{ imdb_id?: string }>(`tv/${seriesTmdbId}/external_ids`)
-                .then(ext => {
+            fetchTmdbImdbId(seriesTmdbId, 'tv')
+                .then(imdbId => {
                     if (!active) return
-                    if (ext?.imdb_id) {
-                        fetchCinemeta(ext.imdb_id)
+                    if (imdbId) {
+                        fetchCinemeta(imdbId)
                     } else if (activeItem.name) {
-                        const nameQuery = encodeURIComponent(activeItem.name)
                         Promise.all([
-                            fetch(`https://cinemeta-live.strem.io/catalog/series/top/search=${nameQuery}.json`)
-                                .then(r => r.ok ? r.json() : null)
-                                .catch(() => null),
-                            fetch(`https://cinemeta-live.strem.io/catalog/movie/top/search=${nameQuery}.json`)
-                                .then(r => r.ok ? r.json() : null)
-                                .catch(() => null),
+                            searchCinemetaCatalog(activeItem.name, 'series'),
+                            searchCinemetaCatalog(activeItem.name, 'movie'),
                         ])
-                            .then(([seriesData, movieData]) => {
+                            .then(([seriesMetas, movieMetas]) => {
                                 if (!active) return
-                                const metas: Array<Record<string, unknown>> = [
-                                    ...((Array.isArray(seriesData?.metas) ? seriesData.metas : []) as Array<Record<string, unknown>>),
-                                    ...((Array.isArray(movieData?.metas) ? movieData.metas : []) as Array<Record<string, unknown>>),
-                                ]
+                                const metas: Array<Record<string, unknown>> = [...seriesMetas, ...movieMetas]
                                 if (metas.length === 0) return
                                 const match = metas.find((m: Record<string, unknown>) =>
                                     m.type === 'series' &&
@@ -204,7 +194,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                 })
                 .catch(() => {})
         }
-        return () => { active = false; clearTimeout(cinemetaTimeout); cinemetaController.abort() }
+        return () => { active = false }
     }, [seriesTmdbId, activeItem, tmdbSeasonsFailed])
 
     useEffect(() => {

@@ -59,7 +59,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     const register = useSyncStore(s => s.register)
     const login = useSyncStore(s => s.login)
     const logout = useSyncStore(s => s.logout)
-    const { isLocked, unlock } = useAuthStore()
+    const isLocked = useAuthStore(s => s.isLocked)
+    const unlock = useAuthStore(s => s.unlock)
     const { logoUrl } = useTheme()
 
     const [searchParams] = useSearchParams()

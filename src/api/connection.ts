@@ -148,7 +148,27 @@ async function reRegisterCredentialAndRefetchToken(
     }
 }
 
-export async function fetchConnectionToken(
+// Boot requests the same connection token from several callers; one in-flight promise per
+// exact request keeps that to a single POST (a rejected-token retry is a different key).
+const tokenInFlight = new Map<string, Promise<{ accessToken: string; expiresAt: number; profileId: string | null }>>()
+
+export function fetchConnectionToken(
+    accountId: string,
+    connectionId: string,
+    platform: string,
+    baseUrl?: string | null,
+    options?: { rejectedTokenHash?: string },
+): Promise<{ accessToken: string; expiresAt: number; profileId: string | null }> {
+    const key = [connectionId, accountId, platform, baseUrl ?? '', options?.rejectedTokenHash ?? ''].join('|')
+    const existing = tokenInFlight.get(key)
+    if (existing) return existing
+    const tracked = fetchConnectionTokenUnshared(accountId, connectionId, platform, baseUrl, options)
+        .finally(() => { tokenInFlight.delete(key) })
+    tokenInFlight.set(key, tracked)
+    return tracked
+}
+
+async function fetchConnectionTokenUnshared(
     accountId: string,
     connectionId: string,
     platform: string,

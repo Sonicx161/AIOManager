@@ -1,7 +1,8 @@
 import { computeWatchHours, msToHours, type RuntimeIndex, type WatchHoursRow } from '@/lib/watch-hours'
+import { decodeMetricsItems } from '@/lib/metrics-worker-wire'
 import { IMPORT_BURST_GAP_MS, IMPORT_BURST_MIN_ITEMS, MIN_PLAUSIBLE_WATCH_MS } from '@/lib/watch-time'
 
-// Mirrors MetricsWorkerItem in hooks/useMetricsWorker.ts.
+// Mirrors MetricsWorkerItem in lib/metrics-worker-wire.ts.
 interface ActivityItem {
     id: string
     name: string
@@ -46,13 +47,17 @@ function watchSessions(items: ActivityItem[]) {
     const longest = new Map<string, ActivityItem[]>()
     const lengths: number[] = []
     for (const [accountId, rows] of byAccount) {
-        const sorted = rows
-            .map((item, index) => ({ item, time: item.timestamp.getTime(), index }))
-            .sort((a, b) => a.time - b.time || a.index - b.index)
-        const rowTimes: number[] = new Array(sorted.length)
-        for (let i = 0; i < sorted.length; i++) {
-            rowTimes[i] = sorted[i].time
-            rows[i] = sorted[i].item
+        // Sort indices over cached times instead of allocating a tuple per row.
+        const times = new Float64Array(rows.length)
+        for (let i = 0; i < rows.length; i++) times[i] = rows[i].timestamp.getTime()
+        const order = new Uint32Array(rows.length)
+        for (let i = 0; i < order.length; i++) order[i] = i
+        order.sort((a, b) => times[a] - times[b] || a - b)
+        const sorted = new Array<ActivityItem>(order.length)
+        const rowTimes = new Array<number>(order.length)
+        for (let i = 0; i < order.length; i++) {
+            sorted[i] = rows[order[i]]
+            rowTimes[i] = times[order[i]]
         }
         let session: ActivityItem[] = []
         let best: ActivityItem[] = []
@@ -63,13 +68,13 @@ function watchSessions(items: ActivityItem[]) {
             session = []
         }
 
-        for (let start = 0; start < rows.length;) {
+        for (let start = 0; start < sorted.length;) {
             let end = start + 1
-            while (end < rows.length && rowTimes[end] - rowTimes[end - 1] < IMPORT_BURST_GAP_MS) end++
+            while (end < sorted.length && rowTimes[end] - rowTimes[end - 1] < IMPORT_BURST_GAP_MS) end++
             if (end - start < IMPORT_BURST_MIN_ITEMS) {
                 const last = session[session.length - 1]
                 if (last && rowTimes[start] - last.timestamp.getTime() >= SESSION_GAP_MS) finish()
-                for (let i = start; i < end; i++) session.push(rows[i])
+                for (let i = start; i < end; i++) session.push(sorted[i])
             }
             start = end
         }
@@ -659,18 +664,36 @@ export function computeMetrics(
     })
 
     const comebackTitles: { name: string; gap: number; poster: string }[] = []
+    // Only the top 5 by gap are returned, so keep them incrementally: a title
+    // whose span cannot reach the current 5th is never sorted.
+    const keepComeback = (entry: { name: string; gap: number; poster: string }) => {
+        let at = comebackTitles.length
+        while (at > 0 && comebackTitles[at - 1].gap < entry.gap) at--
+        if (at >= 5) return
+        comebackTitles.splice(at, 0, entry)
+        if (comebackTitles.length > 5) comebackTitles.pop()
+    }
     Object.values(contentStats).forEach(cs => {
         if (cs.count < 2) return
-        const plays = (playsByItemId.get(cs.item.itemId) || []).sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())
-        for (let i = 1; i < plays.length; i++) {
-            const gapDays = (plays[i].timestamp.getTime() - plays[i - 1].timestamp.getTime()) / 864e5
+        const plays = playsByItemId.get(cs.item.itemId) || []
+        if (plays.length < 2) return
+        let earliest = Infinity
+        let latest = -Infinity
+        for (const play of plays) {
+            const time = play.timestamp.getTime()
+            if (time < earliest) earliest = time
+            if (time > latest) latest = time
+        }
+        if (comebackTitles.length === 5 && Math.round((latest - earliest) / 864e5) <= comebackTitles[4].gap) return
+        const times = plays.map(play => play.timestamp.getTime()).sort((a, b) => a - b)
+        for (let i = 1; i < times.length; i++) {
+            const gapDays = (times[i] - times[i - 1]) / 864e5
             if (gapDays >= 14) {
-                comebackTitles.push({ name: cs.item.name, gap: Math.round(gapDays), poster: cs.item.poster })
+                keepComeback({ name: cs.item.name, gap: Math.round(gapDays), poster: cs.item.poster })
                 break
             }
         }
     })
-    comebackTitles.sort((a, b) => b.gap - a.gap)
 
     const abandonedSeriesStats = Object.values(contentStats)
         .filter(cs => isSeriesType(cs.item.type) && cs.uniqueEpisodes.size > 0 && cs.uniqueEpisodes.size < 5)
@@ -745,13 +768,18 @@ export function computeMetrics(
 }
 
 if (typeof self !== 'undefined') {
-    self.onmessage = (e: MessageEvent<{ reqId?: number; items: ActivityItem[]; periodStart?: number | null; rollups?: EventRollupsPayload; runtimes?: RuntimeIndex }>) => {
+    self.onmessage = (e: MessageEvent<{ reqId?: number; items?: ActivityItem[]; rowCount?: number; strings?: string[]; buffer?: ArrayBuffer; periodStart?: number | null; rollups?: EventRollupsPayload; runtimes?: RuntimeIndex }>) => {
         // Every reply echoes the request id so the main thread can drop replies that
         // no longer match a pending request (parked-worker stragglers, supersessions).
         const reqId = typeof e.data?.reqId === 'number' ? e.data.reqId : -1
         const reply = (result: MetricsResult | { _error: true; _message: string } | null) => self.postMessage({ reqId, result })
         try {
-            reply(computeMetrics(e.data.items, e.data.periodStart, e.data.rollups, e.data.runtimes))
+            // The columnar buffer is the current shape; plain items stay accepted so a
+            // parked worker from an older bundle keeps answering.
+            const items = e.data?.buffer
+                ? decodeMetricsItems(e.data.rowCount ?? 0, e.data.strings ?? [], e.data.buffer)
+                : (e.data?.items ?? [])
+            reply(computeMetrics(items, e.data.periodStart, e.data.rollups, e.data.runtimes))
         } catch (err) {
             reply({ _error: true, _message: err instanceof Error ? err.message : String(err) })
         }

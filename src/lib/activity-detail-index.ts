@@ -68,15 +68,48 @@ export interface ActivityDetailIndex {
 
 const seriesLikeType = (t?: string | null) => t === 'series' || t === 'anime' || t === 'episode'
 
+export interface ActivityDetailBase {
+    watchersByItemId: Map<string, ActivityDetailRailWatcher[]>
+}
+
+// The history+accounts half (the bulk at 50k rows): memoized once by the modal, while only
+// the target-dependent remainder is re-derived per navigation step.
+export function buildActivityDetailBase(options: {
+    history: readonly ActivityDetailHistoryRow[]
+    accounts: readonly ActivityDetailAccountLike[]
+}): ActivityDetailBase {
+    const { history, accounts } = options
+    const accountsById = new Map(accounts.map(a => [a.id, a]))
+    const watchersByItemId = new Map<string, ActivityDetailRailWatcher[]>()
+    const identityByKey = new Map<string, WatcherItemIdentity>()
+    for (const h of history) {
+        if (!h.itemId) continue
+        const acc = accountsById.get(h.accountId)
+        if (!acc || acc.hideLastWatched) continue
+        const watcher: ActivityDetailRailWatcher = { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar }
+        const list = watchersByItemId.get(h.itemId)
+        if (list) {
+            if (!list.some(w => w.id === watcher.id)) list.push(watcher)
+        } else {
+            watchersByItemId.set(h.itemId, [watcher])
+            identityByKey.set(h.itemId, { itemId: h.itemId, name: h.name, type: h.type })
+        }
+    }
+    crossLinkWatcherIndex(watchersByItemId, identityByKey)
+    return { watchersByItemId }
+}
+
 export function buildActivityDetailIndex(options: {
     history: readonly ActivityDetailHistoryRow[]
     accounts: readonly ActivityDetailAccountLike[]
     item: ActivityDetailItemLike | null | undefined
     accountEntryId?: string | null
     privacyLevelNames?: number
+    base?: ActivityDetailBase
 }): ActivityDetailIndex {
     const { history, accounts, item, accountEntryId = null, privacyLevelNames = 0 } = options
     const accountsById = new Map(accounts.map(a => [a.id, a]))
+    const { watchersByItemId } = options.base ?? buildActivityDetailBase({ history, accounts })
 
     const targetItemId = item?.itemId || null
     const targetAccountId = item?.accountId || null
@@ -88,27 +121,11 @@ export function buildActivityDetailIndex(options: {
     const wantedConnection = item?.sourceConnectionId ?? undefined
 
     const otherSeen = new Map<string, ActivityDetailRailWatcher & { lastWatched: Date }>()
-    const watchersByItemId = new Map<string, ActivityDetailRailWatcher[]>()
-    const identityByKey = new Map<string, WatcherItemIdentity>()
     const watchedEpisodes: Array<{ season: number; episode: number }> = []
     const episodeRows: ActivityDetailHistoryRow[] = []
     const films = new Map<string, ActivityDetailFilm>()
 
     for (const h of history) {
-        if (h.itemId) {
-            const acc = accountsById.get(h.accountId)
-            if (acc && !acc.hideLastWatched) {
-                const watcher: ActivityDetailRailWatcher = { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar }
-                const list = watchersByItemId.get(h.itemId)
-                if (list) {
-                    if (!list.some(w => w.id === watcher.id)) list.push(watcher)
-                } else {
-                    watchersByItemId.set(h.itemId, [watcher])
-                    identityByKey.set(h.itemId, { itemId: h.itemId, name: h.name, type: h.type })
-                }
-            }
-        }
-
         if (targetItemId) {
             let matches = false
             if (h.itemId === targetItemId) matches = true
@@ -151,8 +168,6 @@ export function buildActivityDetailIndex(options: {
             }
         }
     }
-
-    crossLinkWatcherIndex(watchersByItemId, identityByKey)
 
     const isSeriesTarget = !!targetItemId && targetSeriesLike
     const allFilms = [...films.values()].sort((a, b) => b.lastWatched.getTime() - a.lastWatched.getTime())

@@ -139,6 +139,7 @@ async function acknowledgeExplicitInstall(accountId: string, result: MergeResult
 }
 
 import { SAVED_ADDON_ACCOUNT_CONCURRENCY } from './deployment-constants'
+import { prefetchManifestUrls } from './manifest-prefetch'
 export { SAVED_ADDON_ACCOUNT_CONCURRENCY }
 
 const createEmptyMergeResult = (): MergeResult => ({
@@ -1113,6 +1114,21 @@ export async function bulkReinstallAddons(
           ? targetCollection.map(a => a.transportUrl)
           : addonIds
 
+        // Manifest reads are pure network work: warm every missing target with bounded
+        // concurrency, then run the mutation loop below unchanged.
+        const prefetchTargets: string[] = []
+        for (const addonId of idsToReinstall) {
+          const normalizedTarget = normalizeAddonUrl(addonId)
+          const existing = targetCollection.find((a) => normalizeAddonUrl(a.transportUrl) === normalizedTarget)
+          if (!existing || (existing.flags?.protected && !allowProtected)) continue
+          prefetchTargets.push(existing.transportUrl)
+        }
+        const prefetchedManifests = await prefetchManifestUrls(
+          prefetchTargets,
+          (url) => fetchAddonManifest(url, accountId, true),
+          { isCached: (url) => Boolean(getCachedManifest(url)) }
+        )
+
         for (const addonId of idsToReinstall) {
           const normalizedTarget = normalizeAddonUrl(addonId)
 
@@ -1141,7 +1157,11 @@ export async function bulkReinstallAddons(
               freshDescriptor = { transportUrl: targetUrl, manifest: cachedManifest }
             } else {
               try {
-                freshDescriptor = await fetchAddonManifest(targetUrl, accountId, true)
+                const prefetched = prefetchedManifests.get(targetUrl.toLowerCase())
+                if (prefetched && 'error' in prefetched) throw prefetched.error
+                freshDescriptor = prefetched && 'value' in prefetched
+                  ? prefetched.value
+                  : await fetchAddonManifest(targetUrl, accountId, true)
                 if (freshDescriptor) {
                   setCachedManifest(targetUrl, freshDescriptor.manifest)
 

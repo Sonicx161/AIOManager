@@ -1,3 +1,5 @@
+import { bytesToBase64 as encodeBase64 } from './base64.ts'
+
 const SECRET_LENGTH = 32
 const IV_LENGTH = 12
 const WRAP_INFO_PREFIX = 'aioman/wrap/v1:'
@@ -48,9 +50,7 @@ export function deriveDeviceToken(): string {
 }
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
-    let binary = ''
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return encodeBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 export function base64UrlToBytes(value: string): Uint8Array {
@@ -63,9 +63,7 @@ export function base64UrlToBytes(value: string): Uint8Array {
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-    let binary = ''
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-    return btoa(binary)
+    return encodeBase64(bytes)
 }
 
 export function base64ToBytes(value: string): Uint8Array {

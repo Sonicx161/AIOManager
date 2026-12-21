@@ -162,11 +162,13 @@ export function FailoverManager({
     }, [referenceKey])
 
     const otherAccountsWithRules = useMemo(() => {
+        const ruleCounts = new Map<string, number>()
+        for (const rule of rules) ruleCounts.set(rule.accountId, (ruleCounts.get(rule.accountId) || 0) + 1)
         return accounts
             .filter(a => a.id !== accountId)
             .map(a => ({
                 ...a,
-                ruleCount: rules.filter(r => r.accountId === a.id).length
+                ruleCount: ruleCounts.get(a.id) || 0
             }))
             .filter(a => a.ruleCount > 0)
     }, [accounts, accountId, rules])
@@ -176,10 +178,12 @@ export function FailoverManager({
     const allAddonsForLabeling = useMemo(() => {
         const localAddons = accounts.find(a => a.id === accountId)?.addons || []
         const merged = [...localAddons]
+        const seenUrls = new Set(merged.map(a => a.transportUrl))
         for (const acc of accounts) {
             if (acc.id === accountId) continue
             for (const addon of acc.addons) {
-                if (!merged.some(a => a.transportUrl === addon.transportUrl)) {
+                if (!seenUrls.has(addon.transportUrl)) {
+                    seenUrls.add(addon.transportUrl)
                     merged.push(addon)
                 }
             }

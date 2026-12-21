@@ -49,12 +49,11 @@ const searchTitleMetadata = createTitleMetadataSearch(async (name, mediaType) =>
 
 /** TMDB id to IMDb id through the app's TMDB proxy, then public Cinemeta/metahub artwork. */
 async function resolveTmdbTarget(target: Extract<PendingMetadataTarget, { kind: 'tmdb' }>): Promise<ResolvedMetadata | null> {
-    const { proxyFetch } = await import('@/api/metadata/adapters/tmdb')
-    const ids = await proxyFetch<{ imdb_id?: string | null }>(
-        `${target.type === 'movie' ? 'movie' : 'tv'}/${target.tmdbId}/external_ids`,
-        AbortSignal.timeout(8_000),
-    )
-    const imdbId = ids?.imdb_id
+    const { fetchTmdbImdbId } = await import('@/api/metadata/adapters/tmdb')
+    const tmdbId = Number(target.tmdbId)
+    if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return null
+    // Reuses the consolidated details cache when this title was already enriched.
+    const imdbId = await fetchTmdbImdbId(tmdbId, target.type === 'movie' ? 'movie' : 'tv', AbortSignal.timeout(8_000))
     if (isImdbId(imdbId)) {
         const meta = await fetchCinemetaSlim(imdbId, target.type)
         return { name: meta?.name ?? '', poster: metahubPosterUrl(imdbId), genres: meta?.genres }

@@ -3,9 +3,7 @@ import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { ActivityFeed } from '@/components/activity/ActivityFeed'
 import { MediaReadBanner } from '@/components/activity/MediaReadBanner'
 import { lazyChunk } from '@/lib/lazy-chunk'
-import { ForYouPage } from '@/components/for-you/ForYouPage'
-import { AccountDetailPage } from '@/components/for-you/AccountDetailPage'
-import { ContentRail } from '@/components/ui/content-rail'
+import { ContentRail, ContentRailSkeleton } from '@/components/ui/content-rail'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -68,6 +66,18 @@ const CONTINUE_WATCHING_LIMIT = 24
 const ACTIVITY_ITEM_DELETE_CONCURRENCY = 5
 
 const ActivityDetailModal = lazyChunk(() => import('@/components/activity/ActivityDetailModal').then(m => ({ default: m.ActivityDetailModal })))
+const ForYouPage = lazyChunk(() => import('@/components/for-you/ForYouPage').then(m => ({ default: m.ForYouPage })))
+const AccountDetailPage = lazyChunk(() => import('@/components/for-you/AccountDetailPage').then(m => ({ default: m.AccountDetailPage })))
+
+function ForYouFallback() {
+    return (
+        <div className="space-y-4" aria-busy="true">
+            <div data-theme-part="skeleton" className="h-[clamp(280px,42vh,420px)] w-full animate-pulse rounded-3xl bg-muted/40" />
+            <ContentRailSkeleton count={4} />
+            <ContentRailSkeleton count={4} />
+        </div>
+    )
+}
 
 /**
  * The sealed Stremio key + request context a delete/writeback must use for one item:
@@ -998,21 +1008,23 @@ export function ActivityPage() {
                     <TabsTrigger value="feed" className="h-8 px-4 text-xs">
                         Activity Feed
                     </TabsTrigger>
-                    <TabsTrigger value="foryou" className="h-8 px-4 text-xs">
+                    <TabsTrigger value="foryou" className="h-8 px-4 text-xs" onMouseEnter={() => { void ForYouPage.preload() }} onFocus={() => { void ForYouPage.preload() }}>
                         For You
                     </TabsTrigger>
                 </TabsList>
             </Tabs>
             {activeView === 'foryou' && (
-                <div className={forYouAccountId ? 'hidden' : undefined}>
-                    <ForYouPage onAccountClick={(id) => setForYouAccountId(id)} active={!forYouAccountId} />
-                </div>
-            )}
-            {activeView === 'foryou' && forYouAccountId && (
-                <AccountDetailPage
-                    accountId={forYouAccountId}
-                    onBack={() => setForYouAccountId(null)}
-                />
+                <Suspense fallback={<ForYouFallback />}>
+                    <div className={forYouAccountId ? 'hidden' : undefined}>
+                        <ForYouPage onAccountClick={(id: string) => setForYouAccountId(id)} active={!forYouAccountId} />
+                    </div>
+                    {forYouAccountId && (
+                        <AccountDetailPage
+                            accountId={forYouAccountId}
+                            onBack={() => setForYouAccountId(null)}
+                        />
+                    )}
+                </Suspense>
             )}
             {activeView === 'feed' && (
             <>

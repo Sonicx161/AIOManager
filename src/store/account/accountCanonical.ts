@@ -23,10 +23,8 @@ import { applyAccountPatches } from '@/lib/account-update-batch'
 
 type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<AccountStore> | ((state: AccountStore) => Partial<AccountStore>)) => void }
 
-// Concurrent sync rounds at login each asked the server for the same canonical store;
-// sharing the one in-flight promise turns that burst into a single request. Only
-// rounds of the same server, identity, workspace and sync generation share it: a
-// response fetched for one session must never be folded into another.
+// Concurrent login rounds share one canonical request. The scope omits ownership.seq: each
+// boot round captures a new seq so it never coalesced, and the cache is seq-less anyway.
 const canonicalFetch = createScopedSingleFlight<CanonicalFetchResult>()
 subscribeWorkspaceChanges(() => {
     canonicalFetch.clear()
@@ -34,7 +32,7 @@ subscribeWorkspaceChanges(() => {
 })
 
 function fetchCanonicalShared(ownership: SyncOwnership, sync: { serverUrl?: string; auth: { id: string } }, actions: boolean): Promise<CanonicalFetchResult> {
-    const scope = [getSyncApiPath(sync.serverUrl), sync.auth.id, ownership.workspace, ownership.seq, actions].join('|')
+    const scope = [getSyncApiPath(sync.serverUrl), sync.auth.id, ownership.workspace, actions].join('|')
     return canonicalFetch.run(scope, () => fetchCanonical(actions))
 }
 

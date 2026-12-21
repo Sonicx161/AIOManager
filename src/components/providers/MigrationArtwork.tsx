@@ -38,10 +38,18 @@ const ARTWORK_CACHE_LIMIT = 600
 // Public metadata only: Cinemeta and the app's TMDB proxy, same paths MigrationTitleDetails
 // already uses. No source or destination credentials are involved.
 async function lookupArtwork(identity: ParsedWatchIdentity): Promise<ArtworkInfo | null> {
-    const { proxyFetch, TMDB_IMAGE_BASE } = await import('@/api/metadata/adapters/tmdb')
+    const { proxyFetch, TMDB_IMAGE_BASE, peekTmdbDetailsAsMeta } = await import('@/api/metadata/adapters/tmdb')
     if (identity.provider === 'tmdb') {
+        const mediaType = identity.type === 'movie' ? 'movie' : 'tv'
+        const numericId = Number(identity.value)
+        const warm = Number.isSafeInteger(numericId) && numericId > 0 ? peekTmdbDetailsAsMeta(numericId, mediaType) : null
+        if (warm) {
+            const poster = typeof warm.meta?.poster === 'string' ? warm.meta.poster : undefined
+            const imdbId = typeof warm.imdbId === 'string' && /^tt\d{5,}$/.test(warm.imdbId) ? warm.imdbId : undefined
+            return poster || imdbId ? { poster, imdbId } : null
+        }
         const data = await proxyFetch<{ poster_path?: string | null; external_ids?: { imdb_id?: string | null } }>(
-            `${identity.type === 'movie' ? 'movie' : 'tv'}/${identity.value}?append_to_response=external_ids`
+            `${mediaType}/${identity.value}?append_to_response=external_ids`
         )
         const poster = typeof data?.poster_path === 'string' && data.poster_path.startsWith('/') ? `${TMDB_IMAGE_BASE}/w500${data.poster_path}` : undefined
         const rawImdb = data?.external_ids?.imdb_id

@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { useSearchParams } from 'react-router-dom'
 import { useVaultStore } from '@/store/vaultStore'
 import { useAuthStore } from '@/store/authStore'
@@ -382,9 +383,11 @@ export function VaultPage() {
     const [isErasing, setIsErasing] = useState(false)
     const [desktopFilterOpen, setDesktopFilterOpen] = useState(true)
     const [mobileDetailId, setMobileDetailId] = useState<string | null>(null)
+    const [mobileFocusIndex, setMobileFocusIndex] = useState(0)
     const [mobileFilterOpen, setMobileFilterOpen] = useState(true)
     const [categorySort, setCategorySort] = useState<CategorySort>(loadCategorySort)
     const [entrySort, setEntrySort] = useState<EntrySort>(loadEntrySort)
+    const [isDesktopList, setIsDesktopList] = useState(() => typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches)
     const [searchParams, setSearchParams] = useSearchParams()
     const linkedKeyId = searchParams.get('key')
 
@@ -413,6 +416,15 @@ export function VaultPage() {
     useEffect(() => {
         localStorage.setItem(ENTRY_SORT_KEY, entrySort)
     }, [entrySort])
+
+    // Only the list matching the current breakpoint stays enabled, so the hidden
+    // virtualizer stops mounting and measuring overscan rows.
+    useEffect(() => {
+        const query = window.matchMedia('(min-width: 1024px)')
+        const update = () => setIsDesktopList(query.matches)
+        query.addEventListener('change', update)
+        return () => query.removeEventListener('change', update)
+    }, [])
 
     useEffect(() => {
         if (encryptionKey) {
@@ -495,6 +507,135 @@ export function VaultPage() {
         if (activeFilter.type === 'group') return activeFilter.name
         return activeFilter.id === 'all' ? 'Vault' : activeFilter.id === 'recent' ? 'Recent' : 'Expiring Soon'
     }, [activeFilter])
+
+    // Both key lists are virtualized: a large vault mounts only the rows in view
+    // instead of one button tree per entry, while every row keeps its identity.
+    const desktopListRef = useRef<HTMLDivElement>(null)
+    const mobileListRef = useRef<HTMLDivElement>(null)
+    const desktopVirtualizer = useVirtualizer({
+        count: visibleKeys.length,
+        getScrollElement: () => desktopListRef.current,
+        estimateSize: () => 68,
+        overscan: 8,
+        getItemKey: index => visibleKeys[index]?.id ?? index,
+        enabled: isDesktopList,
+    })
+    const mobileVirtualizer = useVirtualizer({
+        count: visibleKeys.length,
+        getScrollElement: () => mobileListRef.current,
+        estimateSize: () => 61,
+        overscan: 8,
+        getItemKey: index => visibleKeys[index]?.id ?? index,
+        enabled: !isDesktopList,
+    })
+
+    // A narrowed filter/search/sort starts the list at the top, before the reveal
+    // effect so a linked selection still scrolls its own row into view afterwards.
+    useEffect(() => {
+        desktopVirtualizer.scrollToOffset(0)
+        mobileVirtualizer.scrollToOffset(0)
+    }, [activeFilter, search, entrySort, desktopVirtualizer, mobileVirtualizer])
+
+    const focusJumpRef = useRef(0)
+    const focusRafRef = useRef(0)
+    const focusVirtualRow = (list: { current: HTMLDivElement | null }, index: number) => {
+        // Far jumps mount the target row a few frames after the scroll request,
+        // so retry briefly; a newer jump supersedes this one via the token.
+        const jump = ++focusJumpRef.current
+        let attempts = 0
+        const tryFocus = () => {
+            if (jump !== focusJumpRef.current) return
+            const row = list.current?.querySelector<HTMLElement>(`[data-index="${index}"]`)
+            if (row) {
+                row.focus({ preventScroll: true })
+                return
+            }
+            if (++attempts >= 6) return
+            focusRafRef.current = requestAnimationFrame(tryFocus)
+        }
+        focusRafRef.current = requestAnimationFrame(tryFocus)
+    }
+
+    useEffect(() => () => {
+        focusJumpRef.current++
+        cancelAnimationFrame(focusRafRef.current)
+    }, [])
+
+    // Reveal an external selection (/vault?key=) even when the row was never mounted.
+    // The list exists only while the filter menu is closed, so latch after a real scroll.
+    const revealedSelectionRef = useRef<string | null>(null)
+    useEffect(() => {
+        if (!selectedId || revealedSelectionRef.current === selectedId) return
+        if (!desktopListRef.current) return
+        const index = visibleKeys.findIndex(k => k.id === selectedId)
+        if (index < 0) return
+        desktopVirtualizer.scrollToIndex(index, { align: 'auto' })
+        revealedSelectionRef.current = selectedId
+    }, [selectedId, visibleKeys, desktopVirtualizer, desktopFilterOpen])
+
+    const handleDesktopKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        const el = event.target as HTMLElement | null
+        if (!el || el.isContentEditable || el.closest('input, textarea, select, [role="textbox"], [role="combobox"]')) return
+        if (visibleKeys.length === 0) return
+        // Arrow from the focused row when it is mounted, so focus and selection
+        // cannot diverge after the fallback tab stop moves them apart.
+        const row = el.closest<HTMLElement>('[data-index]')
+        const focusedIndex = row ? Number(row.dataset.index ?? -1) : -1
+        const current = focusedIndex >= 0
+            ? focusedIndex
+            : (selectedId ? visibleKeys.findIndex(k => k.id === selectedId) : -1)
+        let target: number
+        if (event.key === 'ArrowDown') target = current < 0 ? 0 : Math.min(visibleKeys.length - 1, current + 1)
+        else if (event.key === 'ArrowUp') target = current < 0 ? 0 : Math.max(0, current - 1)
+        else if (event.key === 'Home') target = 0
+        else if (event.key === 'End') target = visibleKeys.length - 1
+        else return
+        event.preventDefault()
+        const id = visibleKeys[target]?.id
+        if (!id) return
+        setSelectedId(id)
+        revealedSelectionRef.current = id
+        desktopVirtualizer.scrollToIndex(target, { align: 'auto' })
+        focusVirtualRow(desktopListRef, target)
+    }
+
+    const handleMobileKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (visibleKeys.length === 0) return
+        const target = event.target as HTMLElement | null
+        if (!target || target.isContentEditable || target.closest('input, textarea, select')) return
+        const row = target.closest<HTMLElement>('[data-index]')
+        if (!row) return
+        const current = Number(row.dataset.index ?? -1)
+        if (current < 0) return
+        let next: number
+        if (event.key === 'ArrowDown') next = Math.min(visibleKeys.length - 1, current + 1)
+        else if (event.key === 'ArrowUp') next = Math.max(0, current - 1)
+        else if (event.key === 'Home') next = 0
+        else if (event.key === 'End') next = visibleKeys.length - 1
+        else return
+        event.preventDefault()
+        mobileVirtualizer.scrollToIndex(next, { align: 'auto' })
+        focusVirtualRow(mobileListRef, next)
+    }
+
+    const desktopActiveIndex = useMemo(() => {
+        if (visibleKeys.length === 0) return -1
+        if (!selectedId) return 0
+        const index = visibleKeys.findIndex(k => k.id === selectedId)
+        return index >= 0 ? index : 0
+    }, [visibleKeys, selectedId])
+
+    const desktopVirtualItems = desktopVirtualizer.getVirtualItems()
+    // Keep one tab stop mounted even when the selected row is scrolled away.
+    const desktopTabStopIndex = desktopVirtualItems.some(item => item.index === desktopActiveIndex)
+        ? desktopActiveIndex
+        : (desktopVirtualItems[0]?.index ?? desktopActiveIndex)
+    // One roving tab stop for the mobile listbox, kept mounted when the focused
+    // row scrolls away; aria-selected follows actual focus so it is never dead.
+    const mobileVirtualItems = mobileVirtualizer.getVirtualItems()
+    const mobileTabStopIndex = mobileVirtualItems.some(item => item.index === mobileFocusIndex)
+        ? mobileFocusIndex
+        : (mobileVirtualItems[0]?.index ?? 0)
 
     const handleOpenAdd = useCallback(() => {
         setEditingKey(null)
@@ -819,7 +960,7 @@ export function VaultPage() {
                                 </div>
                             </div>
 
-                            <div className="flex-1 overflow-y-auto">
+                            <div ref={desktopListRef} onKeyDown={handleDesktopKeyDown} className="flex-1 overflow-y-auto">
                                 {visibleKeys.length === 0 && keys.length === 0 ? (
                                     <VaultEmptyState onAdd={handleOpenAdd} />
                                 ) : visibleKeys.length === 0 ? (
@@ -827,47 +968,59 @@ export function VaultPage() {
                                         {search ? 'No entries match your search.' : 'No entries in this group.'}
                                     </div>
                                 ) : (
-                                    visibleKeys.map(k => {
-                                        const isSelected = selected?.id === k.id
-                                        const h = health[k.id]
-                                        const providerLabel = getCompactProviderLabel(k)
-                                        const isExpiring = h?.status === 'active' && h.daysRemaining != null && h.daysRemaining <= 30
-                                        return (
-                                            <button
-                                                key={k.id}
-                                                data-theme-part="nav-item"
-                                                data-state={isSelected ? 'active' : 'inactive'}
-                                                onClick={() => setSelectedId(k.id)}
-                                                className={cn(
-                                                    "w-full text-left px-5 py-3.5 flex items-center gap-4 border-b border-l-2 border-border/40 transition-colors",
-                                                    isSelected ? 'border-l-border bg-muted/45' : 'border-l-transparent hover:bg-muted/40'
-                                                )}
-                                            >
-                                                <ProviderTile k={k} size={38} />
-                                                <div className="flex-1 min-w-0">
-                                                    <div className={`text-sm truncate ${isSelected ? 'font-semibold' : 'font-medium'}`}>
-                                                        {k.name}
+                                    <div role="listbox" aria-label="Vault entries" style={{ height: desktopVirtualizer.getTotalSize(), position: 'relative' }}>
+                                        {desktopVirtualItems.map(vItem => {
+                                            const k = visibleKeys[vItem.index]
+                                            if (!k) return null
+                                            const isSelected = selected?.id === k.id
+                                            const h = health[k.id]
+                                            const providerLabel = getCompactProviderLabel(k)
+                                            const isExpiring = h?.status === 'active' && h.daysRemaining != null && h.daysRemaining <= 30
+                                            return (
+                                                <button
+                                                    key={vItem.key}
+                                                    ref={desktopVirtualizer.measureElement}
+                                                    data-index={vItem.index}
+                                                    data-theme-part="nav-item"
+                                                    data-state={isSelected ? 'active' : 'inactive'}
+                                                    role="option"
+                                                    aria-selected={isSelected}
+                                                    tabIndex={vItem.index === desktopTabStopIndex ? 0 : -1}
+                                                    aria-setsize={visibleKeys.length}
+                                                    aria-posinset={vItem.index + 1}
+                                                    onClick={() => setSelectedId(k.id)}
+                                                    style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vItem.start}px)` }}
+                                                    className={cn(
+                                                        "w-full text-left px-5 py-3.5 flex items-center gap-4 border-b border-l-2 border-border/40 transition-colors",
+                                                        isSelected ? 'border-l-border bg-muted/45' : 'border-l-transparent hover:bg-muted/40'
+                                                    )}
+                                                >
+                                                    <ProviderTile k={k} size={38} />
+                                                    <div className="flex-1 min-w-0">
+                                                        <div className={`text-sm truncate ${isSelected ? 'font-semibold' : 'font-medium'}`}>
+                                                            {k.name}
+                                                        </div>
+                                                        <div className="text-xs text-muted-foreground truncate flex items-center gap-1.5">
+                                                            <StatusDot status={h?.status} daysRemaining={h?.daysRemaining} />
+                                                            {providerLabel && (
+                                                                <>
+                                                                    <span>{providerLabel}</span>
+                                                                    <span>·</span>
+                                                                </>
+                                                            )}
+                                                            <span>{getTimeAgo(new Date(k.updatedAt))}</span>
+                                                            {isExpiring && (
+                                                                <>
+                                                                    <span>·</span>
+                                                                    <span className="text-warning font-semibold">Rotate soon</span>
+                                                                </>
+                                                            )}
+                                                        </div>
                                                     </div>
-                                                    <div className="text-xs text-muted-foreground truncate flex items-center gap-1.5">
-                                                        <StatusDot status={h?.status} daysRemaining={h?.daysRemaining} />
-                                                        {providerLabel && (
-                                                            <>
-                                                                <span>{providerLabel}</span>
-                                                                <span>·</span>
-                                                            </>
-                                                        )}
-                                                        <span>{getTimeAgo(new Date(k.updatedAt))}</span>
-                                                        {isExpiring && (
-                                                            <>
-                                                                <span>·</span>
-                                                                <span className="text-warning font-semibold">Rotate soon</span>
-                                                            </>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </button>
-                                        )
-                                    })
+                                                </button>
+                                            )
+                                        })}
+                                    </div>
                                 )}
                             </div>
                         </>
@@ -980,7 +1133,7 @@ export function VaultPage() {
                     </div>
                 )}
 
-                <div className="flex-1 overflow-y-auto">
+                <div ref={mobileListRef} onKeyDown={handleMobileKeyDown} className="flex-1 overflow-y-auto">
                     {mobileFilterOpen ? (
                         <div className="space-y-5 p-4">
                             <div className="space-y-1">
@@ -1042,35 +1195,48 @@ export function VaultPage() {
                             {search ? 'No entries match your search.' : 'No entries in this group.'}
                         </div>
                     ) : (
-                        visibleKeys.map(k => {
-                            const h = health[k.id]
-                            const providerLabel = getCompactProviderLabel(k)
-                            const isExpiring = h?.status === 'active' && h.daysRemaining != null && h.daysRemaining <= 30
-                            return (
-                                <button
-                                    key={k.id}
-                                    data-theme-part="button"
-                                    onClick={() => setMobileDetailId(k.id)}
-                                    className="w-full text-left px-4 py-3 flex items-center gap-3 border-b border-border/40 hover:bg-muted/40 transition-colors"
-                                >
-                                    <ProviderTile k={k} size={36} />
-                                    <div className="flex-1 min-w-0">
-                                        <div className="text-sm font-medium truncate">{k.name}</div>
-                                        <div className="text-xs text-muted-foreground flex min-w-0 items-center gap-1.5 mt-0.5">
-                                            <StatusDot status={h?.status} daysRemaining={h?.daysRemaining} />
-                                            {providerLabel && (
-                                                <>
-                                                    <span className="truncate">{providerLabel}</span>
-                                                    <span>·</span>
-                                                </>
-                                            )}
-                                            <span className={cn("shrink-0", providerLabel ? "hidden min-[380px]:inline" : "inline")}>{getTimeAgo(new Date(k.updatedAt))}</span>
-                                            {isExpiring && <span className="shrink-0 text-warning font-semibold">· Rotate</span>}
+                        <div role="listbox" aria-label="Vault entries" style={{ height: mobileVirtualizer.getTotalSize(), position: 'relative' }}>
+                            {mobileVirtualItems.map(vItem => {
+                                const k = visibleKeys[vItem.index]
+                                if (!k) return null
+                                const h = health[k.id]
+                                const providerLabel = getCompactProviderLabel(k)
+                                const isExpiring = h?.status === 'active' && h.daysRemaining != null && h.daysRemaining <= 30
+                                return (
+                                    <button
+                                        key={vItem.key}
+                                        ref={mobileVirtualizer.measureElement}
+                                        data-index={vItem.index}
+                                        data-theme-part="button"
+                                        role="option"
+                                        aria-selected={vItem.index === mobileFocusIndex}
+                                        tabIndex={vItem.index === mobileTabStopIndex ? 0 : -1}
+                                        onFocus={() => setMobileFocusIndex(vItem.index)}
+                                        aria-setsize={visibleKeys.length}
+                                        aria-posinset={vItem.index + 1}
+                                        onClick={() => setMobileDetailId(k.id)}
+                                        style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vItem.start}px)` }}
+                                        className="w-full text-left px-4 py-3 flex items-center gap-3 border-b border-border/40 hover:bg-muted/40 transition-colors"
+                                    >
+                                        <ProviderTile k={k} size={36} />
+                                        <div className="flex-1 min-w-0">
+                                            <div className="text-sm font-medium truncate">{k.name}</div>
+                                            <div className="text-xs text-muted-foreground flex min-w-0 items-center gap-1.5 mt-0.5">
+                                                <StatusDot status={h?.status} daysRemaining={h?.daysRemaining} />
+                                                {providerLabel && (
+                                                    <>
+                                                        <span className="truncate">{providerLabel}</span>
+                                                        <span>·</span>
+                                                    </>
+                                                )}
+                                                <span className={cn("shrink-0", providerLabel ? "hidden min-[380px]:inline" : "inline")}>{getTimeAgo(new Date(k.updatedAt))}</span>
+                                                {isExpiring && <span className="shrink-0 text-warning font-semibold">· Rotate</span>}
+                                            </div>
                                         </div>
-                                    </div>
-                                </button>
-                            )
-                        })
+                                    </button>
+                                )
+                            })}
+                        </div>
                     )}
                 </div>
             </div>

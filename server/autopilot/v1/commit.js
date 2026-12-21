@@ -15,7 +15,8 @@ export const stableStringify = (value) => {
 }
 
 // Compares plaintext (never encrypted blobs: the random IV makes those always differ).
-export const addonListChanged = (storedKey, nextList) => storedKey !== stableStringify(nextList ?? null)
+// A null key has nothing to compare against, so the next list is not stringified.
+export const addonListChanged = (storedKey, nextList) => storedKey == null || storedKey !== stableStringify(nextList ?? null)
 
 export async function runFullRuleUpdate(conn, [activeUrlToSave, addonListToSave, now, ruleId, readVersion]) {
     if (addonListToSave == null) {

@@ -36,18 +36,29 @@ export async function captureAddonActionContext(): Promise<AddonActionContext | 
     }
 }
 
-export async function queryAddonActions(accountId: string, urlKeys: string[], ctx: AddonActionContext): Promise<AddonActionEntry[]> {
-    const res = await resilientFetch(`${ctx.base}/addon-actions/query`, {
-        method: 'POST',
-        headers: ctx.headers,
-        body: JSON.stringify({ accountId, urlKeys }),
-        timeout: 15000,
-    })
-    if (!res.ok) {
-        throw new Error(`Failed to read addon actions (${res.status})`)
-    }
-    const body = await res.json() as { actions?: AddonActionEntry[] }
-    return Array.isArray(body.actions) ? body.actions : []
+// Boot reconciles the same account/url-key set from several paths. Coalesce identical queries
+// (same server, account and key set) into one POST; different chunks keep their own request.
+const addonActionQueries = new Map<string, Promise<AddonActionEntry[]>>()
+
+export function queryAddonActions(accountId: string, urlKeys: string[], ctx: AddonActionContext): Promise<AddonActionEntry[]> {
+    const key = `${ctx.base}|${accountId}|${[...urlKeys].sort().join('\n')}`
+    const existing = addonActionQueries.get(key)
+    if (existing) return existing
+    const tracked = (async () => {
+        const res = await resilientFetch(`${ctx.base}/addon-actions/query`, {
+            method: 'POST',
+            headers: ctx.headers,
+            body: JSON.stringify({ accountId, urlKeys }),
+            timeout: 15000,
+        })
+        if (!res.ok) {
+            throw new Error(`Failed to read addon actions (${res.status})`)
+        }
+        const body = await res.json() as { actions?: AddonActionEntry[] }
+        return Array.isArray(body.actions) ? body.actions : []
+    })().finally(() => { addonActionQueries.delete(key) })
+    addonActionQueries.set(key, tracked)
+    return tracked
 }
 
 export async function postAddonActionDeletes(accountId: string, deletes: AddonDeleteAck[], ctx: AddonActionContext): Promise<void> {

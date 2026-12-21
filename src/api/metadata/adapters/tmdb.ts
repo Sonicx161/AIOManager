@@ -270,6 +270,7 @@ interface TmdbDetailsPayload {
     videos?: TmdbVideosPayload
     imdb_id?: string
     credits?: TmdbCreditsPayload
+    seasons?: Array<{ season_number: number; name?: string; episode_count?: number; air_date?: string; poster_path?: string | null; overview?: string }>
 }
 
 interface TmdbListItem {
@@ -418,6 +419,8 @@ export interface TmdbDetailsAsMetaResult {
     meta: Partial<CinemetaMeta>
     imdbId: string | null
     trailerYouTubeId: string | null
+    /** Series seasons already present in the details payload, so the season browser need not re-fetch tv/{id}. */
+    seasons?: SeasonInfo[]
 }
 
 const tmdbMetaCache = new TmdbLruCache<TmdbDetailsAsMetaResult>(150, TMDB_CACHE_TTL_MS)
@@ -925,6 +928,16 @@ async function loadEpisodeDetail(tmdbId: number, season: number, episode: number
 
 export async function fetchSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<SeasonInfo[]> {
     if (signal?.aborted) return []
+    // The consolidated details call already carries seasons[]; reuse it (or the request
+    // already in flight) instead of asking TMDB for tv/{id} a second time.
+    const detailsKey = tmdbCacheKey('meta', 'tv', tmdbId)
+    const warmDetails = tmdbMetaCache.get(detailsKey)
+    if (warmDetails?.seasons && warmDetails.seasons.length > 0) return warmDetails.seasons
+    const pendingDetails = tmdbInflight.get(detailsKey) as Promise<TmdbDetailsAsMetaResult> | undefined
+    if (pendingDetails) {
+        const shared = await withCallerAbort(pendingDetails, signal).catch(() => null)
+        if (shared?.seasons && shared.seasons.length > 0) return shared.seasons
+    }
     const key = tmdbCacheKey('seasons', tmdbId)
     return withAbortSentinel(
         cachedTmdbCall(tmdbSeasonsListCache, key, sharedSignal => loadSeasonsList(tmdbId, sharedSignal), value => value.length > 0, signal),
@@ -932,13 +945,8 @@ export async function fetchSeasonsList(tmdbId: number, signal?: AbortSignal): Pr
     )
 }
 
-async function loadSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<SeasonInfo[]> {
-    const data = await proxyFetch<{ seasons?: Array<{ season_number: number; name?: string; episode_count?: number; air_date?: string; poster_path?: string | null; overview?: string }> }>(
-        `tv/${tmdbId}`,
-        signal
-    )
-    if (!data?.seasons) return []
-    return data.seasons
+const mapTmdbSeasons = (rows: Array<{ season_number: number; name?: string; episode_count?: number; air_date?: string; poster_path?: string | null; overview?: string }> | undefined): SeasonInfo[] =>
+    (rows ?? [])
         .filter(s => s && typeof s.season_number === 'number' && s.season_number >= 0)
         .map(s => ({
             seasonNumber: s.season_number,
@@ -949,6 +957,13 @@ async function loadSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<Se
             overview: s.overview,
         }))
         .sort((a, b) => b.seasonNumber - a.seasonNumber)
+
+async function loadSeasonsList(tmdbId: number, signal?: AbortSignal): Promise<SeasonInfo[]> {
+    const data = await proxyFetch<{ seasons?: Array<{ season_number: number; name?: string; episode_count?: number; air_date?: string; poster_path?: string | null; overview?: string }> }>(
+        `tv/${tmdbId}`,
+        signal
+    )
+    return mapTmdbSeasons(data?.seasons)
 }
 
 
@@ -1004,12 +1019,26 @@ export async function searchCinemeta(query: string, signal?: AbortSignal, mediaT
     }
 }
 
+/** What the consolidated details call already knows about a title, without issuing a request. */
+export function peekTmdbDetailsAsMeta(tmdbId: number, mediaType: TmdbMediaType): TmdbDetailsAsMetaResult | null {
+    return tmdbMetaCache.get(tmdbCacheKey('meta', mediaType, tmdbId)) ?? null
+}
+
 export async function fetchTmdbImdbId(
     tmdbId: number,
     mediaType: TmdbMediaType,
     signal?: AbortSignal
 ): Promise<string | null> {
     if (signal?.aborted) return null
+    // details appends external_ids, so its cache/in-flight request answers this for free.
+    const detailsKey = tmdbCacheKey('meta', mediaType, tmdbId)
+    const warmDetails = tmdbMetaCache.get(detailsKey)
+    if (warmDetails?.imdbId) return warmDetails.imdbId
+    const pendingDetails = tmdbInflight.get(detailsKey) as Promise<TmdbDetailsAsMetaResult> | undefined
+    if (pendingDetails) {
+        const shared = await withCallerAbort(pendingDetails, signal).catch(() => null)
+        if (shared?.imdbId) return shared.imdbId
+    }
     const key = tmdbCacheKey('imdb', mediaType, tmdbId)
     return withAbortSentinel(cachedTmdbCall(tmdbImdbIdCache, key, async sharedSignal => {
         const data = await proxyFetch<{ imdb_id?: string }>(`${mediaType}/${tmdbId}/external_ids`, sharedSignal)
@@ -1344,6 +1373,7 @@ async function loadTmdbDetailsAsMeta(
         meta,
         imdbId: data.external_ids?.imdb_id ?? data.imdb_id ?? null,
         trailerYouTubeId: trailerKey ?? null,
+        ...(mediaType === 'tv' && data.seasons ? { seasons: mapTmdbSeasons(data.seasons) } : {}),
     }
 }
 

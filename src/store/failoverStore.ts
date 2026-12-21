@@ -704,6 +704,8 @@ async function accountsAwaitingRestore(apiPath: string, syncToken: string, syncU
     return new Set(await drainPendingAccountTombstoneLifts((path, init) => fetch(`${apiPath}${path}`, { ...init, headers: { 'x-sync-password': syncToken, 'x-sync-user': syncUser } })))
 }
 
+const RULE_SYNC_BATCH_LIMIT = 100
+
 const syncRulesToServerBatch = async (rules: FailoverRule[]): Promise<RuleBatchOutcome> => {
     const outcome: RuleBatchOutcome = { restored: [], failed: {}, rateLimited: null }
     if (rules.length === 0) return outcome
@@ -2138,8 +2140,10 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
     syncRulesForAccount: async (accountId: string) => {
         const rules = get().rules.filter(r => r.accountId === accountId)
-        for (const rule of rules) {
-            await syncRuleToServer(rule)
+        // Two serial HTTP round trips per rule become one batched request per
+        // server-sized chunk; per-rule failures still stay local-only.
+        for (let i = 0; i < rules.length; i += RULE_SYNC_BATCH_LIMIT) {
+            await syncRulesToServerBatch(rules.slice(i, i + RULE_SYNC_BATCH_LIMIT))
         }
         // reconcile server active set so stale rules from another profile get deactivated
         if (failoverHydrated) {

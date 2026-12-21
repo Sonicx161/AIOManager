@@ -8,6 +8,7 @@
 
 import localforage from 'localforage'
 import { deduped } from './request-dedupe.ts'
+import { fetchCinemetaDetail } from './cinemeta-cache.ts'
 
 export interface MetaVideo {
     id: string
@@ -101,14 +102,16 @@ async function fetchVideosOnce(base: string): Promise<MetaVideo[] | null> {
     }
 
     try {
-        const ctrl = new AbortController()
-        const t = setTimeout(() => ctrl.abort(), 10000)
-        const res = await fetch(`https://v3-cinemeta.strem.io/meta/series/${base}.json`, { signal: ctrl.signal }).finally(() => clearTimeout(t))
-        if (!res.ok) return null
-        const json = await res.json()
-        const raw = json?.meta?.videos
+        // Shared Cinemeta cache: single-flight, durable rows and backoff for free.
+        const meta = await fetchCinemetaDetail(base, 'series')
+        const raw = meta?.videos
         if (!Array.isArray(raw)) return null
-        const videos = sortMetaVideos(raw)
+        const videos = sortMetaVideos(raw.map(v => ({
+            id: typeof v.id === 'string' ? v.id : '',
+            season: typeof v.season === 'number' ? v.season : null,
+            episode: typeof v.episode === 'number' ? v.episode : null,
+            released: typeof v.released === 'string' ? v.released : null,
+        })).filter(v => v.id))
 
         if (metaCache.size >= META_CACHE_MAX) {
             const oldest = [...metaCache.entries()].sort((a, b) => a[1].ts - b[1].ts).slice(0, metaCache.size - META_CACHE_MAX + 1)

@@ -11,6 +11,8 @@
 // authoritative WHEN populated; Stremio leaves it empty/zero for some watch patterns, so callers
 // must treat an empty result as "no data", not "nothing watched".
 
+import { bytesToBase64 } from './base64.ts'
+
 export interface DecodedBitfield {
     videoId: string
     length: number
@@ -167,12 +169,6 @@ export async function resolveWatchedEpisodeIndices(watched: string, videos: read
     const result = alignWatchedField(field, videos)
     if (result.kind === 'bits') return result.indices
     return null
-}
-
-function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
-    let bin = ''
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
-    return btoa(bin)
 }
 
 async function deflateRaw(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {

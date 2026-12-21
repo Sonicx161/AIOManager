@@ -1,5 +1,6 @@
 import { AVATAR_GIF_CAP_BYTES, gifScreenSize } from './avatar-export.ts'
 import { shrinkGifBytesOffMain } from './avatar-gif-worker-client.ts'
+import { bytesToBase64 } from './base64.ts'
 
 const MAGIC_BYTES: Record<string, number[]> = {
     'image/jpeg': [0xFF, 0xD8, 0xFF],
@@ -91,12 +92,7 @@ function fileToDataUrl(file: File): Promise<string> {
 }
 
 function dataUrlFromArrayBuffer(buf: ArrayBuffer, mime: string): string {
-    const bytes = new Uint8Array(buf)
-    let binary = ''
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i])
-    }
-    return `data:${mime};base64,${btoa(binary)}`
+    return `data:${mime};base64,${bytesToBase64(new Uint8Array(buf))}`
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {

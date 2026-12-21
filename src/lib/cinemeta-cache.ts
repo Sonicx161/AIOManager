@@ -78,6 +78,8 @@ export interface CinemetaMeta {
     galleryBackdrops?: string[]
     watchProviders?: Array<{ name: string; logo?: string }>
     tmdbId?: number
+    /** Raw episode/video rows, kept for the watched-bitfield index that needs their order. */
+    videos?: Array<Record<string, unknown>>
 }
 
 interface CinemetaCacheEntry {
@@ -265,6 +267,35 @@ const directCinemetaMeta = async (imdbId: string, mediaType: string): Promise<{ 
     // calling it 404 would record a five minute miss and a persisted absence.
     if (typeof name === 'string' && name.trim()) return { status: 200, meta: raw as Record<string, unknown> }
     return { status: 502, meta: null }
+}
+
+// Catalog search has no batch route, so it gets the same in-flight sharing and a short TTL
+// instead of every component re-fetching the same query directly.
+const CINEMETA_SEARCH_TTL_MS = 5 * 60 * 1000
+const CINEMETA_SEARCH_MAX = 500
+const cinemetaSearchCache = new Map<string, { at: number; metas: Array<Record<string, unknown>> }>()
+const cinemetaSearchInFlight = new Map<string, Promise<Array<Record<string, unknown>>>>()
+
+export async function searchCinemetaCatalog(query: string, mediaType: string): Promise<Array<Record<string, unknown>>> {
+    const trimmed = query.trim()
+    if (!trimmed) return []
+    const key = `${mediaType}:${trimmed.toLowerCase()}`
+    const cached = cinemetaSearchCache.get(key)
+    if (cached && Date.now() - cached.at < CINEMETA_SEARCH_TTL_MS) return cached.metas
+    const pending = cinemetaSearchInFlight.get(key)
+    if (pending) return pending
+    const request = (async () => {
+        const res = await fetch(`${CINEMETA_DIRECT_BASE}/catalog/${mediaType}/top/search=${encodeURIComponent(trimmed)}.json`, { signal: AbortSignal.timeout(8000) })
+        if (!res.ok) return []
+        const data = await res.json().catch(() => null)
+        const metas = (Array.isArray(data?.metas) ? data.metas : []).filter((m: unknown): m is Record<string, unknown> => !!m && typeof m === 'object')
+        setBounded(cinemetaSearchCache, key, { at: Date.now(), metas }, CINEMETA_SEARCH_MAX)
+        return metas
+    })().catch(() => []).finally(() => {
+        cinemetaSearchInFlight.delete(key)
+    })
+    cinemetaSearchInFlight.set(key, request)
+    return request
 }
 
 // Direct fetches run through a small pool. When every request of a full round fails the
@@ -514,6 +545,7 @@ async function fetchCinemetaUncached(imdbId: string, mediaType: string, interact
             originalLanguage: typeof raw.language === 'string' ? raw.language : undefined,
             productionCompanies: Array.isArray(raw.production_companies) ? raw.production_companies.map(String) : undefined,
             tmdbId: typeof raw.moviedb_id === 'number' ? raw.moviedb_id : undefined,
+            videos: Array.isArray(raw.videos) ? raw.videos as Array<Record<string, unknown>> : undefined,
         }
 
         remember(imdbId, meta)

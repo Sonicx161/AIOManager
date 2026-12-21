@@ -3,12 +3,12 @@
 export function bytesToBase64(bytes: Uint8Array): string {
     const native = bytes as Uint8Array & { toBase64?: () => string }
     if (typeof native.toBase64 === 'function') return native.toBase64()
-    let binary = ''
     const chunkSize = 0x8000
+    const parts: string[] = []
     for (let i = 0; i < bytes.length; i += chunkSize) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize) as unknown as number[]))
     }
-    return btoa(binary)
+    return btoa(parts.join(''))
 }
 
 export function base64ToBytes(encoded: string): Uint8Array {
