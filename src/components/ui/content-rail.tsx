@@ -81,6 +81,7 @@ export const ContentRailCard = memo(function ContentRailCard({
                 <Poster
                     src={poster}
                     alt={title}
+                    name={title}
                     itemId={itemId}
                     itemType={itemType}
                     sizes="(min-width: 640px) 152px, 135px"

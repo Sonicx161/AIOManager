@@ -20,21 +20,37 @@ let _pending = false
 let _timer: unknown = null
 let _attempts = 0
 let _rejectedHubs: string[] = []
+// Bumped by every canonical outcome so the timer can tell whether the run it
+// just awaited already counted its own retry.
+let _rejectionSeq = 0
 
 const MAX_ATTEMPTS = 5
 
+function sameHubSet(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((hub, i) => hub === b[i])
+}
+
+function sortedHubs(hubs: readonly string[]): string[] {
+    return [...new Set(hubs)].sort()
+}
 
 function armRepublishTimer(delayMs: number) {
     if (_timer !== null) return
     _timer = host.schedule(async () => {
         _timer = null
         if (!host.isAuthenticated()) { _pending = false; _attempts = 0; return }
+        const seq = _rejectionSeq
         try {
             await host.runRepublish()
         } catch {}
-        if (_pending && _attempts < MAX_ATTEMPTS) {
+        // A run that reported a rejection already counted its retry; count here
+        // only otherwise, so a failing retry still backs off exactly once.
+        if (_pending && _rejectionSeq === seq) {
             _attempts += 1
-            armRepublishTimer(Math.min(5000 * _attempts, 30000))
+            if (_attempts >= MAX_ATTEMPTS) _pending = false
+        }
+        if (_pending && _attempts < MAX_ATTEMPTS) {
+            armRepublishTimer(Math.min(5000 * Math.max(_attempts, 1), 30000))
         }
     }, delayMs)
 }
@@ -73,11 +89,11 @@ export function learnServerCredentialedAccounts(next: unknown, platforms?: unkno
     if (host.setPrevPlatforms) {
         if (nextPlatforms) {
             const prevPlatforms = host.getPrevPlatforms?.() ?? null
-            if (!samePlatformSummary(prevPlatforms, nextPlatforms)) {
-                changed = true
-                host.setPrevPlatforms(nextPlatforms)
-            } else if (prevPlatforms === null) {
+            if (prevPlatforms === null) {
                 // Null -> known (even empty) is adopted without forcing a republish.
+                host.setPrevPlatforms(nextPlatforms)
+            } else if (!samePlatformSummary(prevPlatforms, nextPlatforms)) {
+                changed = true
                 host.setPrevPlatforms(nextPlatforms)
             }
         } else if ((host.getPrevPlatforms?.() ?? null) !== null) {
@@ -107,22 +123,45 @@ export function consumeForceFlag(): boolean {
 
 export function resetRepublishAttempts() {
     _attempts = 0
+    // A confirmed push ends the current rejection episode: a later rejection of
+    // the same hubs is a new episode and earns a fresh retry budget.
+    _rejectedHubs = []
 }
 
-// Arm the force flag so a rejected canonical hub is retried past the skip gate.
-// The retry budget resets only for a genuinely new hub set.
+// Arm the force flag so a rejected hub is retried past the skip gate. A new hub
+// set resets the budget; a permanently rejected set stops forcing at MAX_ATTEMPTS.
 export function noteCanonicalRejected(rejectedHubs: readonly string[] = []) {
-    _pending = true
-    const next = [...new Set(rejectedHubs)].sort()
-    const isNew = next.length !== _rejectedHubs.length || next.some((hub, i) => hub !== _rejectedHubs[i])
+    const next = sortedHubs(rejectedHubs)
+    const isNew = !sameHubSet(next, _rejectedHubs)
     _rejectedHubs = next
-    if (isNew) _attempts = 0
+    _rejectionSeq += 1
+    if (next.length === 0) {
+        _pending = false
+        _attempts = 0
+        return
+    }
+    if (isNew) {
+        _attempts = 0
+        _pending = true
+        return
+    }
+    _attempts += 1
+    _pending = _attempts < MAX_ATTEMPTS
+    if (!_pending && _timer !== null) {
+        // Budget spent: drop any retry armed for this hub set.
+        host.cancel(_timer)
+        _timer = null
+    }
 }
 
-// Only certify a pushed state whose canonical part the server accepted. Advancing the
-// hash after a rejection would make the skip gate suppress the retry.
+// Certify only a state whose canonical part was accepted, so an exhausted hub
+// set (a permanent rejection) stops forcing pushes and the skip gate resumes.
+// Call after noteCanonicalRejected so the attempt just made is counted.
 export function nextPushedHash(previous: string | null, stateHash: string, rejectedHubs: readonly string[]): string | null {
-    return rejectedHubs.length > 0 ? previous : stateHash
+    if (rejectedHubs.length === 0) return stateHash
+    const sorted = sortedHubs(rejectedHubs)
+    const exhausted = sameHubSet(sorted, _rejectedHubs) && _attempts >= MAX_ATTEMPTS
+    return exhausted ? stateHash : previous
 }
 
 export function clearRepublishState() {
@@ -131,4 +170,5 @@ export function clearRepublishState() {
     _pending = false
     _attempts = 0
     _rejectedHubs = []
+    _rejectionSeq = 0
 }

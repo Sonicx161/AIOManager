@@ -29,6 +29,63 @@ async function migrateKvStoreColumns(log = console) {
 // kinds like 'native' or 'hydra-outbound' describe the driver, so they are never stored.
 const RULE_PLATFORM_TYPES = `('stremio', 'nuvio', 'hydra', 'fusion')`
 
+// account_id is client-generated, so a backup import can reuse it in another sync
+// id; key the canonical row by owner too, upgrading older single-column keys.
+async function ensureCanonicalAddonCompositeKey(log = console) {
+    const table = 'account_canonical_addons'
+    if (db.type === 'sqlite') {
+        const columns = await db.query(`PRAGMA table_info(${table})`)
+        if (columns.length === 0) return
+        const pk = columns.filter(column => Number(column.pk) > 0)
+        if (pk.length !== 1 || pk[0].name !== 'account_id') return
+        await db.tx(async (tx) => {
+            // A crashed boot can leave the rebuild table behind; SQLite DDL is
+            // transactional, so this is defensive and makes the rebuild self-healing.
+            await tx.run(`DROP TABLE IF EXISTS ${table}_v2`)
+            await tx.run(`CREATE TABLE ${table}_v2 (
+                account_id TEXT NOT NULL,
+                sync_user TEXT NOT NULL DEFAULT '',
+                addon_list TEXT,
+                updated_at BIGINT,
+                review_hold TEXT,
+                PRIMARY KEY (sync_user, account_id)
+            )`)
+            await tx.run(`INSERT INTO ${table}_v2 (account_id, sync_user, addon_list, updated_at, review_hold)
+                SELECT account_id, COALESCE(sync_user, ''), addon_list, updated_at, review_hold FROM ${table}`)
+            await tx.run(`DROP TABLE ${table}`)
+            await tx.run(`ALTER TABLE ${table}_v2 RENAME TO ${table}`)
+            await tx.run(`CREATE INDEX IF NOT EXISTS idx_canonical_addons_sync_user ON ${table} (sync_user)`)
+            await tx.run(`CREATE INDEX IF NOT EXISTS idx_canonical_addons_sync_user_updated ON ${table} (sync_user, updated_at DESC, account_id)`)
+        })
+        log.info({ category: 'Database' }, `Migrated ${table} to PRIMARY KEY (sync_user, account_id)`)
+        return
+    }
+    const pkQuery = `
+        SELECT a.attname AS column_name
+        FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = to_regclass($1) AND i.indisprimary
+    `
+    const pk = await db.query(pkQuery, [table])
+    if (pk.length !== 1 || pk[0].column_name !== 'account_id') return
+    const migrated = await db.tx(async (tx) => {
+        // Serialize concurrent boots: the loser must re-check the key under the lock
+        // instead of dropping a constraint the winner already replaced.
+        await tx.run(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`)
+        const lockedPk = await tx.query(pkQuery, [table])
+        if (lockedPk.length !== 1 || lockedPk[0].column_name !== 'account_id') return false
+        await tx.run(`UPDATE ${table} SET sync_user = '' WHERE sync_user IS NULL`)
+        await tx.run(`ALTER TABLE ${table} ALTER COLUMN sync_user SET NOT NULL`)
+        const constraint = await tx.get(`SELECT conname FROM pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'p'`, [table])
+        if (constraint?.conname) {
+            await tx.run(`ALTER TABLE ${table} DROP CONSTRAINT "${String(constraint.conname).replace(/"/g, '""')}"`)
+        }
+        await tx.run(`ALTER TABLE ${table} ADD PRIMARY KEY (sync_user, account_id)`)
+        return true
+    })
+    if (migrated) log.info({ category: 'Database' }, `Migrated ${table} to PRIMARY KEY (sync_user, account_id)`)
+}
+
 // Legacy NULL rows: an unbound Stremio-keyed row becomes 'stremio', a bound row takes
 // its connection's platform, and everything else stays NULL and repairable.
 async function backfillRulePlatforms(log) {
@@ -509,11 +566,12 @@ export async function initializeDatabase(fastify) {
 
     await ensureTable('account_canonical_addons', `
       CREATE TABLE IF NOT EXISTS account_canonical_addons (
-        account_id TEXT PRIMARY KEY,
-        sync_user TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        sync_user TEXT NOT NULL DEFAULT '',
         addon_list TEXT,
         updated_at BIGINT,
-        review_hold TEXT
+        review_hold TEXT,
+        PRIMARY KEY (sync_user, account_id)
       );
     `, [
         `CREATE INDEX IF NOT EXISTS idx_canonical_addons_sync_user ON account_canonical_addons (sync_user)`,
@@ -523,6 +581,7 @@ export async function initializeDatabase(fastify) {
         updated_at: 'ALTER TABLE account_canonical_addons ADD COLUMN updated_at BIGINT',
         review_hold: 'ALTER TABLE account_canonical_addons ADD COLUMN review_hold TEXT',
     }, ['account_id'])
+    await ensureCanonicalAddonCompositeKey(fastify.log)
 
     // Destination policies for every account, including hubs read live through a Stremio credential.
     await ensureTable('account_addon_destinations', `

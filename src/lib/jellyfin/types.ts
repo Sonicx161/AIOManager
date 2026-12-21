@@ -245,7 +245,7 @@ export interface JellyfinRemoteDevice {
     isPlaying: boolean
     /** True only while a playing session reports PlayState.IsPaused. */
     isPaused?: boolean
-    /** Recent activity reported by the server; false when the session looks stale. */
+    /** Reachable cast target: explicit IsActive, live playback, or recent activity within the idle window. */
     online: boolean
 }
 

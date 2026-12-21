@@ -526,11 +526,11 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
                 if (idx >= 0 && !addons[idx].destinations) addons[idx].destinations = migratedDestinations
             }
         }
-        // Upsert first so the write always lands; the update is scoped to sync_user
-        // so another owner's row (account_id is the PK) is never overwritten.
+        // Upsert first so the write always lands; the key is (sync_user, account_id)
+        // so another owner's row for the same account id is never overwritten.
         await tx.run(
             db.type === 'postgres'
-                ? 'INSERT INTO account_canonical_addons (account_id, sync_user, updated_at) VALUES ($1, $2, $3) ON CONFLICT (account_id) DO NOTHING'
+                ? 'INSERT INTO account_canonical_addons (account_id, sync_user, updated_at) VALUES ($1, $2, $3) ON CONFLICT (sync_user, account_id) DO NOTHING'
                 : 'INSERT OR IGNORE INTO account_canonical_addons (account_id, sync_user, updated_at) VALUES ($1, $2, $3)',
             [accountId, syncUser, now]
         )

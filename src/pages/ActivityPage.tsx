@@ -586,8 +586,6 @@ export function ActivityPage() {
         setDetailItem(item)
     }, [])
 
-    const handleFeedRefresh = useCallback(() => fetchActivity(), [fetchActivity])
-
     // Deep-link sync with the detail modal's URL params. Opening the modal
     // pushes ?detail=… (handled inside ActivityDetailModal); this covers the
     // other direction: entering /activity with ?detail=… opens the modal
@@ -1253,7 +1251,6 @@ export function ActivityPage() {
                     onToggleSelect={handleFeedToggleSelect}
                     onDelete={handleFeedDelete}
                     onOpenDetail={handleOpenDetail}
-                    onRefresh={handleFeedRefresh}
                 />
             )}
 

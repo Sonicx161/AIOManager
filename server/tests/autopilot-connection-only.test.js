@@ -179,7 +179,7 @@ test('Nuvio preserves canonical members and prunes legacy provider removals', as
 
         // Legacy fallback: with no canonical row the stored snapshot is the base, so
         // a provider removal of enabled non-chain C is still pruned from write and snapshot.
-        await db.run('DELETE FROM account_canonical_addons WHERE account_id = $1', [ACCOUNT])
+        await db.run('DELETE FROM account_canonical_addons WHERE account_id = $1 AND sync_user = $2', [ACCOUNT, OWNER])
         live = live.filter(r => norm(r.url) !== norm(C))
         health.set(A, { state: 'DOWN', goodStreak: 0, badStreak: 2 })
         clock += 61_000

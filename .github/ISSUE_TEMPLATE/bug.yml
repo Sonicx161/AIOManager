@@ -14,8 +14,10 @@ body:
     id: version
     attributes:
       label: Version
-      description: What version are you using? The version number can be seen at the bottom of your AIOManager page.
-      placeholder: v2.0.0
+      description: |
+        The exact version plus commit/build tag. You can find the version and commit hash at the bottom of the AIOManager page.
+        For example `v2.1.0 (edge/beta)` or `v2.0.2 (main)`.
+      placeholder: "v2.1.0 (edge/beta) or v2.0.2 (main)"
     validations:
       required: true
   - type: dropdown
@@ -53,9 +55,32 @@ body:
     validations:
       required: true
   - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A numbered list of exactly what you did, in order, so we can reproduce it.
+      placeholder: |
+        1. Open Activity
+        2. Tap a watched movie
+        3. ...
+      render: text
+    validations:
+      required: true
+  - type: textarea
     id: logs
     attributes:
       label: Relevant log output
       description: Please copy and paste any relevant log output. This will be automatically formatted into code, so no need for backticks.
       placeholder: Feel free to leave empty if not applicable.
       render: shell
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched open and closed GitHub issues for an existing report of this problem.
+          required: true
+        - label: I confirmed this reproduces on the latest version (edge/beta), or I noted the version I am on above.
+          required: true
+        - label: I included the relevant console/server logs above, or confirmed that none appeared.
+          required: true

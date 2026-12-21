@@ -447,7 +447,10 @@ export function computeMetrics(
         // 5. Trending (Last 14d). A wider window keeps the rail useful on quiet days.
         if (hTime > fourteenDaysMs) {
             if (!trendingItems[h.itemId]) trendingItems[h.itemId] = { count: 0, item: h }
-            trendingItems[h.itemId].count++
+            const trending = trendingItems[h.itemId]
+            trending.count++
+            // First event may carry no poster; a later one can fill it in without mutating stored history.
+            if (!trending.item.poster?.trim() && h.poster?.trim()) trending.item = { ...trending.item, poster: h.poster }
         }
 
         // 6. Content Stats & Abandoned
@@ -462,6 +465,8 @@ export function computeMetrics(
             }
         }
         const cs = contentStats[h.itemId]
+        // Same first-event trap as Trending: keep the first non-empty poster seen.
+        if (!cs.item.poster?.trim() && h.poster?.trim()) cs.item = { ...cs.item, poster: h.poster }
         cs.count++
         const epIdentity = h.season !== undefined && h.episode !== undefined
             ? `s${h.season}:e${h.episode}`
@@ -479,9 +484,14 @@ export function computeMetrics(
         if (h.timestamp < cs.firstSeen) cs.firstSeen = h.timestamp
         if (h.timestamp > cs.lastSeen) cs.lastSeen = h.timestamp
 
-        if (h.progress > 0 && h.progress < 15 && hTime < thirtyDaysMs && h.poster) {
-            if (h.type === 'movie') abandonedMovies.push(h)
-            else abandonedSeries.push(h)
+        if (h.progress > 0 && h.progress < 15 && hTime < thirtyDaysMs) {
+            // Fall back to the item poster already learned for this title instead of dropping it.
+            const poster = h.poster?.trim() ? h.poster : cs.item.poster
+            if (poster) {
+                const entry = poster === h.poster ? h : { ...h, poster }
+                if (h.type === 'movie') abandonedMovies.push(entry)
+                else abandonedSeries.push(entry)
+            }
         }
     })
 

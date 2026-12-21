@@ -10,11 +10,58 @@ body:
         *To prevent duplicates be sure to search for existing feature requests first.*
 
         **Please note:** AIOManager is feature complete. Suggestions are read but not scheduled; additions happen when the maintainer has interest or time. If you'd like something built, pull requests are welcome.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: |
+        The exact version you are running. You can find the version and commit hash at the bottom of the AIOManager page.
+        `v2.1.0` is the beta/edge line; `v2.0.x` is the main line.
+      placeholder: "v2.1.0 (edge/beta) or v2.0.2 (main)"
+    validations:
+      required: true
+  - type: dropdown
+    id: instance
+    attributes:
+      label: Instance
+      description: What instance are you using? Beta instances run pre-release builds.
+      multiple: false
+      options:
+        - Selfhosted instance
+        - Elfhosted
+        - Midnight's
+        - Yeb's
+        - Kuu's
+        - "Ibby's (beta)"
+        - "Kuu's (beta)"
+        - "Yeb's (beta)"
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Browser, device and OS, plus any connected platforms (Stremio, Nuvio, Jellyfin/RealFin, ...).
+      placeholder: "Safari on iPhone 15 / iOS 18, connected to Stremio and Jellyfin"
+    validations:
+      required: true
   - type: textarea
     id: feature-description
     attributes:
       label: Feature description
-      description: Describe your suggestion. Detailed descriptions with context are easier to evaluate.
+      description: What problem does this solve, and what exact behavior do you want?
       placeholder: My detailed feature suggestion...
     validations:
       required: true
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the latest version and the existing AIOManager UI/settings to confirm this feature does not already exist.
+          required: true
+        - label: I searched open and closed GitHub issues for duplicates.
+          required: true
+        - label: I understand AIOManager is feature-complete and suggestions are not guaranteed to be scheduled.
+          required: true

@@ -5,7 +5,7 @@ import { encrypt } from '../crypto.js'
 import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
 import { getCachedAuth, setCachedAuth, hashAuthPassword, passwordCacheKey } from '../state.js'
 import { timingSafeEqual } from '../auth.js'
-import { listStremioCredentialedAccountIds } from '../lib/stremio-credentials.js'
+import { listStremioCredentialedAccountIds, listServerCredentialSummary } from '../lib/stremio-credentials.js'
 import { verifySyncPassword, upgradeLegacyPasswordHash } from '../lib/sync-password.js'
 import { deleteAccountActivity, tombstonedAccountIds, withAccountWriteLock } from '../lib/account-tombstones.js'
 import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount, readActivityCount } from '../lib/activity-counts.js'
@@ -827,7 +827,13 @@ export function registerActivityRoutes(fastify, activityEngine) {
             // A rotated or removed credential must not keep an old meta fingerprint.
             activityEngine.invalidateMetaState?.(syncUser, requestedAccountIds)
 
-            return { synced: upserted, skipped, pruned, ...(rejected.length > 0 ? { rejected } : {}), serverStremioCredentialedAccounts: await listStremioCredentialedAccountIds(syncUser, conn) }
+            // Both summaries are authoritative: the client adopts them as its previous
+            // platform set, so omitting one would retrigger a canonical republish.
+            return {
+                synced: upserted, skipped, pruned, ...(rejected.length > 0 ? { rejected } : {}),
+                serverStremioCredentialedAccounts: await listStremioCredentialedAccountIds(syncUser, conn),
+                serverCredentialedPlatforms: await listServerCredentialSummary(syncUser, conn),
+            }
         })
     })
 }

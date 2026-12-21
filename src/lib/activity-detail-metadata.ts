@@ -51,6 +51,73 @@ export function mergeDetailMetaFromCinemeta(prev: CinemetaMeta | null, cinemeta:
     return fillMissing(prev ?? {}, cinemeta) as CinemetaMeta
 }
 
+/** Detail item id split into its provider identity; an episode suffix is dropped. */
+export type ParsedDetailItemId =
+    | { kind: 'imdb'; imdbId: string }
+    | { kind: 'tmdb'; tmdbId: number }
+    | { kind: 'tvdb'; tvdbId: number }
+    | { kind: 'other' }
+
+/** Activity ids can look like `tt1234567:1:14`, `tmdb:1234:1:14` or `tvdb:1234:1:14`. */
+export function parseDetailItemId(itemId: string): ParsedDetailItemId {
+    const value = typeof itemId === 'string' ? itemId.trim() : ''
+    const imdb = value.match(/^(tt\d+)(?::\d+(?::\d+)?)?$/i)
+    if (imdb) return { kind: 'imdb', imdbId: imdb[1].toLowerCase() }
+    const tmdb = value.match(/^tmdb:(\d+)(?::\d+(?::\d+)?)?$/i)
+    if (tmdb) {
+        const id = Number(tmdb[1])
+        if (Number.isSafeInteger(id) && id > 0) return { kind: 'tmdb', tmdbId: id }
+    }
+    const tvdb = value.match(/^tvdb:(\d+)(?::\d+(?::\d+)?)?$/i)
+    if (tvdb) {
+        const id = Number(tvdb[1])
+        if (Number.isSafeInteger(id) && id > 0) return { kind: 'tvdb', tvdbId: id }
+    }
+    return { kind: 'other' }
+}
+
+interface CinemetaSearchCandidate {
+    id?: unknown
+    name?: string
+    type?: string
+    year?: string | number
+    releaseInfo?: string
+}
+
+const normalizeTitle = (name: string): string => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+
+const startsWithYear = (candidate: CinemetaSearchCandidate, year: number): boolean => {
+    const wanted = String(year)
+    const fields = [candidate.year, candidate.releaseInfo]
+    return fields.some(field => typeof field !== 'undefined' && String(field).trim().startsWith(wanted))
+}
+
+/**
+ * Exact-title Cinemeta match. Several same-name shows stay unresolved unless the
+ * row year narrows them to exactly one; a wrong show is never guessed.
+ */
+export function pickCinemetaSearchMatch<T extends CinemetaSearchCandidate>(
+    metas: T[] | null | undefined,
+    name: string,
+    searchType: string,
+    year?: number,
+): T | undefined {
+    if (!Array.isArray(metas) || !name) return undefined
+    const wanted = normalizeTitle(name)
+    if (!wanted) return undefined
+    const matches = metas.filter(meta => meta
+        && meta.type === searchType
+        && typeof meta.name === 'string'
+        && normalizeTitle(meta.name) === wanted)
+    const unique = [...new Map(matches.map(meta => [String(meta.id), meta])).values()]
+    if (unique.length === 1) return unique[0]
+    if (unique.length > 1 && typeof year === 'number' && Number.isInteger(year) && year >= 1000 && year <= 9999) {
+        const byYear = [...new Map(unique.filter(meta => startsWithYear(meta, year)).map(meta => [String(meta.id), meta])).values()]
+        if (byYear.length === 1) return byYear[0]
+    }
+    return undefined
+}
+
 // TMDB owns the richer versions of these; the rest of its answer only fills gaps.
 const TMDB_RICH_FIELDS: ReadonlyArray<keyof CinemetaMeta> = [
     'cast', 'crew', 'director', 'certification', 'videoList',

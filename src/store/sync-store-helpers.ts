@@ -49,6 +49,8 @@ export const syncRuntime = {
     followUpPushRequested: false,
     onlineHandler: null as (() => void) | null,
     syncBC: null as BroadcastChannel | null,
+    // Workspace + missing credential pairs of the last heal attempt; repeats are skipped.
+    lastCredentialHealSignature: null as string | null,
 }
 
 // Size-aware push debounce: discrete saves each re-upload the whole envelope, so the

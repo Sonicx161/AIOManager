@@ -313,7 +313,14 @@ function mergeCurrentState(prior: ActivityItem, item: ActivityItem): ActivityIte
         : priorLive !== incomingLive ? (priorLive ? prior : item)
         : prior.timestamp.getTime() !== item.timestamp.getTime() ? (prior.timestamp > item.timestamp ? prior : item)
         : prior.source !== 'jellyfin' ? prior : item.source !== 'jellyfin' ? item : prior
-    return { ...preferred, mediaSources: labels, mediaTargets: targets }
+    const next = { ...preferred }
+    // Absent and empty must agree, or re-merging the same item changes its shape;
+    // the label set is already a union, so writing it back is idempotent.
+    if (labels.length > 0) next.mediaSources = labels
+    else delete next.mediaSources
+    if (targets.length > 0) next.mediaTargets = targets
+    else delete next.mediaTargets
+    return next
 }
 
 /** The identity key a resolved episode carried before its series id was known. */
@@ -326,7 +333,15 @@ function legacyKeyOf(item: ActivityItem): string | undefined {
 function adoptResolved(merged: ActivityItem, prior: ActivityItem, item: ActivityItem): ActivityItem {
     const resolved = (item as JellyfinActivityItem).legacyItemId ? item : (prior as JellyfinActivityItem).legacyItemId ? prior : undefined
     if (!resolved || (merged.itemId === resolved.itemId && merged.uniqueItemId === resolved.uniqueItemId)) return merged
-    return { ...merged, itemId: resolved.itemId, uniqueItemId: resolved.uniqueItemId, poster: resolved.poster || merged.poster, legacyItemId: (resolved as JellyfinActivityItem).legacyItemId } as ActivityItem
+    const adopted = {
+        ...merged, itemId: resolved.itemId, uniqueItemId: resolved.uniqueItemId,
+        legacyItemId: (resolved as JellyfinActivityItem).legacyItemId,
+    } as ActivityItem
+    // Never materialize an undefined poster key: it breaks deep equality on re-merge.
+    const poster = resolved.poster || merged.poster
+    if (poster) adopted.poster = poster
+    else delete (adopted as { poster?: string }).poster
+    return adopted
 }
 
 /** One current state per title/episode; a newer media observation can replace old native state. */
@@ -347,7 +362,9 @@ export function mergeMediaItems(existing: ActivityItem[], incoming: ActivityItem
         }
         if (legacy) aliases.set(legacy, key)
         const prior = merged.get(key)
-        merged.set(key, prior ? adoptResolved(mergeCurrentState(prior, item), prior, item) : item)
+        // Normalize a first-seen item through the same fold a re-merge uses, so
+        // merge(merge(A, B), B) is byte-identical to merge(A, B).
+        merged.set(key, prior ? adoptResolved(mergeCurrentState(prior, item), prior, item) : mergeCurrentState(item, item))
     }
     return [...merged.values()]
 }

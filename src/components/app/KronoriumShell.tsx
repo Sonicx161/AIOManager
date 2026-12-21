@@ -1,4 +1,3 @@
-import { ScrollToTop } from '@/components/ScrollToTop'
 import { AppRoutes } from '@/routes'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
@@ -8,7 +7,6 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 export default function KronoriumShell() {
     return (
         <TooltipProvider delayDuration={700} skipDelayDuration={0}>
-            <ScrollToTop />
             <AppRoutes />
         </TooltipProvider>
     )

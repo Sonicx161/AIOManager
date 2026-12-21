@@ -1,10 +1,12 @@
-import { useEffect } from 'react'
+import { useLayoutEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 
 export function useScrollRestoration(key: string) {
   const location = useLocation()
 
-  useEffect(() => {
+  // Layout effect: the saved offset is captured in the unmount cleanup before
+  // RouteScrollReset's layout effect resets the page for the new route.
+  useLayoutEffect(() => {
     try {
       const saved = sessionStorage.getItem(`scroll:${key}`)
       if (saved) {

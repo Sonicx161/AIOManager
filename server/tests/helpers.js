@@ -239,11 +239,12 @@ CREATE TABLE IF NOT EXISTS account_addon_actions (
 );
 
 CREATE TABLE IF NOT EXISTS account_canonical_addons (
-  account_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
   sync_user TEXT NOT NULL DEFAULT '',
   addon_list TEXT,
   updated_at BIGINT,
-  review_hold TEXT
+  review_hold TEXT,
+  PRIMARY KEY (sync_user, account_id)
 );
 CREATE TABLE IF NOT EXISTS account_addon_destinations (
   account_id TEXT NOT NULL,

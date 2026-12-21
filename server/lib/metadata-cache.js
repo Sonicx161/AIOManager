@@ -246,9 +246,12 @@ class MetadataCache {
         const baseTtl = permanent ? PERMANENT_TTL : ttl
         const expiresAt = baseTtl > 0 ? now + jitteredTtl(baseTtl) : 0
         const ttlFromValue = typeof options.ttlFromValue === 'function' ? options.ttlFromValue : null
+        // Explicit refresh: a cached value matching this predicate is treated as a
+        // miss, so the live fetcher result replaces it in L1 and L2.
+        const bypass = typeof options.bypass === 'function' ? options.bypass : null
 
         const l1Hit = this._getL1(key, now)
-        if (l1Hit !== null) {
+        if (l1Hit !== null && !(bypass && bypass(l1Hit))) {
             this.stats.l1_hits_total++
             return { value: l1Hit, source: 'l1', stale: false }
         }
@@ -259,7 +262,7 @@ class MetadataCache {
         }
 
         const l2Result = await this._getL2(key, now, options.label)
-        if (l2Result && !l2Result.expired) {
+        if (l2Result && !l2Result.expired && !(bypass && bypass(l2Result.value))) {
             this.stats.l2_hits_total++
             if (current()) this._setL1(key, l2Result.value, l2Result.expiresAt || (now + jitteredTtl(baseTtl)))
             return { value: l2Result.value, source: 'l2', stale: false }

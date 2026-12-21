@@ -24,9 +24,6 @@ import {
     SAVED_GROUP_DATE,
     sortFeedItems,
 } from './feed-rows'
-import { usePhoneViewport } from '@/hooks/usePhoneViewport'
-import { usePullToRefresh } from '@/hooks/usePullToRefresh'
-import { PullToRefreshIndicator } from './PullToRefreshIndicator'
 import { ActivityDateHeader, ActivityItemSlot, VirtualActivityList } from './VirtualActivityList'
 
 const INITIAL_VISIBLE_COUNT = 60
@@ -71,8 +68,6 @@ interface ActivityFeedProps {
     canonicalConnections?: ReadonlyMap<string, string | undefined>
     /** Posters the Continue Watching rail lends the feed cards for their own itemId. */
     cwPosterIndex?: ReadonlyMap<string, string>
-    /** The page's own refresh; enables phone pull-to-refresh when provided. */
-    onRefresh?: () => unknown
 }
 
 export const ActivityFeed = memo(function ActivityFeed({
@@ -95,11 +90,8 @@ export const ActivityFeed = memo(function ActivityFeed({
     filterKey = '',
     canonicalConnections,
     cwPosterIndex,
-    onRefresh,
 }: ActivityFeedProps) {
     const safeSelectedItems = selectedItems ?? EMPTY_SELECTED_ITEMS
-    const phone = usePhoneViewport()
-    const pull = usePullToRefresh({ enabled: phone && !!onRefresh, onRefresh })
     const [activeTab, setActiveTab] = useState("all")
     const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT)
     const [showScrollTop, setShowScrollTop] = useState(false)
@@ -444,7 +436,6 @@ export const ActivityFeed = memo(function ActivityFeed({
 
     return (
         <div className="space-y-6">
-            <PullToRefreshIndicator distance={pull.distance} phase={pull.phase} refreshing={pull.refreshing} />
             <WorkspaceTabs label="Activity history filters" value={activeTab} panelValue={activeTab} onValueChange={setActiveTab} className="w-full" tabs={<>
                         <TabsTrigger value="all">All Activity {renderTabCount(stats.tabCounts.all)}</TabsTrigger>
                         <TabsTrigger value="now">Watching now {renderTabCount(stats.tabCounts.now)}</TabsTrigger>

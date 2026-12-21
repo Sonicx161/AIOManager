@@ -23,7 +23,7 @@ import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
 import { clearServerAddonReviews, getServerAddonReview, reviewAccountCurrent, type ReviewSave } from '@/lib/canonical-review'
 import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
-import { needsCredentialHeal, healMissingCredentials } from '@/lib/credential-heal'
+import { needsCredentialHeal, healMissingCredentials, credentialHealSignature } from '@/lib/credential-heal'
 import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
 import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
@@ -203,6 +203,39 @@ async function capturePrimarySlices() {
         syncRuntime.lastPulledCloudAvatar, syncRuntime.lastPulledVaultTombstones,
         syncRuntime.lastPulledDeletedWatchEvents,
     ]
+}
+
+/** Account names for hubs the server refused to write; raw hub UUIDs never reach the log. */
+function skippedHubMessage(hubIds: string[], accounts: { id: string; name: string }[], reasons?: unknown): string {
+    const names = new Map(accounts.map(account => [account.id, account.name]))
+    const reasonMap = reasons && typeof reasons === 'object' && !Array.isArray(reasons) ? reasons as Record<string, unknown> : null
+    const reasonOf = (id: string) => {
+        const value = reasonMap?.[id]
+        return typeof value === 'string' && value ? value : 'unknown'
+    }
+    const describe = (reason: string) => {
+        switch (reason) {
+            case 'other-workspace': return 'linked to another sync workspace'
+            case 'stale-revision': return 'cloud list changed, refresh to sync'
+            case 'unreadable': return 'cloud list unreadable, refresh to sync'
+            case 'review-hold': return 'waiting on addon review'
+            case 'not-applied': return 'refresh to sync'
+            default: return 'skipped by the server'
+        }
+    }
+    // Group by the server's own reason: a rejected hub is only "managed elsewhere"
+    // when the server explicitly said so, never for a stale or unreadable row.
+    const groups = new Map<string, string[]>()
+    for (const id of hubIds) {
+        const reason = reasonOf(id)
+        groups.set(reason, [...(groups.get(reason) || []), id])
+    }
+    return [...groups.entries()].map(([reason, ids]) => {
+        const labels = ids.map(id => names.get(id) || id.slice(0, 8))
+        const shown = labels.slice(0, 3).join(', ')
+        const rest = labels.length - Math.min(labels.length, 3)
+        return `Cloud addon list skipped for ${ids.length} ${ids.length === 1 ? 'account' : 'accounts'} (${describe(reason)}): ${shown}${rest > 0 ? ` + ${rest} more` : ''}.`
+    }).join(' ')
 }
 
 function notifyBrowserTabs() {
@@ -444,6 +477,8 @@ function clearVaultSyncRuntime() {
     syncRuntime.lastSyncedSectionSkipHashes = null
     syncRuntime.lastSyncedSectionCiphertexts = null
     syncRuntime.serverSupportsSectioned = false
+    // A new identity/workspace gets a fresh heal attempt.
+    syncRuntime.lastCredentialHealSignature = null
 }
 
 // Suppress toasts during initial boot to prevent React "state update on unmounted component" warnings
@@ -2778,19 +2813,31 @@ export const useSyncStore = create<SyncState>()(
                         nativeUploads: nativeCredentialUploads(a),
                     }))
                     if (needsCredentialHeal(serverCredentialedIds, healAccounts, serverPlatforms)) {
-                        healMissingCredentials(serverCredentialedIds, serverPlatforms, healAccounts, {
-                            stremio: () => import('@/lib/activity-server').then(m => m.syncCredentialsToServer()),
-                            native: async (accountId, entry) => {
-                                const { storeConnectionCredential } = await import('@/api/hydra-providers')
-                                await storeConnectionCredential(accountId, entry.connectionId, entry.bundle, entry.credentialType, entry.generation, { createOnly: true })
-                            },
-                        }).then(async outcome => {
-                            if (!pushCurrent() || outcome.nativeUploaded.length === 0) return
-                            const { fetchCanonical } = await import('@/api/hydra-providers')
-                            const refreshed = await fetchCanonical(false, true).catch(() => null)
-                            if (!pushCurrent() || !refreshed?.serverCredentialedPlatforms) return
-                            useSyncStore.setState({ serverCredentialedPlatforms: refreshed.serverCredentialedPlatforms })
-                        }).catch(() => { })
+                        // Same missing set as the last attempt (e.g. rows owned by another
+                        // workspace that will never appear here): do not hammer the server.
+                        const healSignature = `${getActiveWorkspaceId()}\u0001${credentialHealSignature(serverCredentialedIds, serverPlatforms, healAccounts) ?? ''}`
+                        if (healSignature !== syncRuntime.lastCredentialHealSignature) {
+                            syncRuntime.lastCredentialHealSignature = healSignature
+                            healMissingCredentials(serverCredentialedIds, serverPlatforms, healAccounts, {
+                                stremio: () => import('@/lib/activity-server').then(m => m.syncCredentialsToServer()),
+                                native: async (accountId, entry) => {
+                                    const { storeConnectionCredential } = await import('@/api/hydra-providers')
+                                    await storeConnectionCredential(accountId, entry.connectionId, entry.bundle, entry.credentialType, entry.generation, { createOnly: true })
+                                },
+                            }).then(async outcome => {
+                                if (!pushCurrent() || outcome.nativeUploaded.length === 0) return
+                                const { fetchCanonical } = await import('@/api/hydra-providers')
+                                const refreshed = await fetchCanonical(false, true).catch(() => null)
+                                if (!pushCurrent() || !refreshed?.serverCredentialedPlatforms) return
+                                useSyncStore.setState({ serverCredentialedPlatforms: refreshed.serverCredentialedPlatforms })
+                            }).catch(() => {
+                                if (syncRuntime.lastCredentialHealSignature === healSignature) {
+                                    syncRuntime.lastCredentialHealSignature = null
+                                }
+                            })
+                        }
+                    } else {
+                        syncRuntime.lastCredentialHealSignature = null
                     }
 
                     // Advance the merge base only on a confirmed push: base is what the server
@@ -2820,8 +2867,8 @@ export const useSyncStore = create<SyncState>()(
                         syncRuntime.lastSyncedSectionCiphertexts = sectionedFull.sections
                         syncRuntime.serverSupportsSectioned = true
                     }
-                    syncRuntime.lastPushedHash = nextPushedHash(syncRuntime.lastPushedHash, stateHash, rejectedHubs)
                     if (rejectedHubs.length > 0) noteCanonicalRejected(rejectedHubs)
+                    syncRuntime.lastPushedHash = nextPushedHash(syncRuntime.lastPushedHash, stateHash, rejectedHubs)
 
                     if (get().pendingConflictAccountId === auth.id) set({ pendingConflictAccountId: null })
                     set({ lastSyncedAt: readServerSyncTimestamp(resData.syncedAt) ?? get().lastSyncedAt, needsReauth: false, lastAppliedAccountCount: accountCount, lastAppliedAddonCount: addonCount, lastSyncedNotesCount: notesToPush.length })
@@ -2851,7 +2898,7 @@ export const useSyncStore = create<SyncState>()(
                             lockedAccounts.length > 0
                                 ? `Sync successful. Sign-in needed on this device: ${lockedAccounts.map(a => a.name).join(', ')}`
                                 : 'Sync successful',
-                            rejectedHubs.length > 0 ? `Cloud addon list not saved for: ${rejectedHubs.join(', ')}.` : '',
+                            rejectedHubs.length > 0 ? skippedHubMessage(rejectedHubs, useAccountStore.getState().accounts, resData.canonicalReasons) : '',
                         ].filter(Boolean).join(' '),
                         isAuto
                     })

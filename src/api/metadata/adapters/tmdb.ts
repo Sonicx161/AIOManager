@@ -579,13 +579,29 @@ function compactFind(find: TmdbFindPayload | null): TmdbFindPayload | null {
     return result
 }
 
-export async function findTmdbByImdb(imdbId: string, signal?: AbortSignal): Promise<TmdbFindPayload | null> {
-    if (!imdbId || signal?.aborted) return null
-    const key = tmdbCacheKey('find', imdbId)
+/** Options for a find lookup; `fresh` ignores a cached negative so an explicit tap re-checks. */
+export interface TmdbFindOptions {
+    fresh?: boolean
+}
+
+export async function findTmdbByExternalId(
+    externalId: string,
+    source: 'imdb_id' | 'tvdb_id',
+    signal?: AbortSignal,
+    options?: TmdbFindOptions,
+): Promise<TmdbFindPayload | null> {
+    if (!externalId || signal?.aborted) return null
+    const key = source === 'tvdb_id' ? tmdbCacheKey('find-tvdb', externalId) : tmdbCacheKey('find', externalId)
+    if (options?.fresh) tmdbFindCache.delete(key)
+    const query = `external_source=${source}${options?.fresh ? '&fresh=1' : ''}`
     return withAbortSentinel(cachedTmdbCall(tmdbFindCache, key, async sharedSignal => {
-        const path = `find/${encodeURIComponent(imdbId)}?external_source=imdb_id`
+        const path = `find/${encodeURIComponent(externalId)}?${query}`
         return compactFind(await proxyFetch<TmdbFindPayload>(path, sharedSignal))
     }, value => value !== null, signal), () => null)
+}
+
+export async function findTmdbByImdb(imdbId: string, signal?: AbortSignal, options?: TmdbFindOptions): Promise<TmdbFindPayload | null> {
+    return findTmdbByExternalId(imdbId, 'imdb_id', signal, options)
 }
 
 async function resolveTmdbIdFromCanonical(

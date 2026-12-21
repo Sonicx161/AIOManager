@@ -209,11 +209,19 @@ interface CinemetaBatchEntry {
     mediaType: string
     attempts: number
     transportRetried?: boolean
+    // An explicit user tap: shared outage pauses and skips never apply to it.
+    interactive?: boolean
     resolve: (entry: CinemetaBatchResult) => void
+}
+
+/** Options for a detail lookup; `interactive` marks an explicit user tap. */
+export interface CinemetaDetailOptions {
+    interactive?: boolean
 }
 
 const cinemetaBatchQueue: CinemetaBatchEntry[] = []
 let cinemetaBatchTimer: ReturnType<typeof setTimeout> | null = null
+let cinemetaBatchTimerAt = 0
 let cinemetaBatchInflight = 0
 let cinemetaBatchBlockedUntil = 0
 let cinemetaFallbackPausedUntil = 0
@@ -229,14 +237,18 @@ const retryAfterMs = (header: string | null, fallbackMs: number): number => {
 }
 
 // A rejected or failed batch goes back to the front of the queue until its attempts run
-// out; then its ids resolve as transient, which no caller records or persists.
+// out; then its ids resolve as transient, which no caller records or persists. An
+// interactive entry gets one retry and never extends the shared background backoff.
 const requeueCinemetaBatch = (batch: CinemetaBatchEntry[], waitMs: number) => {
-    cinemetaBatchBlockedUntil = Math.max(cinemetaBatchBlockedUntil, Date.now() + waitMs)
     const retry: CinemetaBatchEntry[] = []
     for (const entry of batch) {
         entry.attempts++
-        if (entry.attempts >= CINEMETA_BATCH_MAX_ATTEMPTS) entry.resolve({ status: 0, meta: null, transient: true })
+        const maxAttempts = entry.interactive ? 2 : CINEMETA_BATCH_MAX_ATTEMPTS
+        if (entry.attempts >= maxAttempts) entry.resolve({ status: 0, meta: null, transient: true })
         else retry.push(entry)
+    }
+    if (retry.some(entry => !entry.interactive)) {
+        cinemetaBatchBlockedUntil = Math.max(cinemetaBatchBlockedUntil, Date.now() + waitMs)
     }
     cinemetaBatchQueue.unshift(...retry)
 }
@@ -263,7 +275,8 @@ async function directCinemetaPool(entries: CinemetaBatchEntry[]): Promise<void> 
     const worker = async () => {
         while (next < entries.length) {
             const entry = entries[next++]
-            if (consecutiveFailures >= CINEMETA_DIRECT_CONCURRENCY) {
+            // An interactive entry always gets its own live attempt, even after a full failed round.
+            if (consecutiveFailures >= CINEMETA_DIRECT_CONCURRENCY && !entry.interactive) {
                 entry.resolve({ status: 0, meta: null, transient: true, skipped: true })
                 continue
             }
@@ -280,20 +293,48 @@ async function directCinemetaPool(entries: CinemetaBatchEntry[]): Promise<void> 
 }
 
 const scheduleCinemetaFlush = () => {
-    if (cinemetaBatchTimer !== null || cinemetaBatchInflight >= CINEMETA_BATCH_INFLIGHT_MAX || cinemetaBatchQueue.length === 0) return
+    if (cinemetaBatchInflight >= CINEMETA_BATCH_INFLIGHT_MAX || cinemetaBatchQueue.length === 0) return
+    // An explicit tap must not wait out a shared outage pause.
+    const interactive = cinemetaBatchQueue.some(entry => entry.interactive)
+    const delay = interactive ? CINEMETA_BATCH_FLUSH_MS : Math.max(CINEMETA_BATCH_FLUSH_MS, cinemetaBatchBlockedUntil - Date.now())
+    const deadline = Date.now() + delay
+    if (cinemetaBatchTimer !== null) {
+        // A tap queued behind a long outage timer gets the short flush instead.
+        if (!interactive || cinemetaBatchTimerAt <= deadline) return
+        clearTimeout(cinemetaBatchTimer)
+    }
+    cinemetaBatchTimerAt = deadline
     cinemetaBatchTimer = setTimeout(() => {
         cinemetaBatchTimer = null
+        cinemetaBatchTimerAt = 0
         void flushCinemetaBatch()
-    }, Math.max(CINEMETA_BATCH_FLUSH_MS, cinemetaBatchBlockedUntil - Date.now()))
+    }, delay)
+}
+
+// Pulls the interactive entries out of the queue so they can run while the shared
+// transport backoff is still active; everyone else keeps waiting in order.
+const takeInteractiveBatch = (): CinemetaBatchEntry[] => {
+    const picked: CinemetaBatchEntry[] = []
+    for (let index = 0; index < cinemetaBatchQueue.length && picked.length < CINEMETA_BATCH_SIZE;) {
+        const entry = cinemetaBatchQueue[index]
+        if (entry.interactive) {
+            picked.push(entry)
+            cinemetaBatchQueue.splice(index, 1)
+        } else {
+            index++
+        }
+    }
+    return picked
 }
 
 async function flushCinemetaBatch(): Promise<void> {
-    if (Date.now() < cinemetaBatchBlockedUntil) {
-        scheduleCinemetaFlush()
-        return
-    }
     while (cinemetaBatchQueue.length > 0 && cinemetaBatchInflight < CINEMETA_BATCH_INFLIGHT_MAX) {
-        const batch = cinemetaBatchQueue.splice(0, CINEMETA_BATCH_SIZE)
+        const blocked = Date.now() < cinemetaBatchBlockedUntil
+        const batch = blocked ? takeInteractiveBatch() : cinemetaBatchQueue.splice(0, CINEMETA_BATCH_SIZE)
+        if (batch.length === 0) {
+            if (blocked) scheduleCinemetaFlush()
+            return
+        }
         cinemetaBatchInflight++
         void postCinemetaBatch(batch).finally(() => {
             cinemetaBatchInflight--
@@ -345,24 +386,33 @@ async function postCinemetaBatch(batch: CinemetaBatchEntry[]): Promise<void> {
             const fresh = batch.filter(entry => !entry.transportRetried)
             for (const entry of fresh) entry.transportRetried = true
             if (fresh.length > 0) {
-                cinemetaBatchBlockedUntil = Math.max(cinemetaBatchBlockedUntil, Date.now() + CINEMETA_TRANSPORT_RETRY_MS)
+                if (fresh.some(entry => !entry.interactive)) {
+                    cinemetaBatchBlockedUntil = Math.max(cinemetaBatchBlockedUntil, Date.now() + CINEMETA_TRANSPORT_RETRY_MS)
+                }
                 cinemetaBatchQueue.unshift(...fresh)
             }
             fallback = batch.filter(entry => !fresh.includes(entry))
             if (fallback.length === 0) return
             if (Date.now() < cinemetaFallbackPausedUntil) {
-                for (const entry of fallback) entry.resolve({ status: 0, meta: null, transient: true, skipped: true })
-                return
+                // Background rows still wait out the pause, but an explicit tap falls
+                // through to the direct fetch so the open modal never gives up empty.
+                const interactive = fallback.filter(entry => entry.interactive)
+                for (const entry of fallback) {
+                    if (!entry.interactive) entry.resolve({ status: 0, meta: null, transient: true, skipped: true })
+                }
+                fallback = interactive
+                if (fallback.length === 0) return
+            } else {
+                cinemetaFallbackPausedUntil = Date.now() + CINEMETA_FALLBACK_PAUSE_MS
             }
-            cinemetaFallbackPausedUntil = Date.now() + CINEMETA_FALLBACK_PAUSE_MS
         }
         await directCinemetaPool(fallback)
     }
 }
 
-function queueCinemetaMeta(imdbId: string, mediaType: string): Promise<CinemetaBatchResult> {
+function queueCinemetaMeta(imdbId: string, mediaType: string, interactive?: boolean): Promise<CinemetaBatchResult> {
     return new Promise(resolve => {
-        cinemetaBatchQueue.push({ imdbId, mediaType, attempts: 0, resolve })
+        cinemetaBatchQueue.push({ imdbId, mediaType, attempts: 0, interactive, resolve })
         scheduleCinemetaFlush()
     })
 }
@@ -372,9 +422,9 @@ const markTransient = (imdbId: string, mediaType: string): CinemetaLookup => {
     return { meta: null, transient: true }
 }
 
-async function fetchCinemetaUncached(imdbId: string, mediaType: string): Promise<CinemetaLookup> {
+async function fetchCinemetaUncached(imdbId: string, mediaType: string, interactive?: boolean): Promise<CinemetaLookup> {
     try {
-        const { status, meta: raw, transient, skipped } = await queueCinemetaMeta(imdbId, mediaType)
+        const { status, meta: raw, transient, skipped } = await queueCinemetaMeta(imdbId, mediaType, interactive)
         if (!raw) {
             if (import.meta.env?.DEV) console.warn(`[Cinemeta] ${status} for ${imdbId} (${mediaType})`)
             if (skipped) return { meta: null, transient: false, skipped: true }
@@ -480,8 +530,8 @@ export async function fetchCinemetaDetail(imdbId: string, type?: string): Promis
     return (await fetchCinemetaDetailResult(imdbId, type)).meta
 }
 
-export async function fetchCinemetaDetailResult(imdbId: string, type?: string): Promise<CinemetaDetailResult> {
-    return lookupCinemetaDetail(imdbId, type)
+export async function fetchCinemetaDetailResult(imdbId: string, type?: string, options?: CinemetaDetailOptions): Promise<CinemetaDetailResult> {
+    return lookupCinemetaDetail(imdbId, type, options)
 }
 
 /** Drops this title's local transient backoff so an interactive modal retry can re-check promptly. */
@@ -492,8 +542,9 @@ export function clearCinemetaTransientBackoff(imdbId: string, type?: string): vo
     }
 }
 
-async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<CinemetaDetailResult> {
+async function lookupCinemetaDetail(imdbId: string, type?: string, options?: CinemetaDetailOptions): Promise<CinemetaDetailResult> {
     if (!imdbId || !imdbId.startsWith('tt')) return { meta: null, transient: false, retryAfterMs: 0 }
+    const interactive = options?.interactive === true
     const cached = cinemetaCache.get(imdbId)
     if (cached && Date.now() - cached.fetchedAt < CINEMETA_TTL) {
         setBounded(cinemetaCache, imdbId, cached, CINEMETA_CACHE_MAX)
@@ -506,7 +557,8 @@ async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<Cine
         const missedAt = cinemetaMisses.get(`${mediaType}:${imdbId}`)
         if (missedAt !== undefined && Date.now() - missedAt < CINEMETA_NULL_TTL) continue
         const failedAt = cinemetaTransient.get(`${mediaType}:${imdbId}`)
-        if (failedAt !== undefined) {
+        // An explicit tap ignores the short local backoff: it is one bounded live attempt.
+        if (failedAt !== undefined && !interactive) {
             const backoffLeft = CINEMETA_TRANSIENT_BACKOFF_MS - (Date.now() - failedAt)
             if (backoffLeft > 0) {
                 transient = true
@@ -514,10 +566,12 @@ async function lookupCinemetaDetail(imdbId: string, type?: string): Promise<Cine
                 continue
             }
         }
-        const flightKey = `${mediaType}:${imdbId}`
+        // Interactive lookups get their own flight key so they never join a background
+        // flight that may already be skipped or backed off.
+        const flightKey = `${interactive ? 'i:' : ''}${mediaType}:${imdbId}`
         let flight = cinemetaInFlight.get(flightKey)
         if (!flight) {
-            flight = fetchCinemetaUncached(imdbId, mediaType).finally(() => {
+            flight = fetchCinemetaUncached(imdbId, mediaType, interactive).finally(() => {
                 cinemetaInFlight.delete(flightKey)
             })
             cinemetaInFlight.set(flightKey, flight)

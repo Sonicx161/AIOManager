@@ -34,10 +34,26 @@ export function SavedAddonDeploymentBadge({
     return raw.includes('@') ? maskEmailLevel(raw, emailPrivacy) : maskNameLevel(raw, namePrivacy)
   }
 
-  const extraCount = Math.max(0, accounts.length - 8)
   const hoverText = accounts.length === 1
     ? `In ${getAccountLabel(accounts[0])}'s synced addon list`
     : `In ${accounts.length} accounts' synced addon lists`
+
+  const renderAvatar = (account: Account, sizeClass: string, iconClass: string) => (
+    <span
+      className={cn(
+        'flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-border/50 bg-muted/60 leading-none',
+        sizeClass
+      )}
+    >
+      {account.emoji ? (
+        account.emoji
+      ) : account.avatar ? (
+        <img src={account.avatar} alt="" loading="lazy" className="h-full w-full rounded-full object-cover" />
+      ) : (
+        <User className={cn('text-muted-foreground', iconClass)} />
+      )}
+    </span>
+  )
 
   return (
     <Popover>
@@ -72,17 +88,26 @@ export function SavedAddonDeploymentBadge({
           </button>
         </PopoverTrigger>
       </Tooltip>
-      <PopoverContent side="top" className="w-64 p-3 text-left">
-        <p className="text-xs font-semibold text-foreground">Installed accounts</p>
+      <PopoverContent
+        side="top"
+        className="w-64 p-3 text-left"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-foreground">Installed accounts</p>
+          <span className="text-[11px] tabular-nums text-muted-foreground">{accounts.length}</span>
+        </div>
         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
           Accounts whose last synced addon list contains this exact configured URL. An account
           not shown may simply not have synced yet.
         </p>
-        <div className="mt-2 space-y-0.5">
-          {accounts.slice(0, 8).map(account => (
-            <div key={account.id} className="truncate text-xs text-foreground/90">{getAccountLabel(account)}</div>
+        <div className="mt-2.5 max-h-56 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
+          {accounts.map(account => (
+            <div key={account.id} className="flex items-center gap-2 min-w-0">
+              {renderAvatar(account, 'h-5 w-5 text-xs', 'h-3 w-3')}
+              <span className="truncate text-xs text-foreground/90">{getAccountLabel(account)}</span>
+            </div>
           ))}
-          {extraCount > 0 && <div className="text-xs text-muted-foreground">+{extraCount} more</div>}
         </div>
       </PopoverContent>
     </Popover>

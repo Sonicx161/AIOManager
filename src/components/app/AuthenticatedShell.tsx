@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Layout } from '@/components/layout/Layout'
-import { ScrollToTop } from '@/components/ScrollToTop'
 import { Toaster } from '@/components/ui/toaster'
 import { DeployDecisionHost } from '@/components/saved-addons/DeployDecisionSheet'
 import { AppRoutes } from '@/routes'
@@ -44,7 +43,6 @@ export default function AuthenticatedShell({ shortcutsOpen, onShortcutsClose }: 
         <TooltipProvider delayDuration={700} skipDelayDuration={0}>
             <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:top-0 focus:left-0 focus:z-50 focus:p-4 focus:bg-background focus:text-foreground">Skip to main content</a>
             <Layout>
-                <ScrollToTop />
                 <AppRoutes />
 
                 {accountFormSeen && <Suspense fallback={null}><AccountForm /></Suspense>}

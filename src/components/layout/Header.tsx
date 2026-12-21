@@ -383,7 +383,10 @@ const formatSyncTime = (iso: string | null) => {
   if (!iso) return 'Never'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return 'Never'
-  return `${formatDistanceToNow(d, { addSuffix: true })} (${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+  // A server a few seconds ahead of this clock would otherwise render the
+  // future tense ("in less than a minute"); clamp only the relative part.
+  const clamped = new Date(Math.min(d.getTime(), Date.now()))
+  return `${formatDistanceToNow(clamped, { addSuffix: true })} (${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
 }
 
 const LIVE_LABELS = new Set(['Offline', 'Syncing', 'Refreshing'])
@@ -750,7 +753,9 @@ export function Header() {
 
   const syncTimeAgo = useMemo(() => {
     if (!latestSyncAt) return ''
-    return formatDistanceToNow(new Date(latestSyncAt), { addSuffix: true })
+    // Clamp a server timestamp that is slightly ahead of this clock so the
+    // label reads "less than a minute ago" instead of "in less than a minute".
+    return formatDistanceToNow(new Date(Math.min(latestSyncAt, Date.now())), { addSuffix: true })
     // now re-derives the label on the shared minute ticker so it never freezes between syncs
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestSyncAt, now])
