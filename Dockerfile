@@ -11,21 +11,12 @@ ARG GIT_COMMIT=dev
 ENV GIT_COMMIT=${GIT_COMMIT}
 RUN npm run build
 
-# Stage 2: Production Dependencies
-FROM node:22-slim AS production-deps
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --omit=dev
-COPY server/package*.json ./server/
-RUN cd server && npm ci --omit=dev
-
-# Stage 3: Final Distroless Image
+# Stage 2: Final Distroless Image
 FROM gcr.io/distroless/nodejs22-debian12
 WORKDIR /app
 
-COPY --from=production-deps /app/node_modules ./node_modules
-COPY --from=production-deps /app/server/node_modules ./server/node_modules
+# The server runs entirely from server/node_modules (copied with ./server).
+# Root client dependencies are build-time only and never shipped.
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
 COPY package.json ./

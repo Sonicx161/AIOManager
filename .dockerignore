@@ -13,6 +13,8 @@ server/tests
 # Documentation (keep README.md)
 *.md
 !README.md
+docs
+.github
 
 # Config files not needed in container
 .eslintrc*
