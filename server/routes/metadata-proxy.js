@@ -3,7 +3,7 @@ import db from '../db.js'
 import { kvHeadSource } from '../lib/kv-head.js'
 import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
-import { verifyAuth } from '../auth.js'
+import { authed, verifyAuth } from '../auth.js'
 import { metadataCache, PERMANENT_TTL, credentialFingerprint } from '../lib/metadata-cache.js'
 import { loadUserKey } from '../lib/user-key-cache.js'
 import { maskContext } from '../utils/log-helpers.js'
@@ -230,11 +230,7 @@ export function registerMetadataProxyRoutes(fastify) {
 
     fastify.get('/api/metadata/:provider/*', {
         config: { rateLimit: RATE_LIMIT_PROXY },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) {
-            reply.status(401); return { error: 'Unauthorized' }
-        }
+    }, authed(async (request, reply, authUser) => {
 
         const provider = normalizeProvider(request.params.provider)
         if (!provider) {
@@ -304,7 +300,7 @@ export function registerMetadataProxyRoutes(fastify) {
         }
 
         return (result && result.value !== undefined) ? result.value : null
-    })
+    }))
 
     fastify.get('/api/metadata/test', {
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } },

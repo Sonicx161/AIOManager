@@ -160,12 +160,6 @@ export function setActiveWorkspace(id: string): void {
     workspaceListeners.forEach(listener => listener())
 }
 
-// Kept for callers that installed the forwarders explicitly; now idempotent
-// with the lazy load.
-export function installWorkspaceForwarders(): Promise<void> {
-    return ensureWorkspaceStorageRouting()
-}
-
 // Claim legacy data for one workspace before copying. Retry partial copies for that owner,
 // preserving existing values; delete originals only after every key is covered.
 // Returns true only when no legacy data is left to retry.

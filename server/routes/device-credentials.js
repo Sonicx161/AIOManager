@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 import db from '../db.js'
-import { verifyAuth, authenticateDeviceCredential, timingSafeEqual } from '../auth.js'
+import { authed, authenticateDeviceCredential, timingSafeEqual } from '../auth.js'
 import { decrypt } from '../crypto.js'
 import { FALLBACK_KEYS } from '../keys.js'
 import { assertWritablePrimary, AuthUnavailableError, applyAccountStateErrorMapping } from '../admin/account-state.js'
@@ -52,9 +52,7 @@ export function registerDeviceCredentialRoutes(fastify) {
     fastify.post('/api/devices/enroll', {
         bodyLimit: 8192,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const body = request.body || {}
@@ -118,16 +116,14 @@ export function registerDeviceCredentialRoutes(fastify) {
             reply.status(500)
             return { error: 'Enrollment failed' }
         }
-    })
+    }))
 
     // One key per password sign-in, generated here so it is always random and can be stored as a plain SHA-256. It authenticates on the device path,
     // lives one day, and only a password-authenticated request can ask for one.
     fastify.post('/api/devices/session', {
         bodyLimit: 1024,
         config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         if (request.deviceAuth) { reply.status(403); return { error: 'Password sign-in required' } }
         assertWritablePrimary()
 
@@ -167,14 +163,12 @@ export function registerDeviceCredentialRoutes(fastify) {
             reply.status(500)
             return { error: 'Session key failed' }
         }
-    })
+    }))
 
     fastify.post('/api/devices/revoke', {
         bodyLimit: 2048,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const body = request.body || {}
@@ -198,14 +192,12 @@ export function registerDeviceCredentialRoutes(fastify) {
             reply.status(500)
             return { error: 'Revoke failed' }
         }
-    })
+    }))
 
     fastify.post('/api/devices/revoke-everywhere', {
         bodyLimit: 1024,
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         try {
@@ -219,14 +211,12 @@ export function registerDeviceCredentialRoutes(fastify) {
             reply.status(500)
             return { error: 'Revoke everywhere failed' }
         }
-    })
+    }))
 
     fastify.post('/api/devices/rename', {
         bodyLimit: 2048,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const body = request.body || {}
@@ -245,13 +235,11 @@ export function registerDeviceCredentialRoutes(fastify) {
             reply.status(500)
             return { error: 'Rename failed' }
         }
-    })
+    }))
 
     fastify.get('/api/devices', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         try {
             // Only the columns publicDeviceRecord reads; never pulls token_hash material.
@@ -263,7 +251,7 @@ export function registerDeviceCredentialRoutes(fastify) {
         } catch {
             return { devices: [] }
         }
-    })
+    }))
 
     const sweep = setInterval(() => { sweepExpiredSessionKeys().catch(() => {}) }, SESSION_SWEEP_MS)
     sweep.unref()

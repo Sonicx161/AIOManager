@@ -1,5 +1,5 @@
 import db from '../db.js'
-import { verifyAuth } from '../auth.js'
+import { authed, verifyAuth } from '../auth.js'
 import { readAddonActions, recordAddonActions, withHydraAccountLock } from '../lib/addon-actions.js'
 import { assertWritablePrimary } from '../admin/account-state.js'
 
@@ -75,9 +75,7 @@ export function registerAddonActionRoutes(fastify) {
                 500: ErrorResponse
             }
         }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const accountId = String(request.body?.accountId || '')
         if (!accountId) { reply.code(400); return { error: 'Missing accountId' } }
@@ -100,7 +98,7 @@ export function registerAddonActionRoutes(fastify) {
             reply.code(500)
             return { error: 'Failed to read addon actions' }
         }
-    })
+    }))
 
     fastify.post('/api/addon-actions/delete', {
         bodyLimit: 1024 * 128,

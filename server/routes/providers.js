@@ -1,4 +1,4 @@
-import { verifyAuth } from '../auth.js'
+import { authed } from '../auth.js'
 import db from '../db.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { encrypt, decrypt } from '../crypto.js'
@@ -110,9 +110,7 @@ export function registerProviderRoutes(fastify, reconciler) {
 
     fastify.post('/api/providers/sync/:accountId', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const { accountId } = request.params
         const { primaryConnectionId, connections, addons, allowCollectionShrink } = request.body || {}
@@ -204,13 +202,11 @@ export function registerProviderRoutes(fastify, reconciler) {
             reply.code(500)
             return { error: 'Sync failed' }
         }
-    })
+    }))
 
     fastify.get('/api/providers/status/:accountId', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const { accountId } = request.params
         if (!(await accountBelongsTo(accountId, authUser))) {
@@ -218,13 +214,11 @@ export function registerProviderRoutes(fastify, reconciler) {
         }
         const states = await reconciler.currentConnectionStates(accountId, authUser)
         return { connectionStates: states }
-    })
+    }))
 
     fastify.get('/api/providers/subscribers/:accountId', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const { accountId } = request.params
         // Stamps are only written while one app owns the account, but they stay per-app evidence
@@ -237,13 +231,11 @@ export function registerProviderRoutes(fastify, reconciler) {
             [accountId, authUser]
         )
         return { subscribers: rows || [] }
-    })
+    }))
 
     fastify.delete('/api/providers/subscribers/:accountId', {
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { accountId } = request.params
@@ -255,7 +247,7 @@ export function registerProviderRoutes(fastify, reconciler) {
             [accountId, authUser, name]
         )
         return { ok: true }
-    })
+    }))
 
     // Re-auth from a device that lacks the instance URL must never erase the row's stored
     // self-hosted baseUrl: a baseUrl-less bundle makes every server-side push target api.nuvio.tv.
@@ -366,9 +358,7 @@ export function registerProviderRoutes(fastify, reconciler) {
 
     fastify.post('/api/providers/connections/:connectionId/credentials', {
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { connectionId } = request.params
@@ -479,13 +469,11 @@ export function registerProviderRoutes(fastify, reconciler) {
 
             return { ok: true }
         })
-    })
+    }))
 
     fastify.delete('/api/providers/connections/:connectionId/credentials', {
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { connectionId } = request.params
@@ -496,7 +484,7 @@ export function registerProviderRoutes(fastify, reconciler) {
         const { invalidateConnectionCache } = await import('../providers/reconciler.js')
         invalidateConnectionCache(authUser)
         return { ok: true }
-    })
+    }))
 
     // Vends a fresh Nuvio access token to the client. The server is the single owner of the
     // rotating refresh token (refreshNuvioToken is single-flighted), so client push + failover
@@ -505,9 +493,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     // a 401 re-authenticate instead of the rejected token.
     fastify.post('/api/providers/connections/:connectionId/token', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { connectionId } = request.params
@@ -538,15 +524,13 @@ export function registerProviderRoutes(fastify, reconciler) {
         }
 
 
-    })
+    }))
 
     // Switches which Nuvio profile a connection syncs to. Updates only profileId in the stored
     // bundle, never the rotating tokens, so a client switch can't clobber a server-rotated token.
     fastify.post('/api/providers/connections/:connectionId/profile', {
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { connectionId } = request.params
@@ -582,15 +566,13 @@ export function registerProviderRoutes(fastify, reconciler) {
         const { invalidateConnectionCache } = await import('../providers/reconciler.js')
         invalidateConnectionCache(authUser)
         return { ok: true }
-    })
+    }))
 
     // One-click account backup: proxies the Nuvio account-export RPC and sends the raw export
     // JSON as the response body (the client downloads it directly).
     fastify.post('/api/providers/nuvio/backup-export', {
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         // The export can rotate and persist the Nuvio token, so it is a write.
         assertWritablePrimary()
 
@@ -621,14 +603,12 @@ export function registerProviderRoutes(fastify, reconciler) {
             reply.code(502)
             return { error: 'Nuvio backup export failed' }
         }
-    })
+    }))
 
     fastify.post('/api/providers/nuvio/auth', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { email, password, baseUrl } = request.body || {}
@@ -650,15 +630,13 @@ export function registerProviderRoutes(fastify, reconciler) {
                 timeoutMessage: 'Nuvio login timed out. Supabase may be cold-starting. Please try again in a few seconds.'
             })
         }
-    })
+    }))
 
     // TV QR login step 1: the anonToken is returned so clients reuse it for polls (anon grants are rate-limited upstream).
     fastify.post('/api/providers/nuvio/qr/start', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { deviceNonce, deviceName, baseUrl } = request.body || {}
@@ -684,15 +662,13 @@ export function registerProviderRoutes(fastify, reconciler) {
         } catch (err) {
             return mapNuvioLoginError(reply, err, { authMessage: 'Could not start Nuvio TV login' })
         }
-    })
+    }))
 
     // TV QR login step 2: polls with the client's anonToken; anon JWTs expire mid-flow, so refetch exactly once on 401.
     fastify.post('/api/providers/nuvio/qr/poll', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 120, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const { code, deviceNonce, anonToken, baseUrl } = request.body || {}
         if (!code || !deviceNonce) { reply.code(400); return { error: 'Missing code or deviceNonce' } }
@@ -712,15 +688,13 @@ export function registerProviderRoutes(fastify, reconciler) {
         } catch (err) {
             return mapNuvioLoginError(reply, err, { authMessage: 'Could not poll Nuvio TV login', sessionAware: true })
         }
-    })
+    }))
 
     // TV QR login step 3: swaps the approved code for tokens; response shape mirrors nuvio/auth.
     fastify.post('/api/providers/nuvio/qr/exchange', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { code, deviceNonce, baseUrl } = request.body || {}
@@ -738,14 +712,12 @@ export function registerProviderRoutes(fastify, reconciler) {
         } catch (err) {
             return mapNuvioLoginError(reply, err, { authMessage: 'Login session expired or already used', sessionAware: true })
         }
-    })
+    }))
 
     fastify.post('/api/providers/nuvio/signup', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { email, password, publishableKey, baseUrl } = request.body || {}
@@ -767,14 +739,12 @@ export function registerProviderRoutes(fastify, reconciler) {
             reply.code(status)
             return { error: err.isAuthError ? (err.message || 'Could not create account') : 'Nuvio service unreachable' }
         }
-    })
+    }))
 
     fastify.post('/api/providers/hydra/test', {
         bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const { baseUrl, authType, authHeader, authValue } = request.body || {}
         if (!baseUrl || typeof baseUrl !== 'string') { reply.code(400); return { error: 'Missing baseUrl' } }
@@ -802,13 +772,11 @@ export function registerProviderRoutes(fastify, reconciler) {
             reply.code(502)
             return { error: err.message || 'Provider unreachable' }
         }
-    })
+    }))
 
     fastify.post('/api/providers/canonical-review', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { accountId, hash, positions } = request.body || {}
@@ -874,13 +842,11 @@ export function registerProviderRoutes(fastify, reconciler) {
                 return { review: { id, positions: resolveCanonicalPositions(keys, addons) } }
             }, { immediate: true })
         })
-    })
+    }))
 
     fastify.get('/api/providers/canonical', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.code(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const wantsActions = String(request.query?.actions ?? '') === '1'
         const conditional = !!request.headers['if-none-match']
@@ -946,5 +912,5 @@ export function registerProviderRoutes(fastify, reconciler) {
             // Per-platform readable map; clients that understand it use it first.
             serverCredentialedPlatforms: await listServerCredentialSummary(authUser),
         }
-    })
+    }))
 }

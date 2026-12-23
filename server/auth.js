@@ -151,6 +151,15 @@ export async function verifyAuth(request) {
     }
 }
 
+// Wraps a route handler that needs sync auth: one 401 shape, then the user id as the third argument.
+export function authed(handler) {
+    return async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        if (!authUser) return reply.code(401).send({ error: 'Unauthorized' })
+        return handler(request, reply, authUser)
+    }
+}
+
 export async function requireProxyAuth(request, reply) {
     // Account state gate ahead of every auth path (device early return, cache, DB).
     await assertAccountActive(request.deviceAuth?.accountUuid || request.headers['x-sync-user'])

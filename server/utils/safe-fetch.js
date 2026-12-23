@@ -156,10 +156,6 @@ const ANILIST_INTERVAL_MS = 60_000 / 30
 const ANILIST_MAX_WAIT_MS = 5000
 let aniListNextRequest = 0
 
-export function resetAniListLimiter() {
-    aniListNextRequest = 0
-}
-
 // Returns the wait before a start is allowed, or null once a slot is reserved.
 export function admitAniListRequest(now = Date.now()) {
     if (now < aniListNextRequest) return { waitMs: aniListNextRequest - now }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import db from '../db.js'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
-import { verifyAuth } from '../auth.js'
+import { authed, verifyAuth } from '../auth.js'
 import { assertWritablePrimary } from '../admin/account-state.js'
 import { isSafeUrlResolved } from '../utils/ssrf.js'
 import { guardedFetch } from '../utils/safe-fetch.js'
@@ -1024,9 +1024,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }
     })
 
-    fastify.post('/api/autopilot/active-rules', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.post('/api/autopilot/active-rules', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { accountId, activeRuleIds } = request.body || {}
@@ -1062,7 +1060,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             fastify.log.error({ category: 'Autopilot' }, `active-rules prune failed for ${maskContext(accountId)}: ${err.message}`)
             reply.status(500); return { error: 'Failed to reconcile active rules' }
         }
-    })
+    }))
 
     fastify.get('/api/autopilot/history/:accountId', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
@@ -1113,17 +1111,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         return { success: true }
     })
 
-    fastify.get('/api/autopilot/global-webhook', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.get('/api/autopilot/global-webhook', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
 
         const url = await getGlobalWebhook(authUser)
         return { configured: !!url, ...(url ? { masked: maskWebhookUrl(url) } : {}) }
-    })
+    }))
 
-    fastify.put('/api/autopilot/global-webhook', { bodyLimit: 1024 * 4, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.put('/api/autopilot/global-webhook', { bodyLimit: 1024 * 4, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { webhookUrl } = request.body || {}
@@ -1138,7 +1132,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
 
         if (!(await setGlobalWebhook(authUser, trimmed))) { reply.status(409); return { error: 'The global webhook could not be saved for this workspace.' } }
         return { configured: true, masked: maskWebhookUrl(trimmed) }
-    })
+    }))
 
     fastify.post('/api/autopilot/test-url', { bodyLimit: 1024 * 100, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { url } = request.body
@@ -1171,9 +1165,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }
     })
 
-    fastify.post('/api/autopilot/:id/pause', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) return reply.code(401).send({ error: 'Unauthorized' })
+    fastify.post('/api/autopilot/:id/pause', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
         const { id } = request.params
         const rule = await db.get('SELECT account_id FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, authUser])
@@ -1187,11 +1179,9 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             invalidateAccountCaches(rule.account_id)
             return { success: true }
         })
-    })
+    }))
 
-    fastify.post('/api/autopilot/:id/retry-conflict', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) return reply.code(401).send({ error: 'Unauthorized' })
+    fastify.post('/api/autopilot/:id/retry-conflict', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
         const { id } = request.params
         const rule = await db.get('SELECT account_id FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, authUser])
@@ -1203,7 +1193,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             autopilotEngine.retryContestedRule(id)
             return { success: true }
         })
-    })
+    }))
 
     fastify.delete('/api/autopilot/:id', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { id } = request.params
@@ -1266,23 +1256,19 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     // Truthful, server-derived preview: every owner rule in the selection,
     // including paused rows and rules this device has never seen (serverOnly when
     // the client sends its local ids). Read-only.
-    fastify.post('/api/autopilot/purge-preview', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.post('/api/autopilot/purge-preview', { bodyLimit: 1024 * 64, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         const body = request.body || {}
         const localRuleIds = Array.isArray(body.localRuleIds)
             ? body.localRuleIds.filter(id => typeof id === 'string')
             : null
         const preview = await loadPurgePreview(db, authUser, body.selection, localRuleIds)
         return preview
-    })
+    }))
 
     // Confirm exactly what was reviewed. Owner, id and content revision are
     // rechecked in the deleting transaction; any drift refuses the whole request
     // and returns a fresh preview instead of removing a partially stale list.
-    fastify.post('/api/autopilot/purge-confirm', { bodyLimit: 1024 * 128, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.post('/api/autopilot/purge-confirm', { bodyLimit: 1024 * 128, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
         const body = request.body || {}
         const reviewed = normalizePurgeReview(body.reviewed)
@@ -1333,12 +1319,10 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 preview: fresh,
             }
         }
-    })
+    }))
 
 
-    fastify.get('/api/accounts/server-residue', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.get('/api/accounts/server-residue', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
 
         const rows = new Map()
         const collect = (list, key) => {
@@ -1390,7 +1374,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             }
         })
         return { accounts: accounts.sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0)), rules }
-    })
+    }))
 
     fastify.delete('/api/accounts/:accountId/server-state', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
@@ -1542,9 +1526,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     })
 
 
-    fastify.get('/api/autopilot/pulse', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    fastify.get('/api/autopilot/pulse', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
 
         // Keep SQLite's covering summary index: fetching is_active from the table for
         // every rule can be more expensive than its indexed count query.
@@ -1595,7 +1577,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             // Global worker flag from the same AUTOPILOT_WORKER parsing boot used; no per-user data.
             workerEnabled: autopilotWorkerEnabled(),
         }
-    })
+    }))
 
 
     fastify.post('/api/autopilot/states', { bodyLimit: 1024 * 100, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {

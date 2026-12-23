@@ -219,12 +219,3 @@ export function collectPlayPlatforms(accounts: readonly Account[]): PlayPlatform
     }
     return { stremio, nuvio, jellyfin }
 }
-
-// The single app platform a shortcut may launch directly, or null when the
-// picker is needed. Stremio and Nuvio are treated exactly the same.
-export function singleAppPlatform(platforms: PlayPlatforms): 'stremio' | 'nuvio' | null {
-    if (platforms.jellyfin.length > 0) return null
-    if (platforms.stremio && !platforms.nuvio) return 'stremio'
-    if (platforms.nuvio && !platforms.stremio) return 'nuvio'
-    return null
-}

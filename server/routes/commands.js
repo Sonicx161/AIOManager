@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 import db from '../db.js'
-import { verifyAuth } from '../auth.js'
+import { authed } from '../auth.js'
 import { createStremioDriver } from '../providers/stremio-driver.js'
 import { createReconciler } from '../providers/reconciler.js'
 import { maskContext } from '../utils/log-helpers.js'
@@ -352,9 +352,7 @@ export function registerCommandsRoutes(fastify) {
                 500: ErrorResponse
             }
         }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { id: command, accountIds } = request.body || {}
@@ -391,7 +389,7 @@ export function registerCommandsRoutes(fastify) {
 
         fastify.log.info({ category: 'Commands' }, `Queued ${command} job ${jobId} (${uniqueAccountIds.length} account(s)) for user ${maskContext(authUser)}.`)
         return { jobId, status: 'queued' }
-    })
+    }))
 
     fastify.get('/api/commands/:jobId', {
         config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
@@ -422,9 +420,7 @@ export function registerCommandsRoutes(fastify) {
                 404: ErrorResponse
             }
         }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const jobId = request.params?.jobId
         if (typeof jobId !== 'string' || jobId.length === 0 || jobId.length > 64) {
@@ -439,5 +435,5 @@ export function registerCommandsRoutes(fastify) {
             reply.status(404); return { error: 'Job not found' }
         }
         return serializeJob(row)
-    })
+    }))
 }

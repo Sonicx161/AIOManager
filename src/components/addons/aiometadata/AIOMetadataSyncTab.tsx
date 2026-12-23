@@ -58,19 +58,37 @@ import {
     CheckCircle2, XCircle, AlertTriangle, RotateCw, Search, UserPlus,
 } from 'lucide-react'
 
-export interface TargetOption {
-    accountId: string
-    accountName: string
-    addonName: string
-    transportUrl: string
-    baseUrl: string
-    uuid: string
-    logo?: string
+import {
+    type CreateTargetResult as SharedCreateTargetResult,
+    type MissingTargetAccount as SharedMissingTargetAccount,
+    type SyncDiffEntry,
+    type SyncMode as SharedSyncMode,
+    type SyncPhase as SharedSyncPhase,
+    type SyncTargetPreview,
+    type SyncTargetResult,
+    type TargetOption as SharedTargetOption,
+} from '@/components/addons/shared/sync-tab-types'
+
+export type TargetOption = SharedTargetOption
+export type MissingTargetAccount = SharedMissingTargetAccount
+type SyncMode = SharedSyncMode
+type Phase = SharedSyncPhase
+type CreateResult = SharedCreateTargetResult
+
+interface DiffEntry extends SyncDiffEntry {
+    label: string
 }
 
-export interface MissingTargetAccount {
-    accountId: string
-    accountName: string
+type TargetPreview = SyncTargetPreview<DiffEntry> & {
+    /** Config version the target had when loaded; threaded to the write as baseVersion. */
+    targetVersion?: number | null
+}
+
+type SyncResult = SyncTargetResult & {
+    /** Set when the write was rejected as a stale 409 CONFIG_CHANGED. */
+    conflict?: { currentVersion: number | null }
+    /** Server version after our successful write; guards the undo compensation. */
+    versionAfterWrite?: number | null
 }
 
 interface AIOMetadataSyncTabProps {
@@ -82,54 +100,6 @@ interface AIOMetadataSyncTabProps {
     sourceUuid: string
     requiresAddonPassword?: boolean
     missingAccounts?: MissingTargetAccount[]
-}
-
-type SyncMode = 'full' | 'sections'
-type Phase = 'select' | 'preview' | 'syncing' | 'results'
-
-interface DiffEntry {
-    section: string
-    label: string
-    sourceSummary: string
-    targetSummary: string
-    changed: boolean
-}
-
-interface TargetPreview {
-    target: TargetOption
-    entries: DiffEntry[]
-    changedSections: string[]
-    targetConfig?: Record<string, unknown>
-    plannedConfig?: Record<string, unknown>
-    /** Config version the target had when loaded; threaded to the write as baseVersion. */
-    targetVersion?: number | null
-    error?: string
-}
-
-interface SyncResult {
-    target: TargetOption
-    status: 'changed' | 'skipped' | 'failed'
-    error?: string
-    rollbackConfig?: Record<string, unknown>
-    restored?: boolean
-    /** Set when the write was rejected as a stale 409 CONFIG_CHANGED. */
-    conflict?: { currentVersion: number | null }
-    /** Server version after our successful write; guards the undo compensation. */
-    versionAfterWrite?: number | null
-    verifyWarning?: { mismatchedFields: string[]; lostFields: string[] }
-}
-
-interface CreateResult {
-    accountId: string
-    accountName: string
-    status: 'created' | 'failed'
-    uuid?: string
-    installUrl?: string
-    error?: string
-    /** False when the remote user was created but the local vault write failed. */
-    credentialSaved?: boolean
-    /** Identity of the failed local write, for an in-place retry. */
-    credentialKey?: string
 }
 
 interface SyncReceipt {

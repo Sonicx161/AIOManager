@@ -1443,7 +1443,6 @@ const mappers = {
     },
 }
 
-export const mapAdmin = mappers
 
 // ---------------------------------------------------------------------------
 // Client functions

@@ -3,7 +3,7 @@ import { addonManifestUrl } from '../utils/addon-endpoint-url.js'
 import { registerCacheLayer } from '../lib/ops-metrics.js'
 import { createHash } from 'node:crypto'
 import { AIOSTREAMS_PROXY_BODY_LIMIT, AIOSTREAMS_USER_API_THROTTLE_MS, CINEMETA_CACHE_MAX_ROWS, DATASTORE_META_BATCH_CONCURRENCY, DATASTORE_META_BATCH_ENTRY_TIMEOUT_MS, DATASTORE_META_BATCH_MAX, IMAGE_CACHE_MAX_BYTES, IMAGE_CACHE_MAX_ITEM_BYTES, IMAGE_CACHE_TTL_MS, IMAGE_PROXY_QUEUE_LIMIT, IMAGE_PROXY_THROTTLE_MS, IMAGE_PROXY_TIMEOUT_MS, STREMIO_API, VERSION, isReadOnlyReplica } from '../config.js'
-import { requireProxyAuth, verifyAuth } from '../auth.js'
+import { authed, requireProxyAuth, verifyAuth } from '../auth.js'
 import { enqueueProxyRequest } from '../proxy-queue.js'
 import { acquireMetaUpstream, META_QUEUE_WAIT_MS } from '../lib/meta-upstream.js'
 import { isSafeUrl, isSafeUrlResolved } from '../utils/ssrf.js'
@@ -1394,9 +1394,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             bodyLimit,
             config: { rateLimit: { max, timeWindow: '1 minute' } },
             schema,
-        }, async (request, reply) => {
-            const authUser = await verifyAuth(request)
-            if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+        }, authed(async (request, reply, authUser) => {
             const url = buildUrl(request)
             if (!(await isSafeUrlResolved(url))) {
                 reply.status(403); return { error: 'Access Denied: Unsafe URL' }
@@ -1412,7 +1410,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 fastify.log.error({ category }, `${label} failed: ${e.message}`)
                 reply.status(502); return { success: false, error: { message: failureMessage } }
             }
-        })
+        }))
     }
 
     // Follows redirects by hand so every hop is SSRF-checked. Returns the last

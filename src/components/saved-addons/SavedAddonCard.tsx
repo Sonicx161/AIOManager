@@ -1,15 +1,9 @@
 import { useLongPress } from '@/hooks/useLongPress'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { cn, getAddonConfigureUrl, getTimeAgo, getSyncScopeLabel } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
 import { Button } from '@/components/ui/button'
-import { AlertCircle, ArrowUpCircle, Copy, FileEdit, Layers, Link2, Loader2, MoreVertical, Pencil, Send, Tag } from 'lucide-react'
-import { AnimatedSettingsIcon, AnimatedTrashIcon, AnimatedUpdateIcon } from '../ui/AnimatedIcons'
+import { AlertCircle, ArrowUpCircle, Copy, FileEdit, Layers, Link2, Loader2, Tag } from 'lucide-react'
+import { AnimatedSettingsIcon, AnimatedUpdateIcon } from '../ui/AnimatedIcons'
 import { restorationManager } from '@/lib/autopilot/restorationManager'
 import { extractAddonParams } from '@/lib/addon-params'
 
@@ -17,14 +11,12 @@ import React from 'react'
 import type { SavedAddon, SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import type { Account } from '@/types/account'
 import { useEverTrue } from '@/hooks/useEverTrue'
-import { lazyChunk } from '@/lib/lazy-chunk'
 import { getTagColor } from '@/lib/tag-utils'
 import { HighlightText } from '@/components/ui/highlight-text'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SavedAddonDeploymentBadge } from './SavedAddonDeploymentBadge'
+import { SavedAddonDialogs, SavedAddonManageMenu } from './SavedAddonShared'
 
-const SavedAddonEditDialog = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonEditDialog })))
-const SavedAddonDeleteConfirm = lazyChunk(() => import('./SavedAddonEditDialog').then(m => ({ default: m.SavedAddonDeleteConfirm })))
 import { PlatformSourceChip } from '@/components/addons/PlatformSourceChip'
 import { SavedAddonIcon } from './SavedAddonIcon'
 import { StatusDot } from '@/components/common/StatusDot'
@@ -251,44 +243,16 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
               </div>
             </div>
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={(e) => e.stopPropagation()}
-                  className="shrink-0 -mr-2 h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                  aria-label="More options"
-                >
-                  <MoreVertical className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" sideOffset={4} collisionPadding={8} className="w-56 max-w-[calc(100vw-2rem)]">
-                <div className="px-2 py-1.5 text-xs font-medium uppercase text-muted-foreground">Manage Saved Addon</div>
-                <DropdownMenuItem onClick={handleCopyUrl} className="gap-2">
-                  <Copy className="h-4 w-4" />
-                  Copy URL
-                </DropdownMenuItem>
-                {(savedAddon.manifest.behaviorHints?.configurable || savedAddon.manifest.behaviorHints?.configurationRequired) && (
-                  <DropdownMenuItem onClick={handleOpenConfiguration} className="gap-2">
-                    <AnimatedSettingsIcon className="h-4 w-4" />
-                    Configure
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem onClick={() => onDeploy?.(savedAddon.id)} className="gap-2">
-                  <Send className="h-4 w-4" />
-                  Deploy
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setShowDetails(true)} className="gap-2">
-                  <Pencil className="h-4 w-4" />
-                  Customize
-                </DropdownMenuItem>
-                <DropdownMenuItem destructive onClick={handleDelete} className="gap-2 text-destructive focus:text-destructive">
-                  <AnimatedTrashIcon className="h-4 w-4" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <SavedAddonManageMenu
+              savedAddon={savedAddon}
+              onCopyUrl={handleCopyUrl}
+              onConfigure={handleOpenConfiguration}
+              onDeploy={() => onDeploy?.(savedAddon.id)}
+              onCustomize={() => setShowDetails(true)}
+              onDelete={handleDelete}
+              triggerClassName="shrink-0 -mr-2 h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground"
+              showDeploy
+            />
           </div>
 
           <div className="flex-grow flex flex-col min-w-0 pt-2">
@@ -367,27 +331,17 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
         </div>
       </div>
 
-      {detailsMounted && (
-        <React.Suspense fallback={null}>
-          <SavedAddonEditDialog
-            savedAddon={savedAddon}
-            deployedAccounts={deployedAccounts}
-            open={showDetails}
-            onOpenChange={setShowDetails}
-          />
-        </React.Suspense>
-      )}
-
-      {deleteMounted && (
-        <React.Suspense fallback={null}>
-          <SavedAddonDeleteConfirm
-            savedAddon={savedAddon}
-            open={showDeleteDialog}
-            onOpenChange={setShowDeleteDialog}
-            onConfirm={handleConfirmDelete}
-          />
-        </React.Suspense>
-      )}
+      <SavedAddonDialogs
+        savedAddon={savedAddon}
+        deployedAccounts={deployedAccounts}
+        detailsOpen={showDetails}
+        onDetailsOpenChange={setShowDetails}
+        detailsMounted={detailsMounted}
+        deleteOpen={showDeleteDialog}
+        onDeleteOpenChange={setShowDeleteDialog}
+        deleteMounted={deleteMounted}
+        onConfirmDelete={handleConfirmDelete}
+      />
     </>
   )
 })

@@ -70,63 +70,26 @@ const SECTION_ICONS: Record<string, React.ReactNode> = {
     branding: <Image className="w-3.5 h-3.5" />,
 }
 
-export interface TargetOption {
-    accountId: string
-    accountName: string
-    addonName: string
-    transportUrl: string
-    baseUrl: string
-    uuid: string
-    logo?: string
-}
+import {
+    type CreateTargetResult as SharedCreateTargetResult,
+    type MissingTargetAccount as SharedMissingTargetAccount,
+    type SyncDiffEntry,
+    type SyncMode as SharedSyncMode,
+    type SyncPhase as SharedSyncPhase,
+    type SyncTargetPreview,
+    type SyncTargetResult,
+    type TargetOption as SharedTargetOption,
+} from '@/components/addons/shared/sync-tab-types'
 
-interface SyncResult {
-    target: TargetOption
-    status: 'changed' | 'skipped' | 'failed'
-    error?: string
-    changedSections?: string[]
-    preserved?: string[]
-    rollbackConfig?: Record<string, unknown>
-    restored?: boolean
-    verifyWarning?: { mismatchedFields: string[]; lostFields: string[] }
-}
+export type TargetOption = SharedTargetOption
+export type MissingTargetAccount = SharedMissingTargetAccount
+type SyncMode = SharedSyncMode
+type SyncPhase = SharedSyncPhase
+type CreateTargetResult = SharedCreateTargetResult
 
-interface DiffEntry {
-    section: string
-    sourceSummary: string
-    targetSummary: string
-    changed: boolean
-}
-
-interface TargetPreview {
-    target: TargetOption
-    entries: DiffEntry[]
-    changedSections: string[]
-    preserved: string[]
-    targetConfig?: Record<string, unknown>
-    plannedConfig?: Record<string, unknown>
-    error?: string
-}
-
-export interface MissingTargetAccount {
-    accountId: string
-    accountName: string
-}
-
-interface CreateTargetResult {
-    accountId: string
-    accountName: string
-    status: 'created' | 'failed'
-    uuid?: string
-    installUrl?: string
-    error?: string
-    /** False when the remote user was created but the local vault write failed. */
-    credentialSaved?: boolean
-    /** Identity of the failed local write, for an in-place retry. */
-    credentialKey?: string
-}
-
-type SyncPhase = 'select' | 'preview' | 'syncing' | 'results'
+type DiffEntry = SyncDiffEntry
+type TargetPreview = SyncTargetPreview & { preserved: string[] }
+type SyncResult = SyncTargetResult & { changedSections?: string[]; preserved?: string[] }
 
 interface SyncReceipt {
     timestamp: string
@@ -153,8 +116,6 @@ interface AIOStreamsSyncTabProps {
     missingAccounts?: MissingTargetAccount[]
     sameUserAccounts?: MissingTargetAccount[]
 }
-
-type SyncMode = 'full' | 'sections'
 
 const AIOSTREAMS_SYNC_CONCURRENCY = 2
 const PREVIEW_STALE_MS = 5 * 60 * 1000

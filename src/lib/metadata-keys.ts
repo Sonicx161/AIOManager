@@ -1,6 +1,5 @@
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
-import { typedClient } from '@/api/typed-client'
 
 export type MetadataKeyFormat = 'v3' | 'v4' | 'unknown'
 
@@ -35,11 +34,12 @@ export function detectKeyFormat(value: string): MetadataKeyFormat {
 
 
 export async function listMetadataKeys(): Promise<ConfiguredProvider[]> {
-    const { data: json, error, response } = await typedClient.GET('/api/metadata-keys')
-    if (error || !response.ok) {
-        throw new Error(error?.error || 'Failed to load keys')
+    const res = await fetch('/api/metadata-keys', { headers: await authHeaders() })
+    const json = await res.json()
+    if (!res.ok || json?.error) {
+        throw new Error(json?.error || 'Failed to load keys')
     }
-    return json.providers.map((p) => ({
+    return json.providers.map((p: { provider?: unknown; keyFormat?: string; updatedAt?: unknown }) => ({
         provider: String(p.provider ?? ''),
         keyFormat: (p.keyFormat === 'v3' || p.keyFormat === 'v4' ? p.keyFormat : 'unknown') as MetadataKeyFormat,
         updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : undefined,

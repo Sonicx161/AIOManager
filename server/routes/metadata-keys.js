@@ -2,7 +2,7 @@ import db from '../db.js'
 import { kvHeadSource } from '../lib/kv-head.js'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
-import { verifyAuth, timingSafeEqual, authenticateDeviceCredential } from '../auth.js'
+import { authed, verifyAuth, timingSafeEqual, authenticateDeviceCredential } from '../auth.js'
 import { getCachedAuthBound, hashAuthPassword, passwordCacheKey } from '../state.js'
 import { assertWritablePrimary } from '../admin/account-state.js'
 import { isSafeUrl } from '../utils/ssrf.js'
@@ -182,9 +182,7 @@ export function registerMetadataKeysRoutes(fastify) {
                 500: ErrorResponse
             }
         }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         try {
             const rows = await db.query(
@@ -201,7 +199,7 @@ export function registerMetadataKeysRoutes(fastify) {
             fastify.log.error({ category: 'MetadataKeys' }, `List failed: ${err.message}`)
             reply.status(500); return { error: 'Failed to list keys' }
         }
-    })
+    }))
 
     fastify.delete('/api/metadata-keys/:provider', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
@@ -220,9 +218,7 @@ export function registerMetadataKeysRoutes(fastify) {
                 500: ErrorResponse
             }
         }
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const rawProvider = request.params.provider
@@ -243,7 +239,7 @@ export function registerMetadataKeysRoutes(fastify) {
         }
 
         return { success: true }
-    })
+    }))
 
     fastify.get('/api/metadata-keys/:provider/value', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },

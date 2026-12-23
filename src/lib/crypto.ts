@@ -283,10 +283,8 @@ async function syncKeyCacheKey(password: string, salt: Uint8Array): Promise<stri
   return 'k:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
 
-// Migration target: src/lib/crypto-envelope.ts defines the versioned v2 envelope
-// ('v2.<salt>.<iv>.<ct>', self-contained salt/IV) whose decryptEnvelope dual-reads both
-// legacy shapes below. syncStore should move to encryptEnvelope/decryptEnvelope in a
-// later release (after the pilot soaks); this module stays untouched for legacy reads.
+// Legacy sync-key shapes below stay for reads of existing vaults. A future
+// versioned envelope ('v2.<salt>.<iv>.<ct>') is the migration target.
 
 export async function deriveSyncEncryptionKey(password: string, salt?: Uint8Array): Promise<CryptoKey> {
   const effectiveSalt = salt ?? SYNC_KEY_SALT

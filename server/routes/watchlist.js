@@ -1,5 +1,5 @@
 import db from '../db.js'
-import { verifyAuth } from '../auth.js'
+import { authed } from '../auth.js'
 import { assertWritablePrimary } from '../admin/account-state.js'
 
 const HOUSEHOLD_ACCOUNT_ID = '__household__'
@@ -8,9 +8,7 @@ export function registerWatchlistRoutes(fastify) {
     fastify.post('/api/watchlist/add', {
         bodyLimit: 4096,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { itemId, type, name, poster, accountId } = request.body || {}
@@ -35,14 +33,12 @@ export function registerWatchlistRoutes(fastify) {
         } catch {
             return { success: false }
         }
-    })
+    }))
 
     fastify.delete('/api/watchlist/remove', {
         bodyLimit: 1024,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { itemId, accountId } = request.body || {}
@@ -59,13 +55,11 @@ export function registerWatchlistRoutes(fastify) {
         } catch {
             return { success: false }
         }
-    })
+    }))
 
     fastify.get('/api/watchlist', {
         config: { rateLimit: { max: 300, timeWindow: '1 minute' } },
-    }, async (request, reply) => {
-        const authUser = await verifyAuth(request)
-        if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
+    }, authed(async (request, reply, authUser) => {
 
         const itemId = request.query && request.query.itemId
         if (itemId !== undefined) {
@@ -99,5 +93,5 @@ export function registerWatchlistRoutes(fastify) {
         } catch {
             return { items: [] }
         }
-    })
+    }))
 }

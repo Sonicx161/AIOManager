@@ -40,9 +40,9 @@ jobs:
       - name: API contract drift check
         run: |
           npm --prefix server ci
-          npm run generate:api
-          git diff --exit-code server/openapi.json src/api/schema.d.ts || {
-            echo "::error::server/openapi.json or src/api/schema.d.ts drifted from the server routes. Run 'npm run generate:api' and commit the results."
+          npm run generate:openapi
+          git diff --exit-code server/openapi.json || {
+            echo "::error::server/openapi.json drifted from the server routes. Run 'npm run generate:openapi' and commit the results."
             exit 1
           }
       - run: npm run lint
