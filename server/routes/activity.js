@@ -77,7 +77,9 @@ function decodeActivityCursor(raw) {
 }
 
 function readMovieMark(metadata) {
-    if (!metadata) return undefined
+    // JSON keys are never escaped, so a row without "marked" cannot yield a
+    // mark: skip the parse for it (up to 5000 rows per listing request).
+    if (typeof metadata !== 'string' || !metadata.includes('"marked"')) return undefined
     try {
         const value = JSON.parse(metadata)?.marked
         return typeof value === 'boolean' ? value : undefined

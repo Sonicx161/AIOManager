@@ -196,6 +196,18 @@ export async function initializeDatabase(fastify) {
         PRIMARY KEY (workspace, revision)
       );
 
+      -- Content-addressed sealed sections behind a compact kv_store manifest.
+      -- Rows are immutable; the workspace-scoped PK is the isolation boundary.
+      CREATE TABLE IF NOT EXISTS sync_workspace_sections (
+        workspace TEXT NOT NULL REFERENCES kv_store(key) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        value TEXT NOT NULL,
+        bytes BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (workspace, name, revision)
+      );
+      CREATE INDEX IF NOT EXISTS idx_workspace_sections_rev ON sync_workspace_sections (workspace, revision);
+
       CREATE TABLE IF NOT EXISTS autopilot_pauses (
         sync_user TEXT PRIMARY KEY,
         pause_id TEXT NOT NULL
@@ -545,6 +557,17 @@ export async function initializeDatabase(fastify) {
         credential_type: 'ALTER TABLE server_credentials ADD COLUMN credential_type TEXT DEFAULT \'stremio\'',
         connection_generation: 'ALTER TABLE server_credentials ADD COLUMN connection_generation TEXT',
     }, ['id'])
+
+    // The activity engine pages collapsed logins by
+    // (credential_type, sync_user, account_id, connection_id). Without this covering
+    // index in that order every page scans and sorts all credential rows into a temp
+    // B-tree; with it each equality branch streams in GROUP BY order and stops at LIMIT.
+    // SQLite-only: the engine's Postgres branch keeps the single OR query.
+    if (db.type === 'sqlite') {
+        try {
+            await db.run(`CREATE INDEX IF NOT EXISTS idx_creds_login_page ON server_credentials (credential_type, sync_user, account_id, connection_id)`)
+        } catch (e) { fastify.log.warn({ category: 'Database' }, `server_credentials login page index setup failed: ${e.message}`) }
+    }
 
     await ensureTable('account_api_keys', `
       CREATE TABLE IF NOT EXISTS account_api_keys (

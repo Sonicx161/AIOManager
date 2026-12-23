@@ -1,7 +1,7 @@
 // Autopilot health state per target, in memory only. One evaluation per target per cycle, shared by every
 // rule, owner and caller; verdicts persist across cycles. A restart starts every target UNKNOWN.
 import { createHash } from 'node:crypto'
-import { VERDICT, STRENGTH, targetFor, registrableDomain, classifyManifestRead, responseFingerprint } from './health-signals.js'
+import { VERDICT, STRENGTH, targetFor, customTargetFor, registrableDomain, classifyManifestRead, responseFingerprint, healthFingerprint } from './health-signals.js'
 
 export const STATE = Object.freeze({ UNKNOWN: 'UNKNOWN', UP: 'UP', FAILING: 'FAILING', DOWN: 'DOWN', RECOVERING: 'RECOVERING' })
 // DOWN after 2 bad cycles in a row or 3 of the last 5; UP again after 4 good in a row. DEFER moves nothing.
@@ -17,7 +17,6 @@ const UNREFERENCED_MS = 30 * 60 * 1000
 const ACTIVE_REFERENCE_MS = 5 * 60 * 1000
 const SAMPLES_PER_TARGET = 8
 const SAMPLE_URL_MAX = 8192
-const CUSTOM_URL_MAX = 2048
 const OWNER_MAX = 128
 // Over a cap, eviction runs once down to this share of it.
 const EVICT_TO = 0.9
@@ -128,16 +127,6 @@ function breakerTrips(results) {
 
 const hashKey = (value) => createHash('sha256').update(String(value)).digest('hex').slice(0, 32)
 
-// A custom check URL is its own target. Its key is a hash, so a token in the URL is never a key.
-const customTargetFor = (url) => {
-    try {
-        const u = new URL(String(url))
-        if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
-        if (u.href.length > CUSTOM_URL_MAX) return null
-        return { key: `custom:${hashKey(u.href)}`, probeUrl: u.href, origin: u.origin, prefix: '', app: null, kind: 'custom', learned: true, appNotFound: null }
-    } catch { return null }
-}
-
 const domainOf = (target) => {
     try { return registrableDomain(new URL(target.origin).hostname) } catch { return target.origin }
 }
@@ -198,6 +187,7 @@ const readVerdict = (outcome, ping) => {
 export function createHostHealthTable({
     ping, readManifest = null, now = () => Date.now(), log = null, maxEntries = TARGETS_MAX, maxBytes = TARGET_BYTES_MAX,
     pingBudgetMs = 30000, pingConcurrency = PING_CONCURRENCY, pingsPerOrigin = PINGS_PER_ORIGIN, gateBudgetMs = GATE_BUDGET_MS,
+    onTargetChange = null,
 } = {}) {
     const entries = new Map()
     const limited = limiter(pingConcurrency, pingsPerOrigin)
@@ -214,6 +204,9 @@ export function createHostHealthTable({
     let downAtStart = new Set()
     // Evaluations of the cycle still waiting for their ping; the judgment waits for them (or the cutoff).
     let pending = null
+    // Promises of the evaluations beginCycle launched: the dirty scheduler awaits these before claiming rules.
+    let cycleEvals = []
+    let cycleJudgment = null
     let fireJudgment = () => {}
     let breakerRun = 0
     let breakerHeldLogged = false
@@ -464,7 +457,14 @@ export function createHostHealthTable({
         if (outcome === 'good') entry.suppressed = 0
         entry.steppedCycle = at
         entry.judgedCycle = at
+        // Every decision input is the state plus the streaks clamped at their thresholds:
+        // only a fingerprint change can change a rule's decision.
+        const before = onTargetChange ? healthFingerprint(entry) : null
         stepState(entry, outcome)
+        if (onTargetChange) {
+            const after = healthFingerprint(entry)
+            if (after !== before) onTargetChange(entry.key, entry)
+        }
         return entry
     }
 
@@ -746,10 +746,49 @@ export function createHostHealthTable({
             joinBatch(entry, entry.lateResult, false)
             entry.lateResult = null
         }
+        cycleJudgment = judgment
         const batch = [...entries.values()]
             .filter(e => started - e.referencedAt <= ACTIVE_REFERENCE_MS)
             .sort((a, b) => a.judgedCycle - b.judgedCycle)
-        for (const entry of batch) evaluate(entry)
+        cycleEvals = batch.map(entry => evaluate(entry))
+    }
+
+    // Dirty mode only: touch tracked targets so beginCycle keeps probing them even when no rule reads them.
+    const activateCycle = (keys) => {
+        const at = now()
+        for (const key of keys || []) {
+            const entry = entries.get(key)
+            if (entry) entry.referencedAt = at
+        }
+    }
+
+    // Await this cycle's launched evaluations (judgment and gate reads included), bounded by the ping
+    // deadline plus one gate budget. True when every launched evaluation settled in time.
+    const settleCycle = async (timeoutMs = Infinity) => {
+        if (!inCycle) return true
+        const cap = Math.min(Math.max(0, timeoutMs), Math.max(0, deadlineAt - Date.now()) + gateBudgetMs + 1000)
+        const limit = Date.now() + cap
+        const awaited = new Set()
+        for (;;) {
+            const waits = []
+            for (const p of cycleEvals) if (!awaited.has(p)) waits.push(p)
+            if (cycleJudgment && !awaited.has(cycleJudgment)) waits.push(cycleJudgment)
+            for (const entry of entries.values()) {
+                const carried = entry.carriedVerdict
+                if (carried?.cycle === cycle && !awaited.has(carried.promise)) waits.push(carried.promise)
+            }
+            if (waits.length === 0) return true
+            const remaining = limit - Date.now()
+            if (remaining <= 0) return false
+            let timer = null
+            const timedOut = await Promise.race([
+                Promise.allSettled(waits).then(() => false),
+                new Promise(resolve => { timer = setTimeout(() => resolve(true), remaining) }),
+            ])
+            clearTimeout(timer)
+            if (timedOut) return false
+            for (const p of waits) awaited.add(p)
+        }
     }
 
     const endCycle = () => {
@@ -765,7 +804,7 @@ export function createHostHealthTable({
     }
 
     return {
-        check, checkCustom, peek, beginCycle, endCycle,
+        check, checkCustom, peek, beginCycle, endCycle, activateCycle, settleCycle,
         size: () => entries.size,
         bytes: () => totalBytes,
         // Counters since the last call, for the cycle summary line.

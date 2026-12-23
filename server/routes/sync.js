@@ -30,6 +30,7 @@ import { appendWatchDelta, normalizeWatchDelta, storedWatchBaseDigest, storedWat
 import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
 import { parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
+import { createSyncSections, parseSectionManifest, sectionStorageEnabled, sectionRef, sectionHashes, SPLIT_FORMAT, SPLIT_VERSION, sectionPairKey, isReservedManifestPayload, sealSectionManifest } from '../lib/sync-sections.js'
 import { createSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
 
 // Ciphertext-hash-keyed plaintext cache: unchanged hubs skip decrypt+parse on re-push.
@@ -37,6 +38,7 @@ const sealedCache = createSealedPlaintextCache({ decrypt, fallbackKeys: () => FA
 const cachedDecryptSealed = sealedCache.cachedDecryptSealed
 const peekCachedSealed = sealedCache.peekCachedSealed
 const evictSealedCacheForUser = sealedCache.evictSealedCacheForUser
+const syncSections = createSyncSections()
 
 // A retained watch pull re-hashes a multi-MB blob per request; the verified
 // section revision keys a digest-only cache (never the plaintext).
@@ -321,6 +323,52 @@ async function archiveCurrentKV(tx, key, authUser) {
     } catch (err) {
         trace('syncRoute', 'kv.archive.failed', { accountId: key, error: err && err.message })
     }
+}
+
+// Replace the envelope in `data` with a manifest; on the way out the null
+// placeholder is overwritten in place so key order matches a legacy head exactly.
+function withoutSectionManifest(stored) {
+    if (!parseSectionManifest(stored)) return stored
+    const { format, v, sections, sectionTag, ...outer } = stored
+    return outer
+}
+
+// Splits a sectioned envelope into immutable rows, writing only revisions the
+// workspace does not already hold. Returns null for a non-sectioned payload.
+async function planSectionSplit(tx, id, outer, envelopeStr, known = null) {
+    if (!envelopeStr) return null
+    let envelope
+    try { envelope = parseSectionedEnvelope(envelopeStr) } catch { return null }
+    if (!envelope) return null
+    const existing = known ?? await syncSections.existing(tx, id)
+    const sections = {}
+    const writes = []
+    for (const name of Object.keys(envelope.sections)) {
+        const section = envelope.sections[name]
+        sections[name] = sectionRef(section)
+        if (!existing.has(sectionPairKey(name, section.hash))) writes.push([name, section])
+    }
+    return {
+        persisted: JSON.stringify(sealSectionManifest({ ...outer, data: null, format: SPLIT_FORMAT, v: SPLIT_VERSION, sections })),
+        writes,
+    }
+}
+
+async function writeSectionRows(tx, id, writes) {
+    await syncSections.storeMany(tx, id, writes)
+}
+
+// Section patch on a manifest head: unchanged sections are never read or
+// rewritten, only the patched revisions land as rows.
+async function patchSectionManifest(tx, id, manifest, patches, meta) {
+    const sections = { ...manifest.sections }
+    const writes = []
+    for (const name of Object.keys(patches)) {
+        sections[name] = sectionRef(patches[name])
+        writes.push([name, patches[name]])
+    }
+    await writeSectionRows(tx, id, writes)
+    return sealSectionManifest({ ...manifest, ...meta, format: SPLIT_FORMAT, v: SPLIT_VERSION, sections })
 }
 
 /**
@@ -638,7 +686,17 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     syncData = {}
                 }
             }
-            const payloadBytes = decryptedValueStr ? decryptedValueStr.length : 0
+            let payloadBytes = decryptedValueStr ? decryptedValueStr.length : 0
+            if (syncData && typeof syncData === 'object' && !Array.isArray(syncData)) {
+                const manifest = parseSectionManifest(syncData)
+                if (manifest) {
+                    const assembled = await syncSections.loadEnvelope(db, id, manifest)
+                    const { format, v, sections, sectionTag, ...outer } = syncData
+                    outer.data = assembled
+                    syncData = outer
+                    payloadBytes = assembled.length
+                }
+            }
             // Omit push-only canonical metadata while preserving legacy payload shapes.
             if (syncData && typeof syncData === 'object' && !Array.isArray(syncData)) {
                 delete syncData.canonicalAddons
@@ -732,6 +790,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         }
         if (Object.hasOwn(data, 'watchSectionRef') || Object.hasOwn(data, 'watchDeltas') || Object.hasOwn(data, 'watchBaseDigest')) {
             return reply.code(400).send({ error: 'Reserved checkpoint field' })
+        }
+        if (isReservedManifestPayload(data)) {
+            return reply.code(400).send({ error: 'Reserved manifest field' })
         }
 
         const sectionPatchNames = data && typeof data === 'object' && Object.hasOwn(data, 'sectionPatches')
@@ -1075,14 +1136,33 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
                     let previous
                     try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
-                    const envelope = previous && previous.isEncrypted === true && previous.syncSalt === data.syncSalt
-                        ? parseSectionedEnvelope(previous.data) : null
-                    if (!envelope) {
-                        reply.code(409)
-                        return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                    const manifest = parseSectionManifest(previous)
+                    let changed
+                    let hashes
+                    let sectionBytes = 0
+                    if (manifest) {
+                        const next = await patchSectionManifest(tx, id, manifest, data.sectionPatches, { compressed: false, syncedAt: serverTime })
+                        changed = JSON.stringify(next)
+                        hashes = sectionHashes(next.sections)
+                        for (const patch of Object.values(data.sectionPatches)) sectionBytes += patch.ct.length
+                    } else {
+                        const envelope = previous && previous.isEncrypted === true && previous.syncSalt === data.syncSalt
+                            ? parseSectionedEnvelope(previous.data) : null
+                        if (!envelope) {
+                            reply.code(409)
+                            return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                        }
+                        const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
+                        hashes = sectionHashesOf(spliced)
+                        if (sectionStorageEnabled()) {
+                            const split = await planSectionSplit(tx, id, previous, JSON.stringify(spliced), await syncSections.existing(tx, id))
+                            await writeSectionRows(tx, id, split.writes)
+                            changed = split.persisted
+                            for (const patch of Object.values(data.sectionPatches)) sectionBytes += patch.ct.length
+                        } else {
+                            changed = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
+                        }
                     }
-                    const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
-                    const changed = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
                     const sealed = encrypt(changed, PRIMARY_KEY)
                     await archiveCurrentKV(tx, id, id)
                     await tx.run(
@@ -1090,8 +1170,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         [sealed, Date.now(), contentHash, id],
                     )
                     await watchSections?.prune(tx, id)
-                    writtenLength = changed.length
-                    return { success: true, syncedAt: serverTime, contentHash, sectioned: true, sectionHashes: sectionHashesOf(spliced) }
+                    await syncSections.prune(tx, id)
+                    writtenLength = changed.length + sectionBytes
+                    return { success: true, syncedAt: serverTime, contentHash, sectioned: true, sectionHashes: hashes }
                 }
 
                 if (primaryOnly) {
@@ -1106,13 +1187,24 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     markPrimary('read_checkpoint')
                     let previous
                     try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
-                    if (previous?.isEncrypted !== true || previous.syncSalt !== data.syncSalt || typeof previous.data !== 'string') {
+                    const manifest = parseSectionManifest(previous)
+                    if (previous?.isEncrypted !== true || previous.syncSalt !== data.syncSalt || (!manifest && typeof previous.data !== 'string')) {
                         reply.code(409)
                         return { error: 'Workspace checkpoint changed' }
                     }
-                    const changed = JSON.stringify({
-                        ...previous, data: data.data, compressed: data.compressed, syncedAt: serverTime,
-                    })
+                    let changed
+                    let sectionBytes = 0
+                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, previous, data.data) : null
+                    if (split) {
+                        await writeSectionRows(tx, id, split.writes)
+                        changed = split.persisted
+                        for (const [, section] of split.writes) sectionBytes += section.ct.length
+                    } else {
+                        const outer = withoutSectionManifest(previous)
+                        changed = JSON.stringify({
+                            ...outer, data: data.data, compressed: data.compressed, syncedAt: serverTime,
+                        })
+                    }
                     const sealed = encrypt(changed, PRIMARY_KEY)
                     markPrimary('assemble_checkpoint')
                     if (primaryTiming) reply.header('X-Hillclimb-Checkpoint-Bytes', `${current.value.length}:${sealed.length}`)
@@ -1123,8 +1215,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         [sealed, Date.now(), contentHash, id],
                     )
                     await watchSections?.prune(tx, id)
+                    await syncSections.prune(tx, id)
                     markPrimary('write_checkpoint')
-                    writtenLength = changed.length
+                    writtenLength = changed.length + sectionBytes
                     return { success: true, syncedAt: serverTime, contentHash, checkpointDependencies: dependencies.version }
                 }
 
@@ -1163,20 +1256,36 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
 
                 let persisted = storedStr
+                let sectionBytes = 0
                 if (sectionPatchNames && !retainingWatch) {
                     const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
                     let previous = null
                     try { previous = JSON.parse(decrypt(current?.value, FALLBACK_KEYS)) } catch {}
-                    const envelope = previous && previous.isEncrypted === true && previous.syncSalt === storedData.syncSalt
-                        ? parseSectionedEnvelope(previous.data) : null
-                    if (!envelope) {
-                        reply.code(409)
-                        return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                    const manifest = parseSectionManifest(previous)
+                    if (manifest) {
+                        const next = await patchSectionManifest(tx, id, manifest, data.sectionPatches, { compressed: false, syncedAt: serverTime })
+                        sectionPatchReceipt = sectionHashes(next.sections)
+                        persisted = JSON.stringify(next)
+                        for (const patch of Object.values(data.sectionPatches)) sectionBytes += patch.ct.length
+                    } else {
+                        const envelope = previous && previous.isEncrypted === true && previous.syncSalt === storedData.syncSalt
+                            ? parseSectionedEnvelope(previous.data) : null
+                        if (!envelope) {
+                            reply.code(409)
+                            return { error: 'Sectioned seed required', sectionedSeedRequired: true, code: 'sectioned-seed-required' }
+                        }
+                        const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
+                        sectionPatchReceipt = sectionHashesOf(spliced)
+                        if (sectionStorageEnabled()) {
+                            const split = await planSectionSplit(tx, id, previous, JSON.stringify(spliced))
+                            await writeSectionRows(tx, id, split.writes)
+                            persisted = split.persisted
+                            for (const patch of Object.values(data.sectionPatches)) sectionBytes += patch.ct.length
+                        } else {
+                            persisted = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
+                        }
                     }
-                    const spliced = spliceSectionedEnvelope(envelope, data.sectionPatches)
-                    sectionPatchReceipt = sectionHashesOf(spliced)
-                    persisted = JSON.stringify({ ...previous, data: JSON.stringify(spliced), compressed: false, syncedAt: serverTime })
-                    writtenLength = persisted.length
+                    writtenLength = persisted.length + sectionBytes
                 } else if (retainingWatch) {
                     const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
                     let previous = null
@@ -1188,18 +1297,14 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                             contentHash: row.content_hash, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
                     }
                     const retainedWatch = previousRef ? { watchSectionRef: previousRef } : { watchBlob: previous.watchBlob }
+                    let extra
                     if (deltaWatch) {
                         const appended = appendWatchDelta(previous, incomingWatchDelta)
                         if (!appended.ok) {
                             reply.code(409)
                             return { error: 'Watch delta rejected', watchDeltaRejected: true, code: `watch-delta-${appended.reason}` }
                         }
-                        persisted = JSON.stringify({
-                            ...storedData,
-                            ...retainedWatch,
-                            watchBaseDigest: appended.base,
-                            watchDeltas: appended.chain,
-                        })
+                        extra = { watchBaseDigest: appended.base, watchDeltas: appended.chain }
                     } else {
                         // A plain retain keeps any chain another device built on top of
                         // this base; dropping it would lose their events everywhere.
@@ -1208,19 +1313,40 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         // stands alone as the base for the next full/delta round.
                         const chain = storedWatchDeltaChain(previous)
                         const baseDigest = storedWatchBaseDigest(previous)
-                        persisted = JSON.stringify({
-                            ...storedData,
-                            ...retainedWatch,
-                            ...(chain && chain.length > 0 ? { watchBaseDigest: baseDigest, watchDeltas: chain } : {}),
-                        })
+                        extra = chain && chain.length > 0 ? { watchBaseDigest: baseDigest, watchDeltas: chain } : {}
                     }
-                    writtenLength = persisted.length
+                    const outer = { ...storedData, ...retainedWatch, ...extra }
+                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, storedData.data) : null
+                    if (split) {
+                        await writeSectionRows(tx, id, split.writes)
+                        persisted = split.persisted
+                        for (const [, section] of split.writes) sectionBytes += section.ct.length
+                    } else {
+                        persisted = JSON.stringify(outer)
+                    }
+                    writtenLength = persisted.length + sectionBytes
                 } else if (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string') {
                     const { watchBlob, ...otherFields } = storedData
                     const watchSectionRef = await watchSections.store(tx, id, watchBlob)
-                    persisted = JSON.stringify({ ...otherFields, watchSectionRef })
+                    const outer = { ...otherFields, watchSectionRef }
+                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, otherFields.data) : null
+                    if (split) {
+                        await writeSectionRows(tx, id, split.writes)
+                        persisted = split.persisted
+                        for (const [, section] of split.writes) sectionBytes += section.ct.length
+                    } else {
+                        persisted = JSON.stringify(outer)
+                    }
                     // This transaction also writes the separate watch ciphertext.
-                    writtenLength = persisted.length + watchBlob.length
+                    writtenLength = persisted.length + watchBlob.length + sectionBytes
+                } else if (sectionStorageEnabled() && typeof storedData.data === 'string') {
+                    const split = await planSectionSplit(tx, id, storedData, storedData.data)
+                    if (split) {
+                        await writeSectionRows(tx, id, split.writes)
+                        persisted = split.persisted
+                        for (const [, section] of split.writes) sectionBytes += section.ct.length
+                        writtenLength = persisted.length + sectionBytes
+                    }
                 }
 
                 await archiveCurrentKV(tx, id, id)
@@ -1235,6 +1361,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     WHERE key = $6
                 `, [encryptedVal, hashedPass, Date.now(), contentHash, clientHint, id])
                 await watchSections?.prune(tx, id)
+                await syncSections.prune(tx, id)
             } else {
                 // Device auth requires an existing account row; an INSERT here means the row vanished mid-request, so fail closed.
                 if (request.deviceAuth) {
@@ -1673,7 +1800,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     `UPDATE kv_store SET value = $1, password = $2, updated_at = $3, content_hash = $4, content_hint = NULL WHERE key = $5 AND password IS NOT NULL`,
                     [archived.value, archived.password, archived.updated_at, archived.content_hash, id]
                 )
-                if (restored?.changes) await watchSections?.prune(tx, id)
+                if (restored?.changes) {
+                    await watchSections?.prune(tx, id)
+                    await syncSections.prune(tx, id)
+                }
                 return { restored: Boolean(restored?.changes) }
             })
 
@@ -1777,6 +1907,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             await tx.run('DELETE FROM autopilot_rule_tombstones WHERE owner_sync_user = $1', [id])
             // SQLite may run without PRAGMA foreign_keys, so never rely on the cascade.
             await watchSections?.remove(tx, id)
+            await syncSections.remove(tx, id)
             await tx.run('DELETE FROM kv_store WHERE key = $1', [id])
             await tx.run('DELETE FROM kv_store_history WHERE key = $1', [id])
             await tx.run('DELETE FROM kv_store WHERE key = $1 AND password IS NULL', [globalWebhookKey(id)])

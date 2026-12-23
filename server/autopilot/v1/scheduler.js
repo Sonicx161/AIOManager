@@ -6,7 +6,7 @@ import { CHECK_INTERVAL_MS } from './failover-decision.js'
 import { accountBlockedInSnapshot } from '../../admin/account-state.js'
 import { runInCycleGeneration } from './cycle-cache.js'
 
-export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shouldSkipRuleCheck, prefetchSiblingRows, siblingKey, processAutopilotRule, flushUpdates, AUTOPILOT_SCAN_CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE, AUTOPILOT_CYCLE_BUDGET_MS, RULE_RECHECK_MS, AUTOPILOT_CYCLE_WATCHDOG_MS = Math.max(3 * AUTOPILOT_CYCLE_BUDGET_MS, 300000), AUTOPILOT_RULE_CONCURRENCY = 32, probeCycle = null, workerLock = null, cycleCache = null }) {
+export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shouldSkipRuleCheck, prefetchSiblingRows, siblingKey, processAutopilotRule, flushUpdates, AUTOPILOT_SCAN_CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE, AUTOPILOT_CYCLE_BUDGET_MS, RULE_RECHECK_MS, AUTOPILOT_CYCLE_WATCHDOG_MS = Math.max(3 * AUTOPILOT_CYCLE_BUDGET_MS, 300000), AUTOPILOT_RULE_CONCURRENCY = 32, probeCycle = null, workerLock = null, cycleCache = null, dirtyIndex = null, dirtyContext = null, AUTOPILOT_AUDIT_MS = 900000, RULE_HEARTBEAT_MS = 300000 }) {
     const { ruleCacheGet, ruleCacheSet, ruleCacheStats } = ruleCache
 
     // Watchdog (memory only): a cycle still running past its wall-clock deadline is abandoned. It schedules no
@@ -58,6 +58,8 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
         const live = () => generation === cycleGeneration
         cycleTargets.clear()
         const cycleGen = cycleCache?.begin()
+        // Warm dirty mode probes tracked targets each cycle even though no rule reads them this cycle.
+        if (dirtyIndex?.enabled() && dirtyIndex.warm()) probeCycle?.activate?.(dirtyIndex.targetKeys?.() ?? [])
         probeCycle?.begin?.()
         serverState.lastWorkerRun = nowMs()
         cycleStartedAt = serverState.lastWorkerRun
@@ -79,31 +81,134 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
             const cycleStart = nowMs()
             const staleCutoff = cycleStart - RULE_RECHECK_MS
             const scanDeadline = cycleStart + AUTOPILOT_CYCLE_BUDGET_MS
+            const dirtyEnabled = !!dirtyIndex?.enabled()
+            const aggregate = () => db.get('SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), 0) AS m, COALESCE(SUM(updated_at % 1000003), 0) AS s FROM autopilot_rules')
+            let useDirty = false
+            let ruleCount = 0
+
+            // Next wake for a rule: retry backoff, conflict hold, notification cooldown, or a bounded
+            // retry when it has no targets indexed or is skipping. Steady rules wake on the audit.
+            const settleRule = (rule) => {
+                if (!dirtyEnabled) return
+                const ctx = dirtyContext?.(rule.id) || {}
+                const now = nowMs()
+                const times = []
+                if (Number.isFinite(ctx.retry?.nextAt)) times.push(ctx.retry.nextAt)
+                if (Number.isFinite(ctx.hold?.retryAt)) times.push(ctx.hold.retryAt)
+                const lastNotification = ctx.runtime?.lastNotification ?? rule.last_notification
+                if (lastNotification && rule.cooldown_ms) times.push(lastNotification + rule.cooldown_ms)
+                if (!dirtyIndex.hasTargets(rule.id) || ctx.runtime?.skipReason) times.push((ctx.runtime?.lastCheck ?? rule.last_check ?? 0) + RULE_RECHECK_MS)
+                const due = times.length > 0 ? Math.max(now + 1000, Math.min(...times)) : null
+                dirtyIndex.settle(rule.id, {
+                    version: rule.updated_at ?? null,
+                    lastCheck: ctx.runtime?.lastCheck ?? now,
+                    lastNotification,
+                    cooldownMs: rule.cooldown_ms || 0,
+                    due,
+                })
+            }
+
+            if (dirtyEnabled) {
+                const agg = await aggregate()
+                ruleCount = Number(agg?.n || 0)
+                useDirty = dirtyIndex.warm() && dirtyIndex.guard(agg)
+                if (!dirtyIndex.warm()) dirtyIndex.setGuard(agg)
+                if (useDirty) {
+                    // Rotating full audit: one keyset slice per cycle, wrapping at the end.
+                    const auditLimit = Math.min(AUTOPILOT_MAX_RULES_PER_CYCLE, Math.max(200, Math.ceil((ruleCount * CHECK_INTERVAL_MS) / AUTOPILOT_AUDIT_MS)))
+                    const auditRows = await db.query(
+                        `SELECT r.id, r.updated_at, r.is_active, r.is_automatic, (p.sync_user IS NOT NULL) AS paused,
+                                EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user) AS blocked
+                         FROM autopilot_rules r LEFT JOIN autopilot_pauses p ON p.sync_user = r.owner_sync_user
+                         WHERE r.id > $1 ORDER BY r.id ASC LIMIT $2`,
+                        [dirtyIndex.cursor(), auditLimit],
+                    )
+                    dirtyIndex.audit(auditRows)
+                    dirtyIndex.setCursor(auditRows.length === auditLimit ? auditRows[auditRows.length - 1].id : '')
+                }
+            }
 
             while (live() && hasMore && totalProcessed < AUTOPILOT_MAX_RULES_PER_CYCLE && nowMs() < scanDeadline && !autopilotTripwire.isSafeMode()) {
                 const candidateLimit = Math.min(CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE - totalProcessed)
-                const candidateRules = await db.query(
-                    `SELECT r.id, r.account_id, r.is_automatic, r.updated_at, r.platform,
-                            COALESCE(s.last_check, r.last_check) AS last_check
-                     FROM autopilot_rules r
-                     LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
-                     WHERE r.is_active = 1
-                     AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = r.owner_sync_user)
-                     AND (r.auth_key IS NOT NULL OR r.connection_id IS NOT NULL)
-                     AND r.is_automatic = 1
-                     AND r.id > $1
-                     AND (COALESCE(s.last_check, r.last_check) IS NULL OR COALESCE(s.last_check, r.last_check) < $2)
-                     AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user)
-                     ORDER BY r.id ASC
-                     LIMIT $3`,
-                    [lastId, staleCutoff, candidateLimit]
-                )
+                let candidateRules
+                let freshCandidates
+                let reachedStart = false
+                let chunkStartCursor = lastId
+                if (useDirty) {
+                    // Land this cycle's launched probes first, so a health step dirties its rules this tick.
+                    await probeCycle?.settle?.(Math.max(0, scanDeadline - nowMs()))
+                    if (!live()) break
+                    const ids = dirtyIndex.next(nowMs(), candidateLimit)
+                    if (ids.length === 0) {
+                        hasMore = false
+                        break
+                    }
+                    const placeholders = ids.map((_, index) => `$${index + 1}`).join(',')
+                    const rows = await db.query(
+                        `SELECT r.id, r.account_id, r.is_automatic, r.updated_at, r.platform, r.is_active,
+                                (r.auth_key IS NOT NULL OR r.connection_id IS NOT NULL) AS has_auth,
+                                (p.sync_user IS NOT NULL) AS paused,
+                                COALESCE(s.last_check, r.last_check) AS last_check,
+                                r.owner_sync_user, COALESCE(s.last_notification, r.last_notification) AS last_notification, r.cooldown_ms
+                         FROM autopilot_rules r
+                         LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
+                         LEFT JOIN autopilot_pauses p ON p.sync_user = r.owner_sync_user
+                         WHERE r.id IN (${placeholders})
+                         ORDER BY r.id ASC`,
+                        ids,
+                    )
+                    candidateRules = rows
+                    freshCandidates = []
+                    for (const rule of rows) {
+                        const blocked = accountBlockedInSnapshot(rule.owner_sync_user)
+                        const eligible = !!(rule.is_active && !rule.paused && rule.has_auth && rule.is_automatic && !blocked)
+                        // A skipped rule keeps its old version, so the audit still forces it once eligible/fresh.
+                        const forcedNow = eligible && !seenThisCycle.has(rule.id) && dirtyIndex.isForced(rule.id)
+                        const evaluateNow = eligible && !seenThisCycle.has(rule.id)
+                            && (forcedNow || !(rule.last_check != null && rule.last_check >= staleCutoff))
+                        dirtyIndex.noteRow({
+                            ruleId: rule.id, version: evaluateNow ? rule.updated_at : null, lastCheck: rule.last_check, lastNotification: rule.last_notification,
+                            cooldownMs: rule.cooldown_ms, active: rule.is_active, paused: rule.paused, automatic: rule.is_automatic, blocked,
+                        })
+                        if (!eligible || seenThisCycle.has(rule.id)) continue
+                        if (!evaluateNow) {
+                            dirtyIndex.schedule(rule.id, rule.last_check + RULE_RECHECK_MS)
+                            continue
+                        }
+                        dirtyIndex.clearForced(rule.id)
+                        seenThisCycle.add(rule.id)
+                        freshCandidates.push(rule)
+                    }
+                    if (freshCandidates.length === 0) {
+                        if (totalProcessed >= AUTOPILOT_MAX_RULES_PER_CYCLE || nowMs() >= scanDeadline) break
+                        continue
+                    }
+                } else {
+                    candidateRules = await db.query(
+                        `SELECT r.id, r.account_id, r.is_automatic, r.updated_at, r.platform,
+                                COALESCE(s.last_check, r.last_check) AS last_check
+                         FROM autopilot_rules r
+                         LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
+                         WHERE r.is_active = 1
+                         AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = r.owner_sync_user)
+                         AND (r.auth_key IS NOT NULL OR r.connection_id IS NOT NULL)
+                         AND r.is_automatic = 1
+                         AND r.id > $1
+                         AND (COALESCE(s.last_check, r.last_check) IS NULL OR COALESCE(s.last_check, r.last_check) < $2)
+                         AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user)
+                         ORDER BY r.id ASC
+                         LIMIT $3`,
+                        [lastId, staleCutoff, candidateLimit]
+                    )
+                    // No version here: settleRule records it only for rules actually evaluated.
+                    if (dirtyEnabled) for (const rule of candidateRules) dirtyIndex.noteRow({ ruleId: rule.id, lastCheck: rule.last_check })
 
-                const freshCandidates = candidateRules.filter(rule => !seenThisCycle.has(rule.id))
-                // After the wrap, reaching a rule this cycle already saw means the pass is complete.
-                const reachedStart = wrappedScan && freshCandidates.length < candidateRules.length
+                    freshCandidates = candidateRules.filter(rule => !seenThisCycle.has(rule.id))
+                    // After the wrap, reaching a rule this cycle already saw means the pass is complete.
+                    reachedStart = wrappedScan && freshCandidates.length < candidateRules.length
+                }
 
-                if (candidateRules.length === 0 || (reachedStart && freshCandidates.length === 0)) {
+                if (!useDirty && (candidateRules.length === 0 || (reachedStart && freshCandidates.length === 0))) {
                     // A pass that started at the beginning already covered every rule; only a mid-table start wraps.
                     if (lastId && !wrappedScan && startCursor) {
                         lastId = ''
@@ -113,18 +218,33 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                     } else {
                         hasMore = false
                         serverState.autopilotScanCursor = ''
+                        // One complete sweep has indexed every rule: later cycles may use the dirty set.
+                        dirtyIndex?.setWarm(true)
                         break
                     }
                 }
 
-                const chunkStartCursor = lastId
                 totalProcessed += freshCandidates.length
-                lastId = candidateRules[candidateRules.length - 1].id
-                serverState.autopilotScanCursor = lastId
-                for (const rule of freshCandidates) seenThisCycle.add(rule.id)
-                if (reachedStart) hasMore = false
+                if (!useDirty) {
+                    chunkStartCursor = lastId
+                    lastId = candidateRules[candidateRules.length - 1].id
+                    serverState.autopilotScanCursor = lastId
+                    for (const rule of freshCandidates) seenThisCycle.add(rule.id)
+                    if (reachedStart) hasMore = false
+                }
 
-                const dueRules = freshCandidates.filter(rule => !inFlightRules.has(rule.id) && !shouldSkipRuleCheck(rule.id, staleCutoff))
+                const dueRules = []
+                for (const rule of freshCandidates) {
+                    if (inFlightRules.has(rule.id)) {
+                        if (dirtyEnabled) dirtyIndex.schedule(rule.id, nowMs() + 5000)
+                        continue
+                    }
+                    if (shouldSkipRuleCheck(rule.id, staleCutoff)) {
+                        if (dirtyEnabled) dirtyIndex.schedule(rule.id, nowMs() + RULE_RECHECK_MS)
+                        continue
+                    }
+                    dueRules.push(rule)
+                }
 
                 if (dueRules.length === 0) {
                     if (totalProcessed >= AUTOPILOT_MAX_RULES_PER_CYCLE || nowMs() >= scanDeadline) break
@@ -222,6 +342,7 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                         fastify.log.error({ category: 'Autopilot' }, `Rule ${rule.id} error: ${scrubUrls(err.message)}`)
                     } finally {
                         inFlightRules.delete(rule.id)
+                        settleRule(rule)
                     }
                 }
                 const runGroup = async (accountRules) => {
@@ -244,11 +365,15 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                 // the first of them, so the next cycle starts there and every rule is reached across cycles.
                 const deferred = new Set(rules.filter(r => !started.has(r.id)).map(r => r.id))
                 if (live() && deferred.size > 0) {
-                    const firstDeferred = candidateRules.findIndex(r => deferred.has(r.id))
-                    lastId = firstDeferred > 0 ? candidateRules[firstDeferred - 1].id : chunkStartCursor
-                    serverState.autopilotScanCursor = lastId
                     totalProcessed -= deferred.size
-                    for (const id of deferred) seenThisCycle.delete(id)
+                    if (useDirty) {
+                        for (const id of deferred) dirtyIndex.schedule(id, nowMs() + 5000)
+                    } else {
+                        const firstDeferred = candidateRules.findIndex(r => deferred.has(r.id))
+                        lastId = firstDeferred > 0 ? candidateRules[firstDeferred - 1].id : chunkStartCursor
+                        serverState.autopilotScanCursor = lastId
+                        for (const id of deferred) seenThisCycle.delete(id)
+                    }
                 }
 
                 // Dirty updates carry their owner: a block landing between processing
@@ -272,12 +397,34 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
             }
 
             if (!live()) return
+            // Steady rules keep their persisted heartbeat fresh without an evaluation.
+            if (useDirty) {
+                const beats = dirtyIndex.heartbeatDue(nowMs())
+                if (beats.length > 0) {
+                    const beatNow = nowMs()
+                    for (let i = 0; i < beats.length; i += 100) {
+                        const chunk = beats.slice(i, i + 100)
+                        const statRows = chunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
+                        const statParams = chunk.flatMap(b => [b.id, null, beatNow, b.lastNotification, beatNow])
+                        await db.run(`
+                            INSERT INTO autopilot_rule_stats (rule_id, stabilization, last_check, last_notification, updated_at)
+                            VALUES ${statRows}
+                            ON CONFLICT (rule_id) DO UPDATE SET
+                                last_check = EXCLUDED.last_check,
+                                updated_at = EXCLUDED.updated_at
+                        `, statParams)
+                    }
+                    dirtyIndex.noteHeartbeats(beats, beatNow)
+                }
+            }
             const budgetHit = totalProcessed >= AUTOPILOT_MAX_RULES_PER_CYCLE || nowMs() >= scanDeadline
             serverState.autopilotLastCycleEndedAt = nowMs()
             serverState.autopilotLastCycleStats = {
                 scanned: totalProcessed,
                 cursor: serverState.autopilotScanCursor || '',
                 budgetHit,
+                dirty: useDirty,
+                dirtySize: dirtyIndex?.size?.() ?? 0,
                 durationMs: nowMs() - cycleStart
             }
 
@@ -298,6 +445,12 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
 
         } finally {
             ruleCache.endRead?.(readToken)
+            // Re-baseline the guard after this cycle's writes so they are not read as external drift.
+            if (dirtyIndex?.enabled() && live()) {
+                try {
+                    dirtyIndex.setGuard(await db.get('SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), 0) AS m, COALESCE(SUM(updated_at % 1000003), 0) AS s FROM autopilot_rules'))
+                } catch { /* guard stays on its last value; the next cycle rescans */ }
+            }
             // Always release our generation: end(gen) is a no-op when a watchdog already
             // replaced this cycle, so an abandoned cycle can never clear the new one's cache.
             cycleCache?.end(cycleGen)

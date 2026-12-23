@@ -285,9 +285,12 @@ async function loadStorageSizes(keys) {
         const rows = await adminRead(async (q) => ({
             kv: await q.query(`SELECT key, ${size} AS bytes FROM kv_store WHERE key IN (${inList})`, chunk),
             hist: await q.query(`SELECT key, SUM(${size}) AS bytes FROM kv_store_history WHERE key IN (${inList}) GROUP BY key`, chunk),
+            sections: await q.query(`SELECT workspace, SUM(bytes) AS bytes FROM sync_workspace_sections WHERE workspace IN (${inList}) GROUP BY workspace`, chunk),
         }))
         for (const row of rows.kv) sizes.set(row.key, num(row.bytes))
         for (const row of rows.hist) sizes.set(row.key, (sizes.get(row.key) || 0) + num(row.bytes))
+        // Split workspaces keep only a small manifest in kv_store; their payload lives in section rows.
+        for (const row of rows.sections) sizes.set(row.workspace, (sizes.get(row.workspace) || 0) + num(row.bytes))
     }
     return sizes
 }

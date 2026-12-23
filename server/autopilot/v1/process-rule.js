@@ -29,7 +29,7 @@ export function createProcessRule({
     memberStatus, getHealthLatency, isSubstantial, fetchManifestRaw,
     buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
     recordFailoverHistory, notifyTransition, planCommit,
-    ruleSnapshots = null, connectionRetry = null, workerFence = null, cycleCache = null,
+    ruleSnapshots = null, connectionRetry = null, workerFence = null, cycleCache = null, onRuleChain = null,
 }) {
     const { setRuleRuntimeState, getRuleRuntimeState, clearRuleRuntimeState } = runtimeState
     const noteCheckError = runtimeState.setRuleCheckError ?? (() => {})
@@ -350,6 +350,8 @@ export function createProcessRule({
         // Health is the shared state of each member's target (host-health-table.js), one evaluation per
         // target per cycle for every rule and owner. The rule only reads it and decides.
         const activeIndex = normalizedChainUrls.indexOf(currentActiveNorm)
+        // Raw chain URLs: the dirty index keys targets exactly as the health table keys them.
+        onRuleChain?.({ ruleId: rule.id, accountId: rule.account_id, chain, customUrls: customChecks.map(c => c.url) })
         const members = await Promise.all(chain.map((url, i) => memberStatus(url, {
             owner: rule.owner_sync_user,
             inUse: i === activeIndex,

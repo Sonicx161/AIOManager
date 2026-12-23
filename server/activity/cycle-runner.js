@@ -32,37 +32,33 @@ export async function runBudgetedScan({
         for (const wake of budgetWaiters) wake()
         budgetWaiters.clear()
     }
-
-    // Split reservations across workers without exceeding either cycle cap.
-    const fairShare = (cap) => cap === Infinity ? Infinity : Math.max(1, Math.ceil(cap / concurrency))
-    const eventsShare = fairShare(maxEvents)
-    const snapshotsShare = fairShare(maxSnapshots)
-
-    const claim = (share, reserved, cap, used) => {
+    const remaining = (kind) => {
+        const cap = kind === 'events' ? maxEvents : maxSnapshots
         if (cap === Infinity) return Infinity
-        const max = cap - used - reserved
-        if (max <= 0) return 0
-        return Math.min(share, max)
+        const used = kind === 'events' ? summary.eventsWritten : summary.snapshotWrites
+        const reserved = kind === 'events' ? eventsReserved : snapshotsReserved
+        return cap - used - reserved
     }
 
-    const claimEvents = () => {
-        const claimed = claim(eventsShare, eventsReserved, maxEvents, summary.eventsWritten)
-        if (Number.isFinite(claimed)) eventsReserved += claimed
-        return claimed
+    // Budget is claimed on demand, one item at a time, instead of being split into a
+    // fixed per-worker share. A fixed share shrinks as concurrency grows and makes a
+    // large account "incomplete" at high concurrency even though budget is free.
+    const claimMore = (kind, n) => {
+        const cap = kind === 'events' ? maxEvents : maxSnapshots
+        if (cap === Infinity) return n
+        const used = kind === 'events' ? summary.eventsWritten : summary.snapshotWrites
+        const reserved = kind === 'events' ? eventsReserved : snapshotsReserved
+        const available = cap - used - reserved
+        if (available <= 0) return 0
+        const got = Math.min(n, available)
+        if (kind === 'events') eventsReserved += got
+        else snapshotsReserved += got
+        return got
     }
-
-    const claimSnapshots = () => {
-        const claimed = claim(snapshotsShare, snapshotsReserved, maxSnapshots, summary.snapshotWrites)
-        if (Number.isFinite(claimed)) snapshotsReserved += claimed
-        return claimed
-    }
-
-    const releaseEvents = (claimed) => {
-        if (Number.isFinite(claimed)) eventsReserved -= claimed
-    }
-
-    const releaseSnapshots = (claimed) => {
-        if (Number.isFinite(claimed)) snapshotsReserved -= claimed
+    const release = (kind, n) => {
+        if (!Number.isFinite(n) || n <= 0) return
+        if (kind === 'events') eventsReserved -= n
+        else snapshotsReserved -= n
     }
 
     const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
@@ -73,12 +69,9 @@ export async function runBudgetedScan({
                 summary.budgetExhausted = true
                 return
             }
-
-            const availableEvents = claim(eventsShare, eventsReserved, maxEvents, summary.eventsWritten)
-            const availableSnapshots = claim(snapshotsShare, snapshotsReserved, maxSnapshots, summary.snapshotWrites)
-            if (availableEvents === 0 || availableSnapshots === 0) {
-                // A reservation may be released unused. Wait before consuming the
-                // next account; only completed writes can exhaust the cycle cap.
+            if (remaining('events') <= 0 || remaining('snapshots') <= 0) {
+                // A reservation may still be released by an in-flight scan; only a
+                // completed write can actually exhaust the cycle cap.
                 if (inFlight > 0) {
                     await new Promise(resolve => budgetWaiters.add(resolve))
                     continue
@@ -86,29 +79,46 @@ export async function runBudgetedScan({
                 summary.budgetExhausted = true
                 return
             }
+
             const item = items[nextIndex++]
-            const claimedEvents = claimEvents()
-            const claimedSnapshots = claimSnapshots()
+            let claimedEvents = 0
+            let claimedSnapshots = 0
+            const claimEvents = (n = 1) => {
+                const got = claimMore('events', n)
+                claimedEvents += got
+                return got
+            }
+            const claimSnapshots = (n = 1) => {
+                const got = claimMore('snapshots', n)
+                claimedSnapshots += got
+                return got
+            }
             inFlight++
 
             let result
             try {
-                result = await scanItem(item, { deadline, maxEvents: claimedEvents, maxSnapshots: claimedSnapshots })
+                result = await scanItem(item, {
+                    deadline,
+                    maxEvents: Infinity,
+                    maxSnapshots: Infinity,
+                    claimEvents,
+                    claimSnapshots,
+                })
             } catch {
                 result = null
             }
 
-            releaseEvents(claimedEvents)
-            releaseSnapshots(claimedSnapshots)
+            // Every reservation leaves the pool: the used part becomes the summary,
+            // the unused part is immediately available to the next account.
+            const usedEvents = Math.min(result?.eventsWritten ?? 0, claimedEvents)
+            const usedSnapshots = Math.min(result?.snapshotWrites ?? 0, claimedSnapshots)
+            release('events', claimedEvents)
+            release('snapshots', claimedSnapshots)
             inFlight--
+            wakeBudgetWaiters()
 
-            if (!result) {
-                wakeBudgetWaiters()
-                continue
-            }
+            if (!result) continue
 
-            const usedEvents = Math.min(result.eventsWritten ?? 0, claimedEvents)
-            const usedSnapshots = Math.min(result.snapshotWrites ?? 0, claimedSnapshots)
             summary.scanned++
             summary.eventsWritten += usedEvents
             summary.snapshotWrites += usedSnapshots
@@ -119,7 +129,6 @@ export async function runBudgetedScan({
                 summary.budgetExhausted = true
                 halted = true
             }
-            wakeBudgetWaiters()
         }
     })
 

@@ -82,6 +82,16 @@ CREATE TABLE IF NOT EXISTS sync_checkpoint_watch_sections (
   PRIMARY KEY (workspace, revision)
 );
 
+CREATE TABLE IF NOT EXISTS sync_workspace_sections (
+  workspace TEXT NOT NULL REFERENCES kv_store(key) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  value TEXT NOT NULL,
+  bytes BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (workspace, name, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_sections_rev ON sync_workspace_sections (workspace, revision);
+
 CREATE TABLE IF NOT EXISTS autopilot_pauses (sync_user TEXT PRIMARY KEY, pause_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS autopilot_rules (
   id TEXT PRIMARY KEY,

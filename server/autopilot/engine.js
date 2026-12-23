@@ -15,6 +15,7 @@ import { createWriters } from './v1/writers.js'
 import { createCommit } from './v1/commit.js'
 import { createProcessRule } from './v1/process-rule.js'
 import { createScheduler } from './v1/scheduler.js'
+import { createDirtyIndex } from './v1/dirty-index.js'
 import { createConnectionRetry } from './v1/connection-retry.js'
 import { createCycleCache } from './v1/cycle-cache.js'
 import { scrubUrls } from './v1/url-ref.js'
@@ -50,6 +51,10 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     const RULE_RECHECK_MS = envMs('AUTOPILOT_RULE_RECHECK_MS', 30000, 10000)
     // Steady-rule heartbeat cadence; keeps persisted last_check fresh well under the client's 15-min staleness threshold
     const RULE_HEARTBEAT_MS = envMs('AUTOPILOT_HEARTBEAT_MS', 300000, 30_000)
+    // Rotating audit: every rule is revisited at least this often even without a modeled change.
+    const AUTOPILOT_AUDIT_MS = envMs('AUTOPILOT_AUDIT_MS', 15 * 60 * 1000, 60_000)
+    // Dirty-rule index (AUTOPILOT_DIRTY_INDEX=0 is the kill switch back to the full sweep).
+    const dirtyIndex = createDirtyIndex({ nowMs, auditMs: AUTOPILOT_AUDIT_MS, heartbeatMs: RULE_HEARTBEAT_MS })
     const runtimeState = createRuntimeState({ nowMs, RULE_RUNTIME_TTL_MS, MAX_RULE_RUNTIME_ENTRIES })
     // Cycle-scoped read caches (sibling prefetch, live Stremio read, manifests, policy reads).
     // Cleared at every cycle boundary and on every rule commit, so nothing survives a cycle.
@@ -65,8 +70,9 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     // Probes default to the connect-time guarded transport; an injected deps.fetch (golden harness) replaces it.
     // Pings get two thirds of the recheck interval; an overdue ping defers to the next cycle.
     const healthPingBudgetMs = deps.healthPingBudgetMs ?? Math.min(Math.floor(RULE_RECHECK_MS * 2 / 3), AUTOPILOT_CYCLE_BUDGET_MS)
-    const { checkAddonHealthInternal, getHealthLatency, memberStatus, beginProbeCycle, endProbeCycle } = (deps.createHealthChecker ?? createHealthChecker)(fastify, {
+    const { checkAddonHealthInternal, getHealthLatency, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle } = (deps.createHealthChecker ?? createHealthChecker)(fastify, {
         fetch: deps.fetch, now: nowMs, pingBudgetMs: healthPingBudgetMs,
+        onTargetChange: dirtyIndex.observeTarget,
         ...(deps.healthRetryDelayMs != null ? { retryDelayMs: deps.healthRetryDelayMs } : {}),
     })
 
@@ -109,6 +115,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         recordFailoverHistory, notifyTransition, planCommit,
         ruleSnapshots: { get: ruleCache.ruleSnapshotGet, set: ruleCache.ruleSnapshotSet, getList: ruleCache.ruleListGet, holdList: ruleCache.ruleListHold, releaseList: ruleCache.ruleListRelease },
         connectionRetry, workerFence, cycleCache,
+        onRuleChain: ({ ruleId, accountId, chain, customUrls }) => dirtyIndex.registerRule(ruleId, { chain, customUrls, accountId }),
     })
     // Safe mode stops new rules mid-cycle; the seen set sizes the derived write limits.
     // A check that throws (proxy queue saturated) still records the attempt and its error, in memory only.
@@ -123,11 +130,17 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
             throw err
         }
     }
+    const dirtyContext = (ruleId) => ({
+        retry: connectionRetry.get(ruleId),
+        hold: runtimeState.conflicts.getHold(ruleId),
+        runtime: getRuleRuntimeState(ruleId),
+    })
     const { runAutopilot, startAutopilotWorker, stopAutopilotWorker } = createScheduler({
         fastify, nowMs, cycleTargets, ruleCache, shouldSkipRuleCheck, prefetchSiblingRows, siblingKey,
         processAutopilotRule, flushUpdates, AUTOPILOT_SCAN_CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE,
         AUTOPILOT_CYCLE_BUDGET_MS, RULE_RECHECK_MS, AUTOPILOT_CYCLE_WATCHDOG_MS, AUTOPILOT_RULE_CONCURRENCY,
-        probeCycle: { begin: beginProbeCycle, end: endProbeCycle }, workerLock, cycleCache,
+        probeCycle: { begin: beginProbeCycle, end: endProbeCycle, activate: activateProbeTargets, settle: settleProbeCycle }, workerLock, cycleCache,
+        dirtyIndex, dirtyContext, AUTOPILOT_AUDIT_MS, RULE_HEARTBEAT_MS,
     })
 
     return {
@@ -138,8 +151,8 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         beginRuleCacheRead: ruleCache.beginRead,
         withRuleCacheRead: ruleCache.withRead,
         endRuleCacheRead: ruleCache.endRead,
-        invalidateRuleCaches: ruleCache.dropRuleCaches,
-        retireRuleCaches: ruleCache.retireRuleCaches,
+        invalidateRuleCaches: (ruleIds, opts) => { dirtyIndex.invalidateRules(ruleIds); return ruleCache.dropRuleCaches(ruleIds, opts) },
+        retireRuleCaches: (ruleIds) => { dirtyIndex.removeRules(ruleIds); return ruleCache.retireRuleCaches(ruleIds) },
         retireRuleSecrets: ruleCache.retireRuleSecrets,
         syncStremioLive: async (...args) => {
             if (workerLock && !(await workerLock.ensure())) return null
@@ -171,8 +184,8 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
             }
             return retried
         },
-        clearRuleRuntimeState: (ruleId) => { clearRuleRuntimeState(ruleId); connectionRetry.clear(ruleId) },
-        clearAccountRuleRuntimeState: (accountId) => { clearAccountRuleRuntimeState(accountId); connectionRetry.clearAccount(accountId) },
+        clearRuleRuntimeState: (ruleId) => { clearRuleRuntimeState(ruleId); connectionRetry.clear(ruleId); dirtyIndex.invalidateRule(ruleId) },
+        clearAccountRuleRuntimeState: (accountId) => { clearAccountRuleRuntimeState(accountId); connectionRetry.clearAccount(accountId); dirtyIndex.invalidateAccount(accountId) },
         runAutopilot,
         startAutopilotWorker,
         stopAutopilotWorker,

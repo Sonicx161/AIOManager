@@ -10,6 +10,10 @@ export const STRENGTH = Object.freeze({ T: 'T', H: 'H' })
 export const PEEK_BYTES = 512
 // Slower than this is up but slow, never a failover by itself.
 export const DEGRADED_MS = 4000
+// Exactly the target fields a failover decision reads, clamped at its thresholds.
+export const GOOD_CAP = 4
+export const BAD_CAP = 2
+export const healthFingerprint = (status) => `${status.state}:${Math.min(status.goodStreak || 0, GOOD_CAP)}:${Math.min(status.badStreak || 0, BAD_CAP)}`
 const MAX_KEY_LENGTH = 256
 
 // A path segment that may carry per-user config or a secret: it never becomes part of a target key.
@@ -52,6 +56,18 @@ const mountOf = (segments) => {
         kept.push(segment)
     }
     return kept.length > 0 ? `/${kept.join('/')}` : ''
+}
+
+const hashOf = (value) => createHash('sha256').update(String(value)).digest('hex').slice(0, 32)
+
+// A custom check URL is its own target. Its key is a hash, so a token in the URL is never a key.
+export function customTargetFor(url) {
+    try {
+        const u = new URL(String(url))
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+        if (u.href.length > 2048) return null
+        return { key: `custom:${hashOf(u.href)}`, probeUrl: u.href, origin: u.origin, prefix: '', app: null, kind: 'custom', learned: true, appNotFound: null }
+    } catch { return null }
 }
 
 // The liveness target of an addon URL: origin plus the app path prefix, config segments stripped.

@@ -33,11 +33,11 @@ const ACTIVITY_CYCLE_BUDGET_MS = envInt('ACTIVITY_CYCLE_BUDGET_MS', 120000, 1000
 const ACTIVITY_MAX_ACCOUNTS_PER_CYCLE = envInt('ACTIVITY_MAX_ACCOUNTS_PER_CYCLE', 50, 1)
 const ACTIVITY_MAX_EVENTS_PER_CYCLE = envInt('ACTIVITY_MAX_EVENTS_PER_CYCLE', 1000, 1)
 const ACTIVITY_MAX_SNAPSHOT_WRITES_PER_CYCLE = envInt('ACTIVITY_MAX_SNAPSHOT_WRITES_PER_CYCLE', 5000, 1)
-const ACTIVITY_BATCH_SIZE = envInt('ACTIVITY_BATCH_SIZE', 40, 1)
+const ACTIVITY_BATCH_SIZE = envInt('ACTIVITY_BATCH_SIZE', 200, 1)
 const ACTIVITY_FETCH_TIMEOUT_MS = envInt('ACTIVITY_FETCH_TIMEOUT_MS', 10000, 1000)
 const ACTIVITY_HASH_CACHE_TTL_MS = envInt('ACTIVITY_HASH_CACHE_TTL_MS', 24 * 60 * 60 * 1000, 60 * 1000)
 const ACTIVITY_HASH_CACHE_MAX = envInt('ACTIVITY_HASH_CACHE_MAX', 5000, 100)
-const ACTIVITY_SCAN_CONCURRENCY = envInt('ACTIVITY_SCAN_CONCURRENCY', 4, 1)
+const ACTIVITY_SCAN_CONCURRENCY = envInt('ACTIVITY_SCAN_CONCURRENCY', 8, 1)
 const ACTIVITY_BREAKER_THRESHOLD = envInt('ACTIVITY_BREAKER_THRESHOLD', 2, 1)
 const ACTIVITY_BREAKER_BASE_MS = envInt('ACTIVITY_BREAKER_BASE_MS', 5 * 60 * 1000, 0)
 const ACTIVITY_BREAKER_MAX_MS = envInt('ACTIVITY_BREAKER_MAX_MS', 60 * 60 * 1000, 0)
@@ -116,6 +116,7 @@ export function breakerSummaryForOwner(syncUser) {
 // in-memory caches to start empty between cases.
 export const _scanAccountForTests = scanAccount
 export const _batchUpsertSnapshotsForTests = batchUpsertSnapshots
+export const _getRegisteredAccountsPageForTests = getRegisteredAccountsPage
 export const _accountMetaStateForTests = accountMetaState
 export function _resetActivityCachesForTests() {
     accountStateHashes.clear()
@@ -273,6 +274,26 @@ function credentialLoginId(row) {
     return `${row.sync_user}\u0000${row.account_id}\u0000${row.connection_id ?? ''}`
 }
 
+// Exact SQLite BINARY (UTF-8 byte) order of the login key, so a JS merge of two
+// branches reproduces ORDER BY sync_user, account_id, COALESCE(connection_id, '').
+function compareLoginKeys(a, b) {
+    return Buffer.compare(Buffer.from(credentialLoginId(a), 'utf8'), Buffer.from(credentialLoginId(b), 'utf8'))
+}
+
+// One branch of the login page. `typeWhere` is an equality-shaped predicate
+// (`credential_type = 'stremio'` or `credential_type IS NULL`) so SQLite walks
+// idx_creds_login_page in GROUP BY order and stops at LIMIT instead of sorting
+// every credential row into a temp B-tree on each page.
+function loginPageSql(typeWhere, keyset) {
+    return `SELECT sync_user, account_id, connection_id
+         FROM server_credentials
+         WHERE ${typeWhere}
+           AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)${keyset.where}
+         GROUP BY sync_user, account_id, connection_id
+         ORDER BY sync_user ASC, account_id ASC, connection_id ASC
+         LIMIT ${keyset.limitParam}`
+}
+
 async function getRegisteredAccountsPage(limit, after = null) {
     // Stremio-only: Nuvio/RealStream auth_key rows are JSON token bundles, not Stremio authKeys.
     // Per-connection rows (secondary logins) are scanned too, each under its OWN scope —
@@ -292,17 +313,33 @@ async function getRegisteredAccountsPage(limit, after = null) {
             params: [after.syncUser, after.accountId, after.connectionId, limit],
         }
         : { where: '', limitParam: '$1', params: [limit] }
-    const keys = await db.query(
-        `SELECT sync_user, account_id, COALESCE(connection_id, '') AS connection_id
-         FROM server_credentials
-         WHERE (credential_type = 'stremio' OR credential_type IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)${keyset.where}
-         GROUP BY sync_user, account_id, COALESCE(connection_id, '')
-         ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC
-         LIMIT ${keyset.limitParam}`,
-        keyset.params
-    )
+    let keys
+    if (db.type === 'sqlite') {
+        // The OR over credential_type defeats the index order (multi-index OR forces a
+        // temp B-tree over every row), so each equality branch is paged separately and
+        // the two sorted pages are merged back into the identical collapsed page.
+        const stremioRows = await db.query(loginPageSql(`credential_type = 'stremio'`, keyset), keyset.params)
+        const legacyRows = await db.query(loginPageSql('credential_type IS NULL', keyset), keyset.params)
+        const byLogin = new Map()
+        for (const row of [...stremioRows, ...legacyRows]) {
+            const key = credentialLoginId(row)
+            if (!byLogin.has(key)) byLogin.set(key, { sync_user: row.sync_user, account_id: row.account_id, connection_id: row.connection_id ?? '' })
+        }
+        keys = [...byLogin.values()].sort(compareLoginKeys).slice(0, limit)
+    } else {
+        keys = await db.query(
+            `SELECT sync_user, account_id, COALESCE(connection_id, '') AS connection_id
+             FROM server_credentials
+             WHERE (credential_type = 'stremio' OR credential_type IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)${keyset.where}
+             GROUP BY sync_user, account_id, COALESCE(connection_id, '')
+             ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC
+             LIMIT ${keyset.limitParam}`,
+            keyset.params
+        )
+    }
     if (keys.length === 0) return []
+    if (db.type === 'sqlite') return sqliteLoginWinners(keys)
     const tuples = keys.map((_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`).join(', ')
     return db.query(
         `SELECT sync_user, account_id, account_name, auth_key, connection_id
@@ -321,6 +358,64 @@ async function getRegisteredAccountsPage(limit, after = null) {
          ORDER BY sync_user ASC, account_id ASC, COALESCE(connection_id, '') ASC`,
         keys.flatMap(k => [k.sync_user, k.account_id, k.connection_id])
     )
+}
+
+function compareText(a, b) {
+    const x = String(a ?? '')
+    const y = String(b ?? '')
+    return x === y ? 0 : Buffer.compare(Buffer.from(x, 'utf8'), Buffer.from(y, 'utf8'))
+}
+
+// SQLite's ORDER BY updated_at DESC, id ASC (DESC puts NULL last), BINARY id order.
+function compareWinnerOrder(a, b) {
+    const au = a.updated_at == null ? null : Number(a.updated_at)
+    const bu = b.updated_at == null ? null : Number(b.updated_at)
+    if (au !== bu) {
+        if (au === null) return 1
+        if (bu === null) return -1
+        return bu - au
+    }
+    return compareText(a.id, b.id)
+}
+
+// Winner row per collapsed login for one already-paged key set. The page above is
+// at most `limit` logins, so this reads only their (account_id, sync_user) ranges on
+// idx_creds_account_sync_type. The previous ROW_NUMBER form re-scanned every
+// credential row whenever the OR over credential_type defeated the tuple IN.
+async function sqliteLoginWinners(keys) {
+    const pairRows = await db.query(
+        `SELECT sync_user, account_id, account_name, auth_key, connection_id, credential_type, updated_at, id
+         FROM server_credentials
+         WHERE (account_id, sync_user) IN (${keys.map(() => '(?, ?)').join(', ')})
+           AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = server_credentials.sync_user)`,
+        keys.flatMap(k => [k.account_id, k.sync_user])
+    )
+    const requested = new Set(keys.map(credentialLoginId))
+    const byPair = new Map()
+    for (const row of pairRows) {
+        if (!(row.credential_type === 'stremio' || row.credential_type === null)) continue
+        const pair = `${row.sync_user}\u0000${row.account_id}`
+        const list = byPair.get(pair)
+        if (list) list.push(row)
+        else byPair.set(pair, [row])
+    }
+    const winners = new Map()
+    for (const list of byPair.values()) {
+        list.sort(compareWinnerOrder)
+        for (const row of list) {
+            const key = credentialLoginId(row)
+            if (requested.has(key) && !winners.has(key)) {
+                winners.set(key, {
+                    sync_user: row.sync_user,
+                    account_id: row.account_id,
+                    account_name: row.account_name,
+                    auth_key: row.auth_key,
+                    connection_id: row.connection_id,
+                })
+            }
+        }
+    }
+    return [...winners.values()].sort(compareLoginKeys)
 }
 
 async function getAccountsForCycle() {
@@ -784,24 +879,32 @@ async function batchUpsertSnapshots(snapshots, tx) {
 
     for (const [owner, ownerSnapshots] of byOwner) {
         let inserted = 0
-        for (const group of chunked(ownerSnapshots)) {
-            const placeholders = buildPlaceholders(group.length, SNAPSHOT_COLUMNS.length)
-            const params = group.flatMap(snapshot => SNAPSHOT_COLUMNS.map(column => snapshot[column]))
-            // Insert-only pass first: its `changes` is exactly the number of new rows
-            // (updates report nothing here), so the total never double-counts an upsert.
-            const insertOnly = await runner.run(
-                `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
-                 ON CONFLICT (sync_user, account_id, item_id) DO NOTHING`,
-                params
-            )
-            inserted += Number(insertOnly?.changes || 0)
-            const result = await runner.run(
-                `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
-                 ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET ${updateColumns}
-                 WHERE ${changedGuard}`,
-                params
-            )
-            written += Number(insertOnly?.changes || 0) + Number(result?.changes || 0)
+        // Keyed per account so the existence probe below can use the snapshot PK prefix.
+        const byAccount = new Map()
+        for (const snapshot of ownerSnapshots) {
+            if (!byAccount.has(snapshot.account_id)) byAccount.set(snapshot.account_id, [])
+            byAccount.get(snapshot.account_id).push(snapshot)
+        }
+        for (const [accountId, accountSnapshots] of byAccount) {
+            for (const group of chunked(accountSnapshots)) {
+                // One index-only probe replaces the insert-only pass: a snapshot that
+                // already exists can only be an update, so new rows = rows - existing.
+                const existing = await runner.query(
+                    `SELECT item_id FROM activity_snapshots
+                     WHERE sync_user = $1 AND account_id = $2 AND item_id IN (${group.map((_, i) => `$${i + 3}`).join(',')})`,
+                    [owner, accountId, ...group.map(snapshot => snapshot.item_id)]
+                )
+                inserted += group.length - existing.length
+                const placeholders = buildPlaceholders(group.length, SNAPSHOT_COLUMNS.length)
+                const params = group.flatMap(snapshot => SNAPSHOT_COLUMNS.map(column => snapshot[column]))
+                const result = await runner.run(
+                    `INSERT INTO activity_snapshots (${SNAPSHOT_COLUMNS.join(',')}) VALUES ${placeholders}
+                     ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET ${updateColumns}
+                     WHERE ${changedGuard}`,
+                    params
+                )
+                written += Number(result?.changes || 0)
+            }
         }
         await adjustActivityCount(runner, owner, ACTIVITY_COUNT_SNAPSHOTS, inserted)
     }
@@ -915,8 +1018,15 @@ async function scanAccount(syncUser, accountId, accountName, authKey, limits, lo
     const seenItemIds = new Set()
     let complete = !library.skippedRows
 
+    // Callers that share one cycle budget pass synchronous claim functions; the plain
+    // per-scan limits remain for direct/test callers.
+    const maxEvents = Number.isFinite(limits.maxEvents) ? limits.maxEvents : Infinity
+    const maxSnapshots = Number.isFinite(limits.maxSnapshots) ? limits.maxSnapshots : Infinity
+    const claimEvent = limits.claimEvents || (() => (events.length < maxEvents ? 1 : 0))
+    const claimSnapshot = limits.claimSnapshots || (() => (snapshots.length < maxSnapshots ? 1 : 0))
+
     const enqueueEvent = (event) => {
-        if (events.length >= limits.maxEvents) {
+        if (!claimEvent(1)) {
             complete = false
             return false
         }
@@ -926,7 +1036,7 @@ async function scanAccount(syncUser, accountId, accountName, authKey, limits, lo
 
     const enqueueSnapshot = (snapshot, existing) => {
         if (!snapshotNeedsWrite(existing, snapshot)) return true
-        if (snapshots.length >= limits.maxSnapshots) {
+        if (!claimSnapshot(1)) {
             complete = false
             return false
         }
@@ -1112,6 +1222,8 @@ async function runActivityCycle(fastify) {
                         deadline: limits.deadline,
                         maxEvents: limits.maxEvents,
                         maxSnapshots: limits.maxSnapshots,
+                        claimEvents: limits.claimEvents,
+                        claimSnapshots: limits.claimSnapshots,
                     }, fastify.log, cred.connection_id ?? null)
                     const breakerKey = JSON.stringify([cred.sync_user, cred.account_id, cred.connection_id ?? null])
                     if (result.failed) fetchBreaker.recordFailure(breakerKey)

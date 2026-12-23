@@ -167,7 +167,7 @@ const combineStatuses = ([host, ...custom]) => {
     }
 }
 
-export function createHealthChecker(fastify, { fetch: injectedFetch, now = () => Date.now(), retryDelayMs = 1000, probeTimeoutMs = PROBE_TIMEOUT_MS, pingBudgetMs = 20000, gateBudgetMs } = {}) {
+export function createHealthChecker(fastify, { fetch: injectedFetch, now = () => Date.now(), retryDelayMs = 1000, probeTimeoutMs = PROBE_TIMEOUT_MS, pingBudgetMs = 20000, gateBudgetMs, onTargetChange = null } = {}) {
     const probeFetch = injectedFetch ?? guardedProbeFetch
     const manifestFetch = injectedFetch ?? guardedManifestProbeFetch
     // Targets already warned about as deferred (challenged, rate limited); repeats log at debug.
@@ -278,6 +278,7 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
         log: fastify.log,
         pingBudgetMs,
         ...(gateBudgetMs != null ? { gateBudgetMs } : {}),
+        onTargetChange,
         readManifest: (url, budgetMs) => readManifest(url, budgetMs),
         ping: (target, opts) => probeTarget(target, target.kind === 'custom' ? urlRef(target.probeUrl, 'ck') : urlRef(target.origin, 'host'), opts),
     })
@@ -430,6 +431,8 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
     }
 
     const beginProbeCycle = () => table.beginCycle()
+    const activateProbeTargets = (keys) => table.activateCycle(keys)
+    const settleProbeCycle = (timeoutMs) => table.settleCycle(timeoutMs)
     const endProbeCycle = () => {
         table.endCycle()
         const counts = { ...takeSignalCounts() }
@@ -437,5 +440,5 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
         if (Object.keys(counts).length > 0) fastify.log.info({ category: 'Autopilot', fmt: 'ap.health_signals', signals: counts, targets: table.size(), bytes: table.bytes() }, `Health signals this cycle: ${Object.entries(counts).map(([row, n]) => `${row}=${n}`).join(' ')}; targets=${table.size()} bytes=${table.bytes()}`)
     }
 
-    return { checkAddonHealthInternal, getHealthLatency, checkCustomUrlsHealth, memberStatus, beginProbeCycle, endProbeCycle }
+    return { checkAddonHealthInternal, getHealthLatency, checkCustomUrlsHealth, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle }
 }
