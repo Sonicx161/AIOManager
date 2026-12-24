@@ -168,13 +168,20 @@ export function threeWayMergeCanonical(
     // Presence, not length: a recorded empty base is a real ancestor.
     const hasRecordedBase = base !== null && base !== undefined
     if (!hasRecordedBase) {
-        const localMap = new Map<string, CanonicalAddon>()
-        for (const a of local) { const k = keyOf(a); if (k) localMap.set(k, a) }
-        const result: CanonicalAddon[] = [...local]
+        // Same ordering rule as the base path: first occurrence wins, duplicates drop.
+        const seen = new Set<string>()
+        const result: CanonicalAddon[] = []
+        for (const a of local) {
+            const k = keyOf(a)
+            if (!k) { result.push(a); continue }
+            if (seen.has(k)) continue
+            seen.add(k)
+            result.push(a)
+        }
         for (const a of remote) {
             const k = keyOf(a)
-            if (!k || localMap.has(k) || isTombstoned(k)) continue
-            localMap.set(k, a)
+            if (!k || seen.has(k) || isTombstoned(k)) continue
+            seen.add(k)
             result.push(a)
         }
         return { addons: result, changed: listsDiffer(result, local, stableOf) }

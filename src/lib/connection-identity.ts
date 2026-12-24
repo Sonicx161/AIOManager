@@ -206,8 +206,10 @@ export function normalizedLoginEmail(value: string | undefined | null): string {
 }
 
 // Backend scope normal form: case and trailing slashes never split one backend.
+// Trim again after stripping slashes, or 'abc /' keeps the space and a second pass
+// changes the value (non-idempotent scope keys).
 export function normalizedBackendUrl(value: string | undefined | null): string {
-    const trimmed = (value || '').trim().replace(/\/+$/, '')
+    const trimmed = (value || '').trim().replace(/[\s/]+$/, '')
     return trimmed ? trimmed.toLowerCase() : ''
 }
 

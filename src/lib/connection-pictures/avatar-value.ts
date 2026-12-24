@@ -21,10 +21,14 @@ interface DataUriLimits {
     maxBytes: number
 }
 
+// C0 controls (NUL included), DEL and C1 controls never belong in an img src.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CHARS = /[\u0000-\u001F\u007F-\u009F]/
+
 /** True when the string parses as an http(s) URL with a real, non-empty host. */
 function isHttpUrlWithHost(value: string, schemes: readonly string[]): boolean {
     if (value.length === 0 || value.length > AVATAR_URL_MAX_LENGTH) return false
-    if (/\s/.test(value)) return false
+    if (/\s/.test(value) || UNSAFE_CHARS.test(value)) return false
     let parsed: URL
     try {
         parsed = new URL(value)

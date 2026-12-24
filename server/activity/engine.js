@@ -191,9 +191,11 @@ function getSeasonEpisode(item) {
             return { season: clampSeason(season), episode }
         }
     }
+    const episode = Number(item.episode)
     return {
         season: clampSeason(item.season != null ? Number(item.season) : null),
-        episode: item.episode != null ? Number(item.episode) : null
+        // A malformed episode must not become NaN: it would reach the event id and the DB write.
+        episode: item.episode != null && Number.isFinite(episode) ? episode : null
     }
 }
 

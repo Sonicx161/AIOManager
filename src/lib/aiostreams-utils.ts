@@ -254,7 +254,7 @@ const API_KEY_KEYS = new Set([
 function categorizeKey(key: string, value: unknown): ConfigCategory {
     if (SYSTEM_KEYS.has(key)) return 'system'
     if (BRANDING_KEYS.has(key)) return 'branding'
-    if (key in KNOWN_SECTIONS) return 'section'
+    if (Object.hasOwn(KNOWN_SECTIONS, key)) return 'section'
     if (FILTER_PREFIXES.some(p => key.startsWith(p))) return 'filter'
     if (TOGGLE_KEYS.has(key)) return 'toggle'
     if (API_KEY_KEYS.has(key)) return 'key'

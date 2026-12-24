@@ -31,7 +31,9 @@ export const truncateUrl = (url, maxLen = 80) => {
         const safePath = pathParts.length > 0 ? `/${maskSegment(pathParts[0])}` : ''
         return `${u.protocol}//${u.host}${safePath}${u.pathname.length > safePath.length ? '/...' : ''}`
     } catch (e) {
-        return rawUrl.length > maxLen ? `${rawUrl.substring(0, maxLen)}...` : rawUrl
+        // Not parseable as a URL: keep the text useful for debugging but never its userinfo or query.
+        const redacted = rawUrl.replace(/\/\/[^/?#\s]*@/g, '//***@').replace(/[?#][\s\S]*$/, '')
+        return redacted.length > maxLen ? `${redacted.substring(0, maxLen)}...` : redacted
     }
 }
 
@@ -41,8 +43,10 @@ export const maskContext = (context) => {
     const normalized = String(context).trim()
     const lower = normalized.toLowerCase()
     const systemLabels = ['system check', 'library check', 'auto check', 'auto-update', 'background sync', 'sync manager', 'system', 'library-update-check', 'update-check', 'account import', 'new-login-check', 'autopilot']
-    if (systemLabels.some(label => lower.includes(label))) return normalized
+    // Exact labels only: a real id that merely contains a word like "system" must stay masked.
+    if (systemLabels.includes(lower)) return normalized
 
-    if (normalized.length <= 4) return `${normalized[0]}***${normalized[normalized.length - 1]}`
-    return `${normalized.substring(0, 2)}***${normalized.substring(normalized.length - 2)}`
+    const chars = Array.from(normalized)
+    if (chars.length <= 4) return `${chars[0]}***${chars[chars.length - 1]}`
+    return `${chars.slice(0, 2).join('')}***${chars.slice(-2).join('')}`
 }

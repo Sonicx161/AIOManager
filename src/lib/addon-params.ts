@@ -19,6 +19,15 @@ function urlLooksLikeAio(url: string): boolean {
     return AIOMETADATA_URL_PATTERNS.some(p => lower.includes(p)) || AIOSTREAMS_URL_PATTERNS.some(p => lower.includes(p))
 }
 
+// Malformed percent-encoding (e.g. "%") throws URIError; keep the raw text then.
+function safeDecode(value: string): string {
+    try {
+        return decodeURIComponent(value)
+    } catch {
+        return value
+    }
+}
+
 export function extractAddonParams(url: string): { base: string; params: AddonParams } {
     let tag: string | null = null
     let variant: string | null = null
@@ -55,14 +64,14 @@ export function extractAddonParams(url: string): { base: string; params: AddonPa
         }
     } catch {
         const tagMatch = url.match(/[?&]tag=([^&]+)/)
-        if (tagMatch) tag = decodeURIComponent(tagMatch[1])
+        if (tagMatch) tag = safeDecode(tagMatch[1])
 
         const vPathMatch = url.match(/\/v\/([^/?]+)/)
         if (vPathMatch && isAioUrl) variant = vPathMatch[1]
 
         if (!variant && isAioUrl) {
             const vQueryMatch = url.match(/[?&]v=([^&]+)/)
-            if (vQueryMatch) variant = decodeURIComponent(vQueryMatch[1])
+            if (vQueryMatch) variant = safeDecode(vQueryMatch[1])
         }
 
         if (tag || variant) {

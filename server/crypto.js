@@ -54,7 +54,9 @@ export function decrypt(encryptedData, secrets) {
     for (const secret of candidates) {
         try {
             const [ivBase64, ciphertextBase64, authTagBase64] = parts
-            if (!ivBase64 || !ciphertextBase64 || !authTagBase64) continue
+            // GCM authenticates an empty ciphertext, so '' is a valid payload:
+            // only the IV and tag are structurally required.
+            if (!ivBase64 || !authTagBase64) continue
 
             const key = deriveKey(secret)
             const iv = Buffer.from(ivBase64, 'base64')

@@ -48,31 +48,34 @@ export function getSyncScopeLabel(syncAccountIds: string[] | null | undefined): 
 export function maskEmailLevel(email: string, level: number): string {
   if (level <= 0 || !email || !email.includes('@')) return email
   const [local, domain] = email.split('@')
+  const localChars = Array.from(local)
   if (level === 1) {
-    if (local.length <= 3) return `***@${domain}`
-    return `${local.substring(0, 3)}***@${domain}`
+    if (localChars.length <= 3) return `***@${domain}`
+    return `${localChars.slice(0, 3).join('')}***@${domain}`
   }
   if (level === 2) {
-    const maskedLocal = local.length > 1 ? `${local[0]}***${local[local.length - 1]}` : '***'
+    const maskedLocal = localChars.length > 1 ? `${localChars[0]}***${localChars[localChars.length - 1]}` : '***'
     const domainParts = domain.split('.')
     if (domainParts.length > 1) {
-      const maskedDomain = `${domainParts[0][0]}***${domainParts[0][domainParts[0].length - 1] || ''}.${domainParts.slice(1).map(p => p[0] + '***').join('.')}`
+      const first = Array.from(domainParts[0])
+      const maskedDomain = `${first[0]}***${first[first.length - 1] || ''}.${domainParts.slice(1).map(p => Array.from(p)[0] + '***').join('.')}`
       return `${maskedLocal}@${maskedDomain}`
     }
-    return `${maskedLocal}@${domain[0]}***`
+    return `${maskedLocal}@${Array.from(domain)[0]}***`
   }
   return '****'
 }
 
 export function maskNameLevel(name: string, level: number): string {
   if (level <= 0 || !name) return name
+  const chars = Array.from(name)
   if (level === 1) {
-    if (name.length <= 3) return name[0] + '***'
-    return `${name.substring(0, 3)}***`
+    if (chars.length <= 3) return chars[0] + '***'
+    return `${chars.slice(0, 3).join('')}***`
   }
   if (level === 2) {
-    if (name.length <= 1) return '*'
-    return `${name[0]}***${name[name.length - 1]}`
+    if (chars.length <= 1) return '*'
+    return `${chars[0]}***${chars[chars.length - 1]}`
   }
   return '****'
 }
@@ -85,11 +88,11 @@ export function maskAccountLabel(account: { name?: string | null; email?: string
 
 export function maskedAccountInitial(account: { name?: string | null; email?: string | null }, nameLevel: number, emailLevel: number): string {
   if (!account.name && !account.email) return '?'
-  return maskAccountLabel(account, nameLevel, emailLevel).charAt(0).toUpperCase()
+  return (Array.from(maskAccountLabel(account, nameLevel, emailLevel))[0] ?? '').toUpperCase()
 }
 
 export function maskedInitial(name: string, level: number): string {
-  return maskNameLevel(name, level).charAt(0).toUpperCase()
+  return (Array.from(maskNameLevel(name, level))[0] ?? '').toUpperCase()
 }
 
 export function maskUrlLevel(url: string, level: number): string {
@@ -115,8 +118,9 @@ export function maskUrlLevel(url: string, level: number): string {
 export function maskProfileLevel(profileName: string, level: number, count?: number): string {
   if (level <= 0 || !profileName) return profileName
   if (level === 1) {
-    if (profileName.length <= 1) return '*'
-    return `${profileName[0]}***${profileName[profileName.length - 1]}`
+    const chars = Array.from(profileName)
+    if (chars.length <= 1) return '*'
+    return `${chars[0]}***${chars[chars.length - 1]}`
   }
   if (level === 2) {
     return count != null ? `${count} profile${count !== 1 ? 's' : ''}` : '****'
@@ -540,10 +544,80 @@ export function safeHref(url: string): string {
   } catch { return '#' }
 }
 
+// The old /\[\[([^\]]+)\]\]/g and /\[(.+?)\]\((.+?)\)/g scans are quadratic on
+// unclosed input; these scanners accept exactly the same language in one pass.
+function replaceWikilinks(html: string, render: (title: string) => string): string {
+  let out = ''
+  let last = 0
+  let i = 0
+  while (i < html.length) {
+    const open = html.indexOf('[[', i)
+    if (open < 0) break
+    const close = html.indexOf(']]', open + 2)
+    if (close < 0) break
+    const inner = html.slice(open + 2, close)
+    const bad = inner.indexOf(']')
+    if (bad >= 0) { i = open + 2 + bad + 1; continue }
+    if (inner.length === 0) { i = open + 2; continue }
+    out += html.slice(last, open) + render(inner)
+    last = close + 2
+    i = close + 2
+  }
+  return out + html.slice(last)
+}
+
+function replaceMarkdownLinks(html: string, render: (text: string, url: string) => string): string {
+  // A match can never cross a line terminator (the regex's "." excludes them), so
+  // each newline-free segment is independent and can be scanned exactly.
+  return html.split(/(\r\n|[\r\n\u2028\u2029])/).map((part, index) => index % 2 === 0 ? replaceMarkdownLinksLine(part, render) : part).join('')
+}
+
+function replaceMarkdownLinksLine(html: string, render: (text: string, url: string) => string): string {
+  let out = ''
+  let last = 0
+  let i = 0
+  // Both cursors only move forward, so the whole scan stays linear.
+  let midPos = -1, midFrom = 0, midDone = false
+  let closePos = -1, closeFrom = 0, closeDone = false
+  const nextMid = (from: number): number => {
+    if (midDone) return -1
+    if (midPos < from) {
+      const base = Math.max(from, midFrom)
+      midPos = html.indexOf('](', base)
+      midFrom = base
+      if (midPos < 0) { midDone = true; return -1 }
+    }
+    return midPos
+  }
+  const nextClose = (from: number): number => {
+    if (closeDone) return -1
+    if (closePos < from) {
+      const base = Math.max(from, closeFrom)
+      closePos = html.indexOf(')', base)
+      closeFrom = base
+      if (closePos < 0) { closeDone = true; return -1 }
+    }
+    return closePos
+  }
+  while (i < html.length) {
+    const open = html.indexOf('[', i)
+    if (open < 0) break
+    // (.+?) needs one char, then the first '](', then the first ')'.
+    const mid = nextMid(open + 2)
+    if (mid < 0) break
+    const close = nextClose(mid + 3)
+    if (close < 0) break
+    out += html.slice(last, open) + render(html.slice(open + 1, mid), html.slice(mid + 2, close))
+    last = close + 1
+    i = close + 1
+  }
+  return out + html.slice(last)
+}
+
 export function inlineFormat(text: string, options?: { wikilinks?: boolean }): string {
   let html = escapeHtml(text)
   if (options?.wikilinks !== false) {
-    html = html.replace(/\[\[([^\]]+)\]\]/g, (_, title) => {
+    html = replaceWikilinks(html, (title) => {
       const safeTitle = title.replace(/"/g, '&quot;')
       return `<span class="text-primary underline underline-offset-2 decoration-primary/40 hover:decoration-primary cursor-pointer" data-wikilink="${safeTitle}">${title}</span>`
     })
@@ -552,7 +626,7 @@ export function inlineFormat(text: string, options?: { wikilinks?: boolean }): s
   html = html.replace(/\*(.+?)\*/g, '<em>$1</em>')
   html = html.replace(/~~(.+?)~~/g, '<del>$1</del>')
   html = html.replace(/`(.+?)`/g, '<code class="bg-destructive/10 text-destructive border border-destructive/15 px-1 py-0.5 rounded text-[0.8em] font-mono">$1</code>')
-  html = html.replace(/\[(.+?)\]\((.+?)\)/g, (_, t, url) => `<a href="${safeHref(url)}" class="text-primary underline underline-offset-2 hover:opacity-80" target="_blank" rel="noopener noreferrer">${t}</a>`)
+  html = replaceMarkdownLinks(html, (t, url) => `<a href="${safeHref(url)}" class="text-primary underline underline-offset-2 hover:opacity-80" target="_blank" rel="noopener noreferrer">${t}</a>`)
   return html
 }
 

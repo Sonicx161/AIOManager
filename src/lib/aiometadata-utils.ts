@@ -115,6 +115,23 @@ export async function checkAIOMetadataTrusted(baseUrl: string, uuid: string): Pr
     }
 }
 
+export async function readAIOMetadataProxyJson(res: Response, fallback: string): Promise<Record<string, unknown>> {
+    const text = await res.text()
+    if (text.trim() === '') {
+        throw new Error(res.ok ? `${fallback} (empty response)` : `${fallback} (HTTP ${res.status})`)
+    }
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(text)
+    } catch {
+        throw new Error(`${fallback} (HTTP ${res.status}: invalid server response)`)
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`${fallback} (HTTP ${res.status}: unexpected server response)`)
+    }
+    return parsed as Record<string, unknown>
+}
+
 export async function fetchAIOMetadataConfig(
     baseUrl: string,
     uuid: string,
@@ -126,7 +143,7 @@ export async function fetchAIOMetadataConfig(
         headers: await authHeaders(),
         body: JSON.stringify({ baseUrl, uuid, password, addonPassword }),
     })
-    const json = await res.json()
+    const json = await readAIOMetadataProxyJson(res, 'Failed to load config')
     if (!json.success) throw new Error(formatAIOMetadataError(json, 'Failed to load config'))
     return (json.config ?? {}) as Record<string, unknown>
 }
@@ -157,7 +174,7 @@ export async function updateAIOMetadataConfig(
             ...buildAIOMetadataUpdateBody({ config, password, addonPassword, baseVersion: options.baseVersion }),
         }),
     })
-    const json = await res.json()
+    const json = await readAIOMetadataProxyJson(res, 'Failed to update config')
     const failure = interpretAIOMetadataUpdateFailure(json)
     if (failure) throw failure
     return { configVersion: getAIOMetadataConfigVersion(json) }
@@ -174,9 +191,9 @@ export async function createAIOMetadataUser(
         headers: await authHeaders(),
         body: JSON.stringify({ baseUrl, password: password.trim(), config, addonPassword }),
     })
-    const json = await res.json()
+    const json = await readAIOMetadataProxyJson(res, 'Failed to create config')
     if (!json.success) throw new Error(formatAIOMetadataError(json, 'Failed to create config'))
-    return { uuid: json.userUUID, installUrl: json.installUrl }
+    return { uuid: json.userUUID as string, installUrl: json.installUrl as string }
 }
 
 // Vault password storage ----------------------------------------------------
@@ -290,7 +307,7 @@ const SYSTEM_KEYS = new Set([...AIOMETADATA_SESSION_KEYS, 'addonName', 'catalogS
 
 function categorizeKey(key: string, value: unknown): ConfigCategory {
     if (SYSTEM_KEYS.has(key)) return 'system'
-    if (key in KNOWN_SECTIONS) return 'section'
+    if (Object.hasOwn(KNOWN_SECTIONS, key)) return 'section'
     if (TOGGLE_KEYS.has(key)) return 'toggle'
     if (typeof value === 'boolean') return 'toggle'
     if (value !== null && typeof value === 'object') return 'section'

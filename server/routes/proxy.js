@@ -143,11 +143,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
 
     const getAIOStreamsAuthHeader = (uuid, password) => `Basic ${Buffer.from(`${uuid}:${password}`, 'utf8').toString('base64')}`
 
-    const readAIOStreamsJson = async (response) => {
+    const readAIOStreamsJson = async (response, product = 'AIOStreams') => {
         try {
             return await response.json()
         } catch {
-            return { success: false, error: { message: 'AIOStreams returned an invalid response' } }
+            return { success: false, error: { message: `${product} returned an invalid response` } }
         }
     }
 
@@ -172,7 +172,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         }
     }
 
-    const fetchAIOStreamsJson = async (url, options = {}) => {
+    const fetchAIOStreamsJson = async (url, options = {}, product = 'AIOStreams') => {
         const { rateLimitRetries = 2, ...fetchOptions } = options
         for (let attempt = 0; attempt <= rateLimitRetries; attempt++) {
             const response = await enqueueProxyRequest(url, async () => {
@@ -188,7 +188,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                     clearTimeout(timeout)
                 }
             }, getAIOStreamsQueueOptions(url))
-            const json = await readAIOStreamsJson(response)
+            const json = await readAIOStreamsJson(response, product)
 
             if (response.status !== 429 || attempt >= rateLimitRetries) {
                 return { response, json }
@@ -1400,7 +1400,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
                 reply.status(403); return { error: 'Access Denied: Unsafe URL' }
             }
             try {
-                const { response, json } = await fetchAIOStreamsJson(url, buildInit(request))
+                const product = category === 'AIOMetadataProxy' ? 'AIOMetadata' : 'AIOStreams'
+                const { response, json } = await fetchAIOStreamsJson(url, buildInit(request), product)
                 if (response.status >= 300 && response.status < 400) {
                     reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
                 }
@@ -1720,7 +1721,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
         try {
-            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } })
+            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
             if (response.status >= 300 && response.status < 400) {
                 reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
             }
@@ -1751,7 +1752,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
         try {
-            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } })
+            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
             if (response.status >= 300 && response.status < 400) {
                 reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
             }

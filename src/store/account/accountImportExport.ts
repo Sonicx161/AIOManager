@@ -197,6 +197,10 @@ export function readPortableConnectionCredentials(data: Record<string, unknown>)
     const { version, entries: rawEntries } = sidecar as { version?: unknown; entries?: unknown }
     if (version !== 1 || !rawEntries || typeof rawEntries !== 'object') return {}
     const entries: Record<string, Record<string, Record<string, string>>> = {}
+    // defineProperty keeps ids like __proto__ as own data keys instead of touching the prototype.
+    const setOwn = <T>(target: Record<string, T>, key: string, value: T): void => {
+        Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true })
+    }
     for (const [accountId, byConnection] of Object.entries(rawEntries as Record<string, unknown>)) {
         if (!byConnection || typeof byConnection !== 'object') continue
         const connections: Record<string, Record<string, string>> = {}
@@ -204,9 +208,9 @@ export function readPortableConnectionCredentials(data: Record<string, unknown>)
             if (!values || typeof values !== 'object') continue
             const clean = Object.fromEntries(Object.entries(values as Record<string, unknown>)
                 .filter(([, value]) => typeof value === 'string' && value)) as Record<string, string>
-            if (Object.keys(clean).length > 0) connections[connectionId] = clean
+            if (Object.keys(clean).length > 0) setOwn(connections, connectionId, clean)
         }
-        if (Object.keys(connections).length > 0) entries[accountId] = connections
+        if (Object.keys(connections).length > 0) setOwn(entries, accountId, connections)
     }
     return entries
 }

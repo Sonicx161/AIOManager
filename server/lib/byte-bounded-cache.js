@@ -16,15 +16,16 @@ export function createByteBoundedCache({ maxBytes = Infinity, maxEntries = Infin
         get: (key) => entries.get(key)?.value,
         has: (key) => entries.has(key),
         set(key, value) {
-            drop(key)
             const size = Math.max(0, Number(sizeOf(value)) || 0)
-            if (maxBytes <= 0 || size > maxBytes) return false
+            // A value that cannot be stored must not evict the entry already there.
+            if (maxBytes <= 0 || maxEntries <= 0 || size > maxBytes) return false
+            drop(key)
             entries.set(key, { value, bytes: size })
             bytes += size
             while (entries.size > 0 && (bytes > maxBytes || entries.size > maxEntries)) {
                 drop(entries.keys().next().value)
             }
-            return true
+            return entries.has(key)
         },
         delete: drop,
         clear() {

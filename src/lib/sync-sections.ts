@@ -24,11 +24,23 @@ const KEY_SECTIONS: Record<string, SectionName> = {
 const HASH_RE = /^[a-f0-9]{64}$/
 const COMPRESS_THRESHOLD = 51200
 
+// Own-property lookup: a state key like `constructor` or `__proto__` must never
+// resolve to something inherited from Object.prototype.
+function sectionForKey(key: string): SectionName {
+    return Object.prototype.hasOwnProperty.call(KEY_SECTIONS, key) ? KEY_SECTIONS[key] : 'misc'
+}
+
+// Null-prototype maps keep hostile keys (`__proto__`, `constructor`) as plain own
+// properties instead of hitting the prototype setter or shadowing methods.
+function emptySectionMap<T>(value: () => T): Record<SectionName, T> {
+    return Object.fromEntries(SECTION_NAMES.map(name => [name, value()])) as Record<SectionName, T>
+}
+
 function partitionState(state: Record<string, unknown>): Record<SectionName, Record<string, unknown>> {
-    const out = Object.fromEntries(SECTION_NAMES.map(name => [name, {}])) as Record<SectionName, Record<string, unknown>>
+    const out = emptySectionMap(() => Object.create(null) as Record<string, unknown>)
     for (const [key, value] of Object.entries(state)) {
         if (key === 'syncedAt') continue
-        out[KEY_SECTIONS[key] ?? 'misc'][key] = value
+        out[sectionForKey(key)][key] = value
     }
     return out
 }
@@ -41,10 +53,10 @@ export function sectionPlaintexts(state: Record<string, unknown>): Record<Sectio
 // Same JSON as sectionPlaintexts, assembled from per-key parts already
 // serialized once by serializeStateForPush; syncedAt is skipped identically.
 export function sectionPlaintextsFromParts(parts: Iterable<readonly [string, string]>): Record<SectionName, string> {
-    const grouped = Object.fromEntries(SECTION_NAMES.map(name => [name, [] as string[]])) as Record<SectionName, string[]>
+    const grouped = emptySectionMap(() => [] as string[])
     for (const [key, part] of parts) {
         if (key === 'syncedAt') continue
-        grouped[KEY_SECTIONS[key] ?? 'misc'].push(`${JSON.stringify(key)}:${part}`)
+        grouped[sectionForKey(key)].push(`${JSON.stringify(key)}:${part}`)
     }
     return Object.fromEntries(SECTION_NAMES.map(name => [name, `{${grouped[name].join(',')}}`])) as Record<SectionName, string>
 }
@@ -122,7 +134,11 @@ export async function decryptSectionedEnvelope(envelope: SectionedEnvelope, key:
     const sections = {} as Record<SectionName, SectionSealed>
     const plaintexts = {} as Record<SectionName, string>
     for (const [name, part, section, plaintext] of decoded) {
-        Object.assign(state, part)
+        // defineProperty, not Object.assign: a `__proto__` key must stay an own
+        // property instead of mutating the merged state's prototype.
+        for (const [key, value] of Object.entries(part)) {
+            Object.defineProperty(state, key, { value, enumerable: true, writable: true, configurable: true })
+        }
         hashes[name] = section.hash
         sections[name] = section
         plaintexts[name] = plaintext

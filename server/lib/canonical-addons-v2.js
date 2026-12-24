@@ -11,11 +11,20 @@ function restoreDescriptor(addon, manifests) {
     if (!addon || typeof addon !== 'object' || Array.isArray(addon)) return addon
     const reference = addon.manifest
     if (typeof reference !== 'string') return addon
+    // Own keys only: manifests['__proto__'] would otherwise resolve to Object.prototype.
+    if (!Object.hasOwn(manifests, reference)) return addon
     const manifest = manifests[reference]
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return addon
     const restored = {}
+    // defineProperty, not assignment: an own '__proto__' field must stay a field
+    // instead of replacing the prototype (and then vanishing from the plaintext).
     for (const [field, value] of Object.entries(addon)) {
-        restored[field] = field === 'manifest' ? manifest : value
+        Object.defineProperty(restored, field, {
+            value: field === 'manifest' ? manifest : value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        })
     }
     return restored
 }
@@ -47,7 +56,14 @@ export function decodeCanonicalAddonsV2(field) {
         const accounts = {}
         for (const [accountId, addons] of Object.entries(parsed.addons)) {
             if (!accountId || !Array.isArray(addons)) continue
-            accounts[accountId] = addons.map(addon => restoreDescriptor(addon, manifests))
+            // defineProperty keeps a '__proto__' account id as a real account instead
+            // of silently turning the whole entry into the accumulator's prototype.
+            Object.defineProperty(accounts, accountId, {
+                value: addons.map(addon => restoreDescriptor(addon, manifests)),
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            })
         }
         return { accounts, compact: parsed }
     } catch {

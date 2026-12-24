@@ -67,7 +67,7 @@ const unsupportedOrigins = new Set<string>()
 function normalizeDeltaOrigin(baseUrl?: string | null): string {
     const raw = String(baseUrl || '').trim()
     if (!raw) return ''
-    try { return new URL(raw).origin } catch { return raw.replace(/\/+$/, '') }
+    try { return new URL(raw).origin } catch { return raw.replace(/[\s/]+$/, '') }
 }
 
 // A 404 or PGRST202 proves this origin lacks the delta RPCs; every later read skips the try.

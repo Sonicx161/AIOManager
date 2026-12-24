@@ -1665,7 +1665,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     'SELECT value, password, content_hash, updated_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
                     [id]
                 )
-                if (!archived) return { restored: false }
+                // A history row without a password cannot authenticate its workspace again:
+                // writing it would null the live credential and lock the account out for good.
+                if (!archived || archived.password == null) return { restored: false }
 
                 const restored = await tx.run(
                     `UPDATE kv_store SET value = $1, password = $2, updated_at = $3, content_hash = $4, content_hint = NULL WHERE key = $5 AND password IS NOT NULL`,
@@ -1769,6 +1771,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             }
             await tx.run('DELETE FROM account_admin_state WHERE sync_user = $1', [id])
             await tx.run('DELETE FROM account_notices WHERE sync_user = $1', [id])
+            // Owner-scoped state that outlives its workspace otherwise: a pause would
+            // silence a recreated workspace and stale rule tombstones would block it.
+            await tx.run('DELETE FROM autopilot_pauses WHERE sync_user = $1', [id])
+            await tx.run('DELETE FROM autopilot_rule_tombstones WHERE owner_sync_user = $1', [id])
             // SQLite may run without PRAGMA foreign_keys, so never rely on the cascade.
             await watchSections?.remove(tx, id)
             await tx.run('DELETE FROM kv_store WHERE key = $1', [id])

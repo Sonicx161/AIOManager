@@ -20,7 +20,7 @@ function nuvioCloneOrigin(baseUrl?: string): string {
     try {
         return new URL(raw).origin
     } catch {
-        return raw.replace(/\/+$/, '')
+        return raw.replace(/[\s/]+$/, '')
     }
 }
 

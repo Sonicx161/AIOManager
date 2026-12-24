@@ -128,20 +128,24 @@ export function findAIOStreamsQuerySelectorCollisions(urls: string[]): string[][
     const groups = new Map<string, string[]>()
     for (const raw of urls) {
         if (!raw) continue
+        const original = String(raw).trim()
         let url: URL
         try {
-            url = new URL(String(raw).trim())
+            url = new URL(original)
         } catch {
             continue
         }
         if (!isAIOStreamsManifestUrl(url)) continue
+        // AIOManager identity drops the query string, so the key must too; report the
+        // original URLs, deduped by themselves rather than by the stripped key.
+        url.search = ''
         const key = normalizeAddonUrlForMatch(url.toString())
         if (!key) continue
         const group = groups.get(key)
         if (group) {
-            if (!group.includes(url.toString())) group.push(url.toString())
+            if (!group.includes(original)) group.push(original)
         } else {
-            groups.set(key, [url.toString()])
+            groups.set(key, [original])
         }
     }
     return Array.from(groups.values()).filter(group => group.length > 1)

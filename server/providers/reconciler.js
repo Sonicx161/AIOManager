@@ -12,6 +12,7 @@ import { isLocalHostname } from '../hydra/client.js'
 import { invalidateCanonicalByAuthKey } from '../hydra/canonical-cache.js'
 import { AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
 import { hasRecentClientCollectionWrite } from '../lib/client-collection-writes.js'
+import { stripManifestSuffix } from '../utils/addon-url.js'
 
 // Typed account-state refusals always surface: request paths map them to the fixed
 // 403 or 503 body, background cycles record the skip. Never collapsed into a
@@ -100,8 +101,7 @@ function normalizeUrl(url) {
     if (cached !== undefined) return cached
     let normalized = key.trim()
     normalized = normalized.replace(/^stremio:\/\//i, 'https://')
-    normalized = normalized.replace(/\/manifest\.json$/i, '')
-    normalized = normalized.replace(/\/+$/, '')
+    normalized = stripManifestSuffix(normalized).trimEnd()
     normalized = normalized.toLowerCase()
     if (urlMemo.size >= 5000) urlMemo.clear()
     urlMemo.set(key, normalized)

@@ -38,7 +38,7 @@ export function createSealedPlaintextCache({ decrypt, fallbackKeys, getFallbackK
         let parsed = null
         try { parsed = JSON.parse(plaintext) } catch {}
         const entry = { plaintext, parsed, plaintextHash: crypto.createHash('sha256').update(plaintext).digest('hex'), syncUser: syncUser ?? null, createdAt: now(), bytes: Buffer.byteLength(plaintext, 'utf8') }
-        if (entry.bytes <= maxBytes) {
+        if (maxEntries > 0 && maxBytes > 0 && entry.bytes <= maxBytes) {
             cache.set(key, entry)
             bytes += entry.bytes
             while (cache.size > maxEntries || bytes > maxBytes) {

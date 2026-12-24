@@ -15,8 +15,8 @@ export function sortConfigSections<T extends ConfigSectionLike>(
     const bi = categoryOrder.indexOf(b.category)
     if (ai !== bi) return ai - bi
     if (a.category === 'section' && b.category === 'section') {
-      const aKnown = a.key in knownSections ? 0 : 1
-      const bKnown = b.key in knownSections ? 0 : 1
+      const aKnown = Object.hasOwn(knownSections, a.key) ? 0 : 1
+      const bKnown = Object.hasOwn(knownSections, b.key) ? 0 : 1
       if (aKnown !== bKnown) return aKnown - bKnown
     }
     return a.label.localeCompare(b.label)

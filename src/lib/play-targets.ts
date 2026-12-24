@@ -122,22 +122,34 @@ function stremioType(type: string): string {
     return type === 'anime' || type === 'episode' ? 'series' : type
 }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+// Encode one Stremio path segment so `?`, `#`, `/`, `\` and control characters
+// cannot inject a query, fragment or host. `:` stays literal because Stremio's
+// provider ids (`tmdb:123`) and episode suffixes (`tt1:2:3`) use it.
+function stremioSegment(value: string): string {
+    const s = String(value)
+    const native = (s as { toWellFormed?: () => string }).toWellFormed
+    const wellFormed = typeof native === 'function' ? native.call(s) : s.replace(LONE_SURROGATE, '\uFFFD')
+    return encodeURIComponent(wellFormed).replace(/%3A/gi, ':')
+}
+
 /** Stremio app deep link; episodes carry showId/videoId so the app opens the episode. */
 export function stremioAppLink(type: string, id: string): string {
     const { showId, episodeId } = splitEpisodeId(id)
-    const normalizedType = stremioType(type)
+    const normalizedType = stremioSegment(stremioType(type))
     return episodeId === undefined
-        ? `stremio:///detail/${normalizedType}/${showId}`
-        : `stremio:///detail/${normalizedType}/${showId}/${episodeId}`
+        ? `stremio:///detail/${normalizedType}/${stremioSegment(showId)}`
+        : `stremio:///detail/${normalizedType}/${stremioSegment(showId)}/${stremioSegment(episodeId)}`
 }
 
 /** Stremio Web detail URL, opened in a browser tab when no app handler exists. */
 export function stremioWebLink(type: string, id: string): string {
     const { showId, episodeId } = splitEpisodeId(id)
-    const normalizedType = stremioType(type)
+    const normalizedType = stremioSegment(stremioType(type))
     return episodeId === undefined
-        ? `https://web.stremio.com/#/detail/${normalizedType}/${showId}`
-        : `https://web.stremio.com/#/detail/${normalizedType}/${showId}/${episodeId}`
+        ? `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(showId)}`
+        : `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(showId)}/${stremioSegment(episodeId)}`
 }
 
 export function openStremioWebDetail(type: string, id: string): void {
@@ -185,7 +197,8 @@ export function openNuvioDetail(type: string, id: string): void {
 }
 
 export function openJellyfinWebDetail(serverUrl: string, itemId: string): void {
-    window.open(jellyfinWebDetailUrl(serverUrl, itemId), '_blank', 'noopener,noreferrer')
+    const url = jellyfinWebDetailUrl(serverUrl, itemId)
+    if (url !== null) window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 interface PlayPlatforms {

@@ -196,8 +196,9 @@ function createAccountStateView({ now = () => Date.now(), reader = null } = {}) 
         await ensureFresh()
         const entry = snapshot.get(String(syncUser))
         if (!entry) return
-        if (entry.deletedAt) throw new AuthStateError('deleted')
-        if (entry.disabledAt) throw new AuthStateError('disabled')
+        // Presence blocks: a non-null timestamp is never un-enforced, even a falsy 0 or NaN from a corrupt row.
+        if (entry.deletedAt != null) throw new AuthStateError('deleted')
+        if (entry.disabledAt != null) throw new AuthStateError('disabled')
     }
 
     return {
@@ -247,7 +248,7 @@ export const patchLocalAccountState = (syncUser, state) => defaultView.patchLoca
 export const accountBlockedInSnapshot = (syncUser) => {
     if (!syncUser) return false
     const entry = defaultSnapshotPeek(String(syncUser))
-    return Boolean(entry && (entry.deletedAt || entry.disabledAt))
+    return Boolean(entry && (entry.deletedAt != null || entry.disabledAt != null))
 }
 export function resetAccountAdminStateForTest(opts) { readerOverride = null; defaultView.resetForTest(opts) }
 

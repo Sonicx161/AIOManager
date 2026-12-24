@@ -482,8 +482,12 @@ export function parseInline(source: string, depth = 0, allowLinks = true): Inlin
     const stack = stacks[entry.char]
     while (stack.length > 0) {
       const top = stack[stack.length - 1]
-      // A null slot means the opener was swallowed by an earlier wrap, so it is stale.
-      if (out[top.index] === null || top.index > entry.index) { stack.pop(); continue }
+      const opener = out[top.index]
+      // A null slot, or a slot another wrap already replaced, means this opener is stale.
+      if (!opener || opener.type !== 'delim' || opener.char !== entry.char || top.index > entry.index) { stack.pop(); continue }
+      // Adjacent delimiters have nothing between them: an empty emphasis is not a
+      // match, and wrapping would overwrite the closer slot later matches read.
+      if (entry.index - top.index < 2) { stack.pop(); continue }
       if ((entry.char === '*' || entry.char === '_') && (top.canClose || entry.canOpen)
         && (top.count + entry.count) % 3 === 0 && !(top.count % 3 === 0 && entry.count % 3 === 0)) {
         stack.pop()
@@ -493,8 +497,9 @@ export function parseInline(source: string, depth = 0, allowLinks = true): Inlin
       const use = entry.char === '~' ? Math.min(2, top.count, entry.count) : top.count >= 2 && entry.count >= 2 ? 2 : 1
       top.count -= use
       entry.count -= use
-      const openerToken = out[top.index] as DelimNode
-      const closerToken = out[entry.index] as DelimNode
+      const openerToken = opener
+      const closerToken = out[entry.index]
+      if (!closerToken || closerToken.type !== 'delim' || closerToken.char !== entry.char) return
       openerToken.count -= use
       closerToken.count -= use
       const inner = finalizeInline(out.slice(top.index + 1, entry.index))

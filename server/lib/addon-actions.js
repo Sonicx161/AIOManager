@@ -4,17 +4,15 @@ import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { withKeyedLock } from './stremio-write-lock.js'
 import { uniqueKeyChunks, valuesRows } from './sql-batch.js'
+import { stripManifestSuffix } from '../utils/addon-url.js'
 
 // Byte-identical to the client tombstone key (src/lib/addon-tombstones.ts normUrl); applied
 // only to raw Hydra URLs. Keys the client already normalized are used verbatim: re-normalizing
 // a key such as ".../manifest.json" would strip its suffix and silently miss the row.
 export function addonActionUrlKey(url) {
     if (!url) return ''
-    let n = String(url).trim()
-    n = n.replace(/^stremio:\/\//i, 'https://')
-    n = n.replace(/\/manifest\.json$/i, '')
-    n = n.replace(/\/+$/, '')
-    return n.toLowerCase()
+    const n = String(url).trim().replace(/^stremio:\/\//i, 'https://')
+    return stripManifestSuffix(n).toLowerCase()
 }
 
 const atRestSecret = () => PRIMARY_KEY || FALLBACK_KEYS[0] || ''

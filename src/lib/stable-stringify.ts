@@ -10,13 +10,13 @@ export function stableStringify(value: unknown): string {
             if (Array.isArray(input)) {
                 return input.map((item) => normalize(item, ancestors)).filter((item) => item !== undefined)
             }
-            return Object.keys(input as Record<string, unknown>)
-                .sort()
-                .reduce<Record<string, unknown>>((acc, key) => {
-                    const next = normalize((input as Record<string, unknown>)[key], ancestors)
-                    if (next !== undefined) acc[key] = next
-                    return acc
-                }, {})
+            const out: Record<string, unknown> = {}
+            for (const key of Object.keys(input as Record<string, unknown>).sort()) {
+                const next = normalize((input as Record<string, unknown>)[key], ancestors)
+                // defineProperty, not assignment: an own "__proto__" key must stay a key.
+                if (next !== undefined) Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true })
+            }
+            return out
         } finally {
             ancestors.delete(objectInput)
         }

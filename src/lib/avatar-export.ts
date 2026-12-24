@@ -27,7 +27,7 @@ export function decodedDataUrlBytes(value: string): number | null {
     const payload = value.length - comma - 1
     if (!/;base64$/i.test(meta)) return payload
     const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-    return Math.floor(payload * 3 / 4) - padding
+    return Math.max(0, Math.floor(payload * 3 / 4) - padding)
 }
 
 export function isOversizedAvatarDataUrl(value: string | null | undefined): boolean {

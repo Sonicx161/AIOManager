@@ -9,8 +9,9 @@ import type { NuvioAvatar } from './nuvio-avatars.ts'
 const AVATAR_TTL_MS = 4 * 60 * 60 * 1000
 
 // Trailing-slash and empty normalization only: two backends never share a key.
+// The second trim keeps the key idempotent when whitespace sat before the slashes.
 export function avatarCatalogBackendKey(baseUrl: string | null | undefined): string {
-    return String(baseUrl || '').trim().replace(/\/+$/, '')
+    return String(baseUrl || '').trim().replace(/[\s/]+$/, '')
 }
 
 export function readAvatarCatalogCached(baseUrl: string | null | undefined, load: () => Promise<NuvioAvatar[]>): Promise<NuvioAvatar[]> {

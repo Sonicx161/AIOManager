@@ -8,6 +8,9 @@ export interface ChunkStorageKV {
     keys?(): Promise<string[]>
 }
 
+// Cross-tab serializer. Defaults to navigator.locks, then an in-process chain.
+export type ChunkStorageLock = <T>(name: string, fn: () => Promise<T>) => Promise<T>
+
 interface ChunkIndex {
     version?: number
     // Shape written by the first chunked release; still accepted so an index made
@@ -68,6 +71,10 @@ interface ChunkedRecordsOptions<T> {
     idOf: (value: T) => string
     revive?: (raw: unknown) => T | null
     parseLegacy?: (raw: unknown) => T[] | null
+    // Cross-tab lock name and override. The default serializes saves and clears
+    // per index key with navigator.locks (in-process chain when unavailable).
+    lockName?: string
+    lock?: ChunkStorageLock
 }
 
 interface CacheEntry<T> {
@@ -138,6 +145,16 @@ function nextGeneration(): string {
     return `${Date.now().toString(36)}-${generationCounter.toString(36)}`
 }
 
+// In-process lock chain, used when navigator.locks is unavailable (tests, old browsers).
+const inProcessLockTails = new Map<string, Promise<void>>()
+function withInProcessLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const previous = inProcessLockTails.get(name) ?? Promise.resolve()
+    const result = previous.then(fn, fn)
+    const tail = result.then(() => undefined, () => undefined)
+    inProcessLockTails.set(name, tail)
+    return result
+}
+
 // Deterministic FNV-style content hash with the length mixed in: cheap enough to
 // run over every record on every save, strong enough to catch an in-place edit.
 function hashContent(text: string): string {
@@ -157,6 +174,13 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
     const { kv, indexKey, itemPrefix, legacyKey, version, idOf, revive, parseLegacy } = options
     const itemKey = (id: string) => itemPrefix + encodeURIComponent(id)
     const headKey = `${indexKey}:head`
+    const lockName = options.lockName ?? `${indexKey}:lock`
+    const withLock: ChunkStorageLock = (name, fn) => {
+        if (options.lock) return options.lock(name, fn)
+        const locks = (globalThis.navigator as { locks?: { request: (name: string, fn: () => Promise<unknown>) => Promise<unknown> } } | undefined)?.locks
+        if (locks?.request) return locks.request(name, fn) as Promise<never>
+        return withInProcessLock(name, fn)
+    }
     const serialize = (value: T): string => JSON.stringify(value) ?? ''
     // A caller revision is only comparable inside the instance that minted it:
     // two tabs with the same counter value must never agree by accident.
@@ -234,6 +258,13 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
             invalidate()
             const legacy = await readLegacy()
             return { values: legacy, corrupt: false, legacy: legacy !== null }
+        }
+        // A duplicated id means the index was tampered with or half-written: fail
+        // closed rather than returning the same record twice.
+        if (new Set(index.ids).size !== index.ids.length) {
+            invalidate()
+            const legacy = await readLegacy()
+            return { values: legacy, corrupt: true, legacy: legacy !== null }
         }
         const hashes = indexHashes(index)
         const head = await readHead()
@@ -345,7 +376,7 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
         return true
     }
 
-    const save = async (values: T[], writeOptions?: ChunkWriteOptions<T>): Promise<void> => enqueue(async () => {
+    const saveLocked = async (values: T[], writeOptions?: ChunkWriteOptions<T>): Promise<void> => {
         const stillOurs = fence(writeOptions)
         if (!stillOurs()) return
         const head = await readHead()
@@ -355,7 +386,7 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
 
         // Nothing changed: the head proves it and the id monolith is never read.
         if (revision !== undefined && head && cacheValid && cachedTransformed === 0
-            && (dirtyIds?.size ?? 0) === 0
+            && (dirtyIds?.size ?? 0) === 0 && !writeOptions?.structureChanged
             && head.iid === cachedIid && head.gen === cachedGen
             && head.rev === revision && head.count === values.length) {
             return
@@ -454,8 +485,11 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
         cachedKeys = existingKeys
         cachedTransformed = nextTransformed
 
+        // Defense in depth for stores without Web Locks: re-read the committed
+        // index right before pruning and never delete an id it still references.
+        const liveIds = new Set((await readIndex())?.ids ?? [])
         for (const id of previousIds) {
-            if (nextIdSet.has(id)) continue
+            if (nextIdSet.has(id) || liveIds.has(id)) continue
             if (!stillOurs()) return
             await kv.removeItem(itemKey(id)).catch(() => { /* reclaimed on the next save */ })
             existingKeys?.delete(itemKey(id))
@@ -465,9 +499,12 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
             if (!stillOurs()) return
             await kv.removeItem(legacyKey).catch(() => { /* v2 index is authoritative */ })
         }
-    })
+    }
 
-    const clear = async (clearOptions?: Pick<ChunkWriteOptions<T>, 'scope' | 'authorized'>): Promise<boolean> => enqueue(async () => {
+    const save = (values: T[], writeOptions?: ChunkWriteOptions<T>): Promise<void> =>
+        enqueue(() => withLock(lockName, () => saveLocked(values, writeOptions)))
+
+    const clearLocked = async (clearOptions?: Pick<ChunkWriteOptions<T>, 'scope' | 'authorized'>): Promise<boolean> => {
         const stillOurs = fence(clearOptions)
         if (!stillOurs()) return false
         const index = await readIndex()
@@ -494,7 +531,10 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
             }
         }
         return true
-    })
+    }
+
+    const clear = (clearOptions?: Pick<ChunkWriteOptions<T>, 'scope' | 'authorized'>): Promise<boolean> =>
+        enqueue(() => withLock(lockName, () => clearLocked(clearOptions)))
 
     return { load, loadWithStatus, save, clear }
 }

@@ -259,7 +259,7 @@ export function transformLibraryItemToActivityItem(
 
     const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000
 
-    if (duration > TWENTY_FOUR_HOURS_MS) {
+    if (!(duration >= 0 && duration <= TWENTY_FOUR_HOURS_MS)) {
         duration = 0
     }
 
@@ -432,7 +432,8 @@ export async function transformNuvioProgressToActivityItem(row: NuvioProgressIte
     const position = percentOnly ? 0 : Number(row.position) || 0
     const progress = percentOnly
         ? (Number.isFinite(row.progressPercent) && row.progressPercent! >= 0 && row.progressPercent! <= 100 ? row.progressPercent! : 0)
-        : duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0
+        // `|| 0` turns the 0/0 and Inf/Inf NaN into 0; every other result is already clamped.
+        : duration > 0 ? (Math.min(100, Math.max(0, (position / duration) * 100)) || 0) : 0
     // Same undated rule as watched rows: no real last_watched means the timestamp
     // is the sync observation, not a watch date; mark it so binge/session stats
     // and other time-based metrics exclude it.

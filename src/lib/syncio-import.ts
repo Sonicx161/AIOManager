@@ -62,6 +62,10 @@ export function parseSyncioExport(raw: unknown): SyncioImportResult {
     let skipped = 0
 
     for (const user of users) {
+        if (!user || typeof user !== 'object') {
+            skipped++
+            continue
+        }
         if (!user.stremioAuthKey || typeof user.stremioAuthKey !== 'string') {
             skipped++
             continue
@@ -75,6 +79,7 @@ export function parseSyncioExport(raw: unknown): SyncioImportResult {
     }
 
     const parsedAddons = addons
+        .filter(a => a && typeof a === 'object')
         .filter(a => a.manifestUrl && typeof a.manifestUrl === 'string')
         .map(a => ({
             name: a.name || a.originalManifest?.name as string || 'Unknown Addon',

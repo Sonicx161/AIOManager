@@ -1,4 +1,4 @@
-import { isSafeUrlResolved } from '../utils/ssrf.js'
+import { isPrivateIp, isSafeUrlResolved } from '../utils/ssrf.js'
 import { guardedResilientFetch } from '../utils/safe-fetch.js'
 import { normalizeHydraAddonInput } from '../utils/addon-shape.js'
 
@@ -9,8 +9,9 @@ const HEALTH_TIMEOUT = 8000
 // pushing them makes the whole collection write fail with 400.
 export const isLocalHostname = (url) => {
     try {
-        const h = new URL(url).hostname
-        return h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+        // URL.hostname keeps IPv6 brackets, so strip them before classifying the literal.
+        const h = new URL(url).hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+        return h === 'localhost' || h.endsWith('.localhost') || isPrivateIp(h)
     } catch { return true }
 }
 

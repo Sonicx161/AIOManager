@@ -51,9 +51,24 @@ export function extractTags(content: string): string[] {
 }
 
 export function extractWikilinks(content: string): string[] {
-    const matches = content.match(/\[\[([^\]]+)\]\]/g)
-    if (!matches) return []
-    return [...new Set(matches.map(m => m.slice(2, -2)))]
+    // Same language as /\[\[([^\]]+)\]\]/g, scanned once: the regex is quadratic on
+    // unmatched "[[", because every opener rescans to the end.
+    const found: string[] = []
+    const seen = new Set<string>()
+    let i = 0
+    while (i < content.length) {
+        const open = content.indexOf('[[', i)
+        if (open < 0) break
+        const close = content.indexOf(']]', open + 2)
+        if (close < 0) break
+        const inner = content.slice(open + 2, close)
+        const bad = inner.indexOf(']')
+        if (bad >= 0) { i = open + 2 + bad + 1; continue }
+        if (inner.length === 0) { i = open + 2; continue }
+        if (!seen.has(inner)) { seen.add(inner); found.push(inner) }
+        i = close + 2
+    }
+    return found
 }
 
 export interface NoteMeta {

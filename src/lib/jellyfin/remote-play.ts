@@ -498,9 +498,24 @@ export function buildRemoteCommandPath(command: JellyfinRemoteCommand): string {
     return `/Sessions/${session}/Viewing?ItemType=${encode(command.itemType)}&ItemId=${encode(command.itemId)}&ItemName=${encode(command.itemName)}`
 }
 
-/** Web fallback for a server's item detail page. */
-export function jellyfinWebDetailUrl(serverUrl: string, itemId: string): string {
-    return `${serverUrl.replace(/\/+$/, '')}/web/#/details?id=${encodeURIComponent(itemId)}`
+/**
+ * Web fallback for a server's item detail page, or null when the server URL is
+ * not a plain http(s) origin (no credentials) or the id cannot be encoded.
+ */
+export function jellyfinWebDetailUrl(serverUrl: string, itemId: string): string | null {
+    let base: URL
+    try {
+        base = new URL(serverUrl.trim())
+    } catch {
+        return null
+    }
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') return null
+    if (!base.hostname || base.username || base.password) return null
+    // A lone surrogate makes encodeURIComponent throw and cannot round-trip
+    // through a URL query, so fail closed instead of emitting a mangled id.
+    if (toWellFormed(itemId) !== itemId) return null
+    const path = base.pathname.replace(/\/+$/, '')
+    return `${base.protocol}//${base.host}${path}/web/#/details?id=${encodeURIComponent(itemId)}`
 }
 
 /** A 32-hex or dashed GUID is already a Jellyfin native item id. */

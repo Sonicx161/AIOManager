@@ -274,6 +274,8 @@ export function computeMetrics(
     const itemsByHour = new Array(24).fill(0)
     const typeCounts = { movie: 0, series: 0, other: 0 }
 
+    // Null-prototype accumulators: account and item ids arrive over postMessage and may be
+    // '__proto__' or 'constructor', which a plain object would resolve on the prototype chain.
     const userStats: Record<string, {
         name: string
         count: number
@@ -283,8 +285,8 @@ export function computeMetrics(
         allDays: Set<string>
         hourlyActivity: number[]
         formatCounts: { movie: number; series: number }
-    }> = {}
-    const trendingItems: Record<string, { count: number, item: ActivityItem }> = {}
+    }> = Object.create(null)
+    const trendingItems: Record<string, { count: number, item: ActivityItem }> = Object.create(null)
     const contentStats: Record<string, {
         count: number
         uniqueEpisodes: Set<string>
@@ -292,7 +294,7 @@ export function computeMetrics(
         firstSeen: Date
         lastSeen: Date
         accounts: Map<string, { name: string; count: number; firstWatched: Date }>
-    }> = {}
+    }> = Object.create(null)
     const abandonedSeries: ActivityItem[] = []
     const abandonedMovies: ActivityItem[] = []
 
@@ -300,7 +302,7 @@ export function computeMetrics(
     const fourteenDaysAgo = subDays(now, 14)
     const thirtyDaysAgo = subDays(now, 30)
 
-    const userAwardMap: Record<string, { midnightPlays: number, weekendPlays: number, totalStarts: number, datedStarts: number, totalFinishes: number }> = {}
+    const userAwardMap: Record<string, { midnightPlays: number, weekendPlays: number, totalStarts: number, datedStarts: number, totalFinishes: number }> = Object.create(null)
     const franchiseCounts: Record<string, number> = {}
     franchises.forEach(f => franchiseCounts[f.name] = 0)
     const franchiseNameCache = new Map<string, string[]>()
@@ -561,13 +563,19 @@ export function computeMetrics(
     })
 
     // Streaks
-    const todayLocal = toLocalDayKey(Date.now())
-    const yesterdayLocal = toLocalDayKey(Date.now() - 864e5)
+    const todayLocal = toLocalDayKey(now.getTime())
+    // Calendar yesterday, not now - 24h: on a DST day the subtraction lands on the
+    // wrong local date and a user active yesterday loses the current streak.
+    const yesterdayDate = new Date(now)
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+    const yesterdayLocal = toLocalDayKey(yesterdayDate.getTime())
     const streakStats = Object.keys(userStats).map(uid => {
         const u = userStats[uid]
+        // Own-property read: an id like '__proto__' must never resolve Object.prototype as its day list.
+        const rollupDays = rollups?.daysByAccount && Object.hasOwn(rollups.daysByAccount, uid) ? rollups.daysByAccount[uid] : null
         const localDays = [...new Set<string>([
             ...u.allDays,
-            ...(rollups?.daysByAccount?.[uid] || []),
+            ...(Array.isArray(rollupDays) ? rollupDays : []),
         ])]
         localDays.sort()
         let currentStreak = 0, bestStreak = 0, tempStreak = 0

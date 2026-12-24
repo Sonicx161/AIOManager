@@ -120,6 +120,10 @@ export function encodeMetricsItems(items: MetricsWorkerItem[]): MetricsWireData 
 /** Rebuilds the exact rows packed by encodeMetricsItems; an empty buffer yields no rows. */
 export function decodeMetricsItems(rowCount: number, strings: string[], buffer: ArrayBuffer): MetricsWorkerItem[] {
     if (!rowCount || !buffer || buffer.byteLength === 0) return []
+    // A corrupt rowCount (negative, fractional, non-number) must fail closed: the typed
+    // array constructors throw a RangeError on it and a non-number fabricates a row.
+    if (!Number.isSafeInteger(rowCount) || rowCount < 0) return []
+    if (!Array.isArray(strings)) return []
     const numericBytes = rowCount * NUMERIC_COLUMNS * 8
     const flagsBytes = rowCount * 4
     if (buffer.byteLength < numericBytes + flagsBytes + rowCount * STRING_COLUMNS * 4) return []
@@ -131,6 +135,14 @@ export function decodeMetricsItems(rowCount: number, strings: string[], buffer: 
         const n = i * NUMERIC_COLUMNS
         const f = flags[i]
         const s = i * STRING_COLUMNS
+        // A corrupted buffer can point past the interned table; index access would
+        // return undefined and leak it into string-typed fields, so reject the payload.
+        if (
+            stringIndex[s] >= strings.length || stringIndex[s + 1] >= strings.length ||
+            stringIndex[s + 2] >= strings.length || stringIndex[s + 3] >= strings.length ||
+            stringIndex[s + 4] >= strings.length || stringIndex[s + 5] >= strings.length ||
+            stringIndex[s + 6] >= strings.length || stringIndex[s + 7] >= strings.length
+        ) return []
         items[i] = {
             id: strings[stringIndex[s]],
             name: strings[stringIndex[s + 1]],

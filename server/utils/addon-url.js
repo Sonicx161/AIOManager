@@ -59,9 +59,21 @@ export function normalizeAddonUrl(url) {
     normalized = normalized.replace(/^stremio:\/\//i, 'https://')
     normalized = normalized.replace(/^http:\/\//i, 'https://')
     const queryIndex = normalized.indexOf('?')
-    const path = queryIndex >= 0 ? normalized.slice(0, queryIndex) : normalized
+    const path = (queryIndex >= 0 ? normalized.slice(0, queryIndex) : normalized).trim()
     const query = queryIndex >= 0 ? normalized.slice(queryIndex + 1) : ''
-    const cleaned = stripManifestSuffix(path)
+    // Strip only the path after the authority: stripping the "//" of a host-less
+    // "https://" would make the next pass re-add it and break idempotency.
+    const authorityEnd = path.indexOf('/', 'https://'.length)
+    const origin = authorityEnd >= 0 ? path.slice(0, authorityEnd) : path
+    const rest = authorityEnd >= 0 ? path.slice(authorityEnd) : ''
+    // Repeat until stable: trimming a shielded suffix can expose another one.
+    let cleanedRest = rest
+    for (;;) {
+        const next = stripManifestSuffix(cleanedRest.trimEnd())
+        if (next === cleanedRest) break
+        cleanedRest = next
+    }
+    const cleaned = `${origin}${cleanedRest}`.trimEnd()
     return `${cleaned}${canonicalAddonSelectorQuery(query)}`.toLowerCase()
 }
 
