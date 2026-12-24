@@ -5,7 +5,20 @@ import type { ActivityItem } from '../../types/activity.ts'
 export const RECENT_ACTIVITY_WINDOW_MS = 5 * 60_000
 
 const LIVE_FRESH_MS = 120_000
-const LIVE_FUTURE_SKEW_MS = 5_000
+// Homelab clocks drift: match remote-play's 5-minute forward tolerance so a
+// client clock a few minutes ahead cannot hide a genuinely live session.
+const LIVE_FUTURE_SKEW_MS = 5 * 60_000
+
+/** Last real check-in: epoch-zero and .NET-min dates mean "never", so fall back to LastActivityDate. */
+export function sessionCheckInMs(session: { LastPlaybackCheckIn?: unknown; LastActivityDate?: unknown }): number | undefined {
+    for (const raw of [session.LastPlaybackCheckIn, session.LastActivityDate]) {
+        if (typeof raw !== 'string' || raw.trim() === '') continue
+        const parsed = Date.parse(raw)
+        if (!Number.isFinite(parsed) || parsed <= 0 || new Date(parsed).getUTCFullYear() < 1970) continue
+        return parsed
+    }
+    return undefined
+}
 
 /** A paused player may stop sending check-ins while session polls still confirm it. */
 export function liveObservationDeadline(checkedAt: number, reportedAt: number | undefined, isPaused: boolean): number {

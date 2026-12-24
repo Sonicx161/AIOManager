@@ -9,6 +9,7 @@ import { metahubPosterUrl } from '../activity-artwork.ts'
 import { jellyfinCanonicalId, jellyfinImdbId, jellyfinTmdbId } from './metadata.ts'
 import { createWorkspaceResetSubscription } from '../workspace-reset-subscription.ts'
 import { reuseActivityItems } from '../activity-structural-sharing.ts'
+import { normalizeGuid } from './remote-play.ts'
 import { useAuthStore } from '@/store/authStore'
 
 export interface MediaAccount { id: string; name: string }
@@ -144,8 +145,11 @@ export function mediaDeletedAt(deleted: Record<string, number>, scope: string, c
 }
 
 function fresh(session: JellyfinSession, userId: string, now: number, checkedAt: number) {
-    const checked = Date.parse(session.LastPlaybackCheckIn || '')
-    return session.UserId === userId && !!session.NowPlayingItem && !!session.PlayState
+    const checked = sessionCheckInMs(session)
+    // GUID forms differ between /Users/Me and /Sessions: compare normalized, exact first.
+    const sameUser = session.UserId === userId
+        || (typeof session.UserId === 'string' && normalizeGuid(session.UserId) === normalizeGuid(userId))
+    return sameUser && !!session.NowPlayingItem && !!session.PlayState
         && liveObservationFresh(checkedAt, checked, session.PlayState?.IsPaused === true, now)
 }
 
@@ -222,7 +226,8 @@ function appendSessions(result: MediaActivity, account: MediaAccount, colorIndex
             const item = activityItem(account, colorIndex, connection, { ...resume, ...session.NowPlayingItem, ...(seriesProviderIds ? { SeriesProviderIds: seriesProviderIds } : {}) }, 'live', reads.sessions.checkedAt, now, session.PlayState?.PositionTicks)
             if (!item) continue
             item.mediaObservation!.isPaused = session.PlayState?.IsPaused === true
-            item.mediaObservation!.reportedAt = Date.parse(session.LastPlaybackCheckIn!)
+            const reportedAt = sessionCheckInMs(session)
+            if (reportedAt !== undefined) item.mediaObservation!.reportedAt = reportedAt
             if (item.isInProgress) result.inProgress.unshift(item)
             result.playback.unshift({ item, state: session.PlayState?.IsPaused ? 'paused' : 'playing', checkedAt: reads.sessions.checkedAt, productName: item.mediaObservation!.productName })
         }
@@ -651,7 +656,7 @@ export function isReadOnlyMediaActivity(item: Pick<ActivityItem, 'source' | 'rea
 }
 
 export { activityNowStatus, accountRecentActivity, preferLiveRow, RECENT_ACTIVITY_WINDOW_MS, type ActivityNowStatus } from './now-status.ts'
-import { activityNowStatus, liveObservationDeadline, liveObservationFresh, preferLiveRow, type ActivityNowStatus } from './now-status.ts'
+import { activityNowStatus, liveObservationDeadline, liveObservationFresh, preferLiveRow, sessionCheckInMs, type ActivityNowStatus } from './now-status.ts'
 
 /** Inputs of the now-status scan that depend only on the two history lists, not on the clock. */
 interface NowStatusInputs {

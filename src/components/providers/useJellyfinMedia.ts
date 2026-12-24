@@ -6,7 +6,7 @@ import { useConnectionStore } from '@/store/connectionStore'
 import { encrypt, decrypt } from '@/lib/crypto'
 import { trace } from '@/lib/trace'
 import { getActivePersistence, getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
-import { createJellyfinClient, JellyfinError, PLAYED_PAGE_SIZE } from '@/lib/jellyfin/client'
+import { createJellyfinClient, JellyfinError, parseLiveSessions, PLAYED_PAGE_SIZE } from '@/lib/jellyfin/client'
 import { openJellyfinSecret } from '@/lib/jellyfin/connection-data'
 import {
     HEAD_PROBE_MAX_AGE_MS,
@@ -62,6 +62,7 @@ import { createAiometadataSeriesReader } from '@/lib/jellyfin/aiometadata-series
 import { clearMediaEnrichment, mediaEnrichmentKey, pendingMediaEnrichment, subscribeMediaEnrichment, trackMediaEnrichment } from '@/lib/jellyfin/enrichment-pending'
 import { canApplyMediaReadFailure, jellyfinConnectionReadFailure } from '@/lib/jellyfin/connection-health'
 import { applyTargetedWatchPatch, createJellyfinLiveSocket, enrichTargetedWatchItems, isNativeJellyfinConnection, liveSocketIdentityKey, liveSocketUrl } from '@/lib/jellyfin/live-socket'
+import { navigatorSaveData, navigatorSlowNetwork, sessionHub, sessionPanelActive } from '@/lib/jellyfin/session-hub'
 import type { JellyfinItem, JellyfinItemResult, JellyfinNowPlayingItem, JellyfinSession, JellyfinPagedReadOptions } from '@/lib/jellyfin/types'
 import type { Connection } from '@/types/connection'
 import { supportsLiveSessions } from './connection-state'
@@ -184,6 +185,8 @@ const forceFullHeadAt = new Map<string, number>()
 const lastFullHeadAt = new Map<string, number>()
 /** Consecutive /Sessions polls per connection that reported no live row. */
 const sessionsIdleStreak = new Map<string, number>()
+/** Wall clock until which a rate-limited connection must not be polled again. */
+const sessionsRetryAfterAt = new Map<string, number>()
 /** Page-scope media consumers (Activity and the other full pages) mounted. */
 let pageScopeMediaConsumers = 0
 let archiveCacheLimit = SETTLED_ARCHIVE_MAX
@@ -216,6 +219,7 @@ function clearRestoredMediaCache() {
     forceFullHeadAt.clear()
     lastFullHeadAt.clear()
     sessionsIdleStreak.clear()
+    sessionsRetryAfterAt.clear()
     resetArchiveWalks()
     resetMediaCacheWrites()
     clearMediaEnrichment()
@@ -416,6 +420,7 @@ function pruneDeadMediaScopes(): void {
     pruneToLive(forceFullHeadAt, scopeKeys)
     pruneToLive(lastFullHeadAt, scopeKeys)
     pruneToLive(sessionsIdleStreak, connectionIds)
+    pruneToLive(sessionsRetryAfterAt, connectionIds)
     clearMediaEnrichment(key => !enrichmentKeys.has(key))
 }
 
@@ -665,6 +670,29 @@ function catchUpJellyfinMedia(job: MediaCacheJob): void {
     void mediaQueries.invalidateQueries({ queryKey: [...job.queryKey, 'archive'] })
 }
 
+/** A pushed Sessions frame: update the sessions cache and hub listeners, never the library. */
+function applyLiveSessions(job: MediaCacheJob, sessions: unknown[]): void {
+    const userId = job.connection.mediaServer?.userId
+    if (!userId) return
+    const parsed = parseLiveSessions(sessions, userId, Date.now())
+    const sessionsKey = [...job.queryKey, 'sessions']
+    if (mediaQueries.getQueryData<JellyfinMediaReads['sessions']>(sessionsKey)) {
+        mediaQueries.setQueryData<JellyfinMediaReads['sessions']>(sessionsKey, () => ({
+            status: 'success',
+            data: parsed,
+            checkedAt: Date.now(),
+        }))
+    }
+    // Listeners get the raw rows: the pushed list is the whole device view,
+    // while `parsed` above is only the fresh now-playing subset for the cache.
+    sessionHub.publishSessions(job.connection.id, sessions)
+}
+
+/** A playback frame without a full session DTO: refetch only the sessions query. */
+function refreshLiveSessions(job: MediaCacheJob): void {
+    void mediaQueries.invalidateQueries({ queryKey: [...job.queryKey, 'sessions'], exact: true })
+}
+
 /** Applies one verified targeted lookup to head/archive/resume and persists it; false means the observations moved. */
 function applyLiveWatchItems(job: MediaCacheJob, scope: MediaCacheScope, items: JellyfinItem[]): boolean {
     if (!mediaQueriesIdle(job)) return false
@@ -798,6 +826,17 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
         return () => { pageScopeMediaConsumers -= 1 }
     }, [holdsCadence])
     const vaultEpoch = encryptionKey ? epoch(encryptionKey) : -1
+    const wasHidden = useRef(!documentVisible)
+    useEffect(() => {
+        if (documentVisible && wasHidden.current) {
+            // Coming back to the tab refetches live rows immediately.
+            void mediaQueries.refetchQueries({
+                predicate: query => query.queryKey[query.queryKey.length - 1] === 'sessions',
+                type: 'active',
+            })
+        }
+        wasHidden.current = !documentVisible
+    }, [documentVisible])
     const hasJobs = jobs.length > 0
     const hydration = useSyncExternalStore(subscribeHydration, () => (hasJobs ? restoredMediaCache : emptyRestoredMediaCache), () => emptyRestoredMediaCache)
     useEffect(() => {
@@ -831,46 +870,65 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
             if (!isNativeJellyfinConnection(job.connection)) continue
             const scope = mediaScopeFor(job)
             if (!scope) continue
-            const controller = new AbortController()
-            let cancelled = false
-            disposers.push(() => {
-                cancelled = true
-                controller.abort()
+            const resourceKey = liveSocketIdentityKey({
+                workspaceId: job.workspaceId,
+                accountId: job.accountId,
+                connectionId: job.connection.id,
+                credentialFingerprint: job.connection.credentials?.jellyfin,
+                userId: job.connection.mediaServer?.userId,
+                baseUrl: job.connection.credentials?.baseUrl,
+                serverId: job.connection.mediaServer?.serverId,
+                vaultEpoch: epoch(job.encryptionKey),
             })
-            void openJellyfinSecret(job.connection, value => decrypt(value, job.encryptionKey)).then(secret => {
-                if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return
-                let url: string
-                try {
-                    url = liveSocketUrl(secret.baseUrl, secret)
-                } catch {
-                    // An unusable base URL falls back to the polling path silently.
-                    return
-                }
-                const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-                const socket = createJellyfinLiveSocket({
-                    url,
-                    userId: secret.userId,
-                    isActive: () => !cancelled && !controller.signal.aborted && cacheJobIsCurrent(job, scope),
-                    isIdle: () => mediaQueriesIdle(job),
-                    readTargeted: (ids, signal) => client.queryUserItems(secret.accessToken, secret.userId, { ids }, signal),
-                    applyTargeted: async items => {
-                        let enriched = items
-                        try {
-                            // Resolve parent-series identity for newly played episodes before publishing or persisting.
-                            const resolveSeries = seriesResolutionFor(job, secret, client)
-                            enriched = await enrichTargetedWatchItems(items, rows => resolveSeries(rows, controller.signal, [], 32).resolved)
-                        } catch {
-                            // Metadata enrichment is optional; patch the raw rows.
-                            enriched = items
-                        }
-                        if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return false
-                        return applyLiveWatchItems(job, scope, enriched)
+            // One socket per connection identity, shared by every card, the
+            // Activity page and the Play menu; torn down at refcount zero.
+            disposers.push(sessionHub.subscribeResource(resourceKey, () => {
+                const controller = new AbortController()
+                let cancelled = false
+                let socket: { close(): void } | undefined
+                void openJellyfinSecret(job.connection, value => decrypt(value, job.encryptionKey)).then(secret => {
+                    if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return
+                    let url: string
+                    try {
+                        url = liveSocketUrl(secret.baseUrl, secret)
+                    } catch {
+                        // An unusable base URL falls back to the polling path silently.
+                        return
+                    }
+                    const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
+                    socket = createJellyfinLiveSocket({
+                        url,
+                        userId: secret.userId,
+                        isActive: () => !cancelled && !controller.signal.aborted && cacheJobIsCurrent(job, scope),
+                        isIdle: () => mediaQueriesIdle(job),
+                        readTargeted: (ids, signal) => client.queryUserItems(secret.accessToken, secret.userId, { ids }, signal),
+                        applyTargeted: async items => {
+                            let enriched = items
+                            try {
+                                // Resolve parent-series identity for newly played episodes before publishing or persisting.
+                                const resolveSeries = seriesResolutionFor(job, secret, client)
+                                enriched = await enrichTargetedWatchItems(items, rows => resolveSeries(rows, controller.signal, [], 32).resolved)
+                            } catch {
+                                // Metadata enrichment is optional; patch the raw rows.
+                                enriched = items
+                            }
+                            if (cancelled || controller.signal.aborted || !cacheJobIsCurrent(job, scope)) return false
+                            return applyLiveWatchItems(job, scope, enriched)
+                        },
+                        catchUp: () => catchUpJellyfinMedia(job),
+                        applySessions: sessions => applyLiveSessions(job, sessions),
+                        refreshSessions: () => refreshLiveSessions(job),
+                    })
+                    if (cancelled) socket.close()
+                }).catch(() => { /* unreadable credential: the polling path already reports it */ })
+                return {
+                    close() {
+                        cancelled = true
+                        controller.abort()
+                        socket?.close()
                     },
-                    catchUp: () => catchUpJellyfinMedia(job),
-                })
-                if (cancelled) socket.close()
-                else disposers.push(() => socket.close())
-            }).catch(() => { /* unreadable credential: the polling path already reports it */ })
+                }
+            }))
         }
         return () => {
             for (const dispose of disposers.reverse()) dispose()
@@ -1236,13 +1294,27 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
     const sessions = useQueries({ queries: jobs.map(job => ({
         queryKey: [...job.queryKey, 'sessions'], enabled: sessionsEnabled && supportsLiveSessions(job.connection),
         refetchInterval: sessionsEnabled && supportsLiveSessions(job.connection) && job.connection.status !== 'expired'
-            ? () => sessionRefetchDelay(sessionsIdleStreak.get(job.connection.id) ?? 0, pageScopeMediaConsumers > 0, job.connection.id)
+            ? () => sessionRefetchDelay(
+                sessionsIdleStreak.get(job.connection.id) ?? 0,
+                pageScopeMediaConsumers > 0,
+                job.connection.id,
+                {
+                    visible: documentVisible,
+                    panelOpen: sessionPanelActive(job.connection.id),
+                    saveData: navigatorSaveData(),
+                    slowNetwork: navigatorSlowNetwork(),
+                    retryAfterMs: Math.max(0, (sessionsRetryAfterAt.get(job.connection.id) ?? 0) - Date.now()),
+                },
+            )
             : false,
         queryFn: async ({ signal }: { signal: AbortSignal }) => {
             const secret = await openJellyfinSecret(job.connection, value => decrypt(value, job.encryptionKey))
             signal.throwIfAborted()
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
             const read = await captureMediaRead(() => client.readSessions(secret.accessToken, secret.userId, signal), signal, { baseUrl: secret.baseUrl })
+            // Honour a rate-limited server: hold the next poll until the wait expires.
+            if (read.status === 'success') sessionsRetryAfterAt.delete(job.connection.id)
+            else if (read.status !== 'waiting' && read.cause?.code === 'rate-limited') sessionsRetryAfterAt.set(job.connection.id, Date.now() + 60_000)
             // Older facades without /Sessions fail here: count it toward the idle
             // backoff so the poll slows instead of repeating at full cadence.
             if (read.status !== 'success') {

@@ -196,9 +196,21 @@ export function openNuvioDetail(type: string, id: string): void {
     window.location.href = link
 }
 
-export function openJellyfinWebDetail(serverUrl: string, itemId: string): void {
+/**
+ * Point a tab at a server's item page. Pass the window opened during the tap:
+ * iOS only allows window.open inside the gesture, so the caller opens it first
+ * and this navigates it once the item id is known. Returns false when there is
+ * no usable tab (popup blocked) or no usable URL.
+ */
+export function openJellyfinWebDetail(serverUrl: string, itemId: string, tab?: Window | null): boolean {
     const url = jellyfinWebDetailUrl(serverUrl, itemId)
-    if (url !== null) window.open(url, '_blank', 'noopener,noreferrer')
+    if (url === null) return false
+    const target = tab === undefined ? window.open('', '_blank') : tab
+    if (target === null || target.closed) return false
+    // Same isolation as the old noopener argument, without losing the handle at open time.
+    target.opener = null
+    target.location.href = url
+    return true
 }
 
 interface PlayPlatforms {

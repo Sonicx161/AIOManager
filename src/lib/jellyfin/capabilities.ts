@@ -57,16 +57,19 @@ export const JELLYFIN_CAPABILITIES: Record<JellyfinProduct, JellyfinProductCapab
     aiostreams: {
         summary: 'Everything works except editing collections.',
         rows: [
-            ...BASE_ROWS.slice(0, 7),
+            ...BASE_ROWS.slice(0, 5),
+            worksWithNote('See other devices playing now', 'Only devices signed in and reporting now are listed.'),
+            worksWithNote('Control a playing device from a Jellyfin app', 'Only devices reporting now can be controlled.'),
             limited('Create and edit collections', 'View only; edits happen in AIOStreams'),
         ],
     },
     aiometadata: {
-        summary: 'Everything works except editing collections.',
+        summary: 'Everything works except editing collections and app settings here.',
         rows: [
             ...BASE_ROWS.slice(0, 5),
-            worksWithNote('See other devices playing now', 'Needs a recent AIOMetadata version; older servers may not show other devices.'),
-            worksWithNote('Control a playing device from a Jellyfin app', 'Needs a recent AIOMetadata version; older servers may not support it.'),
+            worksWithNote('See other devices playing now', 'Needs a recent AIOMetadata version; only reporting devices are listed.'),
+            worksWithNote('Control a playing device from a Jellyfin app', 'Needs a recent AIOMetadata version; only reporting devices can be controlled.'),
+            limited('App settings (audio, subtitles, display)', 'Managed in AIOMetadata'),
             limited('Create and edit collections', 'View only; edits happen in the AIOMetadata configuration'),
         ],
     },

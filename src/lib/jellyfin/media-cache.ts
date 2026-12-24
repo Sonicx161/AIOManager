@@ -446,23 +446,53 @@ export function archiveRefetchDelay(state: ArchiveFailureState | undefined, now:
     return jittered(Math.min(ARCHIVE_REFRESH_MS, ARCHIVE_RETRY_BASE_MS * 2 ** (failures - 1)), random)
 }
 
-export const SESSION_POLL_MS = 15_000
+export const SESSION_POLL_PANEL_MS = 3_000
+export const SESSION_POLL_PAGE_MS = 10_000
+export const SESSION_POLL_CARD_MS = 30_000
 export const SESSION_IDLE_POLL_MS = 45_000
+/** Back-compat alias for the full-page cadence. */
+export const SESSION_POLL_MS = SESSION_POLL_PAGE_MS
 /** Consecutive polls reporting no live row before card-only connections idle back. */
 export const SESSION_IDLE_STREAK = 2
 
-/**
- * /Sessions cadence: 15s whenever a page-scope consumer (Activity and the
- * other full pages) is mounted; connections only cards show idle back to a
- * jittered 45s after several empty polls, and any live row restores 15s.
- */
+/** Whether this consumer should hold the page-scope session cadence. */
 export function holdsSessionCadence(sessionsBackoff: boolean, sessionsEnabled: boolean, liveJobs: boolean): boolean {
     return !sessionsBackoff && sessionsEnabled && liveJobs
 }
 
-export function sessionRefetchDelay(idleStreak: number, pageScopeMounted: boolean, key: string): number {
-    if (pageScopeMounted || idleStreak < SESSION_IDLE_STREAK) return SESSION_POLL_MS
-    return scopeJitteredInterval(SESSION_IDLE_POLL_MS, key)
+export interface SessionCadenceContext {
+    /** False when the tab is hidden: no polls at all until it is visible again. */
+    visible?: boolean
+    /** A Play panel or modal is open for this connection. */
+    panelOpen?: boolean
+    saveData?: boolean
+    slowNetwork?: boolean
+    /** Server-requested wait after a 429 / Retry-After. */
+    retryAfterMs?: number
+}
+
+/**
+ * /Sessions cadence: a visible panel polls fastest, a full page next, and
+ * card-only connections idle back to 45s after empty polls. Hidden tabs stop
+ * polling entirely, constrained networks halve the rate, and a rate-limited
+ * server's Retry-After always wins.
+ */
+export function sessionRefetchDelay(
+    idleStreak: number,
+    pageScopeMounted: boolean,
+    key: string,
+    context: SessionCadenceContext = {},
+): number | false {
+    if (context.visible === false) return false
+    let base: number
+    if (context.panelOpen) base = SESSION_POLL_PANEL_MS
+    else if (pageScopeMounted) base = SESSION_POLL_PAGE_MS
+    else if (idleStreak < SESSION_IDLE_STREAK) base = scopeJitteredInterval(SESSION_POLL_CARD_MS, key)
+    else base = scopeJitteredInterval(SESSION_IDLE_POLL_MS, key)
+    if (context.saveData || context.slowNetwork) base *= 2
+    const retryAfter = context.retryAfterMs ?? 0
+    if (Number.isFinite(retryAfter) && retryAfter > base) base = retryAfter
+    return Math.round(base)
 }
 
 export interface PlayedComposeTrace {

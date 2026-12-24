@@ -1,4 +1,5 @@
-// Native Jellyfin WebSocket watch notices: pure decisions for deriving the socket URL, filtering by user, and patching or catching up.
+// Native Jellyfin WebSocket watch notices: pure decisions for the socket URL,
+// user filtering, and patching, session updates or catching up.
 
 import { playedReadsReconcile } from './media-cache.ts'
 import type { JellyfinItem, JellyfinItemResult } from './types.ts'
@@ -104,6 +105,26 @@ function parseLiveSocketMessage(value: unknown): Record<string, unknown> | undef
         return undefined
     }
     return isRecord(parsed) ? parsed : undefined
+}
+
+/** Jellyfin ticks a session subscription asks for: 1 s updates are plenty for a progress bar. */
+export const SESSIONS_START_INTERVAL_MS = 1000
+
+/** The frame that turns the native socket into a live-session feed, re-sent after every reconnect. */
+export function sessionsStartFrame(initialDelayMs = 0, intervalMs = SESSIONS_START_INTERVAL_MS): string {
+    return JSON.stringify({ MessageType: 'SessionsStart', Data: `${Math.max(0, Math.floor(initialDelayMs))},${Math.max(0, Math.floor(intervalMs))}` })
+}
+
+const SESSION_REFRESH_TYPES = new Set(['PlaybackStart', 'PlaybackProgress', 'PlaybackStopped', 'Playstate'])
+
+/** The full session list a `Sessions` frame carries, when its Data is an array. */
+export function sessionListPayload(message: Record<string, unknown>): unknown[] | undefined {
+    return message.MessageType === 'Sessions' && Array.isArray(message.Data) ? message.Data : undefined
+}
+
+/** Playback frames carry no full session DTO, so they ask for a sessions-only refresh. */
+export function isSessionRefreshMessage(message: Record<string, unknown>): boolean {
+    return typeof message.MessageType === 'string' && SESSION_REFRESH_TYPES.has(message.MessageType)
 }
 
 /** A notice that is either provably targetable or must trigger a catch-up. */
@@ -312,6 +333,10 @@ interface JellyfinLiveSocketOptions {
     readTargeted(ids: string[], signal: AbortSignal): Promise<JellyfinItem[]>
     /** Patch the observations; false when the state moved underneath us. */
     applyTargeted(items: JellyfinItem[]): boolean | Promise<boolean>
+    /** A `Sessions` frame: write these rows straight into the sessions cache. */
+    applySessions?(sessions: unknown[]): void
+    /** A playback frame without a full session DTO: refresh only the sessions query. */
+    refreshSessions?(): void
     /** Clean catch-up refresh for gaps, bulk or unresolvable notices. */
     catchUp(): void
     WebSocket?: LiveWebSocketConstructor
@@ -323,6 +348,8 @@ interface JellyfinLiveSocketOptions {
     maxConnectAttempts?: number
     drainRetryMs?: number
     maxTargetedIds?: number
+    /** Minimum spacing between sessions-only refreshes; playback bursts coalesce. */
+    sessionsRefreshMinMs?: number
 }
 
 interface JellyfinLiveSocket {
@@ -351,6 +378,7 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
     const maxConnectAttempts = options.maxConnectAttempts ?? 5
     const drainRetryMs = options.drainRetryMs ?? 500
     const maxTargetedIds = options.maxTargetedIds ?? DEFAULT_MAX_TARGETED_IDS
+    const sessionsRefreshMinMs = options.sessionsRefreshMinMs ?? 1_000
     const controller = new AbortController()
     const ids = new Set<string>()
     let socket: LiveWebSocket | undefined
@@ -361,6 +389,8 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
     let retryHandle: unknown
     let drainHandle: unknown
     let keepAliveHandle: unknown
+    let sessionsRefreshHandle: unknown
+    let lastSessionsRefreshAt = 0
     let draining = false
     let needsCatchUp = false
 
@@ -380,6 +410,30 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
         if (keepAliveHandle === undefined) return
         clearTimer(keepAliveHandle)
         keepAliveHandle = undefined
+    }
+    const clearSessionsRefresh = (): void => {
+        if (sessionsRefreshHandle === undefined) return
+        clearTimer(sessionsRefreshHandle)
+        sessionsRefreshHandle = undefined
+    }
+    // Playback frames have no full session DTO: refresh only the sessions query,
+    // coalescing a 1 s stream into at most one refresh per window. Never a
+    // library or archive walk.
+    const requestSessionsRefresh = (): void => {
+        if (!active() || !options.refreshSessions) return
+        const wait = Math.max(0, sessionsRefreshMinMs - (Date.now() - lastSessionsRefreshAt))
+        if (wait === 0) {
+            lastSessionsRefreshAt = Date.now()
+            options.refreshSessions()
+            return
+        }
+        if (sessionsRefreshHandle !== undefined) return
+        sessionsRefreshHandle = setTimer(() => {
+            sessionsRefreshHandle = undefined
+            if (!active()) return
+            lastSessionsRefreshAt = Date.now()
+            options.refreshSessions?.()
+        }, wait)
     }
     /** Mirrors Jellyfin's ForceKeepAlive interval with our own pings, since an idle socket timeout forces a full archive walk. */
     const scheduleKeepAlive = (seconds: number): void => {
@@ -476,6 +530,16 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
             if (Number.isFinite(seconds) && seconds > 0) scheduleKeepAlive(seconds)
             return
         }
+        // A subscribed session feed: write the pushed rows, never walk the library.
+        const sessions = sessionListPayload(message)
+        if (sessions) {
+            options.applySessions?.(sessions)
+            return
+        }
+        if (message.MessageType === 'Sessions' || isSessionRefreshMessage(message)) {
+            requestSessionsRefresh()
+            return
+        }
         const signal = readLiveSocketMessage(data, options.userId, maxTargetedIds)
         if (!signal) return
         if (signal.kind === 'catch-up') {
@@ -508,6 +572,12 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
                 // Any reconnect follows a gap in which notices were missed.
                 if (everOpened) needsCatchUp = true
                 everOpened = true
+                lastSessionsRefreshAt = 0
+                // Subscribe to live session events; Jellyfin stops sending them
+                // when the socket drops, so this is re-sent on every open.
+                try {
+                    if (next.readyState === SOCKET_OPEN && typeof next.send === 'function') next.send(sessionsStartFrame())
+                } catch { /* the poll path still covers sessions */ }
                 void drain()
             })
             next.addEventListener('message', (event: unknown) => {
@@ -540,6 +610,7 @@ export function createJellyfinLiveSocket(options: JellyfinLiveSocketOptions): Je
             clearRetry()
             clearDrainRetry()
             clearKeepAlive()
+            clearSessionsRefresh()
             controller.abort()
             const current = socket
             socket = undefined

@@ -47,6 +47,67 @@ export function isAIOStreamsAddon(addon: AddonDescriptor): boolean {
 }
 
 
+async function proxyHeaders(): Promise<Record<string, string>> {
+    const auth = useSyncStore.getState().auth
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (auth.isAuthenticated) {
+        headers['x-sync-user'] = auth.id
+        headers['x-sync-password'] = await getSyncPasswordHeader(auth)
+    }
+    return headers
+}
+
+/** Look up the device waiting on a Quick Connect code; needs the raw config password. */
+export async function fetchAIOStreamsQuickConnectPending(
+    baseUrl: string, uuid: string, password: string, code: string
+): Promise<{ device?: { name?: string; app?: string; version?: string }; requestedAt?: string }> {
+    const res = await fetch('/api/aiostreams-proxy/quickconnect/pending', {
+        method: 'POST',
+        headers: await proxyHeaders(),
+        body: JSON.stringify({ baseUrl, uuid, password, code }),
+    })
+    const json = await proxyJson(res)
+    if (!res.ok || json.success === false) throw new Error(proxyError(json) || 'Could not look up that Quick Connect code')
+    return (json.data ?? json) as { device?: { name?: string; app?: string; version?: string }; requestedAt?: string }
+}
+
+export interface AIOStreamsQuickConnectApproval {
+    approved: boolean
+    device?: { name?: string; app?: string; version?: string }
+}
+
+// Approve as a chosen AIOStreams profile: an empty or false body is never approval.
+export async function approveAIOStreamsQuickConnect(
+    baseUrl: string, uuid: string, password: string, input: { code: string; profile?: string; pin?: string }
+): Promise<AIOStreamsQuickConnectApproval> {
+    const res = await fetch('/api/aiostreams-proxy/quickconnect/approve', {
+        method: 'POST',
+        headers: await proxyHeaders(),
+        body: JSON.stringify({ baseUrl, uuid, password, ...input }),
+    })
+    const json = await proxyJson(res)
+    if (!res.ok || json.success === false) throw new Error(proxyError(json) || 'AIOStreams could not approve that code')
+    const data = (json.data ?? json) as Partial<AIOStreamsQuickConnectApproval>
+    if (data.approved !== true) throw new Error('AIOStreams did not confirm that the code was approved')
+    return { approved: true, ...(data.device ? { device: data.device } : {}) }
+}
+
+/** Parse a proxy envelope without assuming a body: an empty pass-through is `{}`. */
+async function proxyJson(res: Response): Promise<{ success?: boolean; error?: { message?: string }; data?: unknown }> {
+    const text = await res.text()
+    if (text.trim() === '') return {}
+    try {
+        const parsed: unknown = JSON.parse(text)
+        return parsed && typeof parsed === 'object' ? parsed as { success?: boolean; error?: { message?: string }; data?: unknown } : {}
+    } catch {
+        return {}
+    }
+}
+
+function proxyError(json: { error?: { message?: string } }): string | undefined {
+    return typeof json.error?.message === 'string' ? json.error.message : undefined
+}
+
 export interface AIOStreamsFetchOptions {
     /**
      * Fetch the stored child config (`?raw=true`) instead of the merged view.
@@ -477,6 +538,34 @@ export function getStoredAIOStreamsPassword(baseUrl: string, uuid: string): stri
     )
     if (candidates.length === 1) return candidates[0].value ?? null
     return null
+}
+
+/** Uuid candidates for one origin: installed addons given in, plus vault addonUuid entries. */
+export function findAIOStreamsFacadeCandidates(
+    origin: string,
+    addons: readonly { transportUrl?: string | null }[] = [],
+): { serverBaseUrl: string; uuid: string }[] {
+    const out: { serverBaseUrl: string; uuid: string }[] = []
+    for (const addon of addons) {
+        if (!addon.transportUrl) continue
+        const parsed = parseAIOStreamsUrl(addon.transportUrl)
+        if (parsed && parsed.baseUrl === origin) out.push({ serverBaseUrl: parsed.baseUrl, uuid: parsed.uuid })
+    }
+    const { keys, isLocked } = useVaultStore.getState()
+    if (!isLocked) {
+        for (const key of keys) {
+            if (key.provider === 'aiostreams' && key.addonUuid && key.serverUrl === origin) {
+                out.push({ serverBaseUrl: origin, uuid: key.addonUuid })
+            }
+        }
+    }
+    return out
+}
+
+/** Every installed AIOStreams addon across accounts, for root-mounted facade synthesis. */
+export function collectInstalledAIOStreamsFacadeCandidates(origin: string): { serverBaseUrl: string; uuid: string }[] {
+    const addons = useAccountStore.getState().accounts.flatMap(account => account.addons || [])
+    return findAIOStreamsFacadeCandidates(origin, addons)
 }
 
 export async function saveAIOStreamsPassword(baseUrl: string, uuid: string, password: string): Promise<void> {

@@ -23,7 +23,8 @@ import { useAuthStore } from '@/store/authStore'
 import { useSyncStore } from '@/store/syncStore'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import { useUIStore } from '@/store/uiStore'
-import { ActivityItemSkeleton } from '@/components/ui/skeleton'
+import { ActivityItemSkeleton, Skeleton } from '@/components/ui/skeleton'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { getCachedCinemetaName, watchContextKey, peerLoginLabel, canonicalStremioConnections, historyEntryToActivityItem } from '@/lib/activity-utils'
 import { continueWatchingPosterFor, continueWatchingPosterIndex } from '@/lib/activity-cw-poster'
 import { activitySearchHaystack, activityItemTimeMs } from '@/lib/activity-search-cache'
@@ -76,6 +77,36 @@ function ForYouFallback() {
             <ContentRailSkeleton count={4} />
             <ContentRailSkeleton count={4} />
         </div>
+    )
+}
+
+/** First-open placeholder while the lazy detail modal chunk loads: the sheet is already there, just empty. */
+function ActivityDetailFallback({ open, onClose }: { open: boolean; onClose: () => void }) {
+    return (
+        <Dialog open={open} onOpenChange={next => { if (!next) onClose() }}>
+            <DialogContent
+                aria-busy="true"
+                aria-label="Loading details"
+                className="!grid-cols-none !gap-0 !p-0 flex flex-col overflow-hidden !h-[92vh] !max-h-[92vh] rounded-t-3xl sm:!max-w-6xl sm:!max-h-[92vh] sm:!h-auto text-card-foreground"
+            >
+                <DialogTitle className="sr-only">Loading details</DialogTitle>
+                <div data-theme-part="skeleton" className="space-y-4 p-4">
+                    <div className="flex items-center gap-3">
+                        <Skeleton className="h-11 w-11 shrink-0 rounded-xl" />
+                        <div className="min-w-0 flex-1 space-y-2">
+                            <Skeleton className="h-4 w-2/3" />
+                            <Skeleton className="h-3 w-1/3" />
+                        </div>
+                    </div>
+                    <Skeleton className="h-[clamp(200px,34vh,320px)] w-full rounded-2xl" />
+                    <div className="space-y-2">
+                        <Skeleton className="h-3 w-1/2" />
+                        <Skeleton className="h-3 w-5/6" />
+                        <Skeleton className="h-3 w-2/3" />
+                    </div>
+                </div>
+            </DialogContent>
+        </Dialog>
     )
 }
 
@@ -1267,7 +1298,7 @@ export function ActivityPage() {
             )}
 
             {detailModalSeen && (
-            <Suspense fallback={null}>
+            <Suspense fallback={<ActivityDetailFallback open={detailItem !== null} onClose={() => setDetailItem(null)} />}>
             <ActivityDetailModal
                 open={detailItem !== null}
                 onOpenChange={(open: boolean) => { if (!open) setDetailItem(null) }}

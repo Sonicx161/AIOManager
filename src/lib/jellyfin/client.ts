@@ -25,6 +25,7 @@ import type {
     JellyfinItem,
     JellyfinItemQuery,
     JellyfinItemResult,
+    JellyfinNowPlayingItem,
     JellyfinPagedReadOptions,
     JellyfinProduct,
     JellyfinQuickConnectResult,
@@ -39,8 +40,8 @@ import type {
     JellyfinUserDataUpdate,
     JellyfinUser,
 } from './types.ts'
-import { liveObservationFresh } from './now-status.ts'
-import { buildRemoteCommandPath, isExactEpisode, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
+import { liveObservationFresh, sessionCheckInMs } from './now-status.ts'
+import { buildRemoteCommandPath, isExactEpisode, mergeRemoteDeviceReads, normalizeGuid, parseRemoteDevices, pickEpisodeMatch, pickProviderMatch, remoteProviderValues } from './remote-play.ts'
 import { createProviderIdLookup, ProviderFilterIgnoredError } from './provider-lookup.ts'
 import { aiometadataLeafItemId, aiometadataSeriesItemId, aiostreamsLeafItemId, aiostreamsSeriesItemId } from '../watch-state/aiostreams-item-ids.ts'
 
@@ -135,6 +136,38 @@ export function normalizeJellyfinUrl(input: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Live /Sessions rows for one user: a NowPlayingItem, a valid PlayState and a
+ * fresh check-in. Shared by the HTTP poll and the WebSocket Sessions push so a
+ * pushed payload lands in the same cache shape as a polled one.
+ */
+export function parseLiveSessions(rows: unknown[], userId: string, now: number): JellyfinSession[] {
+    const live: JellyfinSession[] = []
+    for (const row of rows) {
+        if (!isRecord(row)) continue
+        // GUID forms differ between endpoints (32-hex vs dashed, case): compare
+        // normalized, keeping exact equality as the fast path.
+        if (typeof row.UserId !== 'string') continue
+        if (row.UserId !== userId && normalizeGuid(row.UserId) !== normalizeGuid(userId)) continue
+        if (!isRecord(row.NowPlayingItem)) continue
+        const nowPlaying = row.NowPlayingItem as Record<string, unknown>
+        if (typeof nowPlaying.Id !== 'string' || nowPlaying.Id === '') continue
+        if (!isRecord(row.PlayState)) continue
+        const playState = row.PlayState as Record<string, unknown>
+        if (
+            playState.PositionTicks !== undefined &&
+            !(typeof playState.PositionTicks === 'number' && Number.isFinite(playState.PositionTicks) && playState.PositionTicks >= 0)
+        ) {
+            continue
+        }
+        if (playState.IsPaused !== undefined && typeof playState.IsPaused !== 'boolean') continue
+        const checkIn = sessionCheckInMs(row)
+        if (!liveObservationFresh(now, checkIn, playState.IsPaused === true, now)) continue
+        live.push(row as JellyfinSession)
+    }
+    return live
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -591,6 +624,117 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         return res.map((entry) => parseUser(entry, 'Users'))
     }
 
+    // Approve as the signed-in profile: only an explicit JSON true counts.
+    // A 204/empty or false answer is a silent no-op, never an approval.
+    async function authorizeQuickConnect(accessToken: string, code: string, signal?: AbortSignal): Promise<boolean> {
+        const trimmed = code.trim()
+        if (!/^\d{6}$/.test(trimmed)) throw new JellyfinError('invalid-response', 'Quick Connect codes are six digits')
+        try {
+            const res = await request({
+                label: 'QuickConnect/Authorize',
+                path: `/QuickConnect/Authorize?code=${encodeURIComponent(trimmed)}`,
+                method: 'POST',
+                token: accessToken,
+                signal,
+            })
+            return res === true
+        } catch (err) {
+            // AIOMetadata 404s an unknown/expired code; that is a rejection, not a failure.
+            if (err instanceof JellyfinError && err.status === 404) return false
+            throw err
+        }
+    }
+
+    function viewRows(res: unknown): unknown[] | null {
+        if (Array.isArray(res)) return res
+        if (isRecord(res) && Array.isArray(res.Items)) return res.Items
+        return null
+    }
+
+    async function readUserViews(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinItem[]> {
+        const pick = (rows: unknown[] | null): JellyfinItem[] =>
+            (rows ?? []).filter((row): row is JellyfinItem => isRecord(row) && typeof row.Id === 'string')
+        let firstOk = false
+        try {
+            const rows = viewRows(await request({
+                label: 'UserViews',
+                path: `/UserViews?userId=${encodeURIComponent(userId)}`,
+                token: accessToken,
+                signal,
+            }))
+            firstOk = true
+            if (rows && rows.length > 0) return pick(rows)
+        } catch (err) {
+            const unsupported = err instanceof JellyfinError && (err.status === 404 || err.status === 405 || err.status === 501)
+            if (!unsupported && !(err instanceof JellyfinError && err.kind === 'unsupported')) throw err
+        }
+        // Facades stub /UserViews with an empty 200; the per-user route may answer for real.
+        try {
+            const rows = viewRows(await request({
+                label: 'Users/{userId}/Views',
+                path: `/Users/${encodeURIComponent(userId)}/Views`,
+                token: accessToken,
+                signal,
+            }))
+            if (rows && rows.length > 0) return pick(rows)
+        } catch (err) {
+            if (signal?.aborted) throw err
+            const fallbackUnsupported = err instanceof JellyfinError && (err.status === 404 || err.status === 405 || err.status === 501 || err.kind === 'unsupported')
+            if (!firstOk && !fallbackUnsupported) throw err
+        }
+        // Both routes empty/null: the true empty state, not a shape error.
+        return []
+    }
+
+    async function readUserConfiguration(accessToken: string, userId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+        return expectRecord(await request({
+            label: 'Users/{userId}/Configuration',
+            path: `/Users/${encodeURIComponent(userId)}/Configuration`,
+            token: accessToken,
+            signal,
+        }), 'Users/{userId}/Configuration')
+    }
+
+    async function writeUserConfiguration(accessToken: string, userId: string, configuration: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
+        await request({
+            label: 'Users/{userId}/Configuration',
+            path: `/Users/${encodeURIComponent(userId)}/Configuration`,
+            method: 'POST',
+            token: accessToken,
+            body: configuration,
+            signal,
+        })
+    }
+
+    async function readDisplayPreferences(accessToken: string, userId: string, clientName: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+        const path = `/DisplayPreferences/usersettings?userId=${encodeURIComponent(userId)}&client=${encodeURIComponent(clientName)}`
+        try {
+            return expectRecord(await request({ label: 'DisplayPreferences', path, token: accessToken, signal }), 'DisplayPreferences')
+        } catch (err) {
+            if (err instanceof JellyfinError && (err.status === 404 || err.kind === 'unsupported')) return null
+            throw err
+        }
+    }
+
+    async function writeDisplayPreferences(accessToken: string, userId: string, clientName: string, preferences: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
+        await request({
+            label: 'DisplayPreferences',
+            path: `/DisplayPreferences/usersettings?userId=${encodeURIComponent(userId)}&client=${encodeURIComponent(clientName)}`,
+            method: 'POST',
+            token: accessToken,
+            body: { ...preferences, Id: 'usersettings', UserId: userId, Client: clientName },
+            signal,
+        })
+    }
+
+    async function refreshLibrary(accessToken: string, signal?: AbortSignal): Promise<void> {
+        await request({ label: 'Library/Refresh', path: '/Library/Refresh', method: 'POST', token: accessToken, signal })
+    }
+
+    async function getSystemInfo(accessToken: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+        return expectRecord(await request({ label: 'System/Info', path: '/System/Info', token: accessToken, signal }), 'System/Info')
+    }
+
     async function inspect(accessToken: string, user: JellyfinUser, signal?: AbortSignal): Promise<JellyfinServerDetails> {
         if (!isRecord(user) || typeof user.Id !== 'string' || user.Id === '') {
             throw new JellyfinError('invalid-response', 'inspect requires a user with an Id')
@@ -644,7 +788,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             token: accessToken,
             signal,
         }), 'Item details')
-        if (item.Id !== itemId) throw new JellyfinError('invalid-response', 'Item details returned a different item')
+        if (!sameItemId(item.Id, itemId)) throw new JellyfinError('invalid-response', 'Item details returned a different item')
         return item
     }
 
@@ -1475,28 +1619,58 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     async function readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]> {
         const { res } = await readSessionsScoped(accessToken, userId, signal)
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
-        const now = Date.now()
-        const live: JellyfinSession[] = []
+        return parseLiveSessions(res, userId, Date.now())
+    }
+
+    // Raw counts for diagnostics: scoped vs total, so an empty scoped answer is
+    // distinguishable from "no devices anywhere". Best-effort per read.
+    async function readSessionCounts(accessToken: string, userId: string, signal?: AbortSignal): Promise<{ scoped: number | null; total: number | null }> {
+        let scoped: number | null = null
+        let total: number | null = null
+        try {
+            const { res } = await readSessionsScoped(accessToken, userId, signal)
+            scoped = Array.isArray(res) ? res.length : null
+        } catch (err) {
+            if (signal?.aborted) throw err
+        }
+        try {
+            const full = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+            total = Array.isArray(full) ? full.length : null
+        } catch (err) {
+            if (signal?.aborted) throw err
+        }
+        return { scoped, total }
+    }
+
+    /** Now-playing row of one explicit session, matched by session id across every profile the user can control. */
+    async function readSessionNowPlaying(accessToken: string, userId: string, sessionId: string, signal?: AbortSignal): Promise<JellyfinNowPlayingItem | null> {
+        if (sessionId === '') return null
+        const { res, scoped } = await readSessionsScoped(accessToken, userId.trim(), signal)
+        if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
         for (const row of res) {
             if (!isRecord(row)) continue
-            if (row.UserId !== userId) continue
-            if (!isRecord(row.NowPlayingItem)) continue
-            const nowPlaying = row.NowPlayingItem as Record<string, unknown>
-            if (typeof nowPlaying.Id !== 'string' || nowPlaying.Id === '') continue
-            if (!isRecord(row.PlayState)) continue
-            const playState = row.PlayState as Record<string, unknown>
-            if (
-                playState.PositionTicks !== undefined &&
-                !(typeof playState.PositionTicks === 'number' && Number.isFinite(playState.PositionTicks) && playState.PositionTicks >= 0)
-            ) {
-                continue
-            }
-            if (playState.IsPaused !== undefined && typeof playState.IsPaused !== 'boolean') continue
-            const checkIn = typeof row.LastPlaybackCheckIn === 'string' ? Date.parse(row.LastPlaybackCheckIn) : Number.NaN
-            if (!liveObservationFresh(now, checkIn, playState.IsPaused === true, now)) continue
-            live.push(row as JellyfinSession)
+            const id = row.Id
+            if (typeof id !== 'string' || !sameItemId(id, sessionId)) continue
+            return isRecord(row.NowPlayingItem) ? row.NowPlayingItem as JellyfinNowPlayingItem : null
         }
-        return live
+        if (!scoped) return null
+        // A scoped miss can be a facade that only lists socket-holding sessions:
+        // cross-check the full listing before reporting no now-playing row.
+        let full: unknown
+        try {
+            full = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        } catch (error) {
+            if (signal?.aborted) throw error
+            return null
+        }
+        if (!Array.isArray(full)) return null
+        for (const row of full) {
+            if (!isRecord(row)) continue
+            const id = row.Id
+            if (typeof id !== 'string' || !sameItemId(id, sessionId)) continue
+            return isRecord(row.NowPlayingItem) ? row.NowPlayingItem as JellyfinNowPlayingItem : null
+        }
+        return null
     }
 
     // Every connected session for this user. An unknown user never reads the
@@ -1509,7 +1683,21 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         // including facade child profiles whose UserId differs from userId.
         const { res, scoped } = await readSessionsScoped(accessToken, trimmedUser, signal)
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Sessions returned an unexpected shape')
-        return parseRemoteDevices(res, trimmedUser, { ownDeviceId: deviceId, scoped })
+        const parsed = parseRemoteDevices(res, trimmedUser, { ownDeviceId: deviceId, scoped })
+        if (!scoped) return parsed
+        // A non-empty scoped answer is not proof of completeness: facades only list
+        // devices holding an open socket for the filter. Merge the full listing as
+        // a cross-check, deduped by session id, keeping the scoped view's labels.
+        let full: unknown
+        try {
+            full = await request({ label: 'Sessions', path: '/Sessions', token: accessToken, signal })
+        } catch (error) {
+            if (signal?.aborted) throw error
+            // The cross-check is best-effort: the scoped answer still stands.
+            return parsed
+        }
+        if (!Array.isArray(full)) return parsed
+        return mergeRemoteDeviceReads(parsed, parseRemoteDevices(full, trimmedUser, { ownDeviceId: deviceId, scoped: false }))
     }
 
     async function readSeriesEpisode(accessToken: string, userId: string, seriesId: string, target: JellyfinRemotePlayItem, signal: AbortSignal): Promise<JellyfinItem | null> {
@@ -1860,6 +2048,14 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         quickConnectState,
         authenticateWithQuickConnect,
         listUsers,
+        authorizeQuickConnect,
+        readUserViews,
+        readUserConfiguration,
+        writeUserConfiguration,
+        readDisplayPreferences,
+        writeDisplayPreferences,
+        refreshLibrary,
+        getSystemInfo,
         getUser: fetchUser,
         getSessionUser,
         inspect,
@@ -1875,6 +2071,8 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         queryUserItems,
         queryUserItemsPage,
         readSessions,
+        readSessionCounts,
+        readSessionNowPlaying,
         readRemoteDevices,
         resolveItemIdByProvider,
         readItemProviderIds,

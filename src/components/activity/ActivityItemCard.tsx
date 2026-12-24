@@ -3,7 +3,7 @@ import { useTheme } from '@/contexts/ThemeContext'
 import { ActivityItem } from '@/types/activity'
 import { formatDistanceToNow } from 'date-fns'
 import { PlayCircle, Trash2, Check } from 'lucide-react'
-import { memo, useMemo, useRef, useState, useEffect } from 'react'
+import { lazy, memo, Suspense, useMemo, useRef, useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -19,7 +19,12 @@ import { PlatformSourceBadge } from '@/components/activity/PlatformSourceBadge'
 import { SwipeActionRow } from '@/components/activity/SwipeActionRow'
 import { isReadOnlyMediaActivity, isTimeApproximate, type ActivityNowStatus } from '@/lib/jellyfin/activity'
 import { useRelativeTimeValue } from '@/hooks/use-relative-time'
+import { LiveProgressBadge, LiveProgressBar } from '@/components/activity/LiveActivityProgress'
+import { progressAnchorMs, TICKS_PER_MILLISECOND } from '@/lib/jellyfin/progress-interpolation'
 import { createIntentPrefetchScheduler, type IntentPrefetchScheduler } from '@/lib/idle-route-preload'
+
+// App marks are a lazy chunk; the Now badge stays bare until it loads.
+const LazyDeviceGlyph = lazy(() => import('@/components/activity/device-icons').then(module => ({ default: module.DeviceGlyph })))
 
 const AVATAR_COLORS = [
   'bg-blue-500/20 text-blue-400',
@@ -136,7 +141,22 @@ export const ActivityItemCard = memo(({
     // Keep the history visible without claiming a 0% or completed episode.
     // Only the display follows the player. Keep history, actions and watch totals intact.
     const duration = liveItem?.duration || item.duration
-    const position = liveItem ? liveItem.mediaObservation?.positionMs ?? liveItem.watched : item.watched
+    // Between polls the live position advances locally, gated by viewport and tab
+    // visibility, so a Now Playing bar moves smoothly at zero network cost. The
+    // ticker lives in the progress leaves below, never in this card.
+    const liveObservation = liveItem?.mediaObservation?.kind === 'live' ? liveItem.mediaObservation : undefined
+    const liveSample = liveObservation
+        ? {
+            positionTicks: Math.max(0, liveObservation.positionMs) * TICKS_PER_MILLISECOND,
+            at: progressAnchorMs(liveObservation),
+            paused: nowStatus === 'paused' || liveObservation.isPaused === true,
+            runtimeTicks: duration > 0 ? duration * TICKS_PER_MILLISECOND : 0,
+        }
+        : null
+    const runtimeTicks = duration > 0 ? duration * TICKS_PER_MILLISECOND : 0
+    const position = liveItem
+        ? liveItem.mediaObservation?.positionMs ?? liveItem.watched
+        : item.watched
     const progress = liveItem
         ? (duration > 0 ? Math.min(100, position / duration * 100) : liveItem.progress)
         : item.progress
@@ -221,6 +241,10 @@ export const ActivityItemCard = memo(({
         else intentRef.current?.leave()
     }
     const intentLeave = () => intentRef.current?.leave()
+    // Touch has no hover: start the detail prefetch on pointerdown so the chunk is warm by the tap's click.
+    const intentDown = (e: React.PointerEvent<HTMLElement>) => {
+        if (e.pointerType !== 'mouse') intentRef.current?.touch()
+    }
     const intentFocus = (e: React.FocusEvent<HTMLElement>) => {
         if (e.currentTarget.matches(':focus-visible')) intentRef.current?.enter()
     }
@@ -251,6 +275,7 @@ export const ActivityItemCard = memo(({
                 role="button"
                 tabIndex={0}
                 onClick={handleClick}
+                onPointerDown={intentDown}
                 onPointerEnter={intentEnter}
                 onPointerLeave={intentLeave}
                 onFocus={intentFocus}
@@ -300,11 +325,7 @@ export const ActivityItemCard = memo(({
                     )}
 
 
-                    {progress > 0 && (
-                        <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/40">
-                            <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${progress}%` }} />
-                        </div>
-                    )}
+                    <LiveProgressBar sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
 
 
                     {isLive && (
@@ -316,6 +337,9 @@ export const ActivityItemCard = memo(({
                                         ? "border-amber-400/25 bg-black/65 text-amber-300"
                                         : "border-white/15 bg-black/65 text-white"
                                 )}>
+                                    <Suspense fallback={null}>
+                                        <LazyDeviceGlyph device={{ client: item.mediaObservation?.productName }} badge={false} />
+                                    </Suspense>
                                     <span className={cn("h-1.5 w-1.5 rounded-full", isPaused ? "bg-amber-400" : "bg-success")} /> {isPaused ? 'Paused' : 'Now'}
                                 </span>
                             </Tooltip>
@@ -397,6 +421,7 @@ export const ActivityItemCard = memo(({
                     : 'border-border/40 hover:border-border hover:bg-muted/25 hover:shadow-md'
             )}
             onClick={handleClick}
+            onPointerDown={intentDown}
             onPointerEnter={intentEnter}
             onPointerLeave={intentLeave}
             onFocus={intentFocus}
@@ -437,11 +462,7 @@ export const ActivityItemCard = memo(({
                         )} />
                     </div>
                 )}
-                {progress > 0 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/40">
-                        <div className="h-full bg-primary transition-[transform,opacity,box-shadow] duration-500" style={{ width: `${progress}%` }} />
-                    </div>
-                )}
+                <LiveProgressBar sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
             </div>
 
 
@@ -457,6 +478,9 @@ export const ActivityItemCard = memo(({
                                     ? "border-amber-400/25 bg-amber-400/10 text-amber-500"
                                     : "border-success/20 bg-success/10 text-success"
                             )}>
+                                <Suspense fallback={null}>
+                                    <LazyDeviceGlyph device={{ client: item.mediaObservation?.productName }} badge={false} />
+                                </Suspense>
                                 <span className={cn("h-1.5 w-1.5 rounded-full", isPaused ? "bg-amber-400" : "bg-success")} /> {isPaused ? 'Paused' : 'Now'}
                             </span>
                         </Tooltip>
@@ -490,7 +514,9 @@ export const ActivityItemCard = memo(({
                 </div>
 
 
-                {badgePct !== undefined && (
+                {liveSample
+                    ? <LiveProgressBadge sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
+                    : badgePct !== undefined && (
                     <div className="flex items-center gap-2 max-w-xs">
                         <Progress value={badgePct} className="h-1 flex-1" />
                         {badgePct >= 100 ? (

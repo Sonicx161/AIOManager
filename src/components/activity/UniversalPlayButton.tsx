@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { Check, ChevronDown, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
@@ -17,7 +17,8 @@ import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePi
 import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
-import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteProviderValues, sortRemoteDevices, sourceNativeItemId } from '@/lib/jellyfin/remote-play'
+import { acquireSessionPanel } from '@/lib/jellyfin/session-hub'
+import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteMayBeBackgrounded, remoteProviderValues, sortRemoteDevices, sourceNativeItemId, waitForRemoteStart } from '@/lib/jellyfin/remote-play'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
@@ -85,7 +86,9 @@ const PANEL_WIDTH = 360
 const PANEL_GAP = 8
 const PANEL_MAX_HEIGHT = 460
 const PANEL_MIN_HEIGHT = 200
-const DEVICE_CACHE_MS = 30_000
+// Presence is re-read whenever the panel opens; this only collapses the
+// same-tick seed + refresh reads, never a stale 30 s device list.
+const DEVICE_CACHE_MS = 1_000
 const RESOLVED_CACHE_MS = 60_000
 const PREWARM_DEBOUNCE_MS = 100
 const REMOTE_TIMEOUT_MS = 4000
@@ -222,10 +225,17 @@ function useIsPhone(): boolean {
     return phone
 }
 
+// Brand marks load on demand: the panel keeps its cheap lucide glyph until then.
+const LazyDeviceGlyph = lazy(() => import('@/components/activity/device-icons').then(module => ({ default: module.DeviceGlyph })))
+
 function DeviceGlyph({ device }: { device: JellyfinRemoteDevice }) {
     const kind = remoteDeviceIconKind(device)
     const Icon = kind === 'tv' ? Tv : kind === 'phone' ? Smartphone : kind === 'desktop' ? Monitor : Globe
-    return <Icon className="h-4 w-4 shrink-0" />
+    return (
+        <Suspense fallback={<Icon className="h-4 w-4 shrink-0" />}>
+            <LazyDeviceGlyph device={device} />
+        </Suspense>
+    )
 }
 
 export function UniversalPlayButton({
@@ -435,6 +445,14 @@ export function UniversalPlayButton({
         void refreshDevices()
     }, [open, refreshDevices, stopRefresh])
 
+    // An open Play panel keeps its connections on the fast poll tier so a device
+    // that just started playing appears within seconds.
+    useEffect(() => {
+        if (!open) return undefined
+        const releases = platforms.jellyfin.map(({ connection }) => acquireSessionPanel(connection.id))
+        return () => { for (const release of releases) release() }
+    }, [open, platforms.jellyfin])
+
     useEffect(() => () => {
         stopRefresh()
         abortWork()
@@ -610,11 +628,17 @@ export function UniversalPlayButton({
         return promise
     }
 
-    const resolveForConnection = async (connection: Connection, secret: PlaySecret, client: PlayClient, encryptionKey?: CryptoKey): Promise<JellyfinRemoteItemMatch | null> => {
+    const resolveForConnection = async (connection: Connection, secret: PlaySecret, client: PlayClient, encryptionKey?: CryptoKey, signal?: AbortSignal): Promise<JellyfinRemoteItemMatch | null> => {
         const native = nativeItemId(connection.id)
         if (native !== null) {
-            // Media targets already hold this server's native id: no /Items lookup at all.
-            return { itemId: native, itemType: remoteItemType(effectiveType), itemName: item.name }
+            // A stored media target can outlive a library change: confirm the id
+            // still exists before skipping provider resolution.
+            try {
+                const found = await client.readItem(secret.accessToken, secret.userId, native, signal)
+                return { itemId: native, itemType: found.Type ?? remoteItemType(effectiveType), itemName: found.Name ?? item.name }
+            } catch (error) {
+                if (!(error instanceof JellyfinError && error.kind === 'unsupported')) throw error
+            }
         }
         if (item.sourceConnectionId === connection.id) {
             const own = sourceNativeId()
@@ -628,7 +652,7 @@ export function UniversalPlayButton({
         }
         if (remoteProviderValues(provider).length === 0) throw new PlayMenuError('title-unresolved')
         const key = [connection.id, secret.userId, provider.type, provider.imdbId ?? '', provider.tmdbId ?? '', provider.tvdbId ?? '', provider.season ?? '', provider.episode ?? ''].join(':')
-        return loadResolvedItem(key, () => client.resolveItemIdByProvider(secret.accessToken, secret.userId, provider, undefined, connection.mediaServer?.product))
+        return loadResolvedItem(key, () => client.resolveItemIdByProvider(secret.accessToken, secret.userId, provider, signal, connection.mediaServer?.product))
     }
 
     // Debounced hover/focus pre-warm: devices and the resolved item are ready before the tap lands.
@@ -674,7 +698,7 @@ export function UniversalPlayButton({
             const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-            const target: JellyfinRemoteItemMatch | null = await resolveForConnection(connection, secret, client, encryptionKey)
+            const target: JellyfinRemoteItemMatch | null = await resolveForConnection(connection, secret, client, encryptionKey, controller.signal)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             if (target === null) throw new PlayMenuError('title-unavailable')
             await client.sendRemoteCommand(secret.accessToken, {
@@ -688,6 +712,27 @@ export function UniversalPlayButton({
                     : {}),
             }, controller.signal)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
+            // A 204 from the POST only means the server accepted it. Confirm the
+            // session actually started the item before promising success.
+            let started = true
+            if (sendMode === 'play') {
+                started = await waitForRemoteStart(
+                    pollSignal => client.readSessionNowPlaying(secret.accessToken, secret.userId, device.sessionId, pollSignal),
+                    { itemId: target.itemId, itemType: target.itemType },
+                    controller.signal,
+                ).catch(error => {
+                    if (controller.signal.aborted) throw error
+                    return false
+                })
+            }
+            if (controller.signal.aborted || generation !== playCacheGeneration) return
+            if (!started) {
+                const message = remoteMayBeBackgrounded(device)
+                    ? `${device.deviceName} didn't start playing. Bring ${device.client} to the foreground, then try again.`
+                    : `Sent to ${device.deviceName}, but playback hasn't confirmed yet. Wait a moment or try again.`
+                setRowError({ key, message })
+                return
+            }
             remember({ kind: 'jellyfin', connectionId: connection.id, deviceId: device.deviceId, deviceName: device.deviceName, client: device.client, mode: sendMode })
             setSent({ key, label: `Sent to ${device.deviceName}` })
             cancelSentTimer()
@@ -714,6 +759,14 @@ export function UniversalPlayButton({
     const openWeb = async (connection: Connection) => {
         const key = `web:${connection.id}`
         if (pendingRef.current) return
+        // iOS only honors window.open inside the tap gesture: open the tab now,
+        // then navigate it once decryption and item resolution finish.
+        const tab = window.open('', '_blank')
+        if (tab === null || tab.closed) {
+            setRowError({ message: describePlayError(new PlayMenuError('popup-blocked'), 'web') })
+            return
+        }
+        tab.opener = null
         pendingRef.current = true
         const gen = sendGenRef.current
         setRowError(null)
@@ -722,22 +775,26 @@ export function UniversalPlayButton({
         const controller = new AbortController()
         webController.current = controller
         const generation = playCacheGeneration
+        let navigated = false
         try {
             const encryptionKey = useAuthStore.getState().encryptionKey
             if (!encryptionKey) throw new PlayMenuError('locked')
             const secret = await openPlaySecret(connection, encryptionKey)
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             const client = createJellyfinClient(secret.baseUrl, { deviceId: secret.deviceId })
-            const match = await resolveForConnection(connection, secret, client, encryptionKey)
+            const match = await resolveForConnection(connection, secret, client, encryptionKey, controller.signal)
             const itemId: string | null = match?.itemId ?? null
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             if (itemId === null) throw new PlayMenuError('title-unavailable')
-            openJellyfinWebDetail(secret.baseUrl, itemId)
+            navigated = openJellyfinWebDetail(secret.baseUrl, itemId, tab)
+            if (!navigated) throw new PlayMenuError('popup-blocked')
             close()
         } catch (error) {
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             setRowError({ message: describePlayError(error, 'web') })
         } finally {
+            // A tab opened for a request that never navigated (error or abort) must not linger blank.
+            if (!navigated && !tab.closed) tab.close()
             if (webController.current === controller) webController.current = null
             if (sendGenRef.current === gen) {
                 pendingRef.current = false

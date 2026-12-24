@@ -3,6 +3,7 @@
 
 import type {
     JellyfinItem,
+    JellyfinNowPlayingItem,
     JellyfinRemoteCommand,
     JellyfinRemoteDevice,
     JellyfinRemoteDeviceRead,
@@ -18,6 +19,21 @@ function stringArray(value: unknown): string[] {
     return value.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
 }
 
+/** Order-preserving union of string arrays from several locations (top level plus Capabilities). */
+function unionStringArrays(...values: unknown[]): string[] {
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const value of values) {
+        for (const entry of stringArray(value)) {
+            const key = entry.toLowerCase()
+            if (seen.has(key)) continue
+            seen.add(key)
+            out.push(entry)
+        }
+    }
+    return out
+}
+
 function nonEmptyString(value: unknown): string | undefined {
     return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
@@ -27,7 +43,9 @@ function parseSessionTime(value: unknown): number | undefined {
     if (raw === undefined) return undefined
     const parsed = Date.parse(raw)
     if (Number.isNaN(parsed)) return Number.NaN
-    return parsed > 0 ? parsed : undefined
+    // Epoch zero (AIOStreams' own rows) and .NET DateTime.MinValue mean "never seen".
+    if (parsed <= 0 || new Date(parsed).getUTCFullYear() < 1970) return undefined
+    return parsed
 }
 
 // Cast-target reachability stays separate from now-status.ts playback checks:
@@ -134,21 +152,25 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
     const targetUser = userId.trim()
     const rowUser = nonEmptyString(row.UserId)
     const supportsRemoteControl = row.SupportsRemoteControl === true
-    const deviceNameRaw = nonEmptyString(row.DeviceName)
-    const usableDeviceName = usableClientName(deviceNameRaw)
-    let client = usableClientName(row.Client)
-    if (client === undefined) {
-        // AIOMetadata reports Client 'Unknown' until capabilities are posted.
-        if (!supportsRemoteControl) return null
-        client = usableDeviceName ?? 'Jellyfin Client'
-    }
     const deviceId = nonEmptyString(row.DeviceId)
+    const usableDeviceName = usableClientName(row.DeviceName)
+    const usableUserName = usableClientName(row.UserName)
+    const reportedClient = usableClientName(row.Client)
+    // AIOMetadata reports Client 'Unknown' until capabilities post: fall back to
+    // DeviceName, then UserName, then a stable label keyed by DeviceId so the
+    // device does not vanish from the menu.
+    const genericLabel = deviceId !== undefined ? `Jellyfin device ${deviceId.slice(0, 8)}` : 'Jellyfin device'
+    if (reportedClient === undefined && usableDeviceName === undefined && usableUserName === undefined && deviceId === undefined) return null
+    const client = reportedClient ?? usableDeviceName ?? usableUserName ?? genericLabel
     // Never offer this very client back to itself as a cast target.
     if (client.toLowerCase() === OWN_CLIENT) return null
     if (ownDeviceId !== undefined && deviceId !== undefined && normalizeGuid(deviceId) === normalizeGuid(ownDeviceId)) return null
-    const deviceName = usableDeviceName ?? client
-    const playableTypes = stringArray(row.PlayableMediaTypes)
-    const commands = stringArray(row.SupportedCommands)
+    const deviceName = usableDeviceName ?? usableUserName ?? genericLabel
+    const capabilities = isRecord(row.Capabilities) ? row.Capabilities : undefined
+    // Real servers sometimes expose capabilities only under Capabilities; union
+    // both locations and treat absence as unknown (empty), never as "none".
+    const playableTypes = unionStringArrays(row.PlayableMediaTypes, capabilities?.PlayableMediaTypes)
+    const commands = unionStringArrays(row.SupportedCommands, capabilities?.SupportedCommands)
     const commandSet = new Set(commands.map(command => command.toLowerCase()))
     const canVideo = playableTypes.some(type => type.toLowerCase() === 'video')
     // Facades default SupportedCommands to [] for registered devices (AIOMetadata
@@ -184,6 +206,12 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
     })
     const userPrimaryImageTag = rowUser && nonEmptyString(row.UserPrimaryImageTag)
     const userName = rowUser && nonEmptyString(row.UserName)
+    const nowPlayingTitle = nowPlaying !== null ? nonEmptyString(nowPlaying.Name) : undefined
+    const nowPlayingType = nowPlaying !== null ? nonEmptyString(nowPlaying.Type) : undefined
+    const playState = isRecord(row.PlayState) ? row.PlayState : undefined
+    const positionTicks = typeof playState?.PositionTicks === 'number' && Number.isFinite(playState.PositionTicks) && playState.PositionTicks >= 0 ? playState.PositionTicks : undefined
+    const runtimeTicks = nowPlaying !== null && typeof nowPlaying.RunTimeTicks === 'number' && Number.isFinite(nowPlaying.RunTimeTicks) && nowPlaying.RunTimeTicks > 0 ? nowPlaying.RunTimeTicks : undefined
+    const lastActivityAt = lastSeenMs !== undefined && Number.isFinite(lastSeenMs) ? lastSeenMs : undefined
     return {
         sessionId,
         ...(userPrimaryImageTag && { userPrimaryImageTag }),
@@ -197,7 +225,12 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
         canOpen,
         isPlaying,
         isPaused: isPlaying && isPaused,
+        ...(lastActivityAt !== undefined && { lastActivityAt }),
         online,
+        ...(nowPlayingTitle ? { nowPlayingTitle } : {}),
+        ...(nowPlayingType ? { nowPlayingType } : {}),
+        ...(positionTicks !== undefined ? { positionTicks } : {}),
+        ...(runtimeTicks !== undefined ? { runtimeTicks } : {}),
     }
 }
 
@@ -233,6 +266,23 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
         if (previous === undefined || deviceRank(device) > deviceRank(previous)) byDevice.set(key, device)
     }
     return { devices: [...byDevice.values()], silentClients }
+}
+
+/**
+ * Union two /Sessions reads by session id. The first listing wins for a session
+ * present in both (it carries the scoped ownership view), and silent clients are
+ * never double-counted across listings.
+ */
+export function mergeRemoteDeviceReads(primary: JellyfinRemoteDeviceRead, extra: JellyfinRemoteDeviceRead): JellyfinRemoteDeviceRead {
+    const seen = new Set(primary.devices.map(device => normalizeGuid(device.sessionId)))
+    const devices = [...primary.devices]
+    for (const device of extra.devices) {
+        const id = normalizeGuid(device.sessionId)
+        if (seen.has(id)) continue
+        seen.add(id)
+        devices.push(device)
+    }
+    return { devices, silentClients: Math.max(primary.silentClients, extra.silentClients) }
 }
 
 /** One connection's online view of a remote device, before cross-connection dedupe. */
@@ -339,14 +389,101 @@ export function sortRemoteDevices<T extends JellyfinRemoteDevice>(
         || a.sessionId.localeCompare(b.sessionId))
 }
 
+/** A device likely suspended in the background: phone-class client, or no activity for the live window. */
+export function remoteMayBeBackgrounded(
+    device: Pick<JellyfinRemoteDevice, 'client' | 'deviceName' | 'lastActivityAt'>,
+    now = Date.now(),
+): boolean {
+    if (remoteDeviceIconKind(device) === 'phone') return true
+    return device.lastActivityAt !== undefined && now - device.lastActivityAt > REMOTE_LIVE_WINDOW_MS
+}
+
+/** Item id equality that tolerates GUID shape differences but keeps arbitrary ids exact. */
+export function sameRemoteItemId(a: string, b: string): boolean {
+    if (a === b) return true
+    if (!looksLikeJellyfinItemId(a) || !looksLikeJellyfinItemId(b)) return false
+    return normalizeGuid(a) === normalizeGuid(b)
+}
+
+/** True when a now-playing row is the item we just told the session to play. */
+export function nowPlayingMatches(
+    nowPlaying: Pick<JellyfinNowPlayingItem, 'Id' | 'SeriesId'> | null | undefined,
+    expectedItemId: string,
+    expectedItemType: string,
+): boolean {
+    if (!nowPlaying) return false
+    if (typeof nowPlaying.Id === 'string' && sameRemoteItemId(nowPlaying.Id, expectedItemId)) return true
+    // A series PlayNow can start an episode: the series identity stays on SeriesId.
+    return expectedItemType === 'Series'
+        && typeof nowPlaying.SeriesId === 'string'
+        && sameRemoteItemId(nowPlaying.SeriesId, expectedItemId)
+}
+
+export const REMOTE_START_INITIAL_DELAY_MS = 500
+export const REMOTE_START_INTERVAL_MS = 1000
+export const REMOTE_START_TIMEOUT_MS = 8000
+
+export interface RemoteStartPollOptions {
+    timeoutMs?: number
+    intervalMs?: number
+    initialDelayMs?: number
+    now?: () => number
+    /** Test seam; defaults to an abortable timer. */
+    sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve()
+    return new Promise(resolve => {
+        const finish = () => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', finish)
+            resolve()
+        }
+        const timer = setTimeout(finish, ms)
+        signal.addEventListener('abort', finish, { once: true })
+    })
+}
+
+/**
+ * Poll one session after a PlayNow until it reports the sent item, the deadline
+ * passes or the send is aborted. False means the start is unconfirmed, never
+ * that it definitely failed: the caller decides how honest to be about it.
+ */
+export async function waitForRemoteStart(
+    readNowPlaying: (signal: AbortSignal) => Promise<Pick<JellyfinNowPlayingItem, 'Id' | 'SeriesId'> | null>,
+    expected: { itemId: string; itemType: string },
+    signal: AbortSignal,
+    options: RemoteStartPollOptions = {},
+): Promise<boolean> {
+    const timeoutMs = options.timeoutMs ?? REMOTE_START_TIMEOUT_MS
+    const intervalMs = options.intervalMs ?? REMOTE_START_INTERVAL_MS
+    const initialDelayMs = options.initialDelayMs ?? REMOTE_START_INITIAL_DELAY_MS
+    const now = options.now ?? Date.now
+    const sleep = options.sleep ?? abortableSleep
+    const deadline = now() + timeoutMs
+    if (initialDelayMs > 0 && !signal.aborted) {
+        await sleep(Math.min(initialDelayMs, Math.max(0, deadline - now())), signal)
+    }
+    while (!signal.aborted) {
+        const nowPlaying = await readNowPlaying(signal)
+        if (nowPlayingMatches(nowPlaying, expected.itemId, expected.itemType)) return true
+        const remaining = deadline - now()
+        if (remaining <= 0) return false
+        await sleep(Math.min(intervalMs, remaining), signal)
+    }
+    return false
+}
+
 export type RemoteDeviceIconKind = 'tv' | 'phone' | 'desktop' | 'browser'
 
 /** Coarse device class from the client and device names reported by Jellyfin. */
 export function remoteDeviceIconKind(device: Pick<JellyfinRemoteDevice, 'client' | 'deviceName'>): RemoteDeviceIconKind {
     const text = `${device.client} ${device.deviceName}`.toLowerCase()
-    if (/(tv|television|roku|fire ?tv|apple ?tv|android ?tv|shield|bravia|webos|tizen|playstation|xbox|console|\bodin\b)/.test(text)) return 'tv'
+    if (/(tv|television|roku|fire ?tv|apple ?tv|android ?tv|shield|bravia|webos|tizen|playstation|xbox|console)/.test(text)) return 'tv'
     if (/(iphone|ipad|ipod|android|phone|mobile|findroid|swiftfin)/.test(text)) return 'phone'
     if (/(mac|windows|linux|desktop|laptop|pc|kodi|vlc|infuse|mpv|chromecast)/.test(text)) return 'desktop'
+    if (/\bodin\b/.test(text)) return 'tv'
     return 'browser'
 }
 

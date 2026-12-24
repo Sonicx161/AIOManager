@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Check, ChevronDown, Copy, History, Import, Info, Loader2, Minus, Power, RefreshCw, Trash2, Wrench, Zap } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, Copy, History, Import, Info, Library, Loader2, Minus, Power, RefreshCw, Trash2, Users, Wrench, Zap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { StatusChip } from '@/components/ui/status-chip'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -26,10 +26,20 @@ import {
     WorkspaceNotice, WorkspaceStatusPill, WorkspaceTabs,
 } from './workspace'
 import { statusSentence, workspaceTabsFor } from './workspace/workspace-model'
+import { useJellyfinWorkspace } from './jellyfin/use-workspace'
+import { QuickConnectCard } from './jellyfin/QuickConnectCard'
+import { DevicesCard } from './jellyfin/DevicesCard'
+import { ClientSetupCard } from './jellyfin/ClientSetupCard'
+import { DiagnosticsCard } from './jellyfin/DiagnosticsCard'
+import { ProfilesCard } from './jellyfin/ProfilesCard'
+import { PreferencesCard } from './jellyfin/PreferencesCard'
+import { LibrariesCard } from './jellyfin/LibrariesCard'
 
 const WORKSPACE_TABS = workspaceTabsFor('jellyfin').map(tab => tab.id)
 const TAB_ICONS: Record<string, ReactNode> = {
     overview: <Info className="h-3.5 w-3.5" />,
+    people: <Users className="h-3.5 w-3.5" />,
+    libraries: <Library className="h-3.5 w-3.5" />,
     history: <History className="h-3.5 w-3.5" />,
     connection: <Wrench className="h-3.5 w-3.5" />,
 }
@@ -49,11 +59,12 @@ export function JellyfinConnectionPanel({ accountId, connection, onBack, onRecon
     const [testResult, setTestResult] = useState<ConnectionTestOutcome | null>(null)
     const [confirmRemove, setConfirmRemove] = useState(false)
     const [migrationOpen, setMigrationOpen] = useState(false)
-    const [savedSecret, setSavedSecret] = useState<{ baseUrl: string; userId: string } | null>(null)
     const [workspaceTab, setWorkspaceTab] = useState('overview')
     const [noteOpen, setNoteOpen] = useState(false)
     const request = useRef<AbortController | null>(null)
     const encryptionKey = useAuthStore(state => state.encryptionKey)
+    const workspace = useJellyfinWorkspace(connection, accountId)
+    const savedSecret = workspace.secret
     const privacyOn = useUIStore(s => s.isPrivacyModeEnabled)
     const nameLevel = useUIStore(s => s.privacyLevelNames)
     const urlLevel = useUIStore(s => s.privacyLevelUrls)
@@ -61,15 +72,6 @@ export function JellyfinConnectionPanel({ accountId, connection, onBack, onRecon
     useEffect(() => {
         return () => { request.current?.abort() }
     }, [connection.id, connection.credentials?.jellyfin, connection.enabled, encryptionKey])
-
-    useEffect(() => {
-        let cancelled = false
-        if (!encryptionKey || !connection.credentials?.jellyfin) { setSavedSecret(null); return }
-        void openJellyfinSecret(connection, value => decrypt(value, encryptionKey)).then(secret => {
-            if (!cancelled) setSavedSecret({ baseUrl: secret.baseUrl, userId: secret.userId })
-        }).catch(() => { if (!cancelled) setSavedSecret(null) })
-        return () => { cancelled = true }
-    }, [connection, encryptionKey])
 
     const check = async () => {
         if (request.current) return
@@ -283,10 +285,21 @@ export function JellyfinConnectionPanel({ accountId, connection, onBack, onRecon
                             <SectionRow label="Config path" value={configRoute || 'Unavailable'} mono tone={configRoute ? undefined : 'muted'} />
                             <SectionRow label="Remote user ID" value={(savedSecret?.userId || identity?.userId) ? maskIds(savedSecret?.userId || identity?.userId || '') : 'Unavailable'} mono />
                         </SectionRows>
-                        {identity?.product === 'aiostreams' && <p className="rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-xs leading-relaxed text-muted-foreground">This endpoint is an AIOStreams playback facade. Use the same configuration UUID/alias and selected user shown in AIOStreams when another app asks for Jellyfin details.</p>}
-                        {identity?.product === 'aiometadata' && <p className="rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-xs leading-relaxed text-muted-foreground">This endpoint is an AIOMetadata library facade. Its configuration and user handoff settings remain owned by AIOMetadata; this panel only exposes the verified connection context.</p>}
                     </SectionCard>
+                    <QuickConnectCard workspace={workspace} />
+                    <DevicesCard workspace={workspace} />
+                    <ClientSetupCard workspace={workspace} />
+                    <DiagnosticsCard workspace={workspace} />
                 </div>
+            </TabsContent>
+            <TabsContent value="people">
+                <div className="grid gap-4 lg:grid-cols-2">
+                    <ProfilesCard workspace={workspace} />
+                    <PreferencesCard workspace={workspace} />
+                </div>
+            </TabsContent>
+            <TabsContent value="libraries">
+                <LibrariesCard workspace={workspace} />
             </TabsContent>
             <TabsContent value="history">
                 <SectionCard

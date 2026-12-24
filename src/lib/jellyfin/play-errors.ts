@@ -13,15 +13,16 @@ type PlayErrorKind =
     | 'bad-response'
     | 'connection'
     | 'aborted'
+    | 'popup-blocked'
     | 'unknown'
 
 export type PlayErrorSurface = 'devices' | 'send' | 'web'
 
 /** Local Play-menu failures that never came from a transport. */
 export class PlayMenuError extends Error {
-    readonly code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved'
+    readonly code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved' | 'popup-blocked'
 
-    constructor(code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved') {
+    constructor(code: 'locked' | 'sign-in' | 'title-unavailable' | 'title-unresolved' | 'popup-blocked') {
         super(`Play menu: ${code}`)
         this.name = 'PlayMenuError'
         this.code = code
@@ -71,6 +72,8 @@ export function describePlayError(error: unknown, surface: PlayErrorSurface): st
                 : "This server doesn't support remote control or returned an unsupported response."
         case 'bad-response':
             return 'The server returned an unexpected response. Check that it is Jellyfin-compatible.'
+        case 'popup-blocked':
+            return 'Your browser blocked the Jellyfin Web tab. Allow pop-ups for this site, then try again.'
         case 'connection':
             return "Couldn't connect. Check your connection or whether a browser or proxy blocked the request."
         case 'aborted':

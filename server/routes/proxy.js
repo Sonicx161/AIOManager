@@ -1457,6 +1457,64 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
     })
 
     registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiostreams-proxy/quickconnect/pending',
+        bodyLimit: 16 * 1024,
+        max: 30,
+        category: 'AIOStreamsProxy',
+        label: 'GET',
+        failureMessage: 'Failed to reach AIOStreams instance',
+        schema: {
+            body: {
+                type: 'object',
+                required: ['baseUrl', 'uuid', 'password', 'code'],
+                properties: {
+                    baseUrl: { type: 'string' },
+                    uuid: { type: 'string' },
+                    password: { type: 'string' },
+                    code: { type: 'string' },
+                },
+            },
+        },
+        buildUrl: ({ body }) => `${body.baseUrl}/api/v1/jellyfin/quickconnect/pending?code=${encodeURIComponent(body.code)}`,
+        buildInit: ({ body }) => ({ headers: aioAuthHeaders(body.uuid, body.password) }),
+    })
+
+    registerAioProxyRoute({
+        method: 'post',
+        path: '/api/aiostreams-proxy/quickconnect/approve',
+        bodyLimit: 16 * 1024,
+        max: 30,
+        category: 'AIOStreamsProxy',
+        label: 'POST',
+        failureMessage: 'Failed to reach AIOStreams instance',
+        schema: {
+            body: {
+                type: 'object',
+                required: ['baseUrl', 'uuid', 'password', 'code'],
+                properties: {
+                    baseUrl: { type: 'string' },
+                    uuid: { type: 'string' },
+                    password: { type: 'string' },
+                    code: { type: 'string' },
+                    profile: { type: 'string' },
+                    pin: { type: 'string' },
+                },
+            },
+        },
+        buildUrl: ({ body }) => `${body.baseUrl}/api/v1/jellyfin/quickconnect/approve`,
+        buildInit: ({ body }) => ({
+            method: 'POST',
+            headers: { ...aioJsonHeaders(), 'Authorization': getAIOStreamsAuthHeader(body.uuid, body.password) },
+            body: JSON.stringify({
+                code: body.code,
+                ...(typeof body.profile === 'string' && body.profile !== '' ? { profile: body.profile } : {}),
+                ...(typeof body.pin === 'string' && body.pin !== '' ? { pin: body.pin } : {}),
+            }),
+        }),
+    })
+
+    registerAioProxyRoute({
         method: 'put',
         path: '/api/aiostreams-proxy',
         bodyLimit: AIOSTREAMS_PROXY_BODY_LIMIT,

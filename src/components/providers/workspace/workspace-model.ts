@@ -52,7 +52,13 @@ export function workspaceTabsFor(kind: WorkspaceKind): WorkspaceTabDef[] {
                 connection,
             ]
         case 'jellyfin':
-            return [overview, { id: 'history', label: 'Watch history' }, connection]
+            return [
+                overview,
+                { id: 'people', label: 'People' },
+                { id: 'libraries', label: 'Libraries' },
+                { id: 'history', label: 'Watch history' },
+                connection,
+            ]
         case 'hydra-outbound':
         case 'hydra-pull':
         case 'other':

@@ -247,8 +247,15 @@ export interface JellyfinRemoteDevice {
     isPlaying: boolean
     /** True only while a playing session reports PlayState.IsPaused. */
     isPaused?: boolean
+    /** Latest LastActivityDate/LastPlaybackCheckIn in epoch ms, when the server reports one. */
+    lastActivityAt?: number
     /** Reachable cast target: explicit IsActive, live playback, or recent activity within the idle window. */
     online: boolean
+    /** Now Playing title, when the session reports one. */
+    nowPlayingTitle?: string
+    nowPlayingType?: string
+    positionTicks?: number
+    runtimeTicks?: number
 }
 
 export interface JellyfinRemoteDeviceRead {
@@ -316,6 +323,19 @@ export interface JellyfinClient {
     /** POST /Users/AuthenticateWithQuickConnect. Consumes the approved secret and returns the session. */
     authenticateWithQuickConnect(secret: string, signal?: AbortSignal): Promise<JellyfinSignIn>
     listUsers(accessToken: string, signal?: AbortSignal): Promise<JellyfinUser[]>
+    /** POST /QuickConnect/Authorize?code=…: approve a waiting device as the token's user. */
+    /** Resolves true only when the server explicitly confirms the approval. */
+    authorizeQuickConnect(accessToken: string, code: string, signal?: AbortSignal): Promise<boolean>
+    /** GET /UserViews: the libraries this user can see. */
+    readUserViews(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinItem[]>
+    readUserConfiguration(accessToken: string, userId: string, signal?: AbortSignal): Promise<Record<string, unknown>>
+    writeUserConfiguration(accessToken: string, userId: string, configuration: Record<string, unknown>, signal?: AbortSignal): Promise<void>
+    /** GET /DisplayPreferences: null when the server does not know this preference set yet. */
+    readDisplayPreferences(accessToken: string, userId: string, clientName: string, signal?: AbortSignal): Promise<Record<string, unknown> | null>
+    writeDisplayPreferences(accessToken: string, userId: string, clientName: string, preferences: Record<string, unknown>, signal?: AbortSignal): Promise<void>
+    /** POST /Library/Refresh: real only on vanilla Jellyfin with an admin token. */
+    refreshLibrary(accessToken: string, signal?: AbortSignal): Promise<void>
+    getSystemInfo(accessToken: string, signal?: AbortSignal): Promise<Record<string, unknown>>
     getUser(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinUser>
     getSessionUser(accessToken: string, signal?: AbortSignal): Promise<JellyfinUser | null>
     inspect(accessToken: string, user: JellyfinUser, signal?: AbortSignal): Promise<JellyfinServerDetails>
@@ -334,6 +354,10 @@ export interface JellyfinClient {
 
     queryUserItemsPage(accessToken: string, userId: string, query: JellyfinItemQuery, signal?: AbortSignal): Promise<{ items: JellyfinItem[]; total: number | null }>
     readSessions(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinSession[]>
+    /** Raw scoped vs unscoped /Sessions counts for diagnostics; either may be null. */
+    readSessionCounts?(accessToken: string, userId: string, signal?: AbortSignal): Promise<{ scoped: number | null; total: number | null }>
+    /** Now-playing row of one explicit session, or null when it is idle or absent. */
+    readSessionNowPlaying(accessToken: string, userId: string, sessionId: string, signal?: AbortSignal): Promise<JellyfinNowPlayingItem | null>
     /** Every connected client session for this user, with remote-control capabilities. */
     readRemoteDevices(accessToken: string, userId: string, signal?: AbortSignal): Promise<JellyfinRemoteDeviceRead>
     /** Resolve a library item from provider ids (and episode indexes), or null when absent. */
