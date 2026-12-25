@@ -1,4 +1,4 @@
-process.env.AIOM_DEBUG_READS = process.env.AIOM_DEBUG_READS || 'false'
+process.env.AIOMAN_DEBUG_READS = process.env.AIOMAN_DEBUG_READS || 'false'
 
 import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,9 +11,9 @@ import { createDebugReadMetrics, recordDbRead, getDebugReadsSnapshot, resetDebug
 const DAY = 24 * 60 * 60 * 1000
 
 describe('debug read metrics (disabled)', () => {
-    test('AIOM_DEBUG_READS=false is a clean no-op', () => {
-        const saved = process.env.AIOM_DEBUG_READS
-        process.env.AIOM_DEBUG_READS = 'false'
+    test('AIOMAN_DEBUG_READS=false is a clean no-op', () => {
+        const saved = process.env.AIOMAN_DEBUG_READS
+        process.env.AIOMAN_DEBUG_READS = 'false'
         try {
             resetDebugReadsForTest()
             assert.equal(recordDbRead({ table: 'kv_store', op: 'pull', rows: 1, bytes: 100 }), false)
@@ -22,8 +22,8 @@ describe('debug read metrics (disabled)', () => {
             assert.equal(snap.entries.length, 0)
             assert.deepEqual(snap.totals, { calls: 0, rows: 0, bytes: 0, totalMs: 0 })
         } finally {
-            if (saved === undefined) delete process.env.AIOM_DEBUG_READS
-            else process.env.AIOM_DEBUG_READS = saved
+            if (saved === undefined) delete process.env.AIOMAN_DEBUG_READS
+            else process.env.AIOMAN_DEBUG_READS = saved
         }
     })
 
@@ -89,7 +89,7 @@ describe('debug read metrics (enabled)', () => {
         assert.ok(!JSON.stringify(snap).includes('secret.example'))
     })
 
-    test('file flush writes a parseable JSON snapshot atomically', { skip: process.env.DB_TYPE === 'postgres' ? false : false }, () => {
+    test('file flush writes a parseable JSON snapshot atomically', () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiom-debug-reads-'))
         const file = path.join(dir, 'reads.json')
         try {
@@ -109,11 +109,11 @@ describe('debug read metrics (enabled)', () => {
 describe('GET /api/admin/debug-reads', () => {
     test('401 unauthenticated, 200 for admin with percentage breakdown', async () => {
         const saved = {
-            AIOM_DEBUG_READS: process.env.AIOM_DEBUG_READS,
+            AIOMAN_DEBUG_READS: process.env.AIOMAN_DEBUG_READS,
             ADMIN_ENABLED: process.env.ADMIN_ENABLED,
             ADMIN_CREDENTIALS: process.env.ADMIN_CREDENTIALS,
         }
-        process.env.AIOM_DEBUG_READS = 'true'
+        process.env.AIOMAN_DEBUG_READS = 'true'
         process.env.ADMIN_ENABLED = 'true'
         process.env.ADMIN_CREDENTIALS = 'testadmin:test-passphrase-12345'
         const { setupTestEnv, cleanupTestEnv } = await import('./helpers.js')
@@ -184,7 +184,9 @@ describe('db-profile CLI on a throwaway SQLite DB', () => {
             db.prepare('INSERT INTO kv_store VALUES (?, ?, ?)').run('k1', 'v'.repeat(3000), now)
             // Grow then delete most rows so the freelist is non-trivial.
             const big = db.prepare('INSERT INTO kv_store_history VALUES (?, ?, ?)')
-            for (let i = 0; i < 200; i++) big.run(`bulk-${i}`, 'b'.repeat(4000), now - 2 * DAY)
+            db.transaction(() => {
+                for (let i = 0; i < 200; i++) big.run(`bulk-${i}`, 'b'.repeat(4000), now - 2 * DAY)
+            })()
             db.exec("DELETE FROM kv_store_history WHERE key LIKE 'bulk-%'")
             db.close()
 
@@ -216,6 +218,51 @@ describe('db-profile CLI on a throwaway SQLite DB', () => {
             assert.equal(after.mtimeMs, before.mtimeMs)
             assert.equal(after.size, before.size)
             assert.ok(!fs.existsSync(`${dbPath}-wal`) || fs.statSync(`${dbPath}-wal`).size === 0)
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('sqlite freelist reclaim', () => {
+    test('shrinks a bloated throwaway DB and keeps every live row', async () => {
+        const { reclaimSqliteFreelist } = await import('../lib/sqlite-reclaim.js')
+        const { default: Database } = await import('better-sqlite3')
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiom-reclaim-'))
+        const dbPath = path.join(dir, 'bloated.db')
+        try {
+            const db = new Database(dbPath)
+            db.pragma('auto_vacuum = INCREMENTAL')
+            db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, payload TEXT)')
+            const insert = db.prepare('INSERT INTO t (payload) VALUES (?)')
+            db.transaction(() => {
+                for (let i = 0; i < 2000; i++) insert.run('x'.repeat(4000))
+            })()
+            db.exec('DELETE FROM t WHERE id > 10')
+            const bloatedSize = fs.statSync(dbPath).size
+            assert.equal(db.prepare('SELECT COUNT(*) AS n FROM t').get().n, 10)
+
+            let result
+            for (let i = 0; i < 40; i++) {
+                result = await reclaimSqliteFreelist(db, { minFreelistPages: 512, maxPagesPerRun: 512 })
+                if (result.skipped) break
+            }
+            assert.equal(result.freelistPages < 512, true)
+            const shrunkSize = fs.statSync(dbPath).size
+            assert.ok(shrunkSize < bloatedSize * 0.5, `size ${bloatedSize} -> ${shrunkSize}`)
+            assert.equal(db.prepare('SELECT COUNT(*) AS n FROM t').get().n, 10)
+            assert.equal(db.pragma('integrity_check', { simple: true }), 'ok')
+            db.close()
+
+            const fresh = new Database(dbPath)
+            const skipped = await reclaimSqliteFreelist(fresh)
+            assert.equal(skipped.skipped, true)
+            assert.equal(skipped.reason, 'below-threshold')
+            fresh.close()
+
+            const pgSkipped = await reclaimSqliteFreelist({ type: 'postgres', pragma: () => { throw new Error('must not run') } })
+            assert.equal(pgSkipped.skipped, true)
+            assert.equal(pgSkipped.reason, 'postgres')
         } finally {
             fs.rmSync(dir, { recursive: true, force: true })
         }

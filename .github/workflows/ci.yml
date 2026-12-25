@@ -7,11 +7,60 @@ on:
     branches: [beta, main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && (github.event.pull_request.number || github.ref) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && (github.event.pull_request.number || github.ref) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/beta') }}
 
 jobs:
-  client:
+  lint-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .eslintcache
+            .tsbuildinfo
+          key: lint-tsc-${{ hashFiles('package-lock.json', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'eslint.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            lint-tsc-${{ hashFiles('package-lock.json', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'eslint.config.js') }}-
+            lint-tsc-
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+
+  build-and-boot-budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci
+      - run: npm --prefix server ci
+      - name: Production build (vite only, typecheck runs in parallel)
+        run: npm run build:vite
+      - name: Boot transfer budget and CSP hash check
+        run: npm run check:boot-budget
+      - name: Built app boots in a real browser
+        run: npm run test:boot
+        env:
+          ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
+      - name: Server smoke tests (static serving, sync, hydra)
+        run: npm --prefix server run test:smoke
+        env:
+          ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
+
+  server-smoke-pg:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -33,32 +82,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            server/package-lock.json
-      - run: npm ci
-      - name: API contract drift check
-        run: |
-          npm --prefix server ci
-          npm run generate:openapi
-          git diff --exit-code server/openapi.json || {
-            echo "::error::server/openapi.json drifted from the server routes. Run 'npm run generate:openapi' and commit the results."
-            exit 1
-          }
-      - run: npm run lint
-      - run: npm run typecheck
-      - name: Production build
-        run: npm run build
-      - name: Boot transfer budget and CSP hash check
-        run: npm run check:boot-budget
-      - name: Built app boots in a real browser
-        run: npm run test:boot
-        env:
-          ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
-      - name: Server smoke tests (static serving, sync, hydra)
-        run: npm --prefix server run test:smoke
-        env:
-          ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
+          cache-dependency-path: server/package-lock.json
+      - run: npm --prefix server ci
       - name: Server smoke tests on PostgreSQL (boot, health, sync round trip)
         run: npm --prefix server run test:smoke
         env:
@@ -67,3 +92,21 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/aiomanager_test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/aiomanager_test
           SMOKE_SERVER_PORT: '17771'
+
+  openapi-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: API contract drift check
+        run: |
+          npm --prefix server ci
+          npm run generate:openapi
+          git diff --exit-code server/openapi.json || {
+            echo "::error::server/openapi.json drifted from the server routes. Run 'npm run generate:openapi' and commit the results."
+            exit 1
+          }

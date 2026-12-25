@@ -2,11 +2,7 @@ import { useCallback } from 'react'
 import { useToast } from '@/hooks/use-toast'
 import { useAccountStore } from '@/store/accountStore'
 import type { AddonDescriptor } from '@/types/addon'
-
-const extractTransportUrl = (id: string) => {
-  const idx = id.lastIndexOf('::')
-  return idx > 0 ? id.substring(0, idx) : id
-}
+import { extractTransportUrl } from '@/lib/addon-identifier'
 
 interface AddonFlagOperationsParams {
   accountId: string

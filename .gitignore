@@ -17,6 +17,8 @@ dist
 dist-ssr
 build
 *.local
+.eslintcache
+*.tsbuildinfo
 
 # Environment variables
 .env

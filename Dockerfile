@@ -1,24 +1,33 @@
-# Stage 1: Build Dependencies
-FROM node:22-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+# syntax=docker/dockerfile:1
+
+# Client stage: plain local builds produce dist here; CI overrides this stage
+# with a prebuilt context via --build-context client=... so Vite runs once.
+FROM node:22-slim AS client
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
-COPY server/package*.json ./server/
-RUN cd server && npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
 ARG GIT_COMMIT=dev
 ENV GIT_COMMIT=${GIT_COMMIT}
+ENV CI=true
 RUN npm run build
 
-# Stage 2: Final Distroless Image
+# Server stage: native deps are arch specific and stay per-arch.
+# better-sqlite3 ships node-v127 linux-x64/arm64 prebuilds, so no compilers needed.
+FROM node:22-slim AS server-build
+WORKDIR /app
+COPY server/package*.json ./server/
+RUN --mount=type=cache,target=/root/.npm sh -c 'cd server && npm ci'
+COPY server ./server
+
+# Final Distroless Image
 FROM gcr.io/distroless/nodejs22-debian12
 WORKDIR /app
 
 # The server runs entirely from server/node_modules (copied with ./server).
 # Root client dependencies are build-time only and never shipped.
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/server ./server
+COPY --from=client /app/dist ./dist
+COPY --from=server-build /app/server ./server
 COPY package.json ./
 
 ENV DATA_DIR=/app/data

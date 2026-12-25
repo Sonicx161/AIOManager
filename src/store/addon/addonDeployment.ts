@@ -1,4 +1,5 @@
 import { triggerSync } from '@/lib/sync-trigger'
+import { replaceUrlFragment } from '@/lib/url-fragment'
 import { toast } from '@/hooks/use-toast'
 import { ACCOUNT_CONTEXT_BULK_OP } from '@/lib/account-contexts'
 import { getAddons, updateAddons, fetchAddonManifest } from '@/api/addons'
@@ -882,14 +883,6 @@ export async function bulkRemoveByTag(
 
   const transportUrls = savedAddons.map((s: SavedAddon) => s.installUrl)
   return bulkRemoveAddons(transportUrls, accountIds, allowProtected)
-}
-
-function escapeReplaceRegExp(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function replaceUrlFragment(url: string, find: string, replace: string) {
-  return url.replace(new RegExp(escapeReplaceRegExp(find), 'gi'), replace)
 }
 
 // Find-and-replace a URL fragment across the installed addons of each selected account.

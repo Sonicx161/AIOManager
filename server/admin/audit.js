@@ -7,7 +7,7 @@ import { auditSettingChange } from './settings-registry.js'
 export const GENESIS_HASH = '0'.repeat(64)
 const MAX_DETAILS_BYTES = 4096
 
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
+export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 
 function canonicalAuditRow(row) {
     return JSON.stringify([

@@ -119,22 +119,6 @@ export function synthesizedFacadeTarget(
     return uuids.length === 1 ? { kind: 'aiostreams', serverBaseUrl: origin, uuid: uuids[0] } : null
 }
 
-const trimSlash = (value: string): string => value.replace(/\/+$/, '')
-
-/** The Quick Connect approval every product accepts with the stored Jellyfin token. */
-export function quickConnectAuthorizeRequest(baseUrl: string, code: string): { url: string; method: 'POST' } {
-    return { url: `${trimSlash(baseUrl)}/QuickConnect/Authorize?code=${encodeURIComponent(code.trim())}`, method: 'POST' }
-}
-
-/** AIOStreams config-plane lookup of the waiting device, raw config password required. */
-export function quickConnectPendingRequest(baseUrl: string, code: string): string {
-    return `${trimSlash(baseUrl)}/api/v1/jellyfin/quickconnect/pending?code=${encodeURIComponent(code.trim())}`
-}
-
-export function quickConnectApproveRequest(baseUrl: string): string {
-    return `${trimSlash(baseUrl)}/api/v1/jellyfin/quickconnect/approve`
-}
-
 export function quickConnectCodeProblem(code: string): string | undefined {
     const trimmed = code.trim()
     if (trimmed === '') return 'Enter the code shown on your TV or phone.'

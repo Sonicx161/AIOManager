@@ -450,8 +450,6 @@ export const SESSION_POLL_PANEL_MS = 3_000
 export const SESSION_POLL_PAGE_MS = 10_000
 export const SESSION_POLL_CARD_MS = 30_000
 export const SESSION_IDLE_POLL_MS = 45_000
-/** Back-compat alias for the full-page cadence. */
-export const SESSION_POLL_MS = SESSION_POLL_PAGE_MS
 /** Consecutive polls reporting no live row before card-only connections idle back. */
 export const SESSION_IDLE_STREAK = 2
 

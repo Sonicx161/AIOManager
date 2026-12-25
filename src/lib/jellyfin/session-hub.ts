@@ -2,13 +2,11 @@
 // hub key, shared by every consumer and torn down at refcount zero or reset.
 
 import { createWorkspaceResetSubscription } from '../workspace-reset-subscription.ts'
-import { SESSION_IDLE_POLL_MS, SESSION_POLL_CARD_MS, SESSION_POLL_PAGE_MS, SESSION_POLL_PANEL_MS } from './media-cache.ts'
+import { SESSION_IDLE_POLL_MS, SESSION_IDLE_STREAK, SESSION_POLL_CARD_MS, SESSION_POLL_PAGE_MS, SESSION_POLL_PANEL_MS } from './media-cache.ts'
 
 export type SessionPollTier = 'panel' | 'page' | 'idle'
 
 export const SESSION_POLL_IDLE_BACKOFF_MS = SESSION_IDLE_POLL_MS
-/** Consecutive empty polls before an idle card backs off. */
-export const SESSION_POLL_IDLE_STREAK = 2
 const MAX_BACKOFF_MULTIPLIER = 16
 
 export interface SessionPollIntervalInput {
@@ -25,7 +23,7 @@ export interface SessionPollIntervalInput {
 
 /** One adaptive poll interval; visibility is handled by the hub, not here. */
 export function sessionPollInterval(input: SessionPollIntervalInput): number {
-    const idle = (input.idleStreak ?? 0) >= SESSION_POLL_IDLE_STREAK
+    const idle = (input.idleStreak ?? 0) >= SESSION_IDLE_STREAK
     const base = input.tier === 'panel'
         ? SESSION_POLL_PANEL_MS
         : input.tier === 'page'

@@ -1,4 +1,6 @@
-import { bytesToBase64 as encodeBase64 } from './base64.ts'
+import { bytesToBase64 as encodeBase64, base64ToBytes } from './base64.ts'
+
+export { base64ToBytes }
 
 const SECRET_LENGTH = 32
 const IV_LENGTH = 12
@@ -54,13 +56,6 @@ export function base64UrlToBytes(value: string): Uint8Array {
 
 export function bytesToBase64(bytes: Uint8Array): string {
     return encodeBase64(bytes)
-}
-
-export function base64ToBytes(value: string): Uint8Array {
-    const binary = atob(value)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return bytes
 }
 
 async function deriveWrapKey(deviceSecret: Uint8Array, accountUUID: string): Promise<CryptoKey> {

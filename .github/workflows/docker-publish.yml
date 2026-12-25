@@ -19,7 +19,7 @@ env:
   DOCKER_HUB_IMAGE: sonicx161/aiomanager
 
 jobs:
-  client-gate:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -29,15 +29,44 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            server/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .eslintcache
+            .tsbuildinfo
+          key: lint-tsc-${{ hashFiles('package-lock.json', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'eslint.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            lint-tsc-${{ hashFiles('package-lock.json', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'eslint.config.js') }}-
+            lint-tsc-
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
 
+  build-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+      - run: npm ci
+      - run: npm run build:vite
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: client-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    needs: [client-gate]
+    needs: [lint, build-client]
     permissions:
       contents: read
       packages: write
@@ -80,6 +109,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
+      - name: Download prebuilt client dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: client-dist
+          path: client-download
+
+      - name: Arrange prebuilt client context
+        run: |
+          mkdir -p prebuilt-context/app/dist
+          if [ -f client-download/dist/index.html ]; then src=client-download/dist; else src=client-download; fi
+          cp -r "$src"/. prebuilt-context/app/dist/
+
       # Pull requests build as a check and publish nothing, so they stop here
       # rather than pushing a digest with no manifest to point at it.
       - name: Build (pull request check)
@@ -92,8 +133,10 @@ jobs:
           push: false
           build-args: |
             GIT_COMMIT=${{ github.sha }}
+          build-contexts: |
+            client=${{ github.workspace }}/prebuilt-context
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.arch }}
 
       - name: Build and push by digest
         id: build
@@ -111,8 +154,10 @@ jobs:
             type=image,name=${{ env.REGISTRY }}/${{ steps.img.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             GIT_COMMIT=${{ github.sha }}
+          build-contexts: |
+            client=${{ github.workspace }}/prebuilt-context
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.arch }}
 
       # The digest names this arch's image in the registry it was pushed to.
       - name: Export digest

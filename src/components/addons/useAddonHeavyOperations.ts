@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { useToast } from '@/hooks/use-toast'
 import { useAccountStore } from '@/store/accountStore'
 import { mapConcurrent } from '@/lib/concurrency'
+import { extractTransportUrl } from '@/lib/addon-identifier'
 import { bulkDeployToAllResult, deployToAllCopy, newDeployToastId, runBulkDeployToAll } from '@/lib/deploy-to-all'
 import type { OperationStatus } from '@/components/ui/operation-progress'
 import type { AddonDescriptor } from '@/types/addon'
@@ -10,11 +11,6 @@ import type { AddonDescriptor } from '@/types/addon'
 const ADDON_REINSTALL_CONCURRENCY = 4
 const BULK_ACCOUNT_CONCURRENCY = 5
 const BULK_ADDON_FETCH_CONCURRENCY = 4
-
-const extractTransportUrl = (id: string) => {
-  const idx = id.lastIndexOf('::')
-  return idx > 0 ? id.substring(0, idx) : id
-}
 
 type RefreshProgressState = { status: OperationStatus; current: number; total: number; label: string; detail?: string }
 

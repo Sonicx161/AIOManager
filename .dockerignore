@@ -1,6 +1,9 @@
 # Build artifacts
 dist
 node_modules
+server/node_modules
+prebuilt-context
+client-download
 
 # Development files
 .git

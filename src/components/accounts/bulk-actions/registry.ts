@@ -18,6 +18,7 @@ import {
 import type { CloneMode } from '@/lib/clone-mode'
 import { getCanonicalAddonUrl, normalizeAddonUrl } from '@/lib/utils'
 import { formatReplacePreviewUrl } from './replace-preview-url'
+import { replaceUrlFragment } from '@/lib/url-fragment'
 import type { Account } from '@/types/account'
 import type { AddonDescriptor } from '@/types/addon'
 import type { Profile } from '@/types/profile'
@@ -230,14 +231,6 @@ export type BulkActionDefinition = {
   buildPreview?: (ctx: BulkPreviewContext) => BatchPreview
   buildExecutionPlan?: (ctx: BulkExecuteContext) => BulkExecutionPlanResult
   receiptLabels?: Partial<BulkReceiptLabels>
-}
-
-function escapeReplaceRegExp(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function replaceUrlFragment(url: string, find: string, replace: string) {
-  return url.replace(new RegExp(escapeReplaceRegExp(find), 'gi'), replace)
 }
 
 export function getAccountName(account?: Account) {

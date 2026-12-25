@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto'
 import Fastify from 'fastify'
 import cors from '@fastify/cors'
-import fastifyStatic from '@fastify/static'
 import fastifyCompress from '@fastify/compress'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import { rateLimitKey } from './utils/rate-limit-key.js'
 import db from './db.js'
 import fs from 'fs'
-import { resolveLogoSource, isLongLivedRootAsset } from './lib/static-files.js'
+import { resolveLogoSource, registerStaticServing } from './lib/static-files.js'
 import { logFormatters } from './admin/log-fields.js'
 import { VERSION, PORT, loggerConfig, distPath, corsOrigins, ensureDataDirectory, isReadOnlyReplica } from './config.js'
 import { initializeEncryptionKeys } from './keys.js'
@@ -36,9 +35,7 @@ import { registerWatchlistRoutes } from './routes/watchlist.js'
 import { registerDeviceCredentialRoutes } from './routes/device-credentials.js'
 import { deviceAuthHook } from './auth.js'
 import { registerAdminRoutes } from './routes/admin.js'
-import { isAdminEnabled } from './admin/config.js'
 import { fastifyTrustProxy } from './admin/net.js'
-import { isDashboardSpaPath } from './admin/paths.js'
 import { corsDelegator } from './lib/cors-policy.js'
 import { warnUnpinnedPublicProxy } from './lib/proxy-trust-warn.js'
 import { publicConfig } from './lib/public-config.js'
@@ -174,42 +171,7 @@ fastify.get('/logo.png', async (_request, reply) => {
 })
 
 if (staticEnabled) {
-    await fastify.register(fastifyStatic, {
-        root: distPath,
-        prefix: '/',
-        cacheControl: false,
-        preCompressed: true,
-        // @fastify/static 10 hands setHeaders the Fastify reply, not Node's
-        // ServerResponse; raw res.setHeader throws on every static file.
-        setHeaders: (reply, path) => {
-            const assetPath = path.replace(/\.(br|gz)$/, '')
-            if (assetPath.endsWith('.html')) reply.header('Cache-Control', 'no-cache')
-            // Cache hashed assets permanently; HTML and unhashed files must revalidate.
-            else if (/[\\/]assets[\\/][^\\/]*-[A-Za-z0-9_-]{8,}\.[^\\/]+$/.test(assetPath)) reply.header('Cache-Control', 'public, max-age=31536000, immutable')
-            else if (isLongLivedRootAsset(distPath, assetPath)) reply.header('Cache-Control', 'public, max-age=86400')
-            else reply.header('Cache-Control', 'public, max-age=0')
-        }
-    })
-
-    fastify.setNotFoundHandler((request, reply) => {
-        if (request.url.startsWith('/api') || (!isAdminEnabled() && isDashboardSpaPath(request.url))) {
-            reply.header('Cache-Control', 'private, no-store')
-            reply.status(404);
-            return { error: `API route ${request.method}:${request.url} not found` }
-        }
-        // A missing build asset must never fall through to the SPA document.
-        // Returning index.html for an old hashed chunk makes the browser report
-        // a misleading module error and gives an intermediary a chance to cache
-        // HTML under a JavaScript URL.
-        if (request.url.startsWith('/assets/')) {
-            reply.header('Cache-Control', 'no-store')
-            reply.status(404)
-            return { error: 'Static asset not found' }
-        }
-        reply.header('Cache-Control', 'no-cache')
-        return reply.sendFile('index.html')
-    })
-
+    await registerStaticServing(fastify, distPath)
 }
 
 fastify.get('/api/health', {

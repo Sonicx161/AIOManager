@@ -80,6 +80,12 @@ function shouldUseCanonicalName(currentName: string, canonicalName: string): boo
     return normalizeDisplayName(currentName) === normalizeDisplayName(canonicalName)
 }
 
+// Composite addon ids append ::account segments after the transport URL.
+export function extractTransportUrl(id: string) {
+    const idx = id.lastIndexOf('::')
+    return idx > 0 ? id.substring(0, idx) : id
+}
+
 export function getHostnameIdentifier(transportUrl: string): string {
     try {
         const hostname = new URL(transportUrl).hostname

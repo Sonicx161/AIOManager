@@ -1,20 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMerge } from '../autopilot/v1/merge.js'
+import { stableStringify } from '../lib/stable-stringify.js'
 
-// Same shape as commit.js's stableStringify, kept local so this unit test does not load the
-// write-tripwire database facade just to compare a list.
-const stableStringify = (value) => {
-    if (value === undefined) return 'undefined'
-    if (value === null || typeof value !== 'object') return JSON.stringify(value)
-    if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-    return `{${Object.keys(value)
-        .filter(key => value[key] !== undefined)
-        .sort()
-        .map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
-        .join(',')}}`
-}
-const addonListChanged = (storedKey, nextList) => storedKey !== stableStringify(nextList ?? null)
+const addonListChanged = (storedKey, nextList) => storedKey == null || storedKey !== stableStringify(nextList ?? null)
 
 const A = 'https://a.example'
 const B = 'https://b.example'

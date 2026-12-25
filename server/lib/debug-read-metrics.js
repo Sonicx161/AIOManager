@@ -6,14 +6,13 @@ import path from 'node:path'
 
 export const DEBUG_READS_MAX_KEYS = 500
 export const DEBUG_READS_FLUSH_MS = 5 * 60 * 1000
-export const AGE_BUCKETS = ['<7d', '7-14d', '14-30d', '30-90d', '90d+', 'unknown']
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const TRUTHY = new Set(['1', 'true', 'yes', 'on'])
 
 // Read live from process.env so tests and operators can toggle without a rebuild.
 export function isDebugReadsEnabled() {
-    return TRUTHY.has(String(process.env.AIOM_DEBUG_READS || '').trim().toLowerCase())
+    return TRUTHY.has(String(process.env.AIOMAN_DEBUG_READS || '').trim().toLowerCase())
 }
 
 // Age of a row in ms maps to a coarse bucket; anything unusable is unknown.
@@ -79,7 +78,7 @@ export function createDebugReadMetrics({ enabled, filePath, maxKeys = DEBUG_READ
     let flushInstalled = false
 
     const resolveEnabled = () => (enabled !== undefined ? Boolean(enabled) : isDebugReadsEnabled())
-    const resolveFile = () => (filePath !== undefined ? filePath : (process.env.AIOM_DEBUG_READS_FILE || ''))
+    const resolveFile = () => (filePath !== undefined ? filePath : (process.env.AIOMAN_DEBUG_READS_FILE || ''))
 
     function snapshot() {
         let totalCalls = 0
@@ -102,7 +101,6 @@ export function createDebugReadMetrics({ enabled, filePath, maxKeys = DEBUG_READ
                 bytes: entry.bytes,
                 totalMs: entry.totalMs,
                 pctOfTotalReads: pct(entry.calls, totalCalls),
-                pctOfTotalCalls: pct(entry.calls, totalCalls),
                 pctOfTotalBytes: pct(entry.bytes, totalBytes),
                 pctOfTotalRows: pct(entry.rows, totalRows),
             }))
@@ -198,10 +196,6 @@ export function recordDbRead(input) {
 
 export function getDebugReadsSnapshot() {
     return singleton.snapshot()
-}
-
-export function flushDebugReads() {
-    return singleton.flush()
 }
 
 export function resetDebugReadsForTest() {

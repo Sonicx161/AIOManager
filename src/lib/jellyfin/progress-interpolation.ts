@@ -1,8 +1,7 @@
 // Local one-second progress interpolation: smooth Now Playing bars at zero
 // network cost, clamped to the item runtime and frozen while paused.
 
-/** Jellyfin ticks are 100 ns: 10,000 per millisecond, 10,000,000 per second. */
-export const TICKS_PER_SECOND = 10_000_000
+/** Jellyfin ticks are 100 ns: 10,000 per millisecond. */
 export const TICKS_PER_MILLISECOND = 10_000
 
 export interface ProgressSample {
@@ -44,9 +43,3 @@ export function progressPercent(positionTicks: number, runtimeTicks: number): nu
     return Math.min(100, position / runtime * 100)
 }
 
-/** True when the sample can still move (playing, with time left). */
-export function progressIsAdvancing(sample: ProgressSample, now: number): boolean {
-    if (sample.paused) return false
-    const runtime = finiteNonNegative(sample.runtimeTicks)
-    return runtime <= 0 || interpolatePositionTicks(sample, now) < runtime
-}

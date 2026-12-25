@@ -16,6 +16,8 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo",
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "baseUrl": ".",

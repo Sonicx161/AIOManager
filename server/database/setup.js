@@ -4,6 +4,7 @@ import { ensureKvHeadIndex } from '../lib/kv-head.js'
 import { DATA_DIR, isReadOnlyReplica } from '../config.js'
 import { ADMIN_TABLES } from '../admin/schema.js'
 import { registerTask } from '../lib/ops-metrics.js'
+import { reclaimSqliteFreelist } from '../lib/sqlite-reclaim.js'
 import { domainLastRequestTime, globalHealthCache, proxyQueue, serverState } from '../state.js'
 
 async function migrateKvStoreColumns(log = console) {
@@ -157,6 +158,26 @@ export async function initializeDatabase(fastify) {
             }, VACUUM_INTERVAL_MS)
         }
         scheduleVacuum()
+
+        // Incremental reclaim runs daily and once shortly after boot when bloated.
+        const RECLAIM_INTERVAL_MS = 24 * 60 * 60 * 1000
+        let reclaimLastRunAt = null
+        registerTask('sqlite-freelist-reclaim', { label: 'Daily SQLite freelist reclaim', intervalMs: RECLAIM_INTERVAL_MS, lastRunAt: () => reclaimLastRunAt })
+        const runReclaim = async (minFreelistPages) => {
+            try {
+                const result = await reclaimSqliteFreelist(db, { minFreelistPages })
+                if (!result.skipped) {
+                    reclaimLastRunAt = Date.now()
+                    fastify.log.info({ category: 'Database' }, `SQLite freelist reclaim: freed ${result.reclaimedPages} pages.`)
+                }
+            } catch (e) {
+                fastify.log.warn({ category: 'Database' }, `SQLite freelist reclaim failed: ${e.message}`)
+            }
+        }
+        const reclaimTimer = setInterval(() => { runReclaim(512) }, RECLAIM_INTERVAL_MS)
+        reclaimTimer.unref?.()
+        const bootReclaimTimer = setTimeout(() => { runReclaim(1024) }, 60_000)
+        bootReclaimTimer.unref?.()
     }
 
     if (isReadOnlyReplica()) {
@@ -164,6 +185,13 @@ export async function initializeDatabase(fastify) {
         return dbPath
     }
 
+    await applyDatabaseSchema(fastify)
+
+    return dbPath
+}
+
+// Schema and migrations shared by prod boot and the smoke helpers.
+export async function applyDatabaseSchema(fastify) {
     const schema = `
       CREATE TABLE IF NOT EXISTS kv_store (
         key TEXT PRIMARY KEY,
@@ -1368,7 +1396,6 @@ export async function initializeDatabase(fastify) {
     } catch (cleanupErr) {
         fastify.log.warn({ category: 'Database' }, `Startup cleanup warning: ${cleanupErr.message}`)
     }
-    return dbPath
 }
 
 // Seeds account-level credentials from rules into an empty table; a joined id held by another workspace is skipped, never updated.

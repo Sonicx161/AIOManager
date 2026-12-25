@@ -3,8 +3,7 @@ import db from '../db.js'
 import { isReadOnlyReplica } from '../config.js'
 import { ADMIN_LIMITS } from './config.js'
 import { chunkList } from '../lib/sql-batch.js'
-
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
+import { sha256 } from './audit.js'
 export const hashSessionId = (id) => sha256(`aiom-admin-session:${id}`)
 export const csrfForSession = (id) => crypto.createHmac('sha256', String(id)).update('aiom-admin-csrf').digest('base64url')
 export const sessionHandle = (idHash) => String(idHash).slice(0, 16)

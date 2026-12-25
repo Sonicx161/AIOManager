@@ -11,19 +11,12 @@
 // authoritative WHEN populated; Stremio leaves it empty/zero for some watch patterns, so callers
 // must treat an empty result as "no data", not "nothing watched".
 
-import { bytesToBase64 } from './base64.ts'
+import { bytesToBase64, base64ToBytes } from './base64.ts'
 
 interface DecodedBitfield {
     videoId: string
     length: number
     watchedIndices: number[]
-}
-
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-    const bin = atob(b64)
-    const out = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-    return out
 }
 
 // Hard ceiling on the inflated payload. A real series bitfield is a few hundred bytes;
@@ -73,7 +66,7 @@ async function readWatchedField(watchedStr: string | null | undefined): Promise<
     if (!base64 || !Number.isFinite(length)) return null
 
     try {
-        return { videoId, length, buf: await inflate(base64ToBytes(base64)) }
+        return { videoId, length, buf: await inflate(base64ToBytes(base64) as Uint8Array<ArrayBuffer>) }
     } catch {
         return { videoId, length, buf: null }
     }
