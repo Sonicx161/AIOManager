@@ -5,6 +5,7 @@ import { encrypt, decrypt } from '../crypto.js'
 import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
 import { SECTION_NAMES } from './sectioned-envelope.js'
 import { valuesRows } from './sql-batch.js'
+import { recordDbRead, debugBytesOf } from './debug-read-metrics.js'
 
 const HASH = /^[a-f0-9]{64}$/
 export const SPLIT_FORMAT = 'sectioned-split'
@@ -134,6 +135,7 @@ export function createSyncSections() {
                 `SELECT name, revision, value FROM sync_workspace_sections WHERE workspace = $1 AND (${clauses.join(' OR ')})`,
                 params,
             )
+            recordDbRead({ table: 'sync_workspace_sections', op: 'load', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.value), 0) })
             const found = new Map(rows.map(row => [sectionPairKey(row.name, row.revision), row.value]))
             const parts = []
             for (const name of names) {

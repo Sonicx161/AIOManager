@@ -49,6 +49,7 @@ server/tests/*
 !server/tests/static-serving.test.js
 !server/tests/helpers.js
 !server/tests/postgres-boot.test.js
+!server/tests/db-profile.test.js
 src/**/*.test.ts
 
 # Temporary files

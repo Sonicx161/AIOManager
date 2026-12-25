@@ -317,6 +317,10 @@ export const FIELDS = {
         'INTERNAL: set programmatically by database/setup.js at boot (defaults to DATA_DIR/aio.db). Do not set manually.'),
     AIOMAN_TRACE: bool(false,
         'INTERNAL: request tracing to DATA_DIR/trace.log for debugging. Accepts 1/true/yes/on.'),
+    AIOM_DEBUG_READS: bool(false,
+        'Opt-in local read counter for homelab profiling. When true, coarse per-table read aggregates (calls, rows, bytes, duration, age bucket) are kept in memory and served at GET /api/admin/debug-reads. Never stores ids, URLs, payloads or keys. Default false is a zero-cost no-op.'),
+    AIOM_DEBUG_READS_FILE: string('',
+        'Optional JSON snapshot path for AIOM_DEBUG_READS. When set, the aggregates flush atomically every 5 minutes when dirty and on graceful shutdown, so an operator can inspect a week of reads. Empty disables file writes.'),
 }
 
 // Logical grouping used when generating .env.example (presentation only).
@@ -331,7 +335,7 @@ export const ENV_GROUPS = [
     { title: 'ACTIVITY ENGINE (OPT-IN)', note: 'Safe defaults shown. Only relevant when you explicitly opt into server-side activity capture via ACTIVITY_ENGINE_ENABLED. Events are kept permanently so Activity can behave like Replay.', vars: ['ACTIVITY_ENGINE_ENABLED', 'ACTIVITY_SCAN_INTERVAL_MS', 'ACTIVITY_SCAN_JITTER_MS', 'ACTIVITY_INITIAL_DELAY_MS', 'ACTIVITY_CYCLE_BUDGET_MS', 'ACTIVITY_MAX_ACCOUNTS_PER_CYCLE', 'ACTIVITY_MAX_EVENTS_PER_CYCLE', 'ACTIVITY_MAX_SNAPSHOT_WRITES_PER_CYCLE', 'ACTIVITY_BATCH_SIZE', 'ACTIVITY_FETCH_TIMEOUT_MS', 'ACTIVITY_HASH_CACHE_TTL_MS', 'ACTIVITY_HASH_CACHE_MAX', 'ACTIVITY_SCAN_CONCURRENCY', 'ACTIVITY_BREAKER_THRESHOLD', 'ACTIVITY_BREAKER_BASE_MS', 'ACTIVITY_BREAKER_MAX_MS', 'ACTIVITY_META_PRECHECK', 'ACTIVITY_META_FULL_PULL_INTERVAL_MS'] },
     { title: 'AUTOPILOT ENGINE', vars: ['AUTOPILOT_SCAN_CHUNK_SIZE', 'AUTOPILOT_MAX_RULES_PER_CYCLE', 'AUTOPILOT_CYCLE_BUDGET_MS', 'AUTOPILOT_HEALTH_CACHE_TTL_MS', 'AUTOPILOT_MANIFEST_PROBES_PER_HOST', 'AUTOPILOT_HEALTH_TARGETS_MAX', 'AUTOPILOT_RULE_CONCURRENCY', 'AUTOPILOT_RULE_RECHECK_MS', 'AUTOPILOT_RULE_CACHE_MAX_BYTES', 'AUTOPILOT_RULE_CACHE_TTL_MS', 'AUTOPILOT_SHARED_MANIFEST_CACHE', 'AUTOPILOT_SHARED_MANIFEST_DENYLIST', 'AUTOPILOT_WORKER', 'AUTOPILOT_WRITE_TRIPWIRE', 'AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR', 'AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR', 'AUTOPILOT_OWNER_WRITES_PER_HOUR', 'AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR', 'AUTOPILOT_TRIPWIRE_WEBHOOK_URL'] },
     { title: 'SYNC DELIVERY', note: 'Server side of the automatic sync delivery. Client builds mirror these with VITE_ prefixed names.', vars: ['HILLCLIMB_WATCH_SECTIONS', 'HILLCLIMB_RETAINED_WATCH', 'HILLCLIMB_PRIMARY_PUBLISH', 'HILLCLIMB_DIRECT_NOTE', 'HILLCLIMB_RETAINED_REPLY', 'HILLCLIMB_AUTO_SYNC', 'HILLCLIMB_CHANGE_MAX_WAITERS'] },
-    { title: 'INTERNAL / DEBUG', note: 'Do not set these manually.', vars: ['SQLITE_DB_PATH', 'AIOMAN_TRACE'] },
+    { title: 'INTERNAL / DEBUG', note: 'AIOM_DEBUG_READS is an operator opt-in for local profiling; the rest are internal.', vars: ['SQLITE_DB_PATH', 'AIOMAN_TRACE', 'AIOM_DEBUG_READS', 'AIOM_DEBUG_READS_FILE'] },
 ]
 
 export const serverSchema = Object.fromEntries(Object.entries(FIELDS).map(([name, field]) => [name, field.schema]))

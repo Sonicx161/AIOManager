@@ -31,6 +31,7 @@ import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
 import { parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
 import { createSyncSections, parseSectionManifest, sectionStorageEnabled, sectionRef, sectionHashes, SPLIT_FORMAT, SPLIT_VERSION, sectionPairKey, isReservedManifestPayload, sealSectionManifest } from '../lib/sync-sections.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch } from '../lib/debug-read-metrics.js'
 import { createSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
 
 // Ciphertext-hash-keyed plaintext cache: unchanged hubs skip decrypt+parse on re-push.
@@ -423,6 +424,7 @@ async function skipPathCanonicalReceipts(tx, id, canonicalAddons, log) {
             `SELECT account_id, addon_list FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})`,
             [id, ...ids],
         )
+        recordDbRead({ table: 'account_canonical_addons', op: 'receipt-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
         for (const r of rows) stored.set(r.account_id, r.addon_list)
     }
     for (const [accountId, addons] of submitted) {
@@ -604,6 +606,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         'SELECT password, content_hash, CASE WHEN content_hash = $1 OR content_hash = $2 THEN NULL ELSE value END AS value FROM kv_store WHERE key = $3',
                         [ifNoneMatch, knownWatch ? null : peekSyncResponseCacheHash(id), id]
                     )
+            recordDbRead({ table: 'kv_store', op: 'pull', rows: row ? 1 : 0, bytes: debugBytesOf(row?.value), ms: Date.now() - start })
 
             if (!row) {
                 trace('syncRoute', 'pull.error', { accountId: id, error: 'not-found' })
@@ -624,6 +627,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 // Suppressed blob with no cache entry (evicted mid-request): refetch plain,
                 // still bound to the authenticated credential and this request's etag.
                 const fresh = await db.get('SELECT value, password, content_hash FROM kv_store WHERE key = $1', [id])
+                recordDbRead({ table: 'kv_store', op: 'pull-refetch', rows: fresh ? 1 : 0, bytes: debugBytesOf(fresh?.value), ms: Date.now() - start })
                 if (!fresh || fresh.password !== row.password) {
                     trace('syncRoute', 'pull.error', { accountId: id, error: 'not-found' })
                     reply.status(401);
@@ -1532,6 +1536,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         `SELECT account_id, addon_list, review_hold FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
                         [id, ...ids],
                     )
+                    recordDbRead({ table: 'account_canonical_addons', op: 'push-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
                     for (const row of rows) storedCanonical.set(row.account_id, row)
                 }
                 let canonicalGateSkips = 0
@@ -1789,9 +1794,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
             const result = await db.tx(async (tx) => {
                 const archived = await tx.get(
-                    'SELECT value, password, content_hash, updated_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
+                    'SELECT value, password, content_hash, updated_at, archived_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
                     [id]
                 )
+                recordDbRead({ table: 'kv_store_history', op: 'restore', rows: archived ? 1 : 0, bytes: debugBytesOf(archived?.value), ageMs: ageMsFromEpoch(archived?.archived_at), ms: Date.now() - restoreStart })
                 // A history row without a password cannot authenticate its workspace again:
                 // writing it would null the live credential and lock the account out for good.
                 if (!archived || archived.password == null) return { restored: false }

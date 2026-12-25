@@ -11,6 +11,7 @@ import { createSessionStore, sessionHandle, hashSessionId } from '../admin/sessi
 import { appendAudit, listAudit, verifyAuditChain } from '../admin/audit.js'
 import { DEVICE_COOKIE, issueDeviceToken, verifyDeviceToken, verifyRememberedDeviceToken, deviceCookieHeader } from '../admin/known-device.js'
 import { createReads, createSystemSampler } from '../admin/reads.js'
+import { getDebugReadsSnapshot } from '../lib/debug-read-metrics.js'
 import { createHostMetricsSampler } from '../lib/host-metrics.js'
 import { createSettings, SettingsError } from '../admin/settings.js'
 import { createAccountActions, createBulkDelete } from '../admin/account-actions.js'
@@ -477,6 +478,7 @@ export async function registerAdminRoutes(fastify, { limits = ADMIN_LIMITS, log 
         admin.get('/tasks', opts(), async () => reads.tasks())
         admin.get('/cache', opts(), async () => reads.cache())
         admin.get('/metrics', opts(), async () => reads.metrics())
+        admin.get('/debug-reads', opts(), async () => getDebugReadsSnapshot())
         // Writes answer per-key errors with 400 and save nothing; each save is one audit entry.
         const settingsCall = async (request, reply, fn) => {
             try {

@@ -12,6 +12,7 @@ import { ACTIVITY_COUNT_EVENTS, ACTIVITY_COUNT_SNAPSHOTS, adjustActivityCount, r
 import { assertAccountActive, assertWritablePrimary } from '../admin/account-state.js'
 import { kvHeadSource } from '../lib/kv-head.js'
 import { chunkList, valuesRows } from '../lib/sql-batch.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch } from '../lib/debug-read-metrics.js'
 
 async function validateSyncAuth(request, reply) {
     // Account state gate: first statement, ahead of the deviceAuth early return and
@@ -209,6 +210,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
             return { error: 'database_unavailable', events: [], hasMore: false }
         }
 
+        recordDbRead({ table: 'activity_events', op: 'list', rows: events.length, bytes: events.reduce((sum, e) => sum + debugBytesOf(e.metadata) + debugBytesOf(e.item_name) + debugBytesOf(e.poster), 0), ageMs: events.length ? ageMsFromEpoch(Math.min(...events.map(e => Number(e.event_ts) || 0))) : null })
         const hasMore = events.length === limit
         const last = events[events.length - 1]
         return {
@@ -276,6 +278,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 syncUser, ACTIVITY_COUNT_SNAPSHOTS,
                 'SELECT COUNT(*) as count FROM activity_snapshots WHERE sync_user = $1'
             )
+            recordDbRead({ table: 'activity_events', op: 'status-count', rows: 1, bytes: 0 })
+            recordDbRead({ table: 'activity_snapshots', op: 'status-count', rows: 1, bytes: 0 })
         } catch (dbErr) {
             statusMemo.delete(syncUser)
             fastify.log.error({ category: 'Activity' }, `Status query failed: ${dbErr.message}`)

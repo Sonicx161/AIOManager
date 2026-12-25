@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import db from '../db.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch } from './debug-read-metrics.js'
 
 const MAX_ENTRIES = 10_000
 const MAX_BYTES = 100 * 1024 * 1024
@@ -106,9 +107,10 @@ class MetadataCache {
     async _getL2(key, now, label = 'metadata') {
         try {
             const row = await db.get(
-                'SELECT response, expires_at FROM metadata_cache WHERE key = $1',
+                'SELECT response, expires_at, created_at FROM metadata_cache WHERE key = $1',
                 [key]
             )
+            recordDbRead({ table: 'metadata_cache', op: 'get', rows: row ? 1 : 0, bytes: debugBytesOf(row?.response), ageMs: ageMsFromEpoch(row?.created_at) })
             if (!row) return null
             const expiresAt = Number(row.expires_at)
             const raw = row.response

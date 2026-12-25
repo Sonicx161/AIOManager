@@ -1,6 +1,7 @@
 import zlib from 'node:zlib'
 import { Worker } from 'node:worker_threads'
 import { chunkList, valuesRows } from './sql-batch.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch } from './debug-read-metrics.js'
 
 export const CINEMETA_HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000
 export const CINEMETA_MISS_TTL_MS = 24 * 60 * 60 * 1000
@@ -196,6 +197,7 @@ export function createCinemetaStore({ database, maxRows = CINEMETA_DEFAULT_MAX_R
                     `SELECT imdb_id, media_type, status, payload, fetched_at FROM cinemeta_meta_cache WHERE imdb_id IN (${placeholders(1, padded.length)})`,
                     padded
                 )
+                recordDbRead({ table: 'cinemeta_meta_cache', op: 'batch-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.payload), 0), ageMs: rows.length ? ageMsFromEpoch(Math.min(...rows.map(r => Number(r.fetched_at) || 0))) : null })
                 for (const row of rows) {
                     if (row.status === 404) {
                         out.set(`${row.media_type}:${row.imdb_id}`, { status: 404, meta: null, fetchedAt: Number(row.fetched_at) })
