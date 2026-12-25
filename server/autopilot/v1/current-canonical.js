@@ -1,7 +1,6 @@
 import { createHash } from 'crypto'
 import { autopilotDb as db } from '../write-tripwire.js'
-import { decrypt } from '../../crypto.js'
-import { FALLBACK_KEYS } from '../../keys.js'
+import { openListText } from '../../lib/compressed-seal.js'
 import { activeCanonicalReview } from '../../lib/canonical-review.js'
 import { resolveCanonicalAuthority } from '../../lib/canonical-authority.js'
 
@@ -21,7 +20,7 @@ class CanonicalUnreadableError extends Error {
 // descriptors. canonicalAddonsV2 is only a sync wire envelope, decoded before the
 // row is written, so no V2 hydration is needed here.
 function decodeStoredAddonList(encrypted) {
-    const decrypted = decrypt(encrypted, FALLBACK_KEYS)
+    const decrypted = openListText(encrypted)
     if (!decrypted) throw new CanonicalUnreadableError('decrypt')
     let parsed
     try {

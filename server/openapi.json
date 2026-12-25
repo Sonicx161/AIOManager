@@ -266,6 +266,7 @@
     },
     "/api/sync/{id}": {
       "get": {
+        "description": "Pull workspace state. Optional X-Sync-Section-Hashes header (8 section hashes in section order, comma-joined) opts into a delta response: sectionDelta true, sectionHashes for every section, and data holding only changed sections when the stored head is sectioned.",
         "parameters": [
           {
             "schema": {

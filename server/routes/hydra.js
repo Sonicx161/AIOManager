@@ -3,6 +3,7 @@ import db from '../db.js'
 import { hashApiKey } from '../api-keys.js'
 import { isSafeUrl, isSafeUrlResolved } from '../utils/ssrf.js'
 import { decrypt, encrypt } from '../crypto.js'
+import { openListText, sealListText } from '../lib/compressed-seal.js'
 import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
 import { ownerSaveDb } from '../autopilot/write-tripwire.js'
 import { nextRuleVersion } from '../autopilot/v1/rule-version.js'
@@ -255,7 +256,7 @@ async function getCanonicalAddons(accountId, syncUser, reconciler = null) {
         [accountId, syncUser]
     )
     if (canonical?.addon_list) {
-        const decrypted = decrypt(canonical.addon_list, FALLBACK_KEYS)
+        const decrypted = openListText(canonical.addon_list)
         let parsed = null
         let damage = decrypted ? null : 'decrypt'
         if (decrypted) {
@@ -311,7 +312,7 @@ async function getCanonicalAddons(accountId, syncUser, reconciler = null) {
         [accountId, syncUser]
     )
     if (rules.length > 0 && rules[0].addon_list) {
-        const decrypted = decrypt(rules[0].addon_list, FALLBACK_KEYS)
+        const decrypted = openListText(rules[0].addon_list)
         if (decrypted) {
             const parsed = JSON.parse(decrypted)
             if (Array.isArray(parsed) && parsed.length > 0) return parsed
@@ -486,7 +487,7 @@ export async function migrateRuleUrls(conn, account, oldUrl, newUrl, manifest, w
         const chain = rule.priority_chain ? JSON.parse(decrypt(rule.priority_chain, FALLBACK_KEYS) || 'null') : []
         const active = rule.active_url ? decrypt(rule.active_url, FALLBACK_KEYS) : null
         if (!Array.isArray(chain) || (rule.active_url && !active)) throw new Error('Autopilot rule state is unreadable')
-        const list = rule.addon_list ? JSON.parse(decrypt(rule.addon_list, FALLBACK_KEYS) || 'null') : null
+        const list = rule.addon_list ? JSON.parse(openListText(rule.addon_list) || 'null') : null
         if (rule.addon_list && !Array.isArray(list)) throw new Error('Autopilot addon list is unreadable')
         const chainChanged = chain.some(same)
         const activeChanged = same(active)
@@ -499,7 +500,7 @@ export async function migrateRuleUrls(conn, account, oldUrl, newUrl, manifest, w
         updates.push([
             chainChanged ? encrypt(JSON.stringify(nextChain), PRIMARY_KEY) : rule.priority_chain,
             activeChanged ? encrypt(nextActive, PRIMARY_KEY) : rule.active_url,
-            listChanged ? encrypt(JSON.stringify(nextList), PRIMARY_KEY) : rule.addon_list,
+            listChanged ? sealListText(JSON.stringify(nextList)) : rule.addon_list,
             Date.now(), rule.id,
         ])
     }
@@ -571,7 +572,7 @@ async function writeCanonicalAddons(account, addons, addonActions = [], migratio
             { sql: 'account_id = $1 AND sync_user = $2', params: [accountId, syncUser] },
             'addon_list',
             JSON.stringify(addons),
-            { alsoSet: { sync_user: syncUser, updated_at: now }, runner: tx }
+            { alsoSet: { sync_user: syncUser, updated_at: now }, runner: tx, decode: openListText, encode: sealListText }
         )
         if (addonActions.length > 0) {
             await recordAddonActions(tx, { syncUser, accountId, entries: addonActions })

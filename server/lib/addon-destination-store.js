@@ -1,9 +1,11 @@
-import { decrypt, encrypt } from '../crypto.js'
-import { FALLBACK_KEYS, PRIMARY_KEY } from '../keys.js'
+import { encrypt } from '../crypto.js'
+import { openListText } from './compressed-seal.js'
+import { PRIMARY_KEY } from '../keys.js'
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 
 function readPolicyJson(encrypted) {
-    const decrypted = decrypt(encrypted, FALLBACK_KEYS)
+    // Canonical rows may be compressed-sealed; policy rows are plain sealed.
+    const decrypted = openListText(encrypted)
     if (!decrypted) throw new Error('Could not read the stored destination rules')
     try {
         return JSON.parse(decrypted)

@@ -148,7 +148,8 @@ test('Nuvio preserves canonical members and prunes legacy provider removals', as
         [RULE, ACCOUNT, encryptForTest(JSON.stringify([A, B])), encryptForTest(JSON.stringify(stored)), encryptForTest(A), OWNER, CONN, clock])
 
     const readRule = async () => db.get('SELECT addon_list, active_url FROM autopilot_rules WHERE id = $1', [RULE])
-    const storedUrls = async () => JSON.parse(decrypt((await readRule()).addon_list, FALLBACK_KEYS)).map(a => norm(a.transportUrl))
+    const { openListText } = await import('../lib/compressed-seal.js')
+    const storedUrls = async () => JSON.parse(openListText((await readRule()).addon_list)).map(a => norm(a.transportUrl))
     const activeUrl = async () => norm(decrypt((await readRule()).active_url, FALLBACK_KEYS))
 
     try {

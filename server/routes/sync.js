@@ -29,16 +29,19 @@ import { createSyncChangeWaiters } from '../lib/sync-change-waiters.js'
 import { appendWatchDelta, normalizeWatchDelta, storedWatchBaseDigest, storedWatchDeltaChain } from '../lib/watch-delta-chain.js'
 import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
-import { parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
-import { createSyncSections, parseSectionManifest, sectionStorageEnabled, sectionRef, sectionHashes, SPLIT_FORMAT, SPLIT_VERSION, sectionPairKey, isReservedManifestPayload, sealSectionManifest } from '../lib/sync-sections.js'
+import { SECTION_NAMES, parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
+import { createSyncSections, parseSectionManifest, sectionStorageEnabled, sectionRef, sectionHashes, parseSyncSectionHashesHeader, parseSectionReuseEnvelope, claimsSectionReuseEnvelope, SPLIT_FORMAT, SPLIT_VERSION, sectionPairKey, isReservedManifestPayload, sealSectionManifest } from '../lib/sync-sections.js'
 import { recordDbRead, debugBytesOf, ageMsFromEpoch } from '../lib/debug-read-metrics.js'
-import { createSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
+import { sharedSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
+import { openListText, sealListText } from '../lib/compressed-seal.js'
 
-// Ciphertext-hash-keyed plaintext cache: unchanged hubs skip decrypt+parse on re-push.
-const sealedCache = createSealedPlaintextCache({ decrypt, fallbackKeys: () => FALLBACK_KEYS })
+// Ciphertext-hash-keyed plaintext cache shared with providers canonical reads.
+// Unchanged hubs skip decrypt+parse on re-push; workspace delete evicts it.
+const sealedCache = sharedSealedPlaintextCache
 const cachedDecryptSealed = sealedCache.cachedDecryptSealed
 const peekCachedSealed = sealedCache.peekCachedSealed
 const evictSealedCacheForUser = sealedCache.evictSealedCacheForUser
+const evictSealedCiphertext = sealedCache.evictCiphertext
 const syncSections = createSyncSections()
 
 // A retained watch pull re-hashes a multi-MB blob per request; the verified
@@ -359,6 +362,34 @@ async function writeSectionRows(tx, id, writes) {
     await syncSections.storeMany(tx, id, writes)
 }
 
+// Reuse split: supplied sections become refs/writes; omitted refs are the
+// in-tx verified stored refs, so the manifest matches a full push exactly.
+async function planSectionReuse(tx, id, outer, reuse, verifiedRefs, known = null) {
+    const existing = known ?? await syncSections.existing(tx, id)
+    const sections = {}
+    const writes = []
+    for (const name of SECTION_NAMES) {
+        const supplied = reuse.sections[name]
+        if (!supplied) {
+            sections[name] = verifiedRefs[name]
+            continue
+        }
+        sections[name] = sectionRef(supplied)
+        if (!existing.has(sectionPairKey(name, supplied.hash))) writes.push([name, supplied])
+    }
+    return {
+        persisted: JSON.stringify(sealSectionManifest({ ...outer, data: null, format: SPLIT_FORMAT, v: SPLIT_VERSION, sections })),
+        writes,
+    }
+}
+
+async function planSectionPush(tx, id, outer, envelopeStr, reuse, verifiedRefs, known = null) {
+    if (reuse) return planSectionReuse(tx, id, outer, reuse, verifiedRefs, known)
+    return planSectionSplit(tx, id, outer, envelopeStr, known)
+}
+
+const missingSectionsBody = (missing) => ({ error: 'missing_sections', code: 'MISSING_SECTIONS', missingSections: missing })
+
 // Section patch on a manifest head: unchanged sections are never read or
 // rewritten, only the patched revisions land as rows.
 async function patchSectionManifest(tx, id, manifest, patches, meta) {
@@ -551,6 +582,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
     fastify.get('/api/sync/:id', {
         config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
         schema: {
+            description: 'Pull workspace state. Optional X-Sync-Section-Hashes header (8 section hashes in section order, comma-joined) opts into a delta response: sectionDelta true, sectionHashes for every section, and data holding only changed sections when the stored head is sectioned.',
             params: {
                 type: 'object',
                 properties: {
@@ -595,6 +627,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 && typeof ifNoneMatch === 'string' && REVISION_HASH.test(ifNoneMatch)
                 && knownWatchAllowed(id) ? proposedWatch : null
             if (knownWatch) reply.header('Cache-Control', 'private, no-store')
+            // Opt-in delta: valid cached section hashes only. A delta response
+            // must never be served from or stored into the shared full cache.
+            const deltaHashes = parseSyncSectionHashesHeader(request.headers['x-sync-section-hashes'])
             // With the head index the blob is left out here and read by the refetch below only when it is served.
             // The auth head only answers a matching conditional pull; a pull that needs the body reads the current row.
             const authHead = request.deviceAuth?.accountUuid === id ? request.deviceAuth.head : null
@@ -604,7 +639,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     ? await db.get(`SELECT password, content_hash, NULL AS value FROM ${kvHeadSource()} WHERE key = $1`, [id])
                     : await db.get(
                         'SELECT password, content_hash, CASE WHEN content_hash = $1 OR content_hash = $2 THEN NULL ELSE value END AS value FROM kv_store WHERE key = $3',
-                        [ifNoneMatch, knownWatch ? null : peekSyncResponseCacheHash(id), id]
+                        [ifNoneMatch, knownWatch || deltaHashes ? null : peekSyncResponseCacheHash(id), id]
                     )
             recordDbRead({ table: 'kv_store', op: 'pull', rows: row ? 1 : 0, bytes: debugBytesOf(row?.value), ms: Date.now() - start })
 
@@ -622,7 +657,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
             if (row.content_hash && ifNoneMatch === row.content_hash) return sendNotModified(row)
 
-            let cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
+            let cachedResponse = !knownWatch && !deltaHashes && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             if (!cachedResponse && row.value == null) {
                 // Suppressed blob with no cache entry (evicted mid-request): refetch plain,
                 // still bound to the authenticated credential and this request's etag.
@@ -635,7 +670,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
                 row = fresh
                 if (row.content_hash && ifNoneMatch === row.content_hash) return sendNotModified(row)
-                cachedResponse = !knownWatch && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
+                cachedResponse = !knownWatch && !deltaHashes && row.content_hash ? getSyncResponseCache(id, row.content_hash) : null
             }
             if (cachedResponse) {
                 const encoding = negotiateSyncResponseEncoding(request)
@@ -656,7 +691,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
             // An oversize blob skips the response cache, so share one buffer across parallel pulls of the same revision.
             const liveKey = row.content_hash ? `${id}:${row.content_hash}` : null
-            const live = !knownWatch && liveKey ? livePullBuffers.get(liveKey)?.deref() : undefined
+            const live = !knownWatch && !deltaHashes && liveKey ? livePullBuffers.get(liveKey)?.deref() : undefined
             if (live) {
                 trace('syncRoute', 'pull.success', { accountId: id, bytes: live.length, cache: 'live', timing: Date.now() - start })
                 reply.header('ETag', row.content_hash)
@@ -691,9 +726,22 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 }
             }
             let payloadBytes = decryptedValueStr ? decryptedValueStr.length : 0
+            let sectionDelta = false
             if (syncData && typeof syncData === 'object' && !Array.isArray(syncData)) {
                 const manifest = parseSectionManifest(syncData)
-                if (manifest) {
+                if (manifest && deltaHashes) {
+                    const changedNames = SECTION_NAMES.filter(name => deltaHashes[name] !== manifest.sections[name].revision)
+                    const changedSections = await syncSections.loadDeltaSections(db, id, manifest, changedNames)
+                    const assembled = JSON.stringify({ v: 3, format: 'sectioned-delta', sections: changedSections })
+                    const { format, v, sections, sectionTag, ...outer } = syncData
+                    outer.data = assembled
+                    outer.sectionDelta = true
+                    outer.sectionHashes = sectionHashes(manifest.sections)
+                    syncData = outer
+                    payloadBytes = assembled.length
+                    sectionDelta = true
+                    reply.header('Vary', 'X-Sync-Section-Hashes, Accept-Encoding')
+                } else if (manifest) {
                     const assembled = await syncSections.loadEnvelope(db, id, manifest)
                     const { format, v, sections, sectionTag, ...outer } = syncData
                     outer.data = assembled
@@ -731,7 +779,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     return syncData
                 }
             }
-            if (syncData && typeof syncData === 'object' && !Array.isArray(syncData) && row.content_hash) {
+            if (syncData && typeof syncData === 'object' && !Array.isArray(syncData) && row.content_hash && !sectionDelta) {
                 // Serialize once with the route's own serializer; a later hit returns
                 // these exact bytes (probe-verified identical to the object path).
                 const serialized = reply.serialize(syncData)
@@ -804,6 +852,15 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         if (Object.hasOwn(data, 'sectionPatches') && !sectionPatchNames) {
             return reply.code(400).send({ error: 'Invalid section patches' })
         }
+        const reuseCandidate = typeof data?.data === 'string' ? parseSectionReuseEnvelope(data.data) : null
+        // Claimed but unparseable reuse (incl. split-watch data) fails pre-tx with zero writes.
+        if (!reuseCandidate && typeof data?.data === 'string' && claimsSectionReuseEnvelope(data.data)) {
+            return reply.code(400).send({ error: 'Invalid sectioned-reuse payload' })
+        }
+        if (primaryOnly && reuseCandidate) {
+            return reply.code(400).send({ error: 'Invalid primary checkpoint' })
+        }
+        const reuseEnvelope = primaryOnly ? null : reuseCandidate
         if (primaryOnly && sectionPatchNames) {
             const patchAllowed = ['sectionPatches', 'sectionHashes', 'syncSalt', 'baseContentHash', 'noteNotice', 'checkpointDependencies']
             if (typeof data.syncSalt !== 'string' || !data.syncSalt
@@ -961,7 +1018,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
         // Postgres only: on SQLite a read outside the tx shares its connection and can see uncommitted writes.
         const head = deviceSameAccount ? request.deviceAuth.head : preTxRow
-        if (!retainingWatch && !canonicalReview && db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
+        if (!reuseEnvelope && !retainingWatch && !canonicalReview && db.type === 'postgres' && clientHint && !keysChanged && head && head.content_hint === clientHint
             && (deviceSameAccount || timingSafeEqual(getCachedAuthBound(passwordCacheKey(id), head.password), hashAuthPassword(password)))) {
             const serverUpdated = head.updated_at || 0
             const hasRevisionBase = clientBase !== null && head.content_hash != null
@@ -1129,6 +1186,17 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     return { success: true, conflict: true, syncedAt: currentSyncedAt, contentHash: row.content_hash ?? null, serverStremioCredentialedAccounts, serverCredentialedPlatforms }
                 }
 
+                // Conflict gate above runs first so stale clients get it without a doomed full retry.
+                let reuseVerifiedRefs = null
+                if (reuseEnvelope) {
+                    const verified = await syncSections.verifyReuseSections(tx, id, reuseEnvelope)
+                    if (verified.missing.length > 0) {
+                        reply.code(409)
+                        return missingSectionsBody(verified.missing)
+                    }
+                    reuseVerifiedRefs = verified.refs
+                }
+
                 if (primaryOnly && sectionPatchNames) {
                     if (data.checkpointDependencies !== undefined) {
                         const dependencies = await checkpointDependencies(tx, id)
@@ -1235,7 +1303,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
                 // Revision checks precede even the no-op paths: a stale hint cannot
                 // certify rejected local state or replace the winning key registry.
-                if (!canonicalReview && ((clientHint && row.content_hint === clientHint) || row.content_hash === contentHash)) {
+                if (!canonicalReview && !reuseEnvelope && ((clientHint && row.content_hint === clientHint) || row.content_hash === contentHash)) {
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'unchanged', keysChanged, timing: Date.now() - postStart })
                     if (keysChanged && apiKeys && typeof apiKeys === 'object') {
                         await registerApiKeys(tx, id, apiKeys, pushedAccounts, lockedApiKeys ?? await readApiKeys(tx, id))
@@ -1320,7 +1388,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         extra = chain && chain.length > 0 ? { watchBaseDigest: baseDigest, watchDeltas: chain } : {}
                     }
                     const outer = { ...storedData, ...retainedWatch, ...extra }
-                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, storedData.data) : null
+                    const split = reuseEnvelope
+                        ? await planSectionPush(tx, id, outer, storedData.data, reuseEnvelope, reuseVerifiedRefs)
+                        : sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, storedData.data) : null
                     if (split) {
                         await writeSectionRows(tx, id, split.writes)
                         persisted = split.persisted
@@ -1333,7 +1403,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     const { watchBlob, ...otherFields } = storedData
                     const watchSectionRef = await watchSections.store(tx, id, watchBlob)
                     const outer = { ...otherFields, watchSectionRef }
-                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, otherFields.data) : null
+                    const split = reuseEnvelope
+                        ? await planSectionPush(tx, id, outer, otherFields.data, reuseEnvelope, reuseVerifiedRefs)
+                        : sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, otherFields.data) : null
                     if (split) {
                         await writeSectionRows(tx, id, split.writes)
                         persisted = split.persisted
@@ -1343,8 +1415,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     }
                     // This transaction also writes the separate watch ciphertext.
                     writtenLength = persisted.length + watchBlob.length + sectionBytes
-                } else if (sectionStorageEnabled() && typeof storedData.data === 'string') {
-                    const split = await planSectionSplit(tx, id, storedData, storedData.data)
+                } else if ((sectionStorageEnabled() || reuseEnvelope) && typeof storedData.data === 'string') {
+                    const split = await planSectionPush(tx, id, storedData, storedData.data, reuseEnvelope, reuseVerifiedRefs)
                     if (split) {
                         await writeSectionRows(tx, id, split.writes)
                         persisted = split.persisted
@@ -1372,6 +1444,10 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     reply.status(401);
                     return { error: 'Unauthorized: Password mismatch' }
                 }
+                if (reuseEnvelope) {
+                    reply.code(409)
+                    return missingSectionsBody(SECTION_NAMES.filter(name => !reuseEnvelope.sections[name]))
+                }
                 if (primaryOnly || retainingWatch) {
                     reply.status(409)
                     return { error: primaryOnly ? 'No existing checkpoint to retain' : 'No watch snapshot to retain' }
@@ -1387,12 +1463,31 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     reply.status(403);
                     return { error: 'Registrations are closed on this instance.' }
                 }
-                const encryptedVal = encrypt(storedStr, PRIMARY_KEY)
                 const hashedPass = precomputedHashedPass
                 await tx.run(`
                     INSERT INTO kv_store (key, value, password, updated_at, content_hash, content_hint)
                     VALUES ($1, $2, $3, $4, $5, $6)
-                `, [id, encryptedVal, hashedPass, Date.now(), contentHash, clientHint])
+                `, [id, encrypt(storedStr, PRIMARY_KEY), hashedPass, Date.now(), contentHash, clientHint])
+                // First push then seeds the same split storage an update would: the
+                // section tables FK-reference kv_store, so they can only land after it.
+                let persisted = storedStr
+                if (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string') {
+                    const { watchBlob, ...otherFields } = storedData
+                    const watchSectionRef = await watchSections.store(tx, id, watchBlob)
+                    const outer = { ...otherFields, watchSectionRef }
+                    const split = sectionStorageEnabled() ? await planSectionSplit(tx, id, outer, otherFields.data) : null
+                    if (split) await writeSectionRows(tx, id, split.writes)
+                    persisted = split ? split.persisted : JSON.stringify(outer)
+                } else if (sectionStorageEnabled() && typeof storedData.data === 'string') {
+                    const split = await planSectionSplit(tx, id, storedData, storedData.data)
+                    if (split) {
+                        await writeSectionRows(tx, id, split.writes)
+                        persisted = split.persisted
+                    }
+                }
+                if (persisted !== storedStr) {
+                    await tx.run('UPDATE kv_store SET value = $1 WHERE key = $2', [encrypt(persisted, PRIMARY_KEY), id])
+                }
             }
 
             if (apiKeys && typeof apiKeys === 'object') {
@@ -1462,7 +1557,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     for (const accountId of shrinkCandidates) {
                         const addonList = storedEmpty.get(accountId)
                         if (!addonList) continue
-                        const decrypted = decrypt(addonList, FALLBACK_KEYS)
+                        const decrypted = openListText(addonList)
                         if (!decrypted) continue
                         try {
                             const parsed = JSON.parse(decrypted)
@@ -1566,6 +1661,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                             if (written.has(row.accountId)) {
                                 canonicalReceipts[row.accountId] = 'applied'
                                 canonicalVersions[row.accountId] = row.storedHash
+                                evictSealedCiphertext(row.previousCiphertext)
                                 if (row.reviewId) canonicalReviewResolved = row.reviewId
                             } else {
                                 canonicalReceipts[row.accountId] = 'rejected'
@@ -1642,21 +1738,23 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     if (db.type === 'postgres') {
                         pendingCanonicalUpdates.push({
                             accountId,
-                            addonList: encrypt(stored, PRIMARY_KEY),
+                            addonList: sealListText(stored),
                             updatedAt: now,
                             clearHold: clearStaleHold,
                             storedHash: crypto.createHash('sha256').update(stored).digest('hex'),
                             reviewId: resolving ? held.id : null,
+                            previousCiphertext: currentEncrypted,
                         })
                     } else {
                         const clearSql = clearStaleHold ? ', review_hold = NULL' : ''
                         const result = await tx.run(
                             `UPDATE account_canonical_addons SET addon_list = $1, sync_user = $2, updated_at = $3${clearSql} WHERE account_id = $4 AND sync_user = $5`,
-                            [encrypt(stored, PRIMARY_KEY), id, now, accountId, id],
+                            [sealListText(stored), id, now, accountId, id],
                         )
                         if ((result?.changes || 0) > 0) {
                             canonicalReceipts[accountId] = 'applied'
                             canonicalVersions[accountId] = crypto.createHash('sha256').update(stored).digest('hex')
+                            evictSealedCiphertext(currentEncrypted)
                             if (resolving) canonicalReviewResolved = held.id
                         } else {
                             canonicalReceipts[accountId] = 'rejected'

@@ -1,6 +1,6 @@
 import db from './db.js'
-import { encrypt, decrypt } from './crypto.js'
-import { PRIMARY_KEY, FALLBACK_KEYS } from './keys.js'
+import { openListText, sealListText } from './lib/compressed-seal.js'
+import { sharedSealedPlaintextCache } from './lib/sealed-plaintext-cache.js'
 
 const IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
@@ -43,6 +43,10 @@ export async function writeEncryptedIfChanged(table, where, column, plaintext, o
     if (!IDENT.test(table)) throw new Error(`writeEncryptedIfChanged: unsafe table name "${table}"`)
     if (!IDENT.test(column)) throw new Error(`writeEncryptedIfChanged: unsafe column name "${column}"`)
     const runner = opts.runner || db
+    // Decode-aware by default: canonical rows may be br1-sealed, so compare decoded
+    // plaintext and write sealed; callers may pass decode/encode hooks to override.
+    const decode = typeof opts.decode === 'function' ? opts.decode : openListText
+    const encode = typeof opts.encode === 'function' ? opts.encode : sealListText
 
     const current = await runner.get(
         `SELECT ${column} AS val FROM ${table} WHERE ${where.sql}`,
@@ -51,8 +55,8 @@ export async function writeEncryptedIfChanged(table, where, column, plaintext, o
 
     if (current) {
         try {
-            const currentPlaintext = decrypt(current.val, FALLBACK_KEYS)
-            if (currentPlaintext === plaintext) {
+            const currentPlaintext = decode(current.val)
+            if (typeof currentPlaintext === 'string' && currentPlaintext === plaintext) {
                 return { written: false, outcome: 'unchanged', plaintext }
             }
         } catch {
@@ -67,7 +71,7 @@ export async function writeEncryptedIfChanged(table, where, column, plaintext, o
 
     const setParamCount = 1 + extraCols.length
     const sets = [`${column} = $1`]
-    const params = [encrypt(plaintext, PRIMARY_KEY)]
+    const params = [encode(plaintext)]
     let p = 2
     for (const col of extraCols) {
         sets.push(`${col} = $${p++}`)
@@ -83,5 +87,6 @@ export async function writeEncryptedIfChanged(table, where, column, plaintext, o
         params,
     )
     const matched = (res?.changes || 0) > 0
+    if (matched && current?.val) sharedSealedPlaintextCache.evictCiphertext(current.val)
     return { written: matched, outcome: matched ? 'written' : 'not-matched', ...(matched ? { plaintext } : {}) }
 }

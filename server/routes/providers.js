@@ -2,6 +2,8 @@ import { authed } from '../auth.js'
 import db from '../db.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { encrypt, decrypt } from '../crypto.js'
+import { sharedSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
+import { openListText } from '../lib/compressed-seal.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
 import { isSafeUrlResolved } from '../utils/ssrf.js'
 import { applyManagedChainOverlay } from '../autopilot/managed-chain-overlay.js'
@@ -11,6 +13,10 @@ import { activeCanonicalReview, addonHoldKey, readCanonicalHold, resolveCanonica
 import { mapNuvioLoginError, nuvioDriverFrom } from './nuvio-route-helpers.js'
 import { ACCOUNT_DELETED_ERROR, isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
 import { assertWritablePrimary, ownerCanWriteOrFail, AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
+
+// Shared content-hash-keyed plaintext cache: a warm canonical read reuses the
+// decoded list from sync, and workspace deletion evicts this reader's entries too.
+const { cachedDecryptSealed } = sharedSealedPlaintextCache
 
 // An authenticated user "owns" an accountId iff they have a stored credential or canonical row for
 // it. Used to reject cross-tenant access (the sync/status endpoints take an accountId from the URL,
@@ -84,7 +90,7 @@ export function registerProviderRoutes(fastify, reconciler) {
                     chain = JSON.parse(decryptedChain)
                 }
                 if (row.addon_list) {
-                    const decryptedList = decrypt(row.addon_list, FALLBACK_KEYS)
+                    const decryptedList = openListText(row.addon_list)
                     if (!decryptedList) throw new Error('addon_list blob present but unreadable')
                     const parsed = JSON.parse(decryptedList)
                     if (Array.isArray(parsed)) storedList = parsed
@@ -798,7 +804,7 @@ export function registerProviderRoutes(fastify, reconciler) {
                 if (!row || !row.addon_list) {
                     reply.code(409); return { error: 'Canonical addons changed. Reload and try again.' }
                 }
-                const plaintext = decrypt(row.addon_list, FALLBACK_KEYS)
+                const plaintext = openListText(row.addon_list)
                 let addons = null
                 if (plaintext) {
                     try {
@@ -876,15 +882,12 @@ export function registerProviderRoutes(fastify, reconciler) {
             let addons = []
             let hash
             if (row.addon_list) {
-                const decrypted = decrypt(row.addon_list, FALLBACK_KEYS)
-                if (decrypted) {
-                    // The stored plaintext hash lets a client skip reconciling hubs the
-                    // server still holds exactly as that client's last confirmed push.
-                    hash = createHash('sha256').update(decrypted).digest('hex')
-                    try {
-                        const parsed = JSON.parse(decrypted)
-                        if (Array.isArray(parsed)) addons = parsed
-                    } catch { }
+                // The stored plaintext hash lets a client skip reconciling hubs the
+                // server still holds exactly as that client's last confirmed push.
+                const cached = cachedDecryptSealed(row.addon_list, authUser)
+                if (cached) {
+                    hash = cached.plaintextHash
+                    if (Array.isArray(cached.parsed)) addons = cached.parsed
                 }
             }
             const review = activeCanonicalReview(row.review_hold, addons)

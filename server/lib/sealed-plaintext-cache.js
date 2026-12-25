@@ -1,7 +1,10 @@
 // Bounded plaintext cache for sealed rows: entry + byte caps, true LRU, TTL.
 import crypto from 'crypto'
+import { decrypt } from '../crypto.js'
+import { FALLBACK_KEYS } from '../keys.js'
+import { decodeSealedPlaintext } from './compressed-seal.js'
 
-export function createSealedPlaintextCache({ decrypt, fallbackKeys, getFallbackKeys, maxEntries = 2048,
+export function createSealedPlaintextCache({ decrypt, decode, fallbackKeys, getFallbackKeys, maxEntries = 2048,
     maxBytes = 16 * 1024 * 1024, ttlMs = 15 * 60 * 1000, now = Date.now } = {}) {
     const cache = new Map()
     let bytes = 0
@@ -34,6 +37,7 @@ export function createSealedPlaintextCache({ decrypt, fallbackKeys, getFallbackK
         }
         let plaintext = null
         try { plaintext = decrypt(encrypted, resolveFallbackKeys()) } catch {}
+        if (typeof plaintext === 'string' && decode) plaintext = decode(plaintext)
         if (plaintext == null) return null
         let parsed = null
         try { parsed = JSON.parse(plaintext) } catch {}
@@ -57,6 +61,15 @@ export function createSealedPlaintextCache({ decrypt, fallbackKeys, getFallbackK
         if (now() - hit.createdAt > ttlMs) { evictEntry(key, hit); return null }
         return hit
     }
+    const evictCiphertext = encrypted => {
+        if (!encrypted || typeof encrypted !== 'string') return
+        const key = keyOf(encrypted)
+        const hit = cache.get(key)
+        if (hit) evictEntry(key, hit)
+    }
     const stats = () => ({ entries: cache.size, bytes })
-    return { cachedDecryptSealed, peekCachedSealed: peek, evictForUser, evictSealedCacheForUser: evictForUser, stats }
+    return { cachedDecryptSealed, peekCachedSealed: peek, evictForUser, evictSealedCacheForUser: evictForUser, evictCiphertext, stats }
 }
+
+// One shared instance for sync and providers so workspace deletion evicts both.
+export const sharedSealedPlaintextCache = createSealedPlaintextCache({ decrypt, decode: decodeSealedPlaintext, getFallbackKeys: () => FALLBACK_KEYS })

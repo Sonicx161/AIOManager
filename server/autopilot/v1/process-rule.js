@@ -2,6 +2,7 @@ import { autopilotDb as db } from '../write-tripwire.js'
 import { nextRuleVersion } from './rule-version.js'
 import { normalizeAddonUrl } from '../../utils/addon-url.js'
 import { decrypt } from '../../crypto.js'
+import { decodeSealedPlaintext } from '../../lib/compressed-seal.js'
 import { FALLBACK_KEYS } from '../../keys.js'
 import { isSafeUrlResolved } from '../../utils/ssrf.js'
 import { maskContext } from '../../utils/log-helpers.js'
@@ -271,7 +272,8 @@ export function createProcessRule({
             if (raw == null || raw === '') return []
             let parsed = null
             try {
-                const decrypted = raw ? decrypt(raw, FALLBACK_KEYS) : null
+                const decryptedRaw = raw ? decrypt(raw, FALLBACK_KEYS) : null
+                const decrypted = typeof decryptedRaw === 'string' ? decodeSealedPlaintext(decryptedRaw) : decryptedRaw
                 if (Array.isArray(decrypted)) {
                     parsed = decrypted
                 } else if (typeof decrypted === 'string' && decrypted.trim().startsWith('[')) {

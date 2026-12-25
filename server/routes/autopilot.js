@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { openListText, sealListText } from '../lib/compressed-seal.js'
 import db from '../db.js'
 import { encrypt, decrypt } from '../crypto.js'
 import { PRIMARY_KEY, FALLBACK_KEYS } from '../keys.js'
@@ -300,7 +301,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     const parseRuleArray = (raw) => {
         if (!raw) return []
         try {
-            const value = Array.isArray(raw) ? raw : JSON.parse(decrypt(raw, FALLBACK_KEYS) || 'null')
+            const value = Array.isArray(raw) ? raw : JSON.parse(openListText(raw) || 'null')
             return Array.isArray(value) ? value : null
         } catch {
             return null
@@ -332,7 +333,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const listBlobPresent = Boolean(existingRule.addon_list)
         const activeBlobPresent = Boolean(existingRule.active_url)
         try {
-            const storedList = listBlobPresent ? JSON.parse(decrypt(existingRule.addon_list, FALLBACK_KEYS) || 'null') : null
+            const storedList = listBlobPresent ? JSON.parse(openListText(existingRule.addon_list) || 'null') : null
             const storedActive = activeBlobPresent ? decrypt(existingRule.active_url, FALLBACK_KEYS) : null
             // Unreadable stored blobs must never adopt the client's copy - the rule requires repair.
             if ((listBlobPresent && storedList === null) || (activeBlobPresent && storedActive === null)) {
@@ -359,7 +360,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const existingChainStr = existingRule.priority_chain ? decrypt(existingRule.priority_chain, FALLBACK_KEYS) : ''
         if (existingRule.priority_chain && !existingChainStr) throw new Error('Decryption failed')
         const existingChain = existingChainStr ? JSON.parse(existingChainStr) : []
-        const existingAddonList = existingRule.addon_list ? JSON.parse(decrypt(existingRule.addon_list, FALLBACK_KEYS) || 'null') : null
+        const existingAddonList = existingRule.addon_list ? JSON.parse(openListText(existingRule.addon_list) || 'null') : null
         const existingActiveUrl = existingRule.active_url ? decrypt(existingRule.active_url, FALLBACK_KEYS) : null
         const existingWebhookUrl = existingRule.webhook_url ? decrypt(existingRule.webhook_url, FALLBACK_KEYS) : null
         let existingCustomCheckUrls = []
@@ -396,7 +397,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         // ON CONFLICT UPDATE self-assigns them), never replaced by client values.
         // Blocked always implies an existing row, so the INSERT VALUES never land.
         const encryptedActiveUrl = (activeUrl && !preserveEngineOwned) ? encrypt(activeUrl, PRIMARY_KEY) : null
-        const encryptedAddonList = (addonList && !preserveEngineOwned) ? encrypt(JSON.stringify(addonList), PRIMARY_KEY) : null
+        const encryptedAddonList = (addonList && !preserveEngineOwned) ? sealListText(JSON.stringify(addonList)) : null
         const encryptedWebhookUrl = webhookUrl ? encrypt(webhookUrl, PRIMARY_KEY) : null
         // NULL means "no statement" (older client) and keeps the stored mode; 0 is a real per-rule off.
         const notifyEnabledCol = notifyEnabled == null ? null : (notifyEnabled ? 1 : 0)
@@ -627,7 +628,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             const row = await autopilotDb.get('SELECT addon_list FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, ownerSyncUser])
             if (!row?.addon_list) return null
 
-            const decrypted = decrypt(row.addon_list, FALLBACK_KEYS)
+            const decrypted = openListText(row.addon_list)
             if (!decrypted) return null
             return JSON.parse(decrypted)
         } catch {
@@ -691,7 +692,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             if (source.reviewPending || source.addons?.length === 0) return
             let freshList = source.addons
             if (freshList == null && freshRow.addon_list) {
-                const decrypted = decrypt(freshRow.addon_list, FALLBACK_KEYS)
+                const decrypted = openListText(freshRow.addon_list)
                 if (!decrypted) throw new Error('stored addon_list is unreadable')
                 freshList = JSON.parse(decrypted)
             }
@@ -743,7 +744,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
 
                     if (fenceWorker && !(await fenceWorker())) return
                     const result = await autopilotDb.run(`UPDATE autopilot_rules SET addon_list = $1, updated_at = ${nextRuleVersion('$2')} WHERE id = $3 AND owner_sync_user = $4 AND COALESCE(updated_at, 0) = $5`, [
-                        encrypt(JSON.stringify(reconciledList), PRIMARY_KEY),
+                        sealListText(JSON.stringify(reconciledList)),
                         Date.now(),
                         id,
                         ownerSyncUser,

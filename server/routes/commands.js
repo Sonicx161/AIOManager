@@ -11,6 +11,7 @@ import { loadCanonicalSnapshot } from '../autopilot/v1/current-canonical.js'
 import { resolveCanonicalAuthority } from '../lib/canonical-authority.js'
 import { withAccountWriteLock } from '../lib/account-tombstones.js'
 import { writeEncryptedIfChanged } from '../db-guards.js'
+import { openListText, sealListText } from '../lib/compressed-seal.js'
 import { invalidateCanonicalAddons } from '../hydra/canonical-cache.js'
 import { withStremioWriteLock } from '../lib/stremio-write-lock.js'
 
@@ -77,7 +78,7 @@ async function persistCanonicalAddons(accountId, syncUser, addons) {
         { sql: 'account_id = $1 AND sync_user = $2', params: [accountId, syncUser] },
         'addon_list',
         JSON.stringify(addons),
-        { alsoSet: { sync_user: syncUser, updated_at: now } }
+        { alsoSet: { sync_user: syncUser, updated_at: now }, decode: openListText, encode: sealListText }
     )
     invalidateCanonicalAddons(accountId, syncUser)
     return result

@@ -10,6 +10,8 @@ import { recordDbRead, debugBytesOf } from './debug-read-metrics.js'
 const HASH = /^[a-f0-9]{64}$/
 export const SPLIT_FORMAT = 'sectioned-split'
 export const SPLIT_VERSION = 4
+export const REUSE_FORMAT = 'sectioned-reuse'
+const MAX_REUSE_CT = 64 * 1024 * 1024
 const MANIFEST_MARKER = `"format":"${SPLIT_FORMAT}"`
 // Manifests are small; anything larger is a legacy blob that pruning declines to decrypt.
 const MANIFEST_SCAN_MAX_CHARS = 512 * 1024
@@ -102,7 +104,64 @@ export function sectionHashes(sections) {
     return hashes
 }
 
+// Client opt-in delta header: the 8 section hashes in SECTION_NAMES order,
+// comma-joined. Anything malformed is ignored so the pull stays a full pull.
+export function parseSyncSectionHashesHeader(value) {
+    if (typeof value !== 'string' || !value) return null
+    const parts = value.split(',')
+    if (parts.length !== SECTION_NAMES.length) return null
+    const hashes = {}
+    for (let i = 0; i < SECTION_NAMES.length; i++) {
+        const hash = parts[i].trim()
+        if (!HASH.test(hash)) return null
+        hashes[SECTION_NAMES[i]] = hash
+    }
+    return hashes
+}
+
 export const sectionPairKey = (name, revision) => `${name}\u0000${revision}`
+
+// A claimed reuse envelope must fail closed when unparseable, unlike opaque legacy data.
+export function claimsSectionReuseEnvelope(value) {
+    if (typeof value !== 'string' || !value) return false
+    try {
+        const parsed = JSON.parse(value)
+        return !!(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.format === REUSE_FORMAT)
+    } catch {
+        return /"format"\s*:\s*"sectioned-reuse"/.test(value)
+    }
+}
+
+// Push-wire reuse envelope: only changed sections carry ciphertext; hashes
+// names every section. Omitted refs are verified against stored rows in-tx.
+export function parseSectionReuseEnvelope(value) {
+    if (typeof value !== 'string' || !value) return null
+    let parsed
+    try { parsed = JSON.parse(value) } catch { return null }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    if (parsed.v !== 3 || parsed.format !== REUSE_FORMAT) return null
+    const hashes = parsed.hashes
+    if (!hashes || typeof hashes !== 'object' || Array.isArray(hashes)) return null
+    if (Object.keys(hashes).length !== SECTION_NAMES.length) return null
+    for (const name of SECTION_NAMES) {
+        if (typeof hashes[name] !== 'string' || !HASH.test(hashes[name])) return null
+    }
+    const sections = parsed.sections
+    if (!sections || typeof sections !== 'object' || Array.isArray(sections)) return null
+    const out = {}
+    for (const name of Object.keys(sections)) {
+        if (!SECTION_NAMES.includes(name)) return null
+        const section = sections[name]
+        if (!section || typeof section !== 'object' || Array.isArray(section)) return null
+        if (typeof section.ct !== 'string' || !section.ct || section.ct.length > MAX_REUSE_CT) return null
+        if (typeof section.hash !== 'string' || section.hash !== hashes[name]) return null
+        if (section.compressed !== undefined && typeof section.compressed !== 'boolean') return null
+        out[name] = section.compressed === undefined
+            ? { ct: section.ct, hash: section.hash }
+            : { ct: section.ct, hash: section.hash, compressed: section.compressed }
+    }
+    return { v: 3, format: REUSE_FORMAT, sections: out, hashes: { ...hashes } }
+}
 
 export function createSyncSections() {
     return {
@@ -145,6 +204,58 @@ export function createSyncSections() {
                 parts.push(`${JSON.stringify(name)}:${json}`)
             }
             return `{"v":3,"format":"sectioned","sections":{${parts.join(',')}}}`
+        },
+
+        // Fail-closed reuse check: every omitted hash must have a stored row.
+        // Stored refs (incl. compressed) come from the row, never the client.
+        async verifyReuseSections(tx, workspace, reuse) {
+            const omitted = SECTION_NAMES.filter(name => !reuse.sections[name])
+            if (omitted.length === 0) return { missing: [], refs: {} }
+            const clauses = omitted.map((_, i) => `(name = $${i * 2 + 2} AND revision = $${i * 2 + 3})`)
+            const params = [workspace]
+            for (const name of omitted) params.push(name, reuse.hashes[name])
+            const rows = await tx.query(
+                `SELECT name, revision, value FROM sync_workspace_sections WHERE workspace = $1 AND (${clauses.join(' OR ')})`,
+                params,
+            )
+            recordDbRead({ table: 'sync_workspace_sections', op: 'reuse-verify', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.value), 0) })
+            const found = new Map(rows.map(row => [sectionPairKey(row.name, row.revision), row.value]))
+            const refs = {}
+            const missing = []
+            for (const name of omitted) {
+                const value = found.get(sectionPairKey(name, reuse.hashes[name]))
+                const json = typeof value === 'string' ? decrypt(value, FALLBACK_KEYS) : null
+                let parsed = null
+                try { parsed = typeof json === 'string' ? JSON.parse(json) : null } catch { parsed = null }
+                if (!parsed || typeof parsed !== 'object' || parsed.hash !== reuse.hashes[name] || typeof parsed.ct !== 'string') {
+                    missing.push(name)
+                    continue
+                }
+                refs[name] = sectionRef(parsed)
+            }
+            return { missing, refs }
+        },
+
+        // Only the named sections are read: a delta pull never touches the rest.
+        async loadDeltaSections(conn, workspace, manifest, names) {
+            if (names.length === 0) return {}
+            const clauses = names.map((_, i) => `(name = $${i * 2 + 2} AND revision = $${i * 2 + 3})`)
+            const params = [workspace]
+            for (const name of names) params.push(name, manifest.sections[name].revision)
+            const rows = await conn.query(
+                `SELECT name, revision, value FROM sync_workspace_sections WHERE workspace = $1 AND (${clauses.join(' OR ')})`,
+                params,
+            )
+            recordDbRead({ table: 'sync_workspace_sections', op: 'load-delta', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.value), 0) })
+            const found = new Map(rows.map(row => [sectionPairKey(row.name, row.revision), row.value]))
+            const sections = {}
+            for (const name of names) {
+                const value = found.get(sectionPairKey(name, manifest.sections[name].revision))
+                const json = typeof value === 'string' ? decrypt(value, FALLBACK_KEYS) : null
+                if (typeof json !== 'string') throw Object.assign(new Error('Stored sync section unavailable'), { code: 'SYNC_SECTION_MISSING' })
+                sections[name] = JSON.parse(json)
+            }
+            return sections
         },
 
         async prune(tx, workspace) {

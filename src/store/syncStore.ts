@@ -93,7 +93,7 @@ import { exportAvatarValue } from '@/lib/avatar-export'
 import type { useWatchEventStore } from '@/store/watchEventStore'
 import { createSyncChangeListener } from './sync-change-listener'
 import { accountNoteProjection, singleAccountNoteChange } from './sync-account-note'
-import { parseSectionedEnvelope, decryptSectionedEnvelope, sealSections, sectionPlaintexts, sectionPlaintextsFromParts, sha256Hex, changedSections, SECTION_NAMES, type SectionName } from '@/lib/sync-sections'
+import { parseSectionedEnvelope, decryptSectionedEnvelope, parseSectionDeltaEnvelope, mergeSectionDelta, sectionHashesHeader, buildSectionReuseEnvelope, sealSections, sectionPlaintexts, sectionPlaintextsFromParts, sha256Hex, changedSections, SECTION_NAMES, type SectionName } from '@/lib/sync-sections'
 import { directNoteEnabled, isCheckpointRevision, primaryPublishEnabled, PRIMARY_CACHE_LIMIT, publishEditedPrimary, type AccountNoteEdit, type SavedPrimary } from './sync-primary-publish'
 import { readCommittedNote, readNoteNotice } from './sync-direct-note'
 import { committedNoteAccepted, createSyncLock } from './sync-note-guard'
@@ -463,6 +463,28 @@ function clearWatchSyncRuntime() {
     certifiedNoteBase = null
 }
 
+// Fingerprint of the key source plus salt that sealed the cached sections.
+// Sync keys are non-extractable, so device keys fingerprint by object identity.
+const sectionKeyObjectIds = new WeakMap<object, string>()
+let sectionKeyObjectSeq = 0
+async function sectionKeyIdentity(
+    source: { password?: string | null; sessionSyncKeyB64?: string | null; deviceKey?: CryptoKey | null },
+    saltB64: string | null | undefined,
+): Promise<string> {
+    const salt = saltB64 ?? ''
+    if (source.password) return sha256Hex(`section-key:pw:${source.password}:${salt}`)
+    if (source.sessionSyncKeyB64) return sha256Hex(`section-key:session:${source.sessionSyncKeyB64}:${salt}`)
+    if (source.deviceKey) {
+        let id = sectionKeyObjectIds.get(source.deviceKey)
+        if (!id) {
+            id = `device-${++sectionKeyObjectSeq}`
+            sectionKeyObjectIds.set(source.deviceKey, id)
+        }
+        return sha256Hex(`section-key:${id}:${salt}`)
+    }
+    return sha256Hex(`section-key:none:${salt}`)
+}
+
 function clearVaultSyncRuntime() {
     clearWatchSyncRuntime()
     queuedAutoPush = null
@@ -477,6 +499,7 @@ function clearVaultSyncRuntime() {
     syncRuntime.lastSyncedSectionHashes = null
     syncRuntime.lastSyncedSectionSkipHashes = null
     syncRuntime.lastSyncedSectionCiphertexts = null
+    syncRuntime.lastSyncedSectionKeyIdentity = null
     syncRuntime.serverSupportsSectioned = false
     // A new identity/workspace gets a fresh heal attempt.
     syncRuntime.lastCredentialHealSignature = null
@@ -942,6 +965,24 @@ export const useSyncStore = create<SyncState>()(
                         && certifiedWatchReply?.scope === watchReplyScope
                         && certifiedWatchReply.salt === get().syncSaltB64 ? certifiedWatchReply : null
                     if (knownWatch) pullHeaders['x-sync-known-watch'] = knownWatch.digest
+                    // Delta opt-in: cached hashes only under the identity that sealed them.
+                    let deltaHeaderSent: string | null = null
+                    {
+                        const cachedHashes = syncRuntime.lastSyncedSectionHashes
+                        const cachedCiphertexts = syncRuntime.lastSyncedSectionCiphertexts
+                        const keySource = deviceUnlock ? { deviceKey: deviceUnlock.syncKey }
+                            : sessionPullCred ? { sessionSyncKeyB64: sessionPullCred.syncKey }
+                            : password ? { password }
+                            : null
+                        if (cachedHashes && cachedCiphertexts && syncRuntime.lastSyncedSectionKeyIdentity && keySource) {
+                            const activeIdentity = await sectionKeyIdentity(keySource, get().syncSaltB64)
+                            ownership.assert()
+                            if (activeIdentity === syncRuntime.lastSyncedSectionKeyIdentity) {
+                                deltaHeaderSent = sectionHashesHeader(cachedHashes, cachedCiphertexts)
+                            }
+                        }
+                        if (deltaHeaderSent) pullHeaders['x-sync-section-hashes'] = deltaHeaderSent
+                    }
                     // Avatar out-of-band blob: captured from the response at parse time,
                     // restored after the inner state applies (function-scope on purpose).
                     let avatarBlobWire: string | undefined
@@ -950,6 +991,7 @@ export const useSyncStore = create<SyncState>()(
                     let watchBlobSalt: string | null = null
                     let projection: NoteProjection | null = null
                     let retainedWatchOnWire = false
+                    let preDecodedDelta: Awaited<ReturnType<typeof decryptSectionedEnvelope>> | null = null
                     // Seed and backfill only after this pull certifies its session.
                     let pendingFollowUpPush = false
                     const fireFollowUpPush = () => {
@@ -966,6 +1008,7 @@ export const useSyncStore = create<SyncState>()(
 
                     const res = await resilientFetch(`${apiPath}/sync/${id}`, {
                         headers: pullHeaders,
+                        cache: 'no-store',
                         timeout: SYNC_PULL_TIMEOUT_MS,
                     })
 
@@ -1051,8 +1094,66 @@ export const useSyncStore = create<SyncState>()(
                     if (res.status === 404) throw new Error("Cloud Account not found. Check the ID or Register a new one.")
                     if (!res.ok) throw new Error(`Cloud Sync Server error (${res.status}). Try again later.`)
 
-                    const text = await res.text()
-                    const responseEtag = res.headers.get('etag')
+                    let text = await res.text()
+                    let responseEtag = res.headers.get('etag')
+                    // Delta reassembly: merge only after hash and key-identity checks
+                    // plus a full decrypt. Any failure retries once as a full pull.
+                    if (deltaHeaderSent && text) {
+                        let peek: Record<string, unknown> | null = null
+                        try { peek = JSON.parse(text) as Record<string, unknown> } catch { peek = null }
+                        if (peek && peek.sectionDelta === true) {
+                            let mergedEnvelope: ReturnType<typeof parseSectionedEnvelope> = null
+                            let decodedDelta: Awaited<ReturnType<typeof decryptSectionedEnvelope>> | null = null
+                            try {
+                                const parsedDelta = parseSectionDeltaEnvelope(peek.data, peek.sectionHashes)
+                                const envelopeSaltB64 = typeof peek.syncSalt === 'string' ? peek.syncSalt : null
+                                const identitySource = deviceUnlock ? { deviceKey: deviceUnlock.syncKey }
+                                    : sessionPullCred ? { sessionSyncKeyB64: sessionPullCred.syncKey }
+                                    : password ? { password }
+                                    : null
+                                const activeIdentity = identitySource
+                                    ? await sectionKeyIdentity(identitySource, envelopeSaltB64 ?? get().syncSaltB64)
+                                    : null
+                                ownership.assert()
+                                if (parsedDelta && activeIdentity && activeIdentity === syncRuntime.lastSyncedSectionKeyIdentity) {
+                                    mergedEnvelope = mergeSectionDelta(syncRuntime.lastSyncedSectionCiphertexts, syncRuntime.lastSyncedSectionHashes, parsedDelta)
+                                }
+                                if (mergedEnvelope) {
+                                    const peekSalt = envelopeSaltB64 ? Uint8Array.from(atob(envelopeSaltB64), c => c.charCodeAt(0)) : undefined
+                                    const { deriveSyncEncryptionKey, importSyncKey } = await import('@/lib/crypto')
+                                    const sectionKey = deviceUnlock ? deviceUnlock.syncKey
+                                        : sessionPullCred ? await importSyncKey(Uint8Array.from(atob(sessionPullCred.syncKey), c => c.charCodeAt(0)))
+                                        : await deriveSyncEncryptionKey(password, peekSalt)
+                                    decodedDelta = await decryptSectionedEnvelope(mergedEnvelope, sectionKey, envelopeSaltB64 ?? get().syncSaltB64)
+                                    ownership.assert()
+                                }
+                            } catch (deltaErr) {
+                                if ((deltaErr as Error)?.name === 'SyncOwnershipLostError') throw deltaErr
+                                mergedEnvelope = null
+                                decodedDelta = null
+                            }
+                            if (mergedEnvelope && decodedDelta) {
+                                preDecodedDelta = decodedDelta
+                                peek.data = JSON.stringify(mergedEnvelope)
+                                delete peek.sectionDelta
+                                delete peek.sectionHashes
+                                text = JSON.stringify(peek)
+                            } else {
+                                const retryRes = await resilientFetch(`${apiPath}/sync/${id}`, {
+                                    headers: { 'x-sync-password': syncToken },
+                                    cache: 'no-store',
+                                    timeout: SYNC_PULL_TIMEOUT_MS,
+                                })
+                                ownership.assert()
+                                if (retryRes.status === 304 || !retryRes.ok) throw new Error(`Cloud Sync Server error (${retryRes.status}). Try again later.`)
+                                text = await retryRes.text()
+                                ownership.assert()
+                                const retryEtag = retryRes.headers.get('etag')
+                                if (retryEtag) responseEtag = retryEtag
+                                deltaHeaderSent = null
+                            }
+                        }
+                    }
                     if (!text || text.trim() === "") {
                         throw new Error("Server returned an empty response. Your data might not be initialized yet.")
                     }
@@ -1099,7 +1200,7 @@ export const useSyncStore = create<SyncState>()(
                             const sectionKey = deviceUnlock ? deviceUnlock.syncKey
                                 : sessionPullCred ? await importSyncKey(Uint8Array.from(atob(sessionPullCred.syncKey), c => c.charCodeAt(0)))
                                 : await deriveSyncEncryptionKey(password, remoteSyncSalt)
-                            const decoded = await decryptSectionedEnvelope(sectionedEnvelope, sectionKey, envelopeSaltB64 ?? get().syncSaltB64)
+                            const decoded = preDecodedDelta ?? await decryptSectionedEnvelope(sectionedEnvelope, sectionKey, envelopeSaltB64 ?? get().syncSaltB64)
                             ownership.assert()
                             if (envelopeSaltB64 && envelopeSaltB64 !== get().syncSaltB64) set({ syncSaltB64: envelopeSaltB64 })
                             const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(decoded.state))
@@ -1109,6 +1210,12 @@ export const useSyncStore = create<SyncState>()(
                             syncRuntime.lastSyncedSectionHashes = decoded.hashes
                             syncRuntime.lastSyncedSectionSkipHashes = skipHashes as Record<string, string>
                             syncRuntime.lastSyncedSectionCiphertexts = decoded.sections
+                            syncRuntime.lastSyncedSectionKeyIdentity = await sectionKeyIdentity(
+                                deviceUnlock ? { deviceKey: deviceUnlock.syncKey }
+                                    : sessionPullCred ? { sessionSyncKeyB64: sessionPullCred.syncKey }
+                                    : { password },
+                                envelopeSaltB64 ?? get().syncSaltB64)
+                            ownership.assert()
                             syncRuntime.serverSupportsSectioned = true
                         }
                         if (raw.isEncrypted && raw.data) {
@@ -1146,6 +1253,7 @@ export const useSyncStore = create<SyncState>()(
                                 syncRuntime.lastSyncedSectionHashes = null
                                 syncRuntime.lastSyncedSectionSkipHashes = null
                                 syncRuntime.lastSyncedSectionCiphertexts = null
+                                syncRuntime.lastSyncedSectionKeyIdentity = null
                                 syncRuntime.serverSupportsSectioned = false
                             }
                             try {
@@ -2360,7 +2468,7 @@ export const useSyncStore = create<SyncState>()(
                         }
                         return getActiveDeviceSyncKey()
                     }
-                    if (sectionedEnabled && !splitInput) {
+                    if (sectionedEnabled) {
                         sectionPlaintextsNow = sectionPlaintextsFromParts(primaryParts)
                         const skipPlaintexts = sectionPlaintextsFromParts(skipParts)
                         const hashEntries = await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))
@@ -2377,6 +2485,14 @@ export const useSyncStore = create<SyncState>()(
                         try {
                             const sectionKey = await resolveSectionKey()
                             if (sectionKey) {
+                                // Carried sections keep their old hashes, so a rotated key/salt must reseal all.
+                                const patchKeyIdentity = await sectionKeyIdentity(
+                                    auth.password ? { password: auth.password }
+                                        : sessionCred ? { sessionSyncKeyB64: sessionCred.syncKey }
+                                        : { deviceKey: sectionKey },
+                                    get().syncSaltB64)
+                                if (patchKeyIdentity !== syncRuntime.lastSyncedSectionKeyIdentity) throw new Error('Section key changed')
+                                ownership.assert()
                                 const patches = await sealSections(sectionPlaintextsNow, sectionKey, sectionChangedNow, get().syncSaltB64)
                                 const mergedForHashes = { ...syncRuntime.lastSyncedSectionCiphertexts, ...patches }
                                 const patchBody = JSON.stringify({
@@ -2403,6 +2519,7 @@ export const useSyncStore = create<SyncState>()(
                                         }
                                         if (!ownership.current()) return false
                                         syncRuntime.lastSyncedSectionCiphertexts = mergedCiphertexts as typeof mergedCiphertexts
+                                        syncRuntime.lastSyncedSectionKeyIdentity = patchKeyIdentity
                                         syncRuntime.lastSyncedSectionHashes = Object.fromEntries(SECTION_NAMES.map(name => [name, mergedCiphertexts[name]?.hash])) as Record<string, string>
                                         syncRuntime.lastSyncedSectionSkipHashes = sectionSkipHashesNow
                                         syncRuntime.lastPushedHash = stateHash
@@ -2463,8 +2580,52 @@ export const useSyncStore = create<SyncState>()(
                         return { data: await encryptSyncPayloadWithKey(payload, key), compressed }
                     }
                     let splitWatch: { digest: string; body: { watchBlob: string } | { retainWatchBlob: true } | { watchDelta: WatchDeltaEntry } } | null = null
-                    let sectionedFull: { hashes: Record<SectionName, string>; skipHashes: Record<SectionName, string>; sections: Record<SectionName, { ct: string; hash: string; compressed?: boolean }>; seeding: boolean } | null = null
+                    let sectionedFull: { hashes: Record<SectionName, string>; skipHashes: Record<SectionName, string>; sections: Record<SectionName, { ct: string; hash: string; compressed?: boolean }>; seeding: boolean; keyIdentity: string } | null = null
+                    let reuseEncrypted: { data: string; compressed: boolean } | null = null
+                    let pushReuseDisabled = false
                     let encrypted: { data: string; compressed: boolean }
+                    // Split-watch primaries exclude watch keys, so their watch section
+                    // seals as {} and the watch blob rides beside the envelope instead.
+                    const buildSectionedPrimary = async () => {
+                        const plaintexts = sectionPlaintextsNow ?? sectionPlaintexts(splitInput?.primary ?? state)
+                        let skipHashes = sectionSkipHashesNow
+                        if (!skipHashes) {
+                            const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(splitInput?.primary ?? state))
+                            skipHashes = Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))) as Record<SectionName, string>
+                        }
+                        const sectionKey = await resolveSectionKey()
+                        if (!sectionKey) throw new Error('Remembered session lost its sync key. Sign in again.')
+                        ownership.assert()
+                        // Cached ciphertext is reusable only under the key/salt identity that sealed it.
+                        const keyIdentity = await sectionKeyIdentity(
+                            auth.password ? { password: auth.password }
+                                : sessionCred ? { sessionSyncKeyB64: sessionCred.syncKey }
+                                : { deviceKey: sectionKey },
+                            get().syncSaltB64)
+                        ownership.assert()
+                        const cachedSections = syncRuntime.lastSyncedSectionCiphertexts
+                        const reuseCachedSections = !!cachedSections
+                            && syncRuntime.lastSyncedSectionKeyIdentity === keyIdentity
+                        const toSeal = !reuseCachedSections ? [...SECTION_NAMES]
+                            : SECTION_NAMES.filter(name => skipHashes[name] !== syncRuntime.lastSyncedSectionSkipHashes?.[name]
+                                || !cachedSections?.[name])
+                        const sealedNow = await sealSections(plaintexts, sectionKey, toSeal, get().syncSaltB64)
+                        const sectionsOut = Object.fromEntries(SECTION_NAMES.map(name => [name,
+                            toSeal.includes(name) ? sealedNow[name] : cachedSections![name]])) as Record<SectionName, { ct: string; hash: string; compressed?: boolean }>
+                        const hashes = Object.fromEntries(SECTION_NAMES.map(name => [name, sectionsOut[name].hash])) as Record<SectionName, string>
+                        // Opt-in reuse: only under the identity that sealed the
+                        // certified cache, and only when the server is known sectioned.
+                        let reuseEncrypted: { data: string; compressed: boolean } | null = null
+                        if (syncRuntime.serverSupportsSectioned && reuseCachedSections) {
+                            const reuseEnv = buildSectionReuseEnvelope(sectionsOut, syncRuntime.lastSyncedSectionHashes)
+                            if (reuseEnv) reuseEncrypted = { data: JSON.stringify(reuseEnv), compressed: false }
+                        }
+                        return {
+                            encrypted: { data: JSON.stringify({ v: 3, format: 'sectioned', sections: sectionsOut }), compressed: false },
+                            reuseEncrypted,
+                            full: { hashes, skipHashes, sections: sectionsOut, seeding: !syncRuntime.serverSupportsSectioned, keyIdentity },
+                        }
+                    }
                     if (splitInput && watchDigest) {
                         const previous = previousWatch
                         const baseUsable = !forcePush && !!credentialProof && !!previous
@@ -2472,7 +2633,14 @@ export const useSyncStore = create<SyncState>()(
                             && previous.scope === scope && previous.salt === splitSalt
                             && previous.revision === get().lastSyncedCloudEtag
                         const reuse = baseUsable && previous.digest === watchDigest
-                        encrypted = await seal(stampFullState(serializedPrimary))
+                        if (sectionedEnabled) {
+                            const built = await buildSectionedPrimary()
+                            sectionedFull = built.full
+                            reuseEncrypted = built.reuseEncrypted
+                            encrypted = built.encrypted
+                        } else {
+                            encrypted = await seal(stampFullState(serializedPrimary))
+                        }
                         if (reuse) {
                             splitWatch = { digest: watchDigest, body: { retainWatchBlob: true } }
                         } else {
@@ -2491,26 +2659,10 @@ export const useSyncStore = create<SyncState>()(
                             if (!splitWatch) splitWatch = { digest: watchDigest, body: { watchBlob: (await seal(watchJsonOf())).data } }
                         }
                     } else if (sectionedEnabled) {
-                        const plaintexts = sectionPlaintextsNow ?? sectionPlaintexts(state)
-                        // The skip plaintexts were already built above whenever this
-                        // branch runs; only a path that skipped them re-serializes.
-                        let skipHashes = sectionSkipHashesNow
-                        if (!skipHashes) {
-                            const skipPlaintexts = sectionPlaintexts(normalizeStateForSkipHash(state))
-                            skipHashes = Object.fromEntries(await Promise.all(SECTION_NAMES.map(async name => [name, await sha256Hex(skipPlaintexts[name])] as const))) as Record<SectionName, string>
-                        }
-                        const cachedSections = syncRuntime.lastSyncedSectionCiphertexts
-                        const toSeal = SECTION_NAMES.filter(name => skipHashes[name] !== syncRuntime.lastSyncedSectionSkipHashes?.[name]
-                            || !cachedSections?.[name])
-                        const sectionKey = await resolveSectionKey()
-                        if (!sectionKey) throw new Error('Remembered session lost its sync key. Sign in again.')
-                        ownership.assert()
-                        const sealedNow = await sealSections(plaintexts, sectionKey, toSeal, get().syncSaltB64)
-                        const sectionsOut = Object.fromEntries(SECTION_NAMES.map(name => [name,
-                            toSeal.includes(name) ? sealedNow[name] : cachedSections![name]])) as Record<SectionName, { ct: string; hash: string; compressed?: boolean }>
-                        const hashes = Object.fromEntries(SECTION_NAMES.map(name => [name, sectionsOut[name].hash])) as Record<SectionName, string>
-                        encrypted = { data: JSON.stringify({ v: 3, format: 'sectioned', sections: sectionsOut }), compressed: false }
-                        sectionedFull = { hashes, skipHashes, sections: sectionsOut, seeding: !syncRuntime.serverSupportsSectioned }
+                        const built = await buildSectionedPrimary()
+                        sectionedFull = built.full
+                        reuseEncrypted = built.reuseEncrypted
+                        encrypted = built.encrypted
                     } else {
                         encrypted = await seal(stampFullState(serializedPrimary))
                     }
@@ -2578,7 +2730,7 @@ export const useSyncStore = create<SyncState>()(
                     }
                     const useCanonicalV2 = hasCanonicalEntries && capability.canonicalV2Decision(syncRuntime.serverCanonicalAddonsV2, canonicalV2Scope, Date.now()) === 'v2'
                     const buildPushBody = async (canonicalV2: boolean, revision: { baseContentHash?: string; syncedAt?: string | null; contentHint?: string }) => JSON.stringify({
-                        ...encrypted,
+                        ...(!pushReuseDisabled && reuseEncrypted ? reuseEncrypted : encrypted),
                         ...splitWatch?.body,
                         isEncrypted: true,
                         syncSalt: syncSaltB64,
@@ -2650,6 +2802,10 @@ export const useSyncStore = create<SyncState>()(
                             // a full snapshot. A bare 409 (e.g. "no watch snapshot
                             // to retain" for a deleted account) must NOT retry as a
                             // full push: that would resurrect the server row.
+                            if (!pushReuseDisabled && reuseEncrypted && res.status === 409
+                                && (errorData.code === 'MISSING_SECTIONS' || errorData.error === 'missing_sections')) {
+                                return { missingSections: true }
+                            }
                             const genuineDeltaRejection = errorData.watchDeltaRejected === true
                                 || (typeof errorData.code === 'string' && errorData.code.startsWith('watch-delta-'))
                             if (splitWatch && 'watchDelta' in splitWatch.body
@@ -2686,8 +2842,18 @@ export const useSyncStore = create<SyncState>()(
                         return false
                     }
                     let resData = await sendPush(pushBody)
+                    if (resData?.missingSections === true && reuseEncrypted && !pushReuseDisabled) {
+                        // Fail-closed reuse rejection: one transparent full retry.
+                        pushReuseDisabled = true
+                        trace('sync', 'push.section-reuse-missing-retry', { accountId: auth.id })
+                        pushBody = await buildPushBody(useCanonicalV2, revision)
+                        resData = await sendPush(pushBody)
+                    }
                     if (resData?.splitWatchUnavailable === true) {
                         splitWatch = null
+                        sectionedFull = null
+                        reuseEncrypted = null
+                        pushReuseDisabled = true
                         retainedWatch = null
                         if (fastRetained) {
                             restoreOriginalPacing(fastRetained)
@@ -2866,6 +3032,7 @@ export const useSyncStore = create<SyncState>()(
                         syncRuntime.lastSyncedSectionHashes = sectionedFull.hashes
                         syncRuntime.lastSyncedSectionSkipHashes = sectionedFull.skipHashes
                         syncRuntime.lastSyncedSectionCiphertexts = sectionedFull.sections
+                        syncRuntime.lastSyncedSectionKeyIdentity = sectionedFull.keyIdentity
                         syncRuntime.serverSupportsSectioned = true
                     }
                     if (rejectedHubs.length > 0) noteCanonicalRejected(rejectedHubs)
@@ -3032,6 +3199,12 @@ export const useSyncStore = create<SyncState>()(
                         syncRuntime.lastSyncedSectionHashes = decoded.hashes
                         syncRuntime.lastSyncedSectionSkipHashes = mirrorSkipHashes as Record<string, string>
                         syncRuntime.lastSyncedSectionCiphertexts = decoded.sections
+                        syncRuntime.lastSyncedSectionKeyIdentity = await sectionKeyIdentity(
+                            auth.password ? { password: auth.password }
+                                : sessionCred ? { sessionSyncKeyB64: sessionCred.syncKey }
+                                : { deviceKey: sectionKey },
+                            typeof raw.syncSalt === 'string' ? raw.syncSalt : get().syncSaltB64)
+                        fence()
                         syncRuntime.serverSupportsSectioned = true
                         mirrorBlobKeys = auth.password ? { password: auth.password, salt: remoteSyncSalt }
                             : sessionCred ? { sessionSyncKeyB64: sessionCred.syncKey } : { deviceSyncKey: sectionKey }
@@ -3060,6 +3233,7 @@ export const useSyncStore = create<SyncState>()(
                         syncRuntime.lastSyncedSectionHashes = null
                         syncRuntime.lastSyncedSectionSkipHashes = null
                         syncRuntime.lastSyncedSectionCiphertexts = null
+                        syncRuntime.lastSyncedSectionKeyIdentity = null
                         syncRuntime.serverSupportsSectioned = false
                         const payloadStr = raw.compressed ? await decompressSyncPayload(decryptedStr) : decryptedStr
                         fence()

@@ -146,6 +146,137 @@ export async function decryptSectionedEnvelope(envelope: SectionedEnvelope, key:
     return { state, hashes, sections, plaintexts }
 }
 
+// Delta pull wire shape: only changed sections plus the full manifest hashes.
+// Unchanged sections are absent, never emptied.
+export type SectionDeltaEnvelope = { v: 3; format: 'sectioned-delta'; sections: Partial<Record<SectionName, SectionSealed>> }
+
+function validSealedSection(value: unknown): SectionSealed | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const s = value as Record<string, unknown>
+    if (typeof s.ct !== 'string' || !s.ct) return null
+    if (typeof s.hash !== 'string' || !HASH_RE.test(s.hash)) return null
+    if (s.compressed !== undefined && typeof s.compressed !== 'boolean') return null
+    return s as unknown as SectionSealed
+}
+
+function validSectionHashes(value: unknown): Record<SectionName, string> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const record = value as Record<string, unknown>
+    const hashes = {} as Record<SectionName, string>
+    for (const name of SECTION_NAMES) {
+        const hash = record[name]
+        if (typeof hash !== 'string' || !HASH_RE.test(hash)) return null
+        hashes[name] = hash
+    }
+    return hashes
+}
+
+export function parseSectionDeltaEnvelope(value: unknown, hashesValue: unknown): { delta: SectionDeltaEnvelope; hashes: Record<SectionName, string> } | null {
+    if (typeof value !== 'string' || !value) return null
+    let parsed: unknown
+    try { parsed = JSON.parse(value) } catch { return null }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const env = parsed as Record<string, unknown>
+    if (env.v !== 3 || env.format !== 'sectioned-delta') return null
+    const hashes = validSectionHashes(hashesValue)
+    if (!hashes) return null
+    const sections = env.sections
+    if (!sections || typeof sections !== 'object' || Array.isArray(sections)) return null
+    const record = sections as Record<string, unknown>
+    const out: Partial<Record<SectionName, SectionSealed>> = {}
+    for (const name of Object.keys(record)) {
+        if (!(SECTION_NAMES as readonly string[]).includes(name)) return null
+        const section = validSealedSection(record[name])
+        if (!section || section.hash !== hashes[name as SectionName]) return null
+        out[name as SectionName] = section
+    }
+    return { delta: { v: 3, format: 'sectioned-delta', sections: out }, hashes }
+}
+
+// Null on any missing or mismatched cached section: the caller retries full.
+export function mergeSectionDelta(
+    cached: Partial<Record<SectionName, SectionSealed>> | null | undefined,
+    cachedHashes: Partial<Record<SectionName, string>> | null | undefined,
+    delta: { delta: SectionDeltaEnvelope; hashes: Record<SectionName, string> },
+): SectionedEnvelope | null {
+    if (!cached || !cachedHashes) return null
+    const sections = {} as Record<SectionName, SectionSealed>
+    for (const name of SECTION_NAMES) {
+        const incoming = delta.delta.sections[name]
+        if (incoming) { sections[name] = incoming; continue }
+        const local = cached[name]
+        if (!local || !validSealedSection(local)) return null
+        if (local.hash !== delta.hashes[name] || cachedHashes[name] !== delta.hashes[name]) return null
+        sections[name] = local
+    }
+    return { v: 3, format: 'sectioned', sections }
+}
+
+// Compact opt-in header: 8 hashes in SECTION_NAMES order, comma-joined.
+// Null unless every cached ciphertext is present and matches its hash.
+export function sectionHashesHeader(
+    hashes: Partial<Record<SectionName, string>> | null | undefined,
+    ciphertexts: Partial<Record<SectionName, SectionSealed>> | null | undefined,
+): string | null {
+    if (!hashes || !ciphertexts) return null
+    const parts: string[] = []
+    for (const name of SECTION_NAMES) {
+        const hash = hashes[name]
+        const section = ciphertexts[name]
+        if (typeof hash !== 'string' || !HASH_RE.test(hash)) return null
+        if (!section || !validSealedSection(section) || section.hash !== hash) return null
+        parts.push(hash)
+    }
+    return parts.join(',')
+}
+
+// Push-wire reuse: unchanged sections are omitted and named only by hash.
+// The server verifies each omitted hash exists in its section store in-tx.
+export type SectionReuseEnvelope = { v: 3; format: 'sectioned-reuse'; sections: Partial<Record<SectionName, SectionSealed>>; hashes: Record<SectionName, string> }
+
+export function parseSectionReuseEnvelope(value: unknown): SectionReuseEnvelope | null {
+    if (typeof value !== 'string' || !value) return null
+    let parsed: unknown
+    try { parsed = JSON.parse(value) } catch { return null }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const env = parsed as Record<string, unknown>
+    if (env.v !== 3 || env.format !== 'sectioned-reuse') return null
+    const hashes = validSectionHashes(env.hashes)
+    if (!hashes || Object.keys(env.hashes as Record<string, unknown>).length !== SECTION_NAMES.length) return null
+    const sections = env.sections
+    if (!sections || typeof sections !== 'object' || Array.isArray(sections)) return null
+    const record = sections as Record<string, unknown>
+    const out: Partial<Record<SectionName, SectionSealed>> = {}
+    for (const name of Object.keys(record)) {
+        if (!(SECTION_NAMES as readonly string[]).includes(name)) return null
+        const section = validSealedSection(record[name])
+        if (!section || section.hash !== hashes[name as SectionName]) return null
+        out[name as SectionName] = section
+    }
+    return { v: 3, format: 'sectioned-reuse', sections: out, hashes }
+}
+
+// Null unless all 8 certified hashes are valid and at least one section
+// changed; the caller then sends the full sectioned envelope instead.
+export function buildSectionReuseEnvelope(
+    sections: Partial<Record<SectionName, SectionSealed>> | null | undefined,
+    certifiedHashes: Partial<Record<SectionName, string>> | null | undefined,
+): SectionReuseEnvelope | null {
+    if (!sections) return null
+    const certified = validSectionHashes(certifiedHashes)
+    if (!certified) return null
+    const hashes = {} as Record<SectionName, string>
+    const changed: Partial<Record<SectionName, SectionSealed>> = {}
+    for (const name of SECTION_NAMES) {
+        const section = sections[name]
+        if (!section || !validSealedSection(section)) return null
+        hashes[name] = section.hash
+        if (section.hash !== certified[name]) changed[name] = section
+    }
+    if (Object.keys(changed).length === SECTION_NAMES.length) return null
+    return { v: 3, format: 'sectioned-reuse', sections: changed, hashes }
+}
+
 export function changedSections(currentHashes: Record<string, string>, certified: Record<string, string> | null | undefined): SectionName[] {
     if (!certified) return [...SECTION_NAMES]
     return SECTION_NAMES.filter(name => currentHashes[name] !== certified[name])

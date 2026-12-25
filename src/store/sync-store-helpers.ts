@@ -42,6 +42,8 @@ export const syncRuntime = {
     // Local-only skip-normalized hashes for change detection; never sent to or stored by the server.
     lastSyncedSectionSkipHashes: null as Record<string, string> | null,
     lastSyncedSectionCiphertexts: null as Record<string, { ct: string; hash: string; compressed?: boolean }> | null,
+    // Key/salt identity the cached section ciphertexts were sealed under; reuse requires a match.
+    lastSyncedSectionKeyIdentity: null as string | null,
     serverSupportsSectioned: false,
     lastSyncedAccountCount: null as number | null,
     // An account import kept a fresher local credential over the pulled cloud copy;

@@ -52,6 +52,9 @@ server/tests/*
 !server/tests/helpers.js
 !server/tests/postgres-boot.test.js
 !server/tests/db-profile.test.js
+!server/tests/sync-sections-compression.test.js
+!server/tests/sync-delta-pull.test.js
+!server/tests/sync-reuse-push.test.js
 src/**/*.test.ts
 
 # Temporary files

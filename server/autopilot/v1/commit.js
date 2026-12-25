@@ -1,5 +1,6 @@
 import { autopilotDb as db } from '../write-tripwire.js'
 import { encrypt } from '../../crypto.js'
+import { sealListText } from '../../lib/compressed-seal.js'
 import { PRIMARY_KEY } from '../../keys.js'
 import { stableStringify } from '../../lib/stable-stringify.js'
 
@@ -75,7 +76,7 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
             const activeUrlToSave = (hasChanged || !decryptedActiveUrl) ? encrypt(targetActiveUrl, PRIMARY_KEY) : null
             const nextAddonList = reconciledList ?? updatedAddonList
             const addonListToSave = addonListChanged(storedAddonListKey, nextAddonList)
-                ? encrypt(JSON.stringify(nextAddonList), PRIMARY_KEY)
+                ? sealListText(JSON.stringify(nextAddonList))
                 : null
 
             return {
