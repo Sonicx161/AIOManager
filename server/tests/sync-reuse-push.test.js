@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { setupTestEnv, cleanupTestEnv } from './helpers.js'
@@ -93,16 +93,18 @@ before(async () => {
     registerSyncRoutes(app, { watchSections })
     await app.ready()
 
-    // Real compiled TS helpers, bundled with the repo esbuild into a temp dir.
-    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-    tsBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'domino-r3-ts-'))
-    const out = path.join(tsBundleDir, 'sync-sections.bundle.mjs')
-    const esbuildBin = path.join(root, 'node_modules', '.bin', 'esbuild')
-    execFileSync(esbuildBin, [
-        path.join(root, 'src', 'lib', 'sync-sections.ts'),
-        '--bundle', '--platform=node', '--format=esm', `--outfile=${out}`, '--log-level=warning',
-    ], { stdio: 'pipe' })
-    tsHelpers = await import(pathToFileURL(out).href)
+    // Load real TS helpers via Node's built-in type stripper (no root esbuild needed).
+    const libDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/lib')
+    tsBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-reuse-ts-'))
+    const stripTo = (name, rewrite = s => s) => {
+        const src = fs.readFileSync(path.join(libDir, `${name}.ts`), 'utf8')
+        const js = rewrite(stripTypeScriptTypes(src, { mode: 'strip' }))
+        fs.writeFileSync(path.join(tsBundleDir, `${name}.mjs`), js)
+    }
+    stripTo('base64')
+    stripTo('sync-payload-codec', s => s.replace("'./base64.ts'", "'./base64.mjs'"))
+    stripTo('sync-sections', s => s.replace("'./sync-payload-codec'", "'./sync-payload-codec.mjs'"))
+    tsHelpers = await import(pathToFileURL(path.join(tsBundleDir, 'sync-sections.mjs')).href)
 })
 
 after(async () => {
