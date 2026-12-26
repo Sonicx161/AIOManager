@@ -65,7 +65,7 @@ const isValidMetaRows = (rows) => {
     })
 }
 
-export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesVideosFetch }) {
+export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAddonHealthDetailedInternal, seriesVideosFetch }) {
     const manifestCache = createByteBoundedCache({
         maxBytes: MANIFEST_CACHE_MAX_BYTES,
         maxEntries: 5000,
@@ -1841,8 +1841,15 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, seriesV
         }
 
         try {
-            const isOnline = await checkAddonHealthInternal(url, 'Addon Health')
-            return { isOnline, error: isOnline ? undefined : 'Unreachable' }
+            const detailed = checkAddonHealthDetailedInternal ?? (async (u, c) => {
+                const value = await checkAddonHealthInternal(u, c)
+                const isOnline = Boolean(value?.isOnline ?? value?.isHealthy ?? value)
+                return { isOnline, isHealthy: isOnline, failureKind: value?.failureKind }
+            })
+            const result = await detailed(url, 'Addon Health')
+            const isOnline = Boolean(result?.isOnline ?? result?.isHealthy ?? result)
+            const failureKind = !isOnline && (result?.failureKind === 'network' || result?.failureKind === 'http') ? result.failureKind : undefined
+            return { isOnline, error: isOnline ? undefined : 'Unreachable', ...(failureKind ? { failureKind } : {}) }
         } catch (err) {
             fastify.log.error({ category: 'HealthProxy' }, `Failed to check health for ${url}: ${err.message}`)
             reply.status(500);

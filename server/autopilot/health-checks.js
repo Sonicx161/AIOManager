@@ -349,6 +349,20 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
         }, { queueKey, throttleMs: 0 })
     }
 
+    // Failure class for the health route: network means no HTTP answer from the origin.
+    // Anything that got an HTTP answer is http, so one bad path cannot poison sibling paths.
+    const failureKindFor = (outcome) => {
+        if (!outcome) return 'network'
+        const reason = outcome.reason || ''
+        if (reason === 'timeout') return 'network'
+        if (/^status-\d+$/.test(reason) || reason === 'unsafe-redirect') return 'http'
+        if (reason === 'bad-json' || reason === 'no-id' || reason === 'too-large') return 'http'
+        if (NETWORK_ERROR_CODES.includes(reason)) return 'network'
+        if (/^(EAI_|ENOTFOUND$|ECONN|EHOST|ENET|EPIPE|ETIMEDOUT|EPROTO|ERR_TLS|ERR_SSL|CERT_)/.test(reason)) return 'network'
+        if (/(TLS|SSL|CERT)/.test(reason)) return 'network'
+        return outcome.reachable ? 'http' : 'network'
+    }
+
     // The Addon Health route: the shared host verdict (cached up to a minute), then this URL's own manifest.
     const _performHealthCheck = async (url, healthKey, context) => {
         const logRef = urlRef(normalizeAddonUrl(url).toLowerCase())
@@ -356,6 +370,7 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
         const hostDown = host.verdict === VERDICT.DOWN && host.transport
         const manifestOutcome = hostDown ? null : await probeManifest(manifestUrlFor(url), logRef, 1)
         const isHealthy = !!manifestOutcome?.healthy
+        const failureKind = isHealthy ? undefined : (hostDown ? 'network' : failureKindFor(manifestOutcome))
 
         if (hostDown) {
             fastify.log.warn({ category: context }, `[Health] Host ${urlRef(url, 'host')} is unreachable.`)
@@ -376,22 +391,32 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
                 }
             }
         }
-        globalHealthCache.set(healthKey, { isHealthy, latencyMs: host.latencyMs, manifestChecked: true, timestamp: Date.now() })
-        return isHealthy
+        globalHealthCache.set(healthKey, { isHealthy, failureKind, latencyMs: host.latencyMs, manifestChecked: true, timestamp: Date.now() })
+        return { isHealthy, isOnline: isHealthy, failureKind }
     }
 
-    // Autopilot answers from the shared target state; only the Addon Health route reads this URL's manifest.
-    const checkAddonHealthInternal = async (url, context = 'Autopilot') => {
-        if (context === 'Autopilot') return isUsable(await table.check(url))
+    // Detailed form for the Addon Health route; the boolean form below keeps autopilot callers unchanged.
+    const checkAddonHealthDetailedInternal = async (url, context = 'Autopilot') => {
+        if (context === 'Autopilot') {
+            const isOnline = isUsable(await table.check(url))
+            return { isHealthy: isOnline, isOnline, failureKind: undefined }
+        }
         const healthKey = exactKey(manifestUrlFor(url))
         const cached = globalHealthCache.get(healthKey)
-        if (cached && Date.now() - cached.timestamp < HEALTH_CACHE_TTL_MS && cached.manifestChecked) return cached.isHealthy
+        if (cached && Date.now() - cached.timestamp < HEALTH_CACHE_TTL_MS && cached.manifestChecked) {
+            return { isHealthy: cached.isHealthy, isOnline: cached.isHealthy, failureKind: cached.failureKind }
+        }
         const inFlight = healthCheckInFlight.get(healthKey)
         if (inFlight) return inFlight
         const healthPromise = _performHealthCheck(url, healthKey, context)
             .finally(() => { if (healthCheckInFlight.get(healthKey) === healthPromise) healthCheckInFlight.delete(healthKey) })
         healthCheckInFlight.set(healthKey, healthPromise)
         return healthPromise
+    }
+
+    // Autopilot answers from the shared target state; only the Addon Health route reads this URL's manifest.
+    const checkAddonHealthInternal = async (url, context = 'Autopilot') => {
+        return (await checkAddonHealthDetailedInternal(url, context)).isHealthy
     }
 
     const getHealthLatency = (url) => table.peek(url)?.latencyMs ?? globalHealthCache.get(exactKey(manifestUrlFor(url)))?.latencyMs ?? null
@@ -440,5 +465,5 @@ export function createHealthChecker(fastify, { fetch: injectedFetch, now = () =>
         if (Object.keys(counts).length > 0) fastify.log.info({ category: 'Autopilot', fmt: 'ap.health_signals', signals: counts, targets: table.size(), bytes: table.bytes() }, `Health signals this cycle: ${Object.entries(counts).map(([row, n]) => `${row}=${n}`).join(' ')}; targets=${table.size()} bytes=${table.bytes()}`)
     }
 
-    return { checkAddonHealthInternal, getHealthLatency, checkCustomUrlsHealth, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle }
+    return { checkAddonHealthInternal, checkAddonHealthDetailedInternal, getHealthLatency, checkCustomUrlsHealth, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle }
 }

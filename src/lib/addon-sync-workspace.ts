@@ -1,6 +1,5 @@
 // Shared sync-workspace primitives for the AIOStreams / AIOMetadata workspaces.
 // Pure leaf module; addon-specific rules stay in each addon's adapter.
-import { stableStringify } from './stable-stringify.ts'
 
 export type SyncMode = 'full' | 'sections'
 
@@ -13,9 +12,51 @@ export function cloneConfigValue(value: unknown): unknown {
     return cloneConfig({ value }).value
 }
 
+// JSON-semantics deep equal: key order ignored, undefined object keys absent,
+// undefined array slots read as null, NaN reads as null, cycles pair off.
+const ABSENT = Symbol('absent')
+
+function jsonPrimitive(value: unknown): unknown {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return ABSENT
+    if (typeof value === 'number' && Number.isNaN(value)) return null
+    return value
+}
+
+function deepEqualJson(a: unknown, b: unknown, seen: Map<object, Set<object>>): boolean {
+    const pa = jsonPrimitive(a)
+    const pb = jsonPrimitive(b)
+    if (pa === ABSENT || pb === ABSENT) return pa === pb
+    if (pa === null || pb === null || typeof pa !== 'object' || typeof pb !== 'object') return pa === pb
+    const partners = seen.get(pa)
+    if (partners?.has(pb)) return true
+    if (partners) partners.add(pb)
+    else seen.set(pa, new Set([pb]))
+    if (Array.isArray(pa) || Array.isArray(pb)) {
+        if (!Array.isArray(pa) || !Array.isArray(pb) || pa.length !== pb.length) return false
+        for (let i = 0; i < pa.length; i++) {
+            const ea = jsonPrimitive(pa[i])
+            const eb = jsonPrimitive(pb[i])
+            const va = ea === ABSENT ? null : ea
+            const vb = eb === ABSENT ? null : eb
+            if (va === null && vb === null) continue
+            if (!deepEqualJson(va, vb, seen)) return false
+        }
+        return true
+    }
+    const keysA = Object.keys(pa).filter(key => jsonPrimitive((pa as Record<string, unknown>)[key]) !== ABSENT)
+    const keysB = Object.keys(pb).filter(key => jsonPrimitive((pb as Record<string, unknown>)[key]) !== ABSENT)
+    if (keysA.length !== keysB.length) return false
+    for (const key of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(pb, key)) return false
+        if (jsonPrimitive((pb as Record<string, unknown>)[key]) === ABSENT) return false
+        if (!deepEqualJson((pa as Record<string, unknown>)[key], (pb as Record<string, unknown>)[key], seen)) return false
+    }
+    return true
+}
+
 /** Key-sorted comparison so object key order never reads as a change. */
 export function configsDiffer(before: unknown, after: unknown): boolean {
-    return stableStringify(before) !== stableStringify(after)
+    return !deepEqualJson(before, after, new Map())
 }
 
 export function withoutKeys(config: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {

@@ -308,7 +308,7 @@ const bootWorkerLock = !isReadOnlyReplica() && autopilotWorkerEnabled() ? create
 const autopilotEngine = createAutopilotEngine(fastify, reconciler, { workerLock: bootWorkerLock })
 const activityEngine = createActivityEngine(fastify)
 await registerAdminRoutes(fastify, { autopilotEngine, activityEngine, reconciler })
-registerProxyRoutes(fastify, { checkAddonHealthInternal: autopilotEngine.checkAddonHealthInternal })
+registerProxyRoutes(fastify, { checkAddonHealthInternal: autopilotEngine.checkAddonHealthInternal, checkAddonHealthDetailedInternal: autopilotEngine.checkAddonHealthDetailedInternal })
 
 const start = async () => {
     try {

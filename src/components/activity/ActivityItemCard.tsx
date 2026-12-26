@@ -22,6 +22,7 @@ import { useRelativeTimeValue } from '@/hooks/use-relative-time'
 import { LiveProgressBadge, LiveProgressBar } from '@/components/activity/LiveActivityProgress'
 import { progressAnchorMs, TICKS_PER_MILLISECOND } from '@/lib/jellyfin/progress-interpolation'
 import { createIntentPrefetchScheduler, type IntentPrefetchScheduler } from '@/lib/idle-route-preload'
+import { HOVER_INTENT_DELAY_MS, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 
 // App marks are a lazy chunk; the Now badge stays bare until it loads.
 const LazyDeviceGlyph = lazy(() => import('@/components/activity/device-icons').then(module => ({ default: module.DeviceGlyph })))
@@ -89,6 +90,12 @@ async function warmActivityCardDetail(item: ActivityItem): Promise<void> {
         const mediaType = TMDB_TV_CARD_TYPES.has(item.type) ? 'tv' : 'movie'
         jobs.push(import('@/api/metadata/adapters/tmdb').then(m => m.prefetchTmdbDetails(item.tmdbId!, mediaType)).catch(() => null))
     }
+    jobs.push(prefetchActivityDetail({
+        itemId: item.itemId,
+        type: item.type,
+        name: item.name,
+        tmdbId: item.tmdbId,
+    }).catch(() => null))
     await Promise.allSettled(jobs)
 }
 
@@ -212,6 +219,7 @@ export const ActivityItemCard = memo(({
     const intentRef = useRef<IntentPrefetchScheduler | null>(null)
     if (!intentRef.current) {
         intentRef.current = createIntentPrefetchScheduler({
+            delayMs: HOVER_INTENT_DELAY_MS,
             run: () => {
                 const warm = warmStateRef.current
                 if (!warm.onOpenDetail || warm.isBulkMode) return

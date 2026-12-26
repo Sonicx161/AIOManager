@@ -5,11 +5,17 @@ import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { normalizeAddonUrl } from '@/lib/utils'
 import { trace } from '@/lib/trace'
 
+export type HealthFailureKind = 'network' | 'http'
+
 export interface HealthStatus {
   isOnline: boolean
   error?: string
   latencyMs?: number
+  failureKind?: HealthFailureKind
 }
+
+const failureKindOf = (value: unknown): HealthFailureKind | undefined =>
+  value === 'network' || value === 'http' ? value : undefined
 
 export function isLocalOrPrivateUrl(url: string): boolean {
   try {
@@ -68,7 +74,14 @@ async function checkAddonHealthOnce(addonUrl: string): Promise<HealthStatus> {
     })
 
     if (!response.ok) {
-      throw new Error(`Health endpoint returned ${response.status}`)
+      const data = typeof response.json === 'function' ? await response.json().catch(() => null) : null
+      trace('health', 'check-result', { url: addonUrl, isOnline: false, latencyMs: Date.now() - startTime })
+      return {
+        isOnline: false,
+        error: data?.error || `Health endpoint returned ${response.status}`,
+        failureKind: failureKindOf(data?.failureKind ?? data?.errorKind),
+        latencyMs: Date.now() - startTime,
+      }
     }
 
     const data = await response.json()
@@ -76,12 +89,13 @@ async function checkAddonHealthOnce(addonUrl: string): Promise<HealthStatus> {
     return {
       isOnline: Boolean(data?.isOnline),
       error: data?.error,
+      failureKind: failureKindOf(data?.failureKind ?? data?.errorKind),
       latencyMs: Date.now() - startTime,
     }
   } catch (err) {
     if (import.meta.env?.DEV) console.warn('[addon-health] Connection failed:', err instanceof Error ? err.message : String(err))
     trace('health', 'check-result', { url: addonUrl, isOnline: false, latencyMs: Date.now() - startTime })
-    return { isOnline: false, error: 'Connection Failed', latencyMs: Date.now() - startTime }
+    return { isOnline: false, error: 'Connection Failed', failureKind: 'network', latencyMs: Date.now() - startTime }
   } finally {
     clearTimeout(timeoutId)
   }
@@ -97,8 +111,34 @@ export async function checkAllAddonsHealth(
   const budgetExceeded = () => Date.now() - budgetStart > BUDGET_MS
   const results: SavedAddon[] = [...addons]
   const originHealthCache = new Map<string, boolean>()
+  const originFailureCache = new Map<string, HealthStatus>()
+  const inflightByOrigin = new Map<string, Promise<HealthStatus>>()
   const inflightByUrl = new Map<string, Promise<HealthStatus>>()
   const settledByUrl = new Map<string, HealthStatus>()
+
+  const fetchOwn = (addon: SavedAddon, origin: string, urlKey: string): Promise<HealthStatus> => {
+    const promise = checkAddonHealth(addon.installUrl)
+      .then(status => {
+        if (status.isOnline) originHealthCache.set(origin, true)
+        else if (status.failureKind === 'network') originFailureCache.set(origin, status)
+        settledByUrl.set(urlKey, status)
+        if (inflightByUrl.get(urlKey) === promise) inflightByUrl.delete(urlKey)
+        if (inflightByOrigin.get(origin) === promise) inflightByOrigin.delete(origin)
+        return status
+      })
+      .catch((): HealthStatus => {
+        const failed: HealthStatus = { isOnline: false, error: 'Connection Failed', failureKind: 'network' }
+        originFailureCache.set(origin, failed)
+        settledByUrl.set(urlKey, failed)
+        if (inflightByUrl.get(urlKey) === promise) inflightByUrl.delete(urlKey)
+        if (inflightByOrigin.get(origin) === promise) inflightByOrigin.delete(origin)
+        return failed
+      })
+
+    inflightByOrigin.set(origin, promise)
+    inflightByUrl.set(urlKey, promise)
+    return promise
+  }
 
   const checkOnce = (addon: SavedAddon): Promise<HealthStatus> => {
     const urlKey = normalizeAddonUrl(addon.installUrl)
@@ -123,22 +163,25 @@ export async function checkAllAddonsHealth(
       return Promise.resolve(fast)
     }
 
-    const promise = checkAddonHealth(addon.installUrl)
-      .then(status => {
-        if (status.isOnline) originHealthCache.set(origin, true)
-        settledByUrl.set(urlKey, status)
-        inflightByUrl.delete(urlKey)
-        return status
-      })
-      .catch((): HealthStatus => {
-        const failed: HealthStatus = { isOnline: false, error: 'Connection Failed' }
-        settledByUrl.set(urlKey, failed)
-        inflightByUrl.delete(urlKey)
-        return failed
-      })
+    // Only network failures poison an origin; http and legacy failures stay per path.
+    const originFailure = originFailureCache.get(origin)
+    if (originFailure) {
+      settledByUrl.set(urlKey, originFailure)
+      return Promise.resolve(originFailure)
+    }
 
-    inflightByUrl.set(urlKey, promise)
-    return promise
+    const originInflight = inflightByOrigin.get(origin)
+    if (originInflight) {
+      return originInflight.then(status => {
+        if (status.isOnline || status.failureKind === 'network') {
+          settledByUrl.set(urlKey, status)
+          return status
+        }
+        return fetchOwn(addon, origin, urlKey)
+      })
+    }
+
+    return fetchOwn(addon, origin, urlKey)
   }
 
   let nextIndex = 0

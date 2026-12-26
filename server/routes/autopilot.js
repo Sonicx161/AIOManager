@@ -623,6 +623,29 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         return response
     }
 
+    // One credentials fetch + map replaces the per-rule correlated subquery.
+    // ORDER BY updated_at DESC with first-wins keeps the old LIMIT 1 pick.
+    const attachConnectionTypes = async (rules, accountIds, authUser) => {
+        for (const rule of rules || []) rule.connection_type = null
+        if (!rules?.length || !accountIds?.length) return
+        const placeholders = accountIds.map((_, i) => `$${i + 2}`).join(',')
+        const rows = await db.query(
+            `SELECT sync_user, account_id, connection_id, credential_type FROM server_credentials
+             WHERE sync_user = $1 AND account_id IN (${placeholders}) AND connection_id IS NOT NULL
+             ORDER BY updated_at DESC`,
+            [authUser, ...accountIds]
+        )
+        const byKey = new Map()
+        for (const row of rows || []) {
+            const key = `${row.sync_user}\u0000${row.account_id}\u0000${row.connection_id}`
+            if (!byKey.has(key)) byKey.set(key, row.credential_type)
+        }
+        for (const rule of rules) {
+            if (rule.connection_id == null) continue
+            rule.connection_type = byKey.get(`${authUser}\u0000${rule.account_id}\u0000${rule.connection_id}`) ?? null
+        }
+    }
+
     const loadStoredAddonList = async (id, ownerSyncUser) => {
         try {
             const row = await autopilotDb.get('SELECT addon_list FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, ownerSyncUser])
@@ -1005,15 +1028,15 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const readToken = beginRuleCacheRead?.()
         try {
             const rules = await db.query(`
-                SELECT r.id, r.updated_at, r.priority_chain, r.active_url, r.webhook_url, r.notify_enabled, r.is_active, r.is_automatic,
+                SELECT r.id, r.updated_at, r.account_id, r.priority_chain, r.active_url, r.webhook_url, r.notify_enabled, r.is_active, r.is_automatic,
                        COALESCE(s.last_check, r.last_check) AS last_check,
                        COALESCE(s.stabilization, r.stabilization) AS stabilization,
-                       (SELECT c.credential_type FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id AND c.connection_id = r.connection_id AND c.connection_id IS NOT NULL ORDER BY c.updated_at DESC LIMIT 1) AS connection_type,
                        r.name, r.cooldown_ms, r.custom_check_urls, r.message_template, r.platform, r.connection_id, r.connection_generation, CASE WHEN r.auth_key IS NOT NULL AND r.auth_key <> '' THEN 1 ELSE 0 END AS has_key, CASE WHEN r.auth_key IS NULL AND r.connection_id IS NULL THEN 1 ELSE 0 END AS unmonitored
                 FROM autopilot_rules r
                 LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
                 WHERE r.account_id = $1 AND r.owner_sync_user = $2
             `, [accountId, authUser])
+            await attachConnectionTypes(rules, [accountId], authUser)
 
             return buildAutopilotStates(rules, maskContext(accountId), readToken)
         } catch (err) {
@@ -1595,13 +1618,13 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                 `SELECT r.id, r.updated_at, r.account_id, r.priority_chain, r.active_url, r.webhook_url, r.notify_enabled, r.is_active, r.is_automatic,
                         COALESCE(s.last_check, r.last_check) AS last_check,
                         COALESCE(s.stabilization, r.stabilization) AS stabilization,
-                        (SELECT c.credential_type FROM server_credentials c WHERE c.sync_user = r.owner_sync_user AND c.account_id = r.account_id AND c.connection_id = r.connection_id AND c.connection_id IS NOT NULL ORDER BY c.updated_at DESC LIMIT 1) AS connection_type,
                         r.name, r.cooldown_ms, r.custom_check_urls, r.message_template, r.platform, r.connection_id, r.connection_generation, CASE WHEN r.auth_key IS NULL AND r.connection_id IS NULL THEN 1 ELSE 0 END AS unmonitored
                  FROM autopilot_rules r
                  LEFT JOIN autopilot_rule_stats s ON s.rule_id = r.id
                  WHERE r.owner_sync_user = $1 AND r.account_id IN (${placeholders})`,
                 [authUser, ...accountIds]
             )
+            await attachConnectionTypes(rules, accountIds, authUser)
 
             const allRules = rules || []
             const totalCount = allRules.length

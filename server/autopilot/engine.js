@@ -70,7 +70,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     // Probes default to the connect-time guarded transport; an injected deps.fetch (golden harness) replaces it.
     // Pings get two thirds of the recheck interval; an overdue ping defers to the next cycle.
     const healthPingBudgetMs = deps.healthPingBudgetMs ?? Math.min(Math.floor(RULE_RECHECK_MS * 2 / 3), AUTOPILOT_CYCLE_BUDGET_MS)
-    const { checkAddonHealthInternal, getHealthLatency, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle } = (deps.createHealthChecker ?? createHealthChecker)(fastify, {
+    const { checkAddonHealthInternal, checkAddonHealthDetailedInternal, getHealthLatency, memberStatus, beginProbeCycle, endProbeCycle, activateProbeTargets, settleProbeCycle } = (deps.createHealthChecker ?? createHealthChecker)(fastify, {
         fetch: deps.fetch, now: nowMs, pingBudgetMs: healthPingBudgetMs,
         onTargetChange: dirtyIndex.observeTarget,
         ...(deps.healthRetryDelayMs != null ? { retryDelayMs: deps.healthRetryDelayMs } : {}),
@@ -146,6 +146,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     return {
         normalizeAddonUrl,
         checkAddonHealthInternal,
+        checkAddonHealthDetailedInternal,
         getHealthLatency,
         decryptRuleField,
         beginRuleCacheRead: ruleCache.beginRead,

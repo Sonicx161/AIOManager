@@ -7,6 +7,8 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { pressable, PRESSABLE_FOCUS } from '@/components/metrics/pressable'
 import { cn, maskedInitial } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
+import { createIntentPrefetchScheduler } from '@/lib/idle-route-preload'
+import { HOVER_INTENT_DELAY_MS, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 
 const GridModeContext = createContext(false)
 
@@ -63,6 +65,16 @@ export const ContentRailCard = memo(function ContentRailCard({
 }: ContentRailCardProps) {
     const isGrid = useContext(GridModeContext)
     const privacyLevel = useUIStore(s => (s.isPrivacyModeEnabled ? s.privacyLevelNames : 0))
+    const intentRef = useRef<ReturnType<typeof createIntentPrefetchScheduler> | null>(null)
+    if (!intentRef.current) {
+        intentRef.current = createIntentPrefetchScheduler({
+            delayMs: HOVER_INTENT_DELAY_MS,
+            run: () => {
+                if (itemId) void prefetchActivityDetail({ itemId, type: itemType, name: title }).catch(() => {})
+            },
+        })
+    }
+    useEffect(() => () => { intentRef.current?.cancel() }, [])
 
     return (
         <m.div
@@ -76,6 +88,10 @@ export const ContentRailCard = memo(function ContentRailCard({
                 isGrid ? 'w-full' : 'w-32 shrink-0 sm:w-36'
             )}
             {...(onClick ? pressable(onClick, title) : {})}
+            onPointerEnter={(e) => { if (e.pointerType === 'mouse') intentRef.current?.enter() }}
+            onPointerLeave={() => intentRef.current?.leave()}
+            onFocus={() => intentRef.current?.enter()}
+            onBlur={() => intentRef.current?.leave()}
         >
             <div data-theme-part="card" className="relative aspect-[2/3] w-full overflow-hidden rounded-2xl border border-[color:var(--chrome-line)] bg-muted shadow-md transition-all duration-200 group-hover:border-primary/40 group-hover:shadow-xl">
                 <Poster

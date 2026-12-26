@@ -1,5 +1,8 @@
+import { useEffect, useRef } from 'react'
 import { m } from 'framer-motion'
 import { Check, PlayCircle, X } from 'lucide-react'
+import { createIntentPrefetchScheduler } from '@/lib/idle-route-preload'
+import { HOVER_INTENT_DELAY_MS, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 import { Poster } from '@/components/common/Poster'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { PlatformSourceBadge } from '@/components/activity/PlatformSourceBadge'
@@ -20,6 +23,14 @@ interface UpNextCardProps {
 }
 
 export function UpNextCard({ item, account, watcherName, peerLabel, index, preferredPoster, onOpen, onDismiss }: UpNextCardProps) {
+    const intentRef = useRef<ReturnType<typeof createIntentPrefetchScheduler> | null>(null)
+    if (!intentRef.current) {
+        intentRef.current = createIntentPrefetchScheduler({
+            delayMs: HOVER_INTENT_DELAY_MS,
+            run: () => { void prefetchActivityDetail({ itemId: item.itemId, type: item.type, name: item.name, tmdbId: item.tmdbId }).catch(() => {}) },
+        })
+    }
+    useEffect(() => () => { intentRef.current?.cancel() }, [])
     const progress = Math.round(item.progress)
     const isWatchedCompleted = progress >= 100
     const isEpisode = (item.type === 'series' || item.type === 'anime') && item.episode !== undefined && !episodeIsShowNumber(item)
@@ -38,6 +49,10 @@ export function UpNextCard({ item, account, watcherName, peerLabel, index, prefe
             transition={{ delay: index * 0.04, duration: 0.25, ease: 'easeOut' }}
             className="group relative w-[16.5rem] shrink-0 cursor-pointer sm:w-60"
             onClick={onOpen}
+            onPointerEnter={(e) => { if (e.pointerType === 'mouse') intentRef.current?.enter() }}
+            onPointerLeave={() => intentRef.current?.leave()}
+            onFocus={() => intentRef.current?.enter()}
+            onBlur={() => intentRef.current?.leave()}
         >
             <button
                 type="button"

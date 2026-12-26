@@ -55,6 +55,21 @@ export function accountMetaOf(accounts: WatchHistoryInput['accounts']): Map<stri
 
 export const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
 
+/** Every colon-delimited prefix of every key, plus each key itself. */
+export function buildDeletedPrefixSet(deletedKeys: Iterable<string>): Set<string> {
+    const prefixes = new Set<string>()
+    for (const key of deletedKeys) {
+        prefixes.add(key)
+        for (let i = key.indexOf(':'); i >= 0; i = key.indexOf(':', i + 1)) prefixes.add(key.slice(0, i))
+    }
+    return prefixes
+}
+
+/** True when a scope:itemId prefix equals a tombstone key or precedes one at a colon. */
+export function deletedPrefixHas(prefixes: Set<string>, ctx: string, itemId: string, canonicalId: string): boolean {
+    return prefixes.has(`${ctx}:${itemId}`) || prefixes.has(`${ctx}:${canonicalId}`)
+}
+
 const railMs = (value: number | Date): number => (value instanceof Date ? value.getTime() : value)
 
 // One scope-local row before the global chronological merge.
@@ -533,10 +548,12 @@ export function deriveWatchScope(
 
         const deletedKeys = Object.keys(deletedEventKeys)
         const hasTombstones = deletedKeys.length > 0
+        // Lazy prefix set: exact equivalent of the old per-key scan, built on first use.
+        let deletedPrefixes: Set<string> | undefined
         const removedShowDeleted = (ctx: string, itemId: string) => {
             if (!hasTombstones) return false
-            const ids = new Set([itemId, canonicalEpisodeIdentity(itemId, undefined, undefined, undefined, 'movie')])
-            return deletedKeys.some(key => [...ids].some(id => key === `${ctx}:${id}` || key.startsWith(`${ctx}:${id}:`)))
+            deletedPrefixes ??= buildDeletedPrefixSet(deletedKeys)
+            return deletedPrefixHas(deletedPrefixes, ctx, itemId, canonicalEpisodeIdentity(itemId, undefined, undefined, undefined, 'movie'))
         }
         let titlesWithArchivedTime: Set<string> | undefined
         const hasArchivedTime = (item: ActivityItem) => {

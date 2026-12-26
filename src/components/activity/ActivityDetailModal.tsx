@@ -11,6 +11,8 @@ import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
 import { fetchCinemetaDetailResult, clearCinemetaTransientBackoff } from '@/lib/cinemeta-cache'
 import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata } from '@/lib/activity-detail-metadata'
+import { buildActivityDetailKey, getActivityDetailCached, getDetailFromCache, putDetailToCache } from '@/lib/activity-detail-cache'
+import { bundleToCinemetaMeta, fetchServerActivityDetail, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 import { buildActivityDetailBase, buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
 import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, findTmdbByExternalId, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbDetailsAsMetaResult } from '@/api/metadata/adapters/tmdb'
@@ -497,6 +499,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     const [heroReadySrc, setHeroReadySrc] = useState<string | null>(null)
     const [loading, setLoading] = useState(false)
     const [failed, setFailed] = useState(false)
+    const [retryingDetail, setRetryingDetail] = useState(false)
     const [descExpanded, setDescExpanded] = useState(false)
     const [trailer, setTrailer] = useState<TrailerResult | null>(null)
     const [providerRatings, setProviderRatings] = useState<ProviderRating[]>([])
@@ -1259,6 +1262,24 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         setTrailer(null)
         setProviderRatings([])
         setSeriesTmdbId(null)
+        setRetryingDetail(false)
+
+        // Instant SWR paint: show the cached detail first, then let the live
+        // paths below (and the server SWR endpoint) progressively hydrate it.
+        const swrKey = buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type })
+        const paintCached = (cachedMeta: CinemetaMeta | null | undefined) => {
+            if (!active || !hasUsableDetailMeta(cachedMeta)) return
+            setMeta(prev => mergeDetailMetaFromCinemeta(prev, cachedMeta))
+            setFailed(false)
+        }
+        paintCached(getDetailFromCache(swrKey)?.value.meta)
+        void getActivityDetailCached(swrKey).then(cached => paintCached(cached?.value.meta)).catch(() => {})
+        void prefetchActivityDetail({
+            itemId: renderItem.itemId,
+            type: renderItem.type,
+            name: renderItem.name,
+            year: typeof renderItem.year === 'number' ? renderItem.year : undefined,
+        }).then(cached => paintCached(cached?.value.meta)).catch(() => {})
 
         const parsedItemId = parseDetailItemId(renderItem.itemId)
         const cleanImdbId = parsedItemId.kind === 'imdb' ? parsedItemId.imdbId : null
@@ -1591,6 +1612,38 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
         return () => { active = false; cleanupAbort.abort(); cinemetaAbort.abort() }
     }, [open, renderItem])
+
+    // Persist whatever usable detail landed so the next open paints instantly.
+    useEffect(() => {
+        if (!open || !hasUsableDetailMeta(meta) || !renderItem?.itemId) return
+        void putDetailToCache(buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type }), { meta: meta as CinemetaMeta }).catch(() => {})
+    }, [open, meta, renderItem?.itemId, renderItem?.type])
+
+    const handleRetryDetail = useCallback(async () => {
+        if (!renderItem?.itemId || retryingDetail) return
+        setRetryingDetail(true)
+        try {
+            const bundle = await fetchServerActivityDetail(
+                {
+                    itemId: renderItem.itemId,
+                    type: renderItem.type,
+                    name: renderItem.name,
+                    year: typeof renderItem.year === 'number' ? renderItem.year : undefined,
+                },
+                { fresh: true },
+            )
+            const freshMeta = bundleToCinemetaMeta(bundle)
+            if (freshMeta) {
+                setMeta(prev => mergeDetailMetaFromTmdb(prev, freshMeta))
+                setFailed(false)
+                void putDetailToCache(buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type }), { meta: freshMeta, bundle }).catch(() => {})
+            }
+        } catch {
+            /* keep the existing fallback banner */
+        } finally {
+            setRetryingDetail(false)
+        }
+    }, [renderItem, retryingDetail])
 
     const cast = useMemo(() => getCast(meta), [meta])
     const crew = useMemo(() => getCrew(meta), [meta])
@@ -2442,8 +2495,17 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
                                 {/* Metadata unavailable notice */}
                                 {failed && !loading && !hasUsableDetailMeta(meta) && (
-                                    <div data-theme-part="panel" data-theme-tone="status" className="rounded-xl border border-warning/25 bg-warning/10 px-3 py-2.5 text-xs text-warning">
-                                        Detailed metadata unavailable. Showing basic info.
+                                    <div data-theme-part="panel" data-theme-tone="status" className="flex items-center gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2.5 text-xs text-warning">
+                                        <span className="flex-1">Detailed metadata unavailable. Showing basic info.</span>
+                                        <button
+                                            type="button"
+                                            data-theme-part="button"
+                                            onClick={() => void handleRetryDetail()}
+                                            disabled={retryingDetail}
+                                            className="inline-flex min-h-[28px] flex-none items-center rounded-full border border-warning/40 px-2.5 text-[11px] font-semibold text-warning transition-opacity hover:opacity-80 disabled:opacity-50"
+                                        >
+                                            {retryingDetail ? 'Retrying...' : 'Retry'}
+                                        </button>
                                     </div>
                                 )}
 

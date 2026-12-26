@@ -1303,6 +1303,28 @@ export async function applyDatabaseSchema(fastify) {
         `CREATE INDEX IF NOT EXISTS idx_cinemeta_meta_cache_fetched ON cinemeta_meta_cache (fetched_at)`,
     ], ['imdb_id', 'media_type', 'status', 'payload', 'fetched_at'], null, ['imdb_id', 'media_type'])
 
+    // Shared SWR cache for aggregated activity detail/reviews bundles; keep DDL in sync with migrations/009_metadata_detail_cache.sql.
+    await ensureTable('metadata_detail_cache', `CREATE TABLE IF NOT EXISTS metadata_detail_cache (
+            cache_key TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            fetched_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL,
+            stale_until BIGINT NOT NULL,
+            updated_at BIGINT NOT NULL
+        );`, [
+        `CREATE INDEX IF NOT EXISTS idx_metadata_detail_cache_stale ON metadata_detail_cache (stale_until)`,
+        `CREATE INDEX IF NOT EXISTS idx_metadata_detail_cache_updated ON metadata_detail_cache (updated_at)`,
+    ], ['cache_key', 'kind', 'payload_json', 'fetched_at', 'expires_at', 'stale_until', 'updated_at'], {
+        cache_key: `ALTER TABLE metadata_detail_cache ADD COLUMN cache_key TEXT NOT NULL DEFAULT ''`,
+        kind: `ALTER TABLE metadata_detail_cache ADD COLUMN kind TEXT NOT NULL DEFAULT ''`,
+        payload_json: `ALTER TABLE metadata_detail_cache ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''`,
+        fetched_at: `ALTER TABLE metadata_detail_cache ADD COLUMN fetched_at BIGINT NOT NULL DEFAULT 0`,
+        expires_at: `ALTER TABLE metadata_detail_cache ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0`,
+        stale_until: `ALTER TABLE metadata_detail_cache ADD COLUMN stale_until BIGINT NOT NULL DEFAULT 0`,
+        updated_at: `ALTER TABLE metadata_detail_cache ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0`,
+    }, ['cache_key'])
+
     // Remembered-device credentials; keep DDL in sync with migrations/003_device_credentials.sql.
     const deviceCredentialsDdl = db.type === 'postgres'
         ? `CREATE TABLE IF NOT EXISTS device_credentials (

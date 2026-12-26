@@ -11,7 +11,7 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "generate-openapi": "node scripts/generate-openapi.js",
-    "test:smoke": "node --test --test-concurrency=1 tests/*.test.js",
+    "test:smoke": "node scripts/test-smoke.mjs",
     "gen:env": "node scripts/generate-env-example.js",
     "db:profile": "node scripts/db-profile.mjs",
     "admin:hash": "node scripts/admin-hash.js"
