@@ -3,6 +3,8 @@ import { useAddonStore } from '@/store/addonStore'
 import { useToast } from '@/hooks/use-toast'
 import { isNewerVersion, getTimeAgo } from '@/lib/utils'
 import { describeManifestChanges } from '@/lib/addon-manifest-diff'
+import { formatLatencyMs } from '@/components/addons/addon-card-helpers'
+import { scheduleUndoable, useIsUndoPending } from '@/lib/undo-action'
 import type { SavedAddon, SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import type { AddonDescriptor } from '@/types/addon'
 
@@ -21,19 +23,24 @@ export function useSavedAddonActions({ savedAddon, latestVersion, manifestChange
     const [showDetails, setShowDetails] = useState(false)
     const [showDeleteDialog, setShowDeleteDialog] = useState(false)
     const [updating, setUpdating] = useState(false)
+    const isDeletePending = useIsUndoPending('saved-addon-delete', savedAddon.id)
 
     const hasVersionUpdate = latestVersion ? isNewerVersion(savedAddon.manifest.version, latestVersion) : false
     const hasManifestShapeChange = !!manifestChange?.hasManifestShapeChange
     const hasUpdate = hasVersionUpdate || hasManifestShapeChange
     const manifestChangeLabel = manifestChange ? describeManifestChanges(manifestChange) : ''
 
+    // Undo window: hide now, commit only when the toast expires.
+    // Cancelling releases the pending flag and the card reappears unchanged.
     const handleConfirmDelete = async () => {
-        try {
-            await deleteSavedAddon(savedAddon.id)
-            setShowDeleteDialog(false)
-        } catch (error) {
-            if (import.meta.env.DEV) console.error('Failed to delete saved addon:', error)
-        }
+        setShowDeleteDialog(false)
+        if (isDeletePending) return
+        scheduleUndoable({
+            scope: 'saved-addon-delete',
+            ids: [savedAddon.id],
+            title: `Deleting ${savedAddon.name}`,
+            commit: () => deleteSavedAddon(savedAddon.id),
+        })
     }
 
     const handleCopyUrl = (e: React.MouseEvent) => {
@@ -63,10 +70,11 @@ export function useSavedAddonActions({ savedAddon, latestVersion, manifestChange
     const getHealthTooltip = () => {
         if (!savedAddon.health) return 'Health not checked'
         const status = savedAddon.health.isOnline ? 'Online' : 'Offline'
+        const latency = formatLatencyMs(savedAddon.health.latencyMs)
         const error = savedAddon.health.error ? ` (${savedAddon.health.error})` : ''
         const lastChecked = new Date(savedAddon.health.lastChecked)
         const timeAgo = getTimeAgo(lastChecked)
-        return `${status}${error}\nLast checked: ${timeAgo}`
+        return `${status}${latency ? ` · ${latency}` : ''}${error}\nLast checked: ${timeAgo}`
     }
 
     return {
@@ -80,6 +88,7 @@ export function useSavedAddonActions({ savedAddon, latestVersion, manifestChange
         hasManifestShapeChange,
         manifestChangeLabel,
         handleConfirmDelete,
+        isDeletePending,
         handleCopyUrl,
         handleUpdate,
         handleReplaceUrl,

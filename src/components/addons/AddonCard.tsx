@@ -5,6 +5,7 @@ import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
 import { DeployToAllConfirm } from '@/components/addons/DeployToAllConfirm'
 import { createDeployToAllGate, deployToAllCopy, deployToAllResult, deployToAllTargets, newDeployToastId, runDeployToAll, visibleDeployRequest, type DeployRequest } from '@/lib/deploy-to-all'
 import { isUndoPending, scheduleUndoable, useIsUndoPending } from '@/lib/undo-action'
+import { copyToClipboard as copyText } from '@/lib/clipboard'
 import { AddonIcon } from '@/components/ui/addon-icon'
 import {
   Dialog,
@@ -39,7 +40,7 @@ import { getHostnameIdentifier } from '@/lib/addon-identifier'
 import { useProfileStore } from '@/store/profileStore'
 import { useUIStore } from '@/store/uiStore'
 import { AddonDescriptor } from '@/types/addon'
-import { Copy, List, Pencil, Trash2, MoreVertical, Download, Shield, EyeOff, Loader2, Star, ArrowRightLeft, BadgeCheck, Bandage, ArrowUpCircle } from 'lucide-react'
+import { Copy, List, Pencil, Trash2, MoreVertical, Download, Shield, EyeOff, Loader2, Star, ArrowRightLeft, BadgeCheck, Bandage, ArrowUpCircle, Link2 } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -162,6 +163,7 @@ interface AddonCardProps {
   manifestChange?: SavedAddonManifestChangeSummary | null
   isOnline?: boolean
   healthError?: string
+  healthLatencyMs?: number
   loading?: boolean
   loader?: boolean
   isSelectionMode?: boolean
@@ -317,6 +319,7 @@ export const AddonCard = React.memo(function AddonCard({
   manifestChange,
   isOnline,
   healthError,
+  healthLatencyMs,
   loading,
   isSelectionMode,
   isSelected,
@@ -860,7 +863,7 @@ export const AddonCard = React.memo(function AddonCard({
   const configureHidden = !!addon.metadata?.hideConfigure || (isCinemeta && addon.manifest?.behaviorHints?.configurable !== true)
   const propertySummary = addonPropertySummary({ official: isCinemeta, patched: isPatched, protected: !!addon.flags?.protected, configureHidden })
   const apRole = autopilotRole({ isPrimary, isPrimaryPaused, failoverPrimaryName, failoverPaused })
-  const health = isOnline === undefined ? null : addonHealthStatus(isOnline, healthError)
+  const health = isOnline === undefined ? null : addonHealthStatus(isOnline, healthError, healthLatencyMs)
   const noteLine = notePreview(addon.note)
   const noteAddonName = addon.metadata?.customName || addon.manifest.name || 'Addon'
   const menuTriggerClass = '-mr-1 h-8 w-7 shrink-0 rounded-full p-0 max-sm:-mr-2 max-sm:h-11 max-sm:w-11 text-muted-foreground hover:bg-muted/45 hover:text-foreground'
@@ -937,6 +940,10 @@ export const AddonCard = React.memo(function AddonCard({
       <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); setPickerMode('clone'); setShowAccountPicker(true); }} disabled={isActionLoading}>
         <Copy className="h-4 w-4" />
         Clone
+      </DropdownMenuItem>
+      <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); void copyText(addon.transportUrl).then((ok) => { if (!ok) { toast({ title: 'Copy failed', description: 'Could not copy the manifest URL.', variant: 'destructive' }); return } toast({ title: 'Manifest URL copied', description: 'Addon manifest URL copied to clipboard.' }) }); }}>
+        <Link2 className="h-4 w-4" />
+        Copy manifest URL
       </DropdownMenuItem>
       <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleDeployToAll(); }} disabled={isActionLoading}>
         <Download className="h-4 w-4" />

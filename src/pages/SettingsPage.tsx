@@ -422,6 +422,7 @@ export function SettingsPage() {
     const [isClearingCache, setIsClearingCache] = useState(false)
 
     const [exporting, setExporting] = useState(false)
+    const [safetyExporting, setSafetyExporting] = useState(false)
     const [importing, setImporting] = useState(false)
     const [pendingImport, setPendingImport] = useState<PendingImport | null>(null)
     const [importAccountMode, setImportAccountMode] = useState<'merge' | 'restore'>('merge')
@@ -545,24 +546,41 @@ export function SettingsPage() {
         setShowExportDialog(true)
     }
 
+    const downloadBackupJson = (json: string) => {
+        const blob = new Blob([json], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const now = new Date()
+        const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
+
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `AIOManager-Backup-${timestamp}.json`
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(url)
+    }
+
+    // Full current-state copy before an import; the preview dialog stays open.
+    const handleDownloadSafetyCopy = async () => {
+        setSafetyExporting(true)
+        try {
+            const json = await exportAccounts(true, new Set(BACKUP_SECTIONS.map(s => s.key)))
+            downloadBackupJson(json)
+            toast({ title: 'Safety copy downloaded', description: 'Your current data was saved as a backup file.' })
+        } catch (error) {
+            if (import.meta.env.DEV) console.error('Safety export failed:', error)
+            toast({ variant: 'destructive', title: 'Export Failed', description: 'Could not download a safety copy.' })
+        } finally {
+            setSafetyExporting(false)
+        }
+    }
+
     const handleConfirmExport = async () => {
         setExporting(true)
         try {
             const json = await exportAccounts(true, exportSections)
-
-            const blob = new Blob([json], { type: 'application/json' })
-            const url = URL.createObjectURL(blob)
-            const now = new Date()
-            const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
-
-            const a = document.createElement('a')
-            a.href = url
-            a.download = `AIOManager-Backup-${timestamp}.json`
-            document.body.appendChild(a)
-            a.click()
-            document.body.removeChild(a)
-            URL.revokeObjectURL(url)
-
+            downloadBackupJson(json)
             toast({ title: 'Export Complete', description: 'Data downloaded.' })
             setShowExportDialog(false)
         } catch (error) {
@@ -1164,16 +1182,28 @@ export function SettingsPage() {
                             )}
                         </div>
                     )}
-                    <AlertDialogFooter>
-                        <AlertDialogCancel disabled={importing}>Cancel</AlertDialogCancel>
+                    <AlertDialogFooter className="flex flex-col-reverse gap-3 px-4 pb-4 pt-0 sm:flex-row sm:items-center sm:justify-between [&_button]:w-full sm:[&_button]:w-auto">
                         <Button
                             type="button"
-                            onClick={handleConfirmImport}
-                            disabled={importing || importSections.size === 0}
-                            className="h-11 rounded-full"
+                            variant="outline"
+                            onClick={handleDownloadSafetyCopy}
+                            disabled={importing || safetyExporting}
+                            className="surface-raised phone-target h-11 rounded-full gap-2"
                         >
-                            {importing ? 'Importing...' : importAccountMode === 'restore' && importSections.has('accounts') && pendingImport?.preview.hasAccounts ? `Restore ${pendingImport.preview.counts.accounts} Accounts` : 'Import Backup'}
+                            <Download className="h-4 w-4" />
+                            {safetyExporting ? 'Downloading...' : 'Download current backup first'}
                         </Button>
+                        <div className="flex w-full flex-col-reverse gap-3 sm:w-auto sm:flex-row sm:items-center">
+                            <AlertDialogCancel disabled={importing} className="phone-target">Cancel</AlertDialogCancel>
+                            <Button
+                                type="button"
+                                onClick={handleConfirmImport}
+                                disabled={importing || importSections.size === 0}
+                                className="phone-target h-11 rounded-full"
+                            >
+                                {importing ? 'Importing...' : importAccountMode === 'restore' && importSections.has('accounts') && pendingImport?.preview.hasAccounts ? `Restore ${pendingImport.preview.counts.accounts} Accounts` : 'Import Backup'}
+                            </Button>
+                        </div>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

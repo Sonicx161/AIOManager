@@ -59,6 +59,7 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
         hasManifestShapeChange,
         manifestChangeLabel,
         handleConfirmDelete,
+        isDeletePending,
         handleCopyUrl,
         handleUpdate,
         handleReplaceUrl,
@@ -78,6 +79,8 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
             onLongPress(savedAddon.id)
         }
     })
+
+    if (isDeletePending) return null
 
     return (
         <>

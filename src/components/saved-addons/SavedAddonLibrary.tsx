@@ -9,6 +9,7 @@ import { useUIStore } from '@/store/uiStore'
 import { useAccountStore } from '@/store/accountStore'
 import { LibraryReorderDialog } from './LibraryReorderDialog'
 import { sortSavedAddons } from '@/lib/library-sort'
+import { findAddonDuplicates, formatAddonDuplicateHit } from '@/lib/addon-duplicate'
 
 import {
   User,
@@ -511,6 +512,25 @@ export function SavedAddonLibrary() {
     }
   }
 
+  const duplicateNotices = useMemo(() => {
+    const urls = addUrl.split(/\n/).map(u => u.trim()).filter(Boolean)
+    if (urls.length === 0) return []
+    const profileNames = Object.fromEntries(profiles.map(p => [p.id, p.name]))
+    const currentProfileId = selectedProfileId !== 'unassigned' ? selectedProfileId : null
+    const notices = new Set<string>()
+    for (const url of urls) {
+      for (const hit of findAddonDuplicates(url, {
+        savedAddons: Object.values(library),
+        accounts,
+        profileNames,
+        currentLibraryProfileId: currentProfileId,
+      })) {
+        notices.add(formatAddonDuplicateHit(hit))
+      }
+    }
+    return Array.from(notices).slice(0, 3)
+  }, [addUrl, library, accounts, profiles, selectedProfileId])
+
   const addDialogSeen = useEverTrue(showAddDialog)
   const bulkEditSeen = useEverTrue(showBulkEditDialog)
   const tagManagerSeen = useEverTrue(showTagManager)
@@ -862,6 +882,7 @@ export function SavedAddonLibrary() {
               allTags={allTags}
               addError={addError}
               adding={adding}
+              duplicateNotices={duplicateNotices}
               onAdd={handleAddAddon}
             />
           </Suspense>
@@ -903,7 +924,7 @@ export function SavedAddonLibrary() {
           open={showBulkDeleteConfirmation}
           onOpenChange={setShowBulkDeleteConfirmation}
           title={`Delete ${selectedIds.size} Saved Addon${selectedIds.size !== 1 ? 's' : ''}?`}
-          description={`This will permanently delete ${selectedIds.size !== 1 ? 'these addons' : 'this addon'} from your library. This action cannot be undone.`}
+          description={`Delete ${selectedIds.size !== 1 ? 'these addons' : 'this addon'} from your library? You can undo right after confirming.`}
           confirmText="Delete"
           isDestructive={true}
           onConfirm={handleBulkDelete}

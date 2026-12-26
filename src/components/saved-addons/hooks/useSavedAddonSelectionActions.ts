@@ -6,6 +6,7 @@ import type { SavedAddon } from '@/types/saved-addon'
 import { describeDeployFailure, describeDeployOutcomes, getDeploymentSummary } from '@/lib/deploy-summary'
 import { maskAccountLabel } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
+import { scheduleUndoable } from '@/lib/undo-action'
 
 interface BulkEditData {
   tags?: string[]
@@ -144,19 +145,20 @@ export function useSavedAddonSelectionActions({
     }
   }, [selectedIds, library, closeRemoveFlow])
 
+  // Undo window: clear selection now, commit the delete on toast expiry.
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.size === 0) return
-
-    await useAddonStore.getState().bulkDeleteSavedAddons(Array.from(selectedIds))
-
-    toast({
-      title: 'Bulk Delete Complete',
-      description: `Deleted ${selectedIds.size} saved addon${selectedIds.size !== 1 ? 's' : ''}.`,
-    })
-
+    const ids = Array.from(selectedIds)
+    const count = ids.length
     setIsSelectionMode(false)
     setSelectedIds(new Set())
     setShowBulkDeleteConfirmation(false)
+    scheduleUndoable({
+      scope: 'saved-addon-delete',
+      ids,
+      title: count === 1 ? 'Deleting 1 saved addon' : `Deleting ${count} saved addons`,
+      commit: () => useAddonStore.getState().bulkDeleteSavedAddons(ids),
+    })
   }, [selectedIds])
 
   const handleBulkEdit = useCallback(async (data: BulkEditData) => {

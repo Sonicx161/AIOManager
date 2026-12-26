@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useAccounts } from '@/hooks/useAccounts'
 import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
-import { AlertCircle, Search, Trash2, RefreshCcw, Users, GripHorizontal, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
+import { AlertCircle, Search, Trash2, RefreshCcw, Users, GripHorizontal, ArrowLeftRight, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
@@ -47,6 +47,7 @@ import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AccountListRow } from './AccountListRow'
 import { AccountReorderDialog } from './AccountReorderDialog'
+import { AccountAddonDiffDialog } from './AccountAddonDiffDialog'
 import {
   accountGridColumns,
   accountRowCount,
@@ -299,6 +300,7 @@ export function AccountList() {
   const [showBulkActions, setShowBulkActions] = useState(false)
   const [bulkInitialAction, setBulkInitialAction] = useState<string | undefined>(undefined)
   const [reorderDialogOpen, setReorderDialogOpen] = useState(false)
+  const [diffDialogOpen, setDiffDialogOpen] = useState(false)
 
   const [searchParams, setSearchParams] = useSearchParams()
   useEffect(() => {
@@ -722,6 +724,17 @@ export function AccountList() {
                   <span>Reorder</span>
                 </Button>
               )}
+              {accounts.length >= 2 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="phone-target w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                  onClick={() => setDiffDialogOpen(true)}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  <span>Compare accounts</span>
+                </Button>
+              )}
             </>
           )}
 
@@ -874,6 +887,8 @@ export function AccountList() {
         </StaggerContainer>
       )}
       </div>
+
+      <AccountAddonDiffDialog open={diffDialogOpen} onOpenChange={setDiffDialogOpen} />
 
       <AccountReorderDialog
         accounts={accounts}

@@ -1,7 +1,8 @@
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { vaultKeyLabel, vaultKeySearchHost } from '@/lib/vault-key-label'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useAccountStore } from '@/store/accountStore'
+import { useAccountStore, getStremioAuthKey } from '@/store/accountStore'
+import { copyToClipboard as copyText } from '@/lib/clipboard'
 import type { BulkActionDefinition } from '@/components/accounts/bulk-actions/registry'
 import { useNavigate } from 'react-router-dom'
 import { preloadRouteChunk } from '@/routes'
@@ -33,6 +34,7 @@ import {
     Rocket,
     UserRound,
     BellOff,
+    Download,
     Zap,
     AlertTriangle,
     ArrowRight,
@@ -130,7 +132,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
     const [query, setQuery] = useState('')
     const [selectedIndex, setSelectedIndex] = useState(0)
     const [bulkActions, setBulkActions] = useState<BulkActionDefinition[]>([])
-    const [subList, setSubList] = useState<'accounts' | 'addons' | null>(null)
+    const [subList, setSubList] = useState<'accounts' | 'addons' | 'copy-auth' | null>(null)
     const [deployAddonId, setDeployAddonId] = useState<string | null>(null)
     const [VirtualCommandResults, setVirtualCommandResults] = useState<VirtualResultsComponent | null>(null)
     const [resultsLoadFailed, setResultsLoadFailed] = useState(false)
@@ -228,7 +230,26 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
         'open-account': () => { setSubList('accounts'); setQuery(''); setSelectedIndex(0) },
         'check-vault': runVaultCheck,
         'clear-notifications': () => { useInboxStore.getState().clear(); setOpen(false) },
-    }), [runSyncNow, runVaultCheck])
+        'new-note': () => {
+            void useNotesStore.getState().createNote('Untitled', '').then((note) => go(`/notes?note=${note.id}`)).catch(() => {})
+        },
+        'export-backup': () => {
+            setOpen(false)
+            void useAccountStore.getState().exportAccounts(true).then((json) => {
+                const blob = new Blob([json], { type: 'application/json' })
+                const url = URL.createObjectURL(blob)
+                const a = document.createElement('a')
+                a.href = url
+                a.download = 'AIOManager-Backup.json'
+                document.body.appendChild(a)
+                a.click()
+                document.body.removeChild(a)
+                URL.revokeObjectURL(url)
+                toast({ title: 'Backup downloaded', description: 'Your backup file was saved.' })
+            }).catch(() => toast({ variant: 'destructive', title: 'Export Failed', description: 'Could not export a backup.' }))
+        },
+        'copy-auth-link': () => { setSubList('copy-auth'); setQuery(''); setSelectedIndex(0) },
+    }), [runSyncNow, runVaultCheck, go])
 
     const actionSpecs = useMemo(() => buildPaletteActions({
         signedIn,
@@ -237,7 +258,8 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
         savedAddonCount: Object.keys(savedAddonLibrary).length,
         vaultKeyCount: vaultKeys.length,
         notificationCount,
-    }), [signedIn, syncing, accounts.length, savedAddonLibrary, vaultKeys.length, notificationCount])
+        hasAuthAccount: accounts.some((a) => !!getStremioAuthKey(a)),
+    }), [signedIn, syncing, accounts, savedAddonLibrary, vaultKeys.length, notificationCount])
 
     // Display helpers. Labels render masked under privacy mode while the raw
     // values stay searchable through searchText. Credential fields (connection
@@ -277,6 +299,9 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
             'open-account': <UserRound className="h-4 w-4" />,
             'check-vault': <KeyRound className="h-4 w-4" />,
             'clear-notifications': <BellOff className="h-4 w-4" />,
+            'new-note': <StickyNote className="h-4 w-4" />,
+            'export-backup': <Download className="h-4 w-4" />,
+            'copy-auth-link': <Link2 className="h-4 w-4" />,
         }
         for (const spec of actionSpecs) {
             items.push({
@@ -664,11 +689,43 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
     const visibleItems = useMemo(() => {
         if (!subList) return allItems
         const type = subList === 'addons' ? 'saved-addon' : 'account'
-        return allItems
-            .filter((item) => item.subject?.type === type)
-            .map((item) => subList === 'addons' && item.subject
-                ? { ...item, action: () => { setDeployAddonId(item.subject!.id); setSubList(null); setOpen(false) } }
-                : item)
+        // Copy-auth lists only accounts that actually have a Stremio auth key.
+        const scoped = allItems.filter((item) => {
+            if (item.subject?.type !== type) return false
+            if (subList !== 'copy-auth') return true
+            const account = useAccountStore.getState().accounts.find((a) => a.id === item.subject!.id)
+            return !!account && !!getStremioAuthKey(account)
+        })
+        return scoped
+            .map((item) => {
+                if (subList === 'addons' && item.subject) {
+                    return { ...item, action: () => { setDeployAddonId(item.subject!.id); setSubList(null); setOpen(false) } }
+                }
+                if (subList === 'copy-auth' && item.subject) {
+                    const accountId = item.subject.id
+                    return {
+                        ...item,
+                        action: () => {
+                            const account = useAccountStore.getState().accounts.find((a) => a.id === accountId)
+                            const authKey = account ? getStremioAuthKey(account) : ''
+                            setSubList(null)
+                            setOpen(false)
+                            if (!authKey) {
+                                toast({ variant: 'destructive', title: 'No auth key', description: 'This account has no Stremio auth key to copy.' })
+                                return
+                            }
+                            void copyText(authKey).then((ok) => {
+                                if (!ok) {
+                                    toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy the Stremio auth key.' })
+                                    return
+                                }
+                                toast({ title: 'Auth key copied', description: 'Treat it like a password.' })
+                            })
+                        },
+                    }
+                }
+                return item
+            })
     }, [allItems, subList])
 
     const filtered = useMemo(() => filterCommandsByQuery(visibleItems, query), [visibleItems, query])
@@ -875,7 +932,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                             : undefined}
                         value={query}
                         onChange={(e) => { setQuery(e.target.value); setSelectedIndex(0) }}
-                        placeholder={subList === 'accounts' ? 'Choose an account...' : subList === 'addons' ? 'Choose a saved addon to deploy...' : 'Search pages, accounts, addons, actions...'}
+                        placeholder={subList === 'accounts' ? 'Choose an account...' : subList === 'copy-auth' ? 'Choose an account to copy its auth key...' : subList === 'addons' ? 'Choose a saved addon to deploy...' : 'Search pages, accounts, addons, actions...'}
                         className="h-6 w-full min-w-0 flex-1 border-0 bg-transparent p-0 text-base font-medium text-foreground outline-none placeholder:text-muted-foreground/55 focus:ring-0 sm:text-sm"
                     />
                     <button data-theme-part="button"

@@ -1,9 +1,12 @@
 import { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore, Suspense, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useVaultStore } from '@/store/vaultStore'
 import { useAuthStore } from '@/store/authStore'
 import { useProviderStore } from '@/store/providerStore'
+import { useAccountStore } from '@/store/accountStore'
+import { useAddonStore } from '@/store/addonStore'
+import { findVaultKeyUsage } from '@/lib/vault-key-usage'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -24,6 +27,7 @@ import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { VAULT_GROUPS, getKeyAbbr, PROVIDERS, resolveVaultGroup } from '@/lib/constants'
 import { cn, getTimeAgo } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
+import { scheduleUndoable, usePendingUndoIds } from '@/lib/undo-action'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
 import { VaultKey } from '@/types/vault'
@@ -175,6 +179,13 @@ function KeyDetailPanel({
 }) {
     const [reveal, setReveal] = useState(false)
     const [copied, setCopied] = useState(false)
+    const navigate = useNavigate()
+    const accounts = useAccountStore(s => s.accounts)
+    const library = useAddonStore(s => s.library)
+    const usedBy = useMemo(
+        () => findVaultKeyUsage(keyData, accounts, Object.values(library)),
+        [keyData, accounts, library],
+    )
 
     const providerLabel = getProviderLabel(keyData)
     const dashboardUrl = keyData.customDashboardUrl || PROVIDERS.find(p => p.value === keyData.provider)?.url
@@ -356,6 +367,50 @@ function KeyDetailPanel({
                 </div>
             )}
 
+            <div data-theme-part="panel" className="surface-card rounded-2xl overflow-hidden mb-5">
+                <div className="px-5 pt-4 pb-2">
+                    <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Used by</span>
+                </div>
+                <div className="px-5 pb-5 pt-2">
+                    {!usedBy.linked ? (
+                        <p className="text-sm text-muted-foreground">Not linked to an instance.</p>
+                    ) : usedBy.accounts.length === 0 && usedBy.savedAddons.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">Not used by any account or saved addon.</p>
+                    ) : (
+                        <div className="space-y-2">
+                            {usedBy.accounts.map((use, index) => (
+                                <button
+                                    key={`account-${use.accountId}-${index}`}
+                                    data-theme-part="button"
+                                    onClick={() => navigate(`/account/${use.accountId}`)}
+                                    className="surface-well phone-target flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:brightness-110"
+                                >
+                                    <span className="min-w-0 flex-1 truncate">
+                                        <span className="font-medium">{use.addonName}</span>
+                                        <span className="text-muted-foreground"> · {use.accountName}{use.profileName ? ` · ${use.profileName}` : ''}{use.serverOnly ? ' · same server' : ''}</span>
+                                    </span>
+                                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                </button>
+                            ))}
+                            {usedBy.savedAddons.map((use) => (
+                                <button
+                                    key={`saved-${use.savedAddonId}`}
+                                    data-theme-part="button"
+                                    onClick={() => navigate('/saved-addons')}
+                                    className="surface-well phone-target flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:brightness-110"
+                                >
+                                    <span className="min-w-0 flex-1 truncate">
+                                        <span className="font-medium">{use.addonName}</span>
+                                        <span className="text-muted-foreground"> · Saved addon{use.serverOnly ? ' · same server' : ''}</span>
+                                    </span>
+                                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-4 mb-5 sm:grid-cols-2 xl:grid-cols-4">
                 <div data-theme-part="panel" className="surface-card rounded-2xl p-4">
                     <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-1">Provider</div>
@@ -429,7 +484,7 @@ export function VaultPage() {
     useEffect(() => { if (isDialogOpen) setVaultDialogSeen(true) }, [isDialogOpen])
     const [editingKey, setEditingKey] = useState<VaultKey | null>(null)
     const [deleteConfirmation, setDeleteConfirmation] = useState<{ open: boolean; id: string; name: string }>({ open: false, id: '', name: '' })
-    const [isDeleting, setIsDeleting] = useState(false)
+    const pendingVaultDeletes = usePendingUndoIds('vault-delete')
     const [eraseAllOpen, setEraseAllOpen] = useState(false)
     const [isErasing, setIsErasing] = useState(false)
     const [desktopFilterOpen, setDesktopFilterOpen] = useState(true)
@@ -522,7 +577,7 @@ export function VaultPage() {
     }, [expiringKeys.length])
 
     const visibleKeys = useMemo(() => {
-        let list = keys
+        let list = pendingVaultDeletes.size > 0 ? keys.filter(k => !pendingVaultDeletes.has(k.id)) : keys
         if (activeFilter.type === 'group') {
             list = list.filter(k => resolveVaultGroup(k.provider, k.group) === activeFilter.name)
         } else if (activeFilter.id === 'expiring') {
@@ -547,12 +602,12 @@ export function VaultPage() {
             else if (entrySort === 'updated') list.sort((a, b) => b.updatedAt - a.updatedAt)
         }
         return list
-    }, [keys, activeFilter, search, expiringKeys, entrySort])
+    }, [keys, pendingVaultDeletes, activeFilter, search, expiringKeys, entrySort])
 
     const selected = useMemo(() => {
-        if (selectedId) return keys.find(k => k.id === selectedId) ?? null
+        if (selectedId && !pendingVaultDeletes.has(selectedId)) return keys.find(k => k.id === selectedId) ?? null
         return null
-    }, [selectedId, keys])
+    }, [selectedId, keys, pendingVaultDeletes])
 
     const filterLabel = useMemo(() => {
         if (activeFilter.type === 'group') return activeFilter.name
@@ -702,19 +757,25 @@ export function VaultPage() {
         setIsDialogOpen(true)
     }, [])
 
+    // Undo window: hide now, commit on expiry. A confirmed delete flushes on
+    // pagehide (onUnload commit); other scopes keep the cancel default.
     const confirmDelete = useCallback(async () => {
         const { id, name } = deleteConfirmation
-        setIsDeleting(true)
-        try {
-            await removeKey(id)
-            toast({ title: 'Key Removed', description: `${name} has been deleted from your vault.` })
-            setDeleteConfirmation({ open: false, id: '', name: '' })
-            if (selectedId === id) setSelectedId(null)
-            setMobileDetailId(prev => prev === id ? null : prev)
-        } finally {
-            setIsDeleting(false)
-        }
-    }, [deleteConfirmation, removeKey, selectedId])
+        setDeleteConfirmation({ open: false, id: '', name: '' })
+        if (!id || pendingVaultDeletes.has(id)) return
+        if (selectedId === id) setSelectedId(null)
+        setMobileDetailId(prev => prev === id ? null : prev)
+        scheduleUndoable({
+            scope: 'vault-delete',
+            ids: [id],
+            title: `Removing ${name}`,
+            onUnload: 'commit',
+            commit: async () => {
+                await removeKey(id)
+                toast({ title: 'Key Removed', description: `${name} has been deleted from your vault.` })
+            },
+        })
+    }, [deleteConfirmation, removeKey, selectedId, pendingVaultDeletes])
 
     const confirmEraseAll = useCallback(async () => {
         setIsErasing(true)
@@ -1269,10 +1330,9 @@ export function VaultPage() {
                 open={deleteConfirmation.open}
                 onOpenChange={(open) => setDeleteConfirmation(prev => ({ ...prev, open }))}
                 title="Remove Key"
-                description={`Are you sure you want to remove "${deleteConfirmation.name}" from your vault? This cannot be undone.`}
+                description={`Remove "${deleteConfirmation.name}" from your vault? You can undo right after confirming.`}
                 confirmText="Remove"
                 isDestructive={true}
-                isLoading={isDeleting}
                 onConfirm={confirmDelete}
             />
             <ConfirmationDialog

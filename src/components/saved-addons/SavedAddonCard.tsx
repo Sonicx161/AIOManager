@@ -66,6 +66,7 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
     hasManifestShapeChange,
     manifestChangeLabel,
     handleConfirmDelete,
+    isDeletePending,
     handleCopyUrl,
     handleUpdate,
     handleReplaceUrl,
@@ -98,6 +99,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
       onToggleSelect(savedAddon.id)
     }
   }
+
+  if (isDeletePending) return null
 
   return (
     <>

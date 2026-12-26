@@ -1,7 +1,16 @@
-import { normalizeAddonUrl } from '@/lib/utils'
+import { normalizeAddonUrl } from './utils.ts'
 import type { AddonDescriptor } from '@/types/addon'
 
 export type AddonCollectionDiffAction = 'install' | 'remove' | 'update'
+
+export interface AddonCollectionDiffRow {
+  key: string
+  name: string
+  logo?: string
+  action: AddonCollectionDiffAction
+  transportUrl: string
+  metadata?: AddonDescriptor['metadata']
+}
 
 export interface AddonCollectionDiff {
   installs: number
@@ -10,12 +19,8 @@ export interface AddonCollectionDiff {
   unchanged: number
   orderChanged: boolean
   hasChanges: boolean
-  previewRows: Array<{
-    key: string
-    name: string
-    logo?: string
-    action: AddonCollectionDiffAction
-  }>
+  previewRows: AddonCollectionDiffRow[]
+  unchangedRows: Array<Omit<AddonCollectionDiffRow, 'action'>>
 }
 
 function getAddonCollectionKey(addon: AddonDescriptor) {
@@ -68,10 +73,15 @@ function hasOrderChanged(currentAddons: AddonDescriptor[], targetAddons: AddonDe
   ))
 }
 
-export function buildAddonCollectionDiff(currentAddons: AddonDescriptor[], targetAddons: AddonDescriptor[]): AddonCollectionDiff {
+export function buildAddonCollectionDiff(
+  currentAddons: AddonDescriptor[],
+  targetAddons: AddonDescriptor[],
+  options?: { fullRows?: boolean },
+): AddonCollectionDiff {
   const currentByUrl = new Map(currentAddons.map(addon => [getAddonCollectionKey(addon), addon]))
   const targetByUrl = new Map(targetAddons.map(addon => [getAddonCollectionKey(addon), addon]))
   const previewRows: AddonCollectionDiff['previewRows'] = []
+  const unchangedRows: AddonCollectionDiff['unchangedRows'] = []
   let installs = 0
   let removals = 0
   let updates = 0
@@ -86,6 +96,8 @@ export function buildAddonCollectionDiff(currentAddons: AddonDescriptor[], targe
         name: getAddonCollectionDisplayName(targetAddon),
         logo: getAddonCollectionLogo(targetAddon),
         action: 'install',
+        transportUrl: targetAddon.transportUrl,
+        metadata: targetAddon.metadata,
       })
       return
     }
@@ -97,11 +109,20 @@ export function buildAddonCollectionDiff(currentAddons: AddonDescriptor[], targe
         name: getAddonCollectionDisplayName(targetAddon),
         logo: getAddonCollectionLogo(targetAddon),
         action: 'update',
+        transportUrl: targetAddon.transportUrl,
+        metadata: targetAddon.metadata,
       })
       return
     }
 
     unchanged += 1
+    unchangedRows.push({
+      key,
+      name: getAddonCollectionDisplayName(targetAddon),
+      logo: getAddonCollectionLogo(targetAddon),
+      transportUrl: targetAddon.transportUrl,
+      metadata: targetAddon.metadata,
+    })
   })
 
   currentByUrl.forEach((currentAddon, key) => {
@@ -112,6 +133,8 @@ export function buildAddonCollectionDiff(currentAddons: AddonDescriptor[], targe
       name: getAddonCollectionDisplayName(currentAddon),
       logo: getAddonCollectionLogo(currentAddon),
       action: 'remove',
+      transportUrl: currentAddon.transportUrl,
+      metadata: currentAddon.metadata,
     })
   })
 
@@ -125,6 +148,29 @@ export function buildAddonCollectionDiff(currentAddons: AddonDescriptor[], targe
     unchanged,
     orderChanged,
     hasChanges,
-    previewRows: previewRows.slice(0, 6),
+    previewRows: options?.fullRows ? previewRows : previewRows.slice(0, 6),
+    unchangedRows,
+  }
+}
+
+export interface AccountAddonDiff {
+  onlyInA: AddonCollectionDiffRow[]
+  onlyInB: AddonCollectionDiffRow[]
+  different: AddonCollectionDiffRow[]
+  inBoth: AddonCollectionDiff['unchangedRows']
+  orderChanged: boolean
+  hasChanges: boolean
+}
+
+// Uncapped A-to-B view over the shared diff engine (no 6-row preview slice).
+export function buildAccountAddonDiff(addonsA: AddonDescriptor[], addonsB: AddonDescriptor[]): AccountAddonDiff {
+  const diff = buildAddonCollectionDiff(addonsA, addonsB, { fullRows: true })
+  return {
+    onlyInA: diff.previewRows.filter(row => row.action === 'remove'),
+    onlyInB: diff.previewRows.filter(row => row.action === 'install'),
+    different: diff.previewRows.filter(row => row.action === 'update'),
+    inBoth: diff.unchangedRows,
+    orderChanged: diff.orderChanged,
+    hasChanges: diff.hasChanges,
   }
 }

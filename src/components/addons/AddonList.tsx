@@ -19,7 +19,7 @@ import { useAddonStore } from '@/store/addonStore'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
-import { ArrowLeft, GripVertical, Library, Save, Plus, Search, X, Layers, Trash2, ChevronDown, Zap, Check, Shield, EyeOff, Copy, Download, Edit2, LayoutGrid, List, Wand2 } from 'lucide-react'
+import { ArrowLeft, GripVertical, Library, Save, Plus, Search, X, Layers, Trash2, ChevronDown, Zap, Check, Shield, EyeOff, Copy, Download, Edit2, LayoutGrid, List, Wand2, ArrowLeftRight } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { AnimatedRefreshIcon, AnimatedUpdateIcon, AnimatedShieldIcon } from '../ui/AnimatedIcons'
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from "react"
@@ -38,6 +38,7 @@ import { createDeployToAllGate, deployToAllTargets, visibleDeployRequest, type D
 import type { Account } from '@/types/account'
 import { AddonReorderDialog } from './AddonReorderDialog'
 import { BulkSaveDialog } from './BulkSaveDialog'
+import { AccountAddonDiffDialog } from '@/components/accounts/AccountAddonDiffDialog'
 import { BulkUrlReplaceDialog } from '@/components/saved-addons/BulkUrlReplaceDialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { lazyChunk } from '@/lib/lazy-chunk'
@@ -196,6 +197,7 @@ export function AddonList({ accountId }: AddonListProps) {
   const installDialogMounted = useEverTrue(installFromLibraryOpen)
 
   const [bulkSaveOpen, setBulkSaveOpen] = useState(false)
+  const [showAccountDiff, setShowAccountDiff] = useState(false)
   const [bulkUrlReplaceOpen, setBulkUrlReplaceOpen] = useState(false)
 
   const tabParam = searchParams.get('tab')
@@ -951,6 +953,10 @@ export function AddonList({ accountId }: AddonListProps) {
                         <Save className="h-4 w-4" />
                       Save All to Library
                     </DropdownMenuItem>
+                    <DropdownMenuItem className="gap-2" onClick={() => setShowAccountDiff(true)}>
+                        <ArrowLeftRight className="h-4 w-4 shrink-0" />
+                      Compare Accounts
+                    </DropdownMenuItem>
                     <DropdownMenuItem className="gap-2" onClick={() => setBulkUrlReplaceOpen(true)} disabled={addons.length === 0}>
                         <Wand2 className="h-4 w-4 text-primary" />
                       Find &amp; Replace URL
@@ -1109,6 +1115,7 @@ export function AddonList({ accountId }: AddonListProps) {
                       manifestChange={manifestChangeHints[addon.manifest.id]}
                       isOnline={healthStatus[addon.manifest.id]?.isOnline}
                       healthError={healthStatus[addon.manifest.id]?.error}
+                      healthLatencyMs={healthStatus[addon.manifest.id]?.latencyMs}
                       isSelectionMode={isSelectionMode}
                       onToggleSelect={toggleAddonSelection}
                       onLongPress={handleAddonLongPress}
@@ -1198,6 +1205,8 @@ export function AddonList({ accountId }: AddonListProps) {
           </>
         )
       }
+
+      <AccountAddonDiffDialog open={showAccountDiff} onOpenChange={setShowAccountDiff} initialAccountId={accountId} />
 
       <BulkSaveDialog
         open={bulkSaveOpen}

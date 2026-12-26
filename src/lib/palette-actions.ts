@@ -11,7 +11,7 @@ export const PALETTE_CATEGORY_ORDER = [
     'Bulk Operations',
 ] as const
 
-export type PaletteActionId = 'sync-now' | 'deploy-addon' | 'open-account' | 'check-vault' | 'clear-notifications'
+export type PaletteActionId = 'sync-now' | 'deploy-addon' | 'open-account' | 'check-vault' | 'clear-notifications' | 'new-note' | 'export-backup' | 'copy-auth-link'
 
 interface PaletteActionSpec {
     id: PaletteActionId
@@ -30,6 +30,7 @@ interface PaletteActionContext {
     savedAddonCount: number
     vaultKeyCount: number
     notificationCount: number
+    hasAuthAccount?: boolean
 }
 
 const SHORTCUT_KEYS: Record<PaletteActionId, string> = {
@@ -38,6 +39,9 @@ const SHORTCUT_KEYS: Record<PaletteActionId, string> = {
     'open-account': 'O',
     'check-vault': 'V',
     'clear-notifications': 'N',
+    'new-note': 'T',
+    'export-backup': 'E',
+    'copy-auth-link': 'C',
 }
 
 const hintFor = (id: PaletteActionId) => ['Alt', SHORTCUT_KEYS[id]]
@@ -78,6 +82,31 @@ export function buildPaletteActions(ctx: PaletteActionContext): PaletteActionSpe
             sublabel: 'Re-run the health check on your vault keys',
             hint: hintFor('check-vault'),
             aliases: ['vault', 'keys', 'health', 'expiry'],
+        })
+    }
+    specs.push({
+        id: 'new-note',
+        label: 'New note',
+        sublabel: 'Create a note and open it',
+        hint: hintFor('new-note'),
+        aliases: ['note', 'create note', 'new note', 'write'],
+    })
+    if (ctx.accountCount > 0 || ctx.savedAddonCount > 0) {
+        specs.push({
+            id: 'export-backup',
+            label: 'Export backup',
+            sublabel: 'Download a backup of your current data',
+            hint: hintFor('export-backup'),
+            aliases: ['backup', 'export', 'download backup', 'save backup'],
+        })
+    }
+    if (ctx.hasAuthAccount) {
+        specs.push({
+            id: 'copy-auth-link',
+            label: 'Copy Stremio auth key…',
+            sublabel: 'Pick an account with a Stremio auth key and copy it',
+            hint: hintFor('copy-auth-link'),
+            aliases: ['auth', 'auth key', 'copy auth', 'stremio auth key', 'credential link'],
         })
     }
     if (ctx.notificationCount > 0) {

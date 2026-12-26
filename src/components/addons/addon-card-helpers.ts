@@ -131,13 +131,21 @@ interface AddonHealthStatus {
  * This is reachability only: a saved addon's restore state (restoring, circuit
  * open) is a separate meaning and is rendered separately, never merged in here.
  */
-export function addonHealthStatus(isOnline: boolean, error?: string | null): AddonHealthStatus {
+export function formatLatencyMs(latencyMs?: number | null): string | null {
+    if (typeof latencyMs !== 'number' || !Number.isFinite(latencyMs) || latencyMs < 0) return null
+    const rounded = Math.round(latencyMs)
+    return rounded >= 10_000 ? `${(rounded / 1000).toFixed(1)}s` : `${rounded} ms`
+}
+
+export function addonHealthStatus(isOnline: boolean, error?: string | null, latencyMs?: number | null): AddonHealthStatus {
     const label = isOnline ? 'Online' : 'Offline'
+    const latency = formatLatencyMs(latencyMs)
+    const suffix = latency ? ` · ${latency}` : ''
     return {
         tone: isOnline ? 'success' : 'destructive',
         label,
         pulse: isOnline,
-        tooltip: isOnline ? label : error ? `Offline: ${error}` : label,
+        tooltip: isOnline ? `${label}${suffix}` : error ? `Offline: ${error}${suffix}` : `${label}${suffix}`,
     }
 }
 

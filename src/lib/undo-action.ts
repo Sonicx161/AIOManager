@@ -85,7 +85,8 @@ function bindUnload() {
 
 function flushUndoables() {
   for (const p of [...active]) {
-    if (p.unload === 'commit') p.commitNow().catch(() => {})
+    // commitNow toasts its own failures, so no catch is needed here.
+    if (p.unload === 'commit') void p.commitNow()
     else p.cancel()
   }
 }
@@ -117,6 +118,13 @@ export function scheduleUndoable(options: UndoableOptions): UndoHandle {
       dismissToast(toastId)
       try {
         await commit()
+      } catch {
+        // Release below restores the row, so failure must never be silent.
+        toast({
+          title: 'Delete failed',
+          description: `${title} did not complete. The item is back; please try again.`,
+          variant: 'destructive',
+        })
       } finally {
         release(scope, ids)
       }
@@ -126,7 +134,7 @@ export function scheduleUndoable(options: UndoableOptions): UndoHandle {
   active.add(pending)
   hold(scope, ids)
   bindUnload()
-  timer = setTimeout(() => { pending.commitNow().catch(() => {}) }, duration)
+  timer = setTimeout(() => { void pending.commitNow() }, duration)
   toast({
     id: toastId,
     title,

@@ -8,7 +8,7 @@ import { metadataCache, PERMANENT_TTL, credentialFingerprint } from '../lib/meta
 import { loadUserKey } from '../lib/user-key-cache.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { APP_USER_AGENT, guardedResilientFetch, guardedWebFetch } from '../utils/safe-fetch.js'
-import { getCached, peekCached, setCached, runCoalesced, refreshInBackground, DETAIL_FRESH_TTL_MS, DETAIL_STALE_TTL_MS } from '../lib/metadata-swr-cache.js'
+import { getCached, peekCached, setCached, runCoalesced, refreshInBackground, DETAIL_FRESH_TTL_MS, DETAIL_STALE_TTL_MS, REVIEWS_FRESH_TTL_MS, REVIEWS_STALE_TTL_MS } from '../lib/metadata-swr-cache.js'
 
 const TMDB_V3_API_BASE = 'https://api.themoviedb.org/3'
 const SUPPORTED_PROVIDERS = new Set(['tmdb'])
@@ -399,7 +399,9 @@ export function normalizeDetailBundle({ type, cinemeta, tmdb, mdbList, title, ye
 }
 
 export function isUsableDetailBundle(data) {
-    return !!data && typeof data === 'object' && !!(data.title || data.overview || data.poster || data.backdrop || data.imdbId || data.tmdbId)
+    // Ids alone are not content: an all-upstreams-down bundle still carries the
+    // requested id, and treating it as usable would poison the SWR cache.
+    return !!data && typeof data === 'object' && !!(data.title || data.overview || data.poster || data.backdrop)
 }
 
 let detailFetchersOverride = null
@@ -410,6 +412,186 @@ async function fetchJsonUpstream(url, init = {}, timeoutMs = DETAIL_UPSTREAM_TIM
     const text = await response.text()
     if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
     return text ? JSON.parse(text) : null
+}
+
+// -- Multi-source reviews (SWR) ----------------------------------------------
+const REVIEWS_TEXT_MAX = 4000
+
+export function sanitizeReviewText(input) {
+    if (typeof input !== 'string' || !input) return ''
+    let text = input
+        .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<[^>]*>/g, ' ')
+    text = text
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&#(\d+);/g, (_, n) => { const c = Number(n); return Number.isInteger(c) && c >= 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ' ' })
+        .replace(/&#x([0-9a-f]+);/gi, (_, h) => { const c = parseInt(h, 16); return Number.isInteger(c) && c >= 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ' ' })
+    text = text
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/img\d+\([^)]*\)/gi, ' ')
+        .replace(/\[([^\]]+)\]\((?:https?:|mailto:)[^)]*\)/g, '$1')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+    text = text.replace(/\s+/g, ' ').trim()
+    if (text.length > REVIEWS_TEXT_MAX) {
+        const cut = text.slice(0, REVIEWS_TEXT_MAX)
+        const lastSpace = cut.lastIndexOf(' ')
+        text = (lastSpace > REVIEWS_TEXT_MAX * 0.8 ? cut.slice(0, lastSpace) : cut).trim()
+    }
+    return text
+}
+
+export function httpsUrlOrNull(value) {
+    if (typeof value !== 'string' || !value) return null
+    try {
+        const url = new URL(value)
+        return url.protocol === 'https:' ? value : null
+    } catch {
+        return null
+    }
+}
+
+function ratingOrNull(value) {
+    const n = typeof value === 'number' ? value : (value != null && String(value).trim() !== '' ? Number(value) : null)
+    return n != null && Number.isFinite(n) && n >= 0 && n <= 10 ? n : null
+}
+
+export function normalizeTmdbReviews(raw) {
+    const results = Array.isArray(raw?.results) ? raw.results : (Array.isArray(raw) ? raw : [])
+    return results.map((rv, i) => {
+        let avatar = rv?.author_details?.avatar_path || null
+        if (avatar && avatar.startsWith('/https')) avatar = avatar.slice(1)
+        else if (avatar && avatar.startsWith('/')) avatar = `https://image.tmdb.org/t/p/w185${avatar}`
+        return {
+            id: `tmdb-${rv?.id ?? i}`,
+            source: 'tmdb',
+            author: rv?.author || rv?.author_details?.username || 'TMDB Reviewer',
+            avatarUrl: httpsUrlOrNull(avatar),
+            rating: ratingOrNull(rv?.author_details?.rating),
+            createdAt: rv?.created_at || '',
+            text: sanitizeReviewText(rv?.content || ''),
+            spoiler: false,
+            likes: null,
+            url: httpsUrlOrNull(rv?.url),
+        }
+    }).filter(r => r.text)
+}
+
+export function normalizeTraktComments(raw) {
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.comments) ? raw.comments : [])
+    return list.map((c, i) => ({
+        id: `trakt-${c?.id ?? i}`,
+        source: 'trakt',
+        author: c?.user?.username || c?.user?.name || 'Trakt User',
+        avatarUrl: httpsUrlOrNull(c?.user?.avatars?.images?.['150']?.url || c?.user?.avatar || null),
+        rating: ratingOrNull(c?.rating ?? c?.user?.rating),
+        createdAt: c?.created_at || '',
+        text: sanitizeReviewText(c?.comment || c?.text || ''),
+        spoiler: c?.spoiler === true,
+        likes: typeof c?.likes === 'number' ? c.likes : null,
+        url: httpsUrlOrNull(c?.url),
+    })).filter(r => r.text)
+}
+
+export function normalizeMalReviews(raw) {
+    const list = Array.isArray(raw?.data) ? raw.data : (Array.isArray(raw) ? raw : [])
+    return list.map((r, i) => ({
+        id: `mal-${r?.mal_id ?? i}`,
+        source: 'mal',
+        author: r?.user?.username || 'MyAnimeList User',
+        avatarUrl: httpsUrlOrNull(r?.user?.images?.jpg?.image_url || null),
+        rating: ratingOrNull(r?.score),
+        createdAt: r?.date || '',
+        text: sanitizeReviewText(r?.review || r?.text || ''),
+        spoiler: r?.is_spoiler === true || (Array.isArray(r?.tags) && r.tags.some(t => String(t).toLowerCase() === 'spoiler')),
+        likes: typeof r?.reactions?.overall === 'number' ? r.reactions.overall : null,
+        url: httpsUrlOrNull(r?.user?.url || null),
+    })).filter(r => r.text)
+}
+
+
+function normTitleKey(value) {
+    return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+function jikanCandidateTitles(entry) {
+    const titles = []
+    if (entry?.title) titles.push(entry.title)
+    if (entry?.title_english) titles.push(entry.title_english)
+    if (entry?.title_japanese) titles.push(entry.title_japanese)
+    if (Array.isArray(entry?.titles)) for (const t of entry.titles) if (t?.title) titles.push(t.title)
+    if (Array.isArray(entry?.title_synonyms)) titles.push(...entry.title_synonyms)
+    return titles
+}
+
+/** Pick a Jikan anime match for a title (exact normalized match preferred, year checked when known). */
+export function pickJikanAnimeMatch(raw, title, year) {
+    const list = Array.isArray(raw?.data) ? raw.data : (Array.isArray(raw) ? raw : [])
+    const wanted = normTitleKey(title)
+    if (!wanted || list.length === 0) return null
+    const yearNum = year != null && String(year).trim() !== '' ? Number(year) : null
+    let candidate = null
+    for (const entry of list) {
+        if (!entry?.mal_id) continue
+        const exact = jikanCandidateTitles(entry).some(t => normTitleKey(t) === wanted)
+        if (!exact) continue
+        const entryYear = entry?.year ?? (entry?.aired?.from ? Number(String(entry.aired.from).slice(0, 4)) : null)
+        if (yearNum && Number.isFinite(yearNum) && entryYear && entryYear !== yearNum) {
+            candidate = candidate || entry
+            continue
+        }
+        return entry
+    }
+    return candidate
+}
+
+export function normalizeAniListReviews(raw) {
+    const nodes = Array.isArray(raw?.data?.Page?.reviews?.nodes) ? raw.data.Page.reviews.nodes
+        : Array.isArray(raw?.data?.Page?.reviews) ? raw.data.Page.reviews
+        : Array.isArray(raw?.reviews) ? raw.reviews
+        : Array.isArray(raw) ? raw : []
+    return nodes.map((r, i) => {
+        const rawScore = r?.score ?? r?.rating
+        let rating = ratingOrNull(rawScore)
+        if (rating === null && typeof rawScore === 'number' && rawScore > 10 && rawScore <= 100) rating = Math.round((rawScore / 10) * 10) / 10
+        const avatar = r?.user?.avatar?.large || r?.user?.avatar?.medium || null
+        return {
+            id: `anilist-${r?.id ?? i}`,
+            source: 'anilist',
+            author: r?.user?.name || 'AniList Reviewer',
+            avatarUrl: httpsUrlOrNull(avatar),
+            rating,
+            createdAt: typeof r?.createdAt === 'number' ? new Date(r.createdAt > 1e12 ? r.createdAt : r.createdAt * 1000).toISOString() : (r?.created_at || ''),
+            text: sanitizeReviewText(r?.body || r?.summary || r?.text || ''),
+            spoiler: false,
+            likes: typeof r?.likes === 'number' ? r.likes : null,
+            url: r?.id ? `https://anilist.co/review/${r.id}` : httpsUrlOrNull(r?.url),
+        }
+    }).filter(r => r.text)
+}
+
+export function isAnimeReviewsHint(query) {
+    const anime = query?.anime
+    if (anime === '1' || anime === 'true' || anime === true) return true
+    const genres = String(query?.genres || '').toLowerCase()
+    return genres.split(',').map(g => g.trim()).some(g => g === 'anime' || g === 'animation')
+}
+
+export function reviewsCacheKey(type, parsed, malId) {
+    const canonical = parsed?.canonical || (malId ? `mal:${malId}` : 'unknown')
+    return `reviews:${normalizeDetailType(type)}:${canonical}`
+}
+
+let reviewsFetchersOverride = null
+export function setMetadataReviewsFetchersForTest(fetchers) { reviewsFetchersOverride = fetchers || null }
+
+export function traktClientId() {
+    return String(process.env.TRAKT_CLIENT_ID || process.env.TRAKT_API_KEY || '').trim() || null
 }
 
 export function registerMetadataProxyRoutes(fastify) {
@@ -537,6 +719,208 @@ export function registerMetadataProxyRoutes(fastify) {
             }
             reply.status(502)
             return { ok: false, error: 'Detail unavailable' }
+        }
+    })
+
+    fastify.get('/api/metadata/reviews', {
+        config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
+        schema: {
+            tags: ['metadata'],
+            summary: 'Multi-source activity reviews (TMDB, Trakt, Jikan/MAL, AniList) backed by the shared SWR cache',
+            querystring: {
+                type: 'object',
+                properties: {
+                    type: { type: 'string', description: 'movie or series' },
+                    id: { type: 'string', description: 'IMDb tt id or TMDB id' },
+                    tmdbId: { type: 'string' },
+                    malId: { type: 'string' },
+                    title: { type: 'string' },
+                    year: { type: 'string' },
+                    genres: { type: 'string' },
+                    anime: { type: 'string', description: 'Set to 1 when the title is anime (enables Jikan/AniList auto-resolution)' },
+                    fresh: { type: 'string', description: 'Set to 1 to force a refresh' },
+                },
+            },
+            response: {
+                200: {
+                    type: 'object',
+                    properties: {
+                        ok: { type: 'boolean' },
+                        cached: { type: 'string' },
+                        stale: { type: 'boolean' },
+                        refreshFailed: { type: 'boolean' },
+                        sources: { type: 'object', additionalProperties: true },
+                        links: { type: 'object', additionalProperties: true },
+                        reviews: { type: 'array', items: { type: 'object', additionalProperties: true } },
+                    },
+                },
+                400: ErrorResponse,
+                401: ErrorResponse,
+                502: ErrorResponse,
+            },
+        },
+    }, async (request, reply) => {
+        const authUser = await verifyAuth(request)
+        const binding = authUser ? await workspaceBinding(authUser) : null
+        if (binding === null) { reply.status(401); return { error: 'Unauthorized' } }
+        const query = request.query || {}
+        const type = normalizeDetailType(query.type || 'movie')
+        const tmdbMedia = type === 'series' ? 'tv' : 'movie'
+        const parsed = parseMetadataDetailId(query.id || query.imdbId || (query.tmdbId ? `tmdb:${query.tmdbId}` : ''))
+        const malIdRaw = query.malId != null && String(query.malId).trim() !== '' ? Number(query.malId) : null
+        const malId = malIdRaw != null && Number.isSafeInteger(malIdRaw) && malIdRaw > 0 ? malIdRaw : null
+        if (!parsed.canonical && !malId) { reply.status(400); return { error: 'Missing id' } }
+        const cacheKey = reviewsCacheKey(type, parsed, malId)
+        const forceFresh = query.fresh === '1' || query.fresh === 'true' || query.fresh === true
+        const imdbId = parsed.imdbId
+        const links = {
+            letterboxd: imdbId ? `https://letterboxd.com/imdb/${imdbId}` : null,
+            reddit: `https://www.reddit.com/search/?q=${encodeURIComponent(`${typeof query.title === 'string' ? query.title : ''}`.trim())}`,
+        }
+
+        const buildReviews = async () => {
+            let tmdbKeyRecord = null
+            try { tmdbKeyRecord = await loadUserKey(authUser, 'tmdb', binding) } catch { tmdbKeyRecord = null }
+            let traktKeyRecord = null
+            try { traktKeyRecord = await loadUserKey(authUser, 'trakt', binding) } catch { traktKeyRecord = null }
+            const headerTraktId = String(request.headers['x-trakt-client-id'] || request.headers['trakt-api-key'] || '').trim() || null
+            const clientId = traktKeyRecord?.key || headerTraktId || traktClientId()
+            const headerTmdbKey = String(request.headers['x-tmdb-api-key'] || '').trim() || null
+            if (!tmdbKeyRecord && headerTmdbKey) tmdbKeyRecord = { key: headerTmdbKey, format: headerTmdbKey.startsWith('eyJ') ? 'v4' : 'v3', source: 'header' }
+            const fetchers = reviewsFetchersOverride || {
+                fetchTmdbReviews: async (keyRecord, tmdbId, mediaType) => {
+                    const req = buildTmdbRequest([mediaType, String(tmdbId), 'reviews'], '', keyRecord.key, keyRecord.format)
+                    const response = await guardedResilientFetch(req.url, { ...req.init, timeout: 6_000, retries: 0 })
+                    const text = await response.text()
+                    if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
+                    return text ? JSON.parse(text) : null
+                },
+                findTmdb: async (keyRecord, imdbIdValue) => {
+                    const req = buildTmdbRequest(['find', imdbIdValue], 'external_source=imdb_id', keyRecord.key, keyRecord.format)
+                    const text = await fetchUpstream(req)
+                    return JSON.parse(text)
+                },
+                fetchTraktComments: async (clientIdValue, imdbIdValue, mediaType) => {
+                    const segment = mediaType === 'tv' ? 'shows' : 'movies'
+                    const url = `https://api.trakt.tv/${segment}/${encodeURIComponent(imdbIdValue)}/comments/likes?limit=10`
+                    const response = await guardedResilientFetch(url, {
+                        headers: { 'Content-Type': 'application/json', 'trakt-api-version': '2', 'trakt-api-key': clientIdValue, 'User-Agent': APP_USER_AGENT },
+                        timeout: 6_000, retries: 0,
+                    })
+                    const text = await response.text()
+                    if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
+                    return text ? JSON.parse(text) : null
+                },
+                fetchMalReviews: async (malIdValue) => {
+                    const url = `https://api.jikan.moe/v4/anime/${malIdValue}/reviews?preliminary=false&spoilers=true`
+                    return fetchJsonUpstream(url, { headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT } }, 6_000)
+                },
+                searchMalAnime: async (titleValue) => {
+                    const url = `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(titleValue)}&limit=3`
+                    return fetchJsonUpstream(url, { headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT } }, 8_000)
+                },
+                fetchAniListReviews: async (titleValue, yearValue) => {
+                    const gql = async (query, variables) => {
+                        const response = await guardedResilientFetch('https://graphql.anilist.co', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                            body: JSON.stringify({ query, variables }),
+                            timeout: 5_000, retries: 0,
+                        })
+                        const rtext = await response.text()
+                        if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
+                        return rtext ? JSON.parse(rtext) : null
+                    }
+                    const media = await gql('query ($search: String, $seasonYear: Int) { Media(search: $search, type: ANIME, seasonYear: $seasonYear) { id title { romaji english native } seasonYear } }', { search: titleValue, seasonYear: yearValue ? Number(yearValue) : undefined })
+                    const mediaId = media?.data?.Media?.id
+                    if (!mediaId) return null
+                    return gql('query ($mediaId: Int) { Page(perPage: 10) { reviews(mediaId: $mediaId, sort: RATING_DESC) { id summary body score rating createdAt user { name avatar { large } } } } }', { mediaId })
+                },
+            }
+            const runSource = async (fn) => {
+                try {
+                    const raw = await fn()
+                    if (raw === null || raw === undefined || raw === 'skipped') return { status: 'skipped', raw: null }
+                    return { status: 'ok', raw }
+                } catch {
+                    return { status: 'error', raw: null }
+                }
+            }
+            const tmdbPromise = runSource(async () => {
+                if (!tmdbKeyRecord) return 'skipped'
+                let tmdbId = parsed.tmdbId || (query.tmdbId ? Number(query.tmdbId) : null)
+                if (!tmdbId && imdbId && fetchers.findTmdb) {
+                    const found = await fetchers.findTmdb(tmdbKeyRecord, imdbId)
+                    const pick = tmdbMedia === 'tv' ? (found?.tv_results?.[0] || found?.movie_results?.[0]) : (found?.movie_results?.[0] || found?.tv_results?.[0])
+                    if (pick?.id) tmdbId = pick.id
+                }
+                if (!tmdbId) return 'skipped'
+                return fetchers.fetchTmdbReviews(tmdbKeyRecord, tmdbId, tmdbMedia)
+            })
+            const traktPromise = runSource(async () => {
+                if (!clientId || !imdbId) return 'skipped'
+                return fetchers.fetchTraktComments(clientId, imdbId, tmdbMedia)
+            })
+            const animeHint = isAnimeReviewsHint(query)
+            const reviewTitle = typeof query.title === 'string' ? query.title.trim() : ''
+            const reviewYear = query.year != null && String(query.year).trim() !== '' ? query.year : undefined
+            const malPromise = runSource(async () => {
+                let resolvedMalId = malId
+                if (!resolvedMalId && reviewTitle && fetchers.searchMalAnime) {
+                    const found = await fetchers.searchMalAnime(reviewTitle)
+                    const match = pickJikanAnimeMatch(found, reviewTitle, reviewYear)
+                    if (match?.mal_id) resolvedMalId = match.mal_id
+                }
+                if (!resolvedMalId) return 'skipped'
+                return fetchers.fetchMalReviews(resolvedMalId)
+            })
+            const anilistPromise = runSource(async () => {
+                if (!reviewTitle || !fetchers.fetchAniListReviews) return 'skipped'
+                if (!animeHint && !(query.genres != null && String(query.genres).trim() !== '')) {
+                    // Title fallback: still try AniList for series titles; the search itself is exact-title scoped to anime.
+                    if (type !== 'series') return 'skipped'
+                }
+                return fetchers.fetchAniListReviews(reviewTitle, reviewYear)
+            })
+            const [tmdbRes, traktRes, malRes, anilistRes] = await Promise.all([tmdbPromise, traktPromise, malPromise, anilistPromise])
+            const reviews = [
+                ...normalizeTmdbReviews(tmdbRes.raw),
+                ...normalizeTraktComments(traktRes.raw),
+                ...normalizeMalReviews(malRes.raw),
+                ...normalizeAniListReviews(anilistRes.raw),
+            ]
+            const sources = { tmdb: tmdbRes.status, trakt: traktRes.status, mal: malRes.status, anilist: anilistRes.status }
+            if (Object.values(sources).every(s => s !== 'ok')) throw new Error('all review sources unavailable')
+            return { sources, links, reviews }
+        }
+        const refresh = async () => {
+            const bundle = await buildReviews()
+            await setCached(cacheKey, 'reviews', bundle, { freshTtlMs: REVIEWS_FRESH_TTL_MS, staleTtlMs: REVIEWS_STALE_TTL_MS })
+            return bundle
+        }
+        const serve = (bundle, cached, stale, extra = {}) => ({
+            ok: true, cached, stale, ...extra,
+            sources: bundle.sources || { tmdb: 'skipped', trakt: 'skipped', mal: 'skipped', anilist: 'skipped' },
+            links: bundle.links || links,
+            reviews: Array.isArray(bundle.reviews) ? bundle.reviews : [],
+        })
+
+        const cached = await getCached(cacheKey)
+        if (!forceFresh && cached.status === 'fresh') return serve(cached.payload, 'fresh', false)
+        if (!forceFresh && cached.status === 'stale') {
+            refreshInBackground(cacheKey, refresh)
+            return serve(cached.payload, 'stale', true)
+        }
+        try {
+            const bundle = await runCoalesced(cacheKey, refresh)
+            return serve(bundle, cached.status === 'miss' ? 'miss' : cached.status, false)
+        } catch {
+            const fallback = await peekCached(cacheKey)
+            if (fallback && fallback.payload && Array.isArray(fallback.payload.reviews)) {
+                return serve(fallback.payload, 'stale', true, { refreshFailed: true })
+            }
+            reply.status(502)
+            return { ok: false, error: 'Reviews unavailable' }
         }
     })
 

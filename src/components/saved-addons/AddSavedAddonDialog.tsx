@@ -25,6 +25,7 @@ interface AddSavedAddonDialogProps {
   allTags: string[]
   addError: string | null
   adding: boolean
+  duplicateNotices?: string[]
   onAdd: () => void
 }
 
@@ -40,6 +41,7 @@ export function AddSavedAddonDialog({
   allTags,
   addError,
   adding,
+  duplicateNotices = [],
   onAdd,
 }: AddSavedAddonDialogProps) {
   return (
@@ -83,6 +85,14 @@ export function AddSavedAddonDialog({
               suggestions={allTags}
             />
           </div>
+
+          {duplicateNotices.length > 0 && (
+            <div data-theme-part="panel" className="surface-well space-y-1 rounded-xl px-3 py-2.5 text-xs text-muted-foreground">
+              {duplicateNotices.map((notice) => (
+                <p key={notice}>{notice}. You can add it again if that is intentional.</p>
+              ))}
+            </div>
+          )}
 
           {addError && (
             <p className="text-sm text-destructive">{addError}</p>
