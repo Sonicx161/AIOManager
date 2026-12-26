@@ -114,7 +114,7 @@ export function PrivacyControls({ namesLevel, urlsLevel, profilesLevel, emailLev
 
                 <div data-theme-part="card" className="rounded-[1.35rem] border border-border/45 bg-card/80 p-4 shadow-sm">
                     <div className="flex items-center gap-3">
-                        <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-border/35 bg-muted/25">
+                        <div className="relative flex h-10 w-10 shrink-0 items-center justify-center text-muted-foreground">
                             <span className="relative z-10 text-sm font-bold leading-none text-muted-foreground">S</span>
                         </div>
                         <div className="min-w-0 flex-1">

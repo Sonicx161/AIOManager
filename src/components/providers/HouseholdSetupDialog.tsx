@@ -106,7 +106,7 @@ function SetupPanelHeader({ eyebrow, requirement, requirementVariant = 'muted' }
 }
 
 function SetupRouteLine({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-    return <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{icon}<span className="min-w-0 flex-1">{children}</span></div>
+    return <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 surface-well px-3 py-2 text-xs leading-relaxed text-muted-foreground">{icon}<span className="min-w-0 flex-1">{children}</span></div>
 }
 
 export function HouseholdSetupDialog({ accountId, open, onOpenChange, embedded = false, onSavingChange }: { accountId: string; open: boolean; onOpenChange: (open: boolean) => void; embedded?: boolean; onSavingChange?: (saving: boolean) => void }) {
@@ -305,7 +305,7 @@ export function HouseholdSetupDialog({ accountId, open, onOpenChange, embedded =
                     {['Configurations', 'Person', 'Review & save'].map((step, index) => {
                         const done = completed || index < currentStep
                         return <li key={step} aria-current={index === currentStep && !completed ? 'step' : undefined} className="flex items-center gap-1">
-                            <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs', done ? 'border-success/25 bg-success/10 text-success' : index === currentStep ? 'border-primary/25 bg-primary/10 font-medium text-foreground' : 'border-border/40 bg-muted/30 text-muted-foreground')}>
+                            <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs', done ? 'border-success/25 bg-success/10 text-success' : index === currentStep ? 'border-primary/25 bg-primary/10 font-medium text-foreground' : 'border-border/40 surface-well text-muted-foreground')}>
                                 <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] tabular-nums', done ? 'bg-success/20' : index === currentStep ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{done ? <Check aria-hidden="true" className="h-2.5 w-2.5" /> : index + 1}</span>{step}
                             </span>
                             {index < 2 && <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />}
@@ -319,7 +319,7 @@ export function HouseholdSetupDialog({ accountId, open, onOpenChange, embedded =
                     </div>
                         <details open={showCredentials} onToggle={event => setShowCredentials(event.currentTarget.open)} data-theme-part="panel" className="group overflow-hidden rounded-2xl border border-border/40 bg-card shadow-sm">
                             <summary className="flex cursor-pointer list-none items-center gap-3 rounded-2xl px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/40 bg-muted/30 text-muted-foreground"><KeyRound aria-hidden="true" className="h-4 w-4" /></span>
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/40 surface-well text-muted-foreground"><KeyRound aria-hidden="true" className="h-4 w-4" /></span>
                                 <span className="min-w-0 flex-1 text-sm font-semibold">Passwords &amp; instance access</span>
                                 <StatusChip size="sm">Uses your Vault</StatusChip>
                                 <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-open:rotate-180" />

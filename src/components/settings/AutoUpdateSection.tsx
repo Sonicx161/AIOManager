@@ -46,7 +46,7 @@ export function AutoUpdateSection() {
                     htmlFor="auto-update"
                     trailing={<Switch id="auto-update" checked={settings.enabled} onCheckedChange={enabled => update({ enabled })} />}
                 />
-                <SettingsRowSeparator />
+                <SettingsRowSeparator className="md:hidden" />
                 <div className={cn(!settings.enabled && 'pointer-events-none opacity-50')} aria-disabled={!settings.enabled}>
                     <SettingsValueRow
                         label="Check every"
@@ -57,17 +57,17 @@ export function AutoUpdateSection() {
                         disabled={!settings.enabled}
                     />
                 </div>
-                <SettingsGroupFooter>
+                <SettingsGroupFooter className="md:border-t-0">
                     Install newer addon versions on your accounts while the app is open. When off, updates still show on the update indicator.
                 </SettingsGroupFooter>
             </SettingsGroup>
 
             <div className={cn(!settings.enabled && 'pointer-events-none opacity-50')} aria-disabled={!settings.enabled}>
                 <SettingsGroupLabel>Platforms</SettingsGroupLabel>
-                <SettingsGroup>
+                <SettingsGroup className="md:space-y-1">
                     {AUTO_UPDATE_PLATFORMS.map((p, index) => (
                         <div key={p.id}>
-                            {index > 0 && <SettingsRowSeparator />}
+                            {index > 0 && <SettingsRowSeparator className="md:hidden" />}
                             <SettingsCheckRow
                                 leading={<PlatformLogo platform={p.id} className="h-7 w-7 rounded-lg" />}
                                 label={p.label}
@@ -82,13 +82,13 @@ export function AutoUpdateSection() {
                 {accounts.length > 0 && (
                     <>
                         <SettingsGroupLabel>Accounts</SettingsGroupLabel>
-                        <SettingsGroup>
+                        <SettingsGroup className="md:space-y-1">
                             {accounts.map((account, index) => {
                                 const updatable = autoUpdatePlatformsOf({ hasStremioAuth: !!getStremioAuthKey(account), connections: account.connections }).length > 0
                                 const included = updatable && !settings.excludedAccountIds.includes(account.id)
                                 return (
                                     <div key={account.id}>
-                                        {index > 0 && <SettingsRowSeparator />}
+                                        {index > 0 && <SettingsRowSeparator className="md:hidden" />}
                                         <SettingsCheckRow
                                             checked={included}
                                             onToggle={() => toggleAccount(account.id, included)}
@@ -100,7 +100,7 @@ export function AutoUpdateSection() {
                                     </div>
                                 )
                             })}
-                            <SettingsGroupFooter>
+                            <SettingsGroupFooter className="md:border-t-0">
                                 Apps that pull from AIOManager read addon versions from your list and fetch manifests themselves, so they need no push.
                             </SettingsGroupFooter>
                         </SettingsGroup>

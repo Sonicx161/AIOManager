@@ -48,7 +48,7 @@ function DiscoverCardInner({ addon, saved, saving, favorite, compact, onSave, on
   if (compact) {
     return (
       <Card
-        className="group flex h-full cursor-pointer items-center gap-2.5 p-2.5 min-w-0 transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md"
+        className="surface-hover group flex h-full cursor-pointer items-center gap-2.5 p-2.5 min-w-0"
         onClick={() => onOpenDetail(addon)}
       >
         <AddonLogo src={logo} name={name} className="h-9 w-9 shrink-0" />
@@ -77,7 +77,7 @@ function DiscoverCardInner({ addon, saved, saving, favorite, compact, onSave, on
 
   return (
     <Card
-      className="group flex h-full cursor-pointer flex-col gap-2.5 p-4 min-w-0 transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md"
+      className="surface-hover group flex h-full cursor-pointer flex-col gap-2.5 p-4 min-w-0"
       onClick={() => onOpenDetail(addon)}
     >
       <div className="flex shrink-0 items-start gap-3 min-w-0">

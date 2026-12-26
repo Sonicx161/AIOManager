@@ -6,7 +6,7 @@ import { FileEdit, Layers, Check, Tag, Link2, ArrowUpCircle } from 'lucide-react
 import { Tooltip } from '@/components/ui/tooltip'
 import { AnimatedSettingsIcon, AnimatedUpdateIcon } from '../ui/AnimatedIcons'
 import { useUIStore } from '@/store/uiStore'
-import { memo } from 'react'
+import { memo, type CSSProperties } from 'react'
 import { useEverTrue } from '@/hooks/useEverTrue'
 import { getTagColor } from '@/lib/tag-utils'
 import { Button } from '@/components/ui/button'
@@ -85,11 +85,15 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                 data-theme-part="addon-card"
                 data-selected={Boolean(isSelected)}
                 {...longPressProps}
+                role={isSelectionMode ? "button" : "group"}
+                aria-label={savedAddon.name}
+                aria-pressed={isSelectionMode ? Boolean(isSelected) : undefined}
+                tabIndex={0}
+                onKeyDown={isSelectionMode && onToggleSelect ? (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggleSelect(savedAddon.id) } } : undefined}
                 className={cn(
-                    "group flex items-center gap-2 px-3 py-3 rounded-2xl border transition-[transform,opacity,box-shadow] duration-150 sm:gap-3 sm:px-4",
+                    "surface-card surface-hover group flex items-center gap-2 px-3 py-3 rounded-2xl sm:gap-3 sm:px-4",
                     isSelected
-                        ? "bg-primary/5 border-primary/30 shadow-[inset_3px_0_0_hsl(var(--primary))]"
-                        : "bg-card border-border/40 hover:border-border/70 hover:shadow-md",
+                        ? "[--rx-fill:hsl(var(--muted)/0.55)]" : "",
                     isSelectionMode && "cursor-pointer"
                 )}
                 onClick={() => {
@@ -147,22 +151,22 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                         {savedAddon.syncWithInstalled && (
                             hasUpdate ? (
                                 <Tooltip content={`${manifestChangeLabel || 'A newer version is available to push to your installed accounts'} (${getSyncScopeLabel(savedAddon.syncAccountIds)})`} side="top">
-                                    <span aria-label="Update ready" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning shrink-0">
-                                        <ArrowUpCircle className="h-3 w-3" />
+                                    <span role="img" aria-label="Update ready" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-warning [--rx-fill:hsl(var(--warning)/0.12)] shrink-0">
+                                        <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
                                     </span>
                                 </Tooltip>
                             ) : (
                                 <Tooltip content={`In sync with your installed accounts (${getSyncScopeLabel(savedAddon.syncAccountIds)})`} side="top">
-                                    <span aria-label="In sync" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success shrink-0">
-                                        <Link2 className="h-3 w-3" />
+                                    <span role="img" aria-label="In sync" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-success [--rx-fill:hsl(var(--success)/0.12)] shrink-0">
+                                        <Link2 className="h-3 w-3" aria-hidden="true" />
                                     </span>
                                 </Tooltip>
                             )
                         )}
                         {hasManifestShapeChange && (
                             <Tooltip content={manifestChangeLabel || 'Manifest catalogs or resources changed'} side="top">
-                                <span aria-label={manifestChangeLabel || 'Manifest catalogs or resources changed'} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-                                    <FileEdit className="h-3 w-3" />
+                                <span role="img" aria-label={manifestChangeLabel || 'Manifest catalogs or resources changed'} data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-warning [--rx-fill:hsl(var(--warning)/0.12)]">
+                                    <FileEdit className="h-3 w-3" aria-hidden="true" />
                                 </span>
                             </Tooltip>
                         )}
@@ -172,7 +176,7 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                                 size="sm"
                                 onClick={handleUpdate}
                                 disabled={updating}
-                                className="h-5 px-1.5 py-0 text-xs font-bold uppercase bg-warning/10 text-warning border border-warning/30 hover:bg-warning/20 hover:text-warning gap-1 shrink-0"
+                                className="surface-pill h-6 px-2 py-0 text-xs font-semibold text-warning [--rx-fill:hsl(var(--warning)/0.14)] gap-1 shrink-0"
                             >
                                 <AnimatedUpdateIcon className="h-2.5 w-2.5" isAnimating={updating} />
                                 {updating ? '...' : hasVersionUpdate ? 'Update' : 'Refresh'}
@@ -205,8 +209,8 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                                             <span
                                                 key={tag}
                                                 data-theme-part="badge"
-                                                className="text-xs pointer-events-none px-1.5 py-0 rounded-full shrink-0 leading-5 font-medium"
-                                                style={{ background: color.bg, color: color.text, border: `1px solid ${color.border}` }}
+                                                className="surface-pill text-xs pointer-events-none px-2 py-0 rounded-full shrink-0 leading-5 font-medium"
+                                                style={{ '--rx-fill': color.fill, color: color.text } as CSSProperties}
                                             >
                                                 {tag}
                                             </span>
@@ -227,7 +231,7 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
                         {(() => { const p = extractAddonParams(savedAddon.installUrl).params; if (!p.tag && !p.variant) return null; return (
                             <>
                                 <span className="hidden shrink-0 sm:inline">·</span>
-                                <span data-theme-part="badge" className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+                                <span data-theme-part="badge" className="surface-pill inline-flex items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium text-primary [--rx-fill:hsl(var(--primary)/0.1)]">
                                     {p.tag ? <Tag className="h-2.5 w-2.5" /> : <Layers className="h-2.5 w-2.5" />}
                                     {p.tag || p.variant}
                                 </span>

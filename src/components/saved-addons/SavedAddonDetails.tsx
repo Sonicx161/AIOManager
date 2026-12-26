@@ -198,7 +198,7 @@ export function SavedAddonDetails({ savedAddon, deployedAccounts = [], onClose }
       )}
 
       <Tabs defaultValue="customize" className="min-w-0 w-full">
-        <TabsList className="mb-2 w-full flex-nowrap sm:w-fit">
+        <TabsList className="mb-2 w-full sm:w-fit">
           <TabsTrigger value="customize" className="flex-1 px-2 text-xs sm:flex-none sm:px-3.5 sm:text-sm">
             Customize
           </TabsTrigger>
@@ -531,7 +531,7 @@ export function SavedAddonDetails({ savedAddon, deployedAccounts = [], onClose }
         <Button type="button" variant="subtle" className="order-last h-9 w-full sm:order-none sm:h-11 sm:w-auto" disabled={loading} onClick={handleResetDefaults}>
           Reset to Defaults
         </Button>
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-3 [&_button]:h-11">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-3 [&_button]:h-11 [&>*:last-child:nth-child(odd)]:col-span-2">
           <Button type="button" variant="subtle" disabled={loading} onClick={onClose}>
             Cancel
           </Button>

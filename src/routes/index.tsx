@@ -26,6 +26,10 @@ const SettingsPage = lazyChunk(() => import('@/pages/SettingsPage').then(m => ({
 const NotesPage = lazyChunk(() => import('@/pages/NotesPage').then(m => ({ default: m.NotesPage })))
 const VaultPage = lazyChunk(() => import('@/pages/VaultPage').then(m => ({ default: m.VaultPage })))
 const ThemeEditorPage = lazyChunk(() => import('@/pages/ThemeEditorPage').then(m => ({ default: m.ThemeEditorPage })))
+const designCatalogEnabled = import.meta.env.DEV || import.meta.env.VITE_DESIGN_CATALOG === '1'
+const DesignSystemPage = designCatalogEnabled
+  ? lazyChunk(() => import('@/pages/DesignSystemPage').then(m => ({ default: m.DesignSystemPage })))
+  : null
 const fallback = <AppLoader variant="route" />
 
 // Boot-time / intent-time route chunk matching. Resolves the lazyChunk factory for
@@ -51,6 +55,7 @@ export function preloadRouteChunk(pathname: string): Promise<unknown> | undefine
     if (path === '/settings/theme/editor') return ThemeEditorPage.preload()
     if (path === '/notes') return NotesPage.preload()
     if (path === '/vault') return VaultPage.preload()
+    if (path === '/design-system' && DesignSystemPage) return DesignSystemPage.preload()
     if (path.startsWith('/kronorium') || path === '/faq') {
         void KronoriumPage.preload()
         return KronoriumDocsLayout.preload()
@@ -82,6 +87,9 @@ export function AppRoutes() {
 
       <Route path="/vault" element={<ErrorBoundary><Suspense fallback={fallback}><VaultPage /></Suspense></ErrorBoundary>} />
       <Route path="/vault/:groupSlug" element={<Navigate to="/vault" replace />} />
+      {DesignSystemPage && (
+        <Route path="/design-system" element={<ErrorBoundary><Suspense fallback={fallback}><DesignSystemPage /></Suspense></ErrorBoundary>} />
+      )}
 
       {/* Dashboard (instance admin UI) renders only when the status endpoint reports enabled. */}
       <Route path="/dashboard" element={<ErrorBoundary><Suspense fallback={fallback}><DashboardPage /></Suspense></ErrorBoundary>} />

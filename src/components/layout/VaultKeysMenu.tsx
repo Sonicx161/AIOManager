@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Copy, ExternalLink, EyeOff, KeyRound, Loader2, Lock, MoreHorizontal, RefreshCw, Search, SlidersHorizontal, Star } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useVaultStore } from '@/store/vaultStore'
 import { useProviderStore } from '@/store/providerStore'
 import { useAuthStore } from '@/store/authStore'
@@ -464,7 +465,7 @@ export function VaultKeysMenu({ onClose }: { onClose: () => void }) {
             Customize
           </Button>
           <Button variant="outline" size="sm" onClick={() => { void forceRefreshAll() }} disabled={isRefreshing || rows.length === 0 || locked} className="h-9 flex-1 px-2 text-xs font-bold">
-            <RefreshCw className={cn(ICON, isRefreshing && 'animate-spin')} />
+            <AnimatedRefreshIcon isRefreshing={isRefreshing} className={ICON} />
             {isRefreshing ? 'Checking...' : 'Check all'}
           </Button>
         </div>

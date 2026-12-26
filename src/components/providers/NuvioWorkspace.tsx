@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw, Loader2, Pencil, Check, X, Trash2, Plus, BookOpen, Layers, User, Users, Crosshair, Download, AlertCircle, MoreHorizontal, Lock } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipTrigger } from '@/components/ui/tooltip'
@@ -150,7 +151,7 @@ export function TabToolbar({ label, count, loading, onReload, icon, badge }: {
                 disabled={loading}
                 aria-label="Reload"
             >
-                <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
             </Button>
         </div>
     )

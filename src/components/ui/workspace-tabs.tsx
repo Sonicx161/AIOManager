@@ -17,7 +17,7 @@ export function WorkspaceTabs({ label, tabs, actions, children, className, conte
             <TabsList
                 aria-label={label}
                 className={cn(
-                    'w-fit max-w-full flex-wrap gap-0.5 rounded-xl p-[3px]',
+                    'w-fit max-w-full flex-wrap gap-0.5 rounded-xl p-[3px] sm:flex-nowrap sm:overflow-x-auto sm:[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
                     '[&>[role=tab]]:h-[1.875rem] [&>[role=tab]]:px-[0.6875rem] [&>[role=tab]]:text-[0.71875rem] max-sm:[&>[role=tab]]:px-2 max-sm:[&>[role=tab]]:text-xs [&>[role=tab]]:font-semibold [&>[role=tab]]:[&_svg]:h-3.5 [&>[role=tab]]:[&_svg]:w-3.5'
                 )}
             >{tabs}</TabsList>

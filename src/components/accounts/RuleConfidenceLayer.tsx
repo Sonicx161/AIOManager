@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Activity, AlertTriangle, ArrowRight, Check, ChevronDown, CloudOff, Pause, RefreshCw, Shield, XCircle, type LucideIcon } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRight, Check, ChevronDown, CloudOff, Pause, Shield, XCircle, type LucideIcon } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { StatusChip } from '@/components/ui/status-chip'
 import { PlainStatusPanel, WatchingLine } from '@/components/accounts/FailoverStatusParts'
 import { RehearseSheet, type RehearsalAddon } from '@/components/accounts/RehearseSheet'
@@ -298,7 +299,7 @@ export function AutopilotRuleFixAction({ rule, fix, className, onRemove }: { rul
             {issue && <p className="break-words text-xs text-warning" role="alert">{issue.message}</p>}
             {actionError && <p className="break-words text-xs text-warning" role="alert">{actionError}</p>}
             <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={run} disabled={busy || rateLimited}>
-                {(fix === 'restore' || fix === 'refresh' || fix === 'grant-access' || fix === 'retry-conflict') && <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />}
+                {(fix === 'restore' || fix === 'refresh' || fix === 'grant-access' || fix === 'retry-conflict') && <AnimatedRefreshIcon isRefreshing={busy} className="h-3 w-3" />}
                 {busy ? 'Working...' : label}
             </Button>
         </div>

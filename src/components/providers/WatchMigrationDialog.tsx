@@ -436,7 +436,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     return (
         <Dialog open={open} onOpenChange={value => { if (!value) close(); else onOpenChange(value) }}>
             <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-h-[90dvh] sm:max-w-3xl">
-                <DialogHeader className="pr-5">
+                <DialogHeader className="pr-12">
                     <DialogTitle>{mode === 'recover' ? 'Recover watch dates' : 'Import watch state'}</DialogTitle>
                     <DialogDescription className={showingResults ? 'sr-only' : undefined}>{mode === 'recover' ? 'Correct dates in AIOManager without changing playback history on your media server.' : showingResults ? 'Import result summary.' : busy === 'import' ? 'Keep this window open while your selected titles are copied and confirmed.' : 'Import watched titles and continue-watching progress into this connection. You’ll preview the changes and choose what to copy before saving. Existing history is kept.'}</DialogDescription>
                 </DialogHeader>
@@ -507,14 +507,14 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                             <p className="flex items-center gap-2 font-semibold text-warning"><TriangleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />{dateRiskCount.toLocaleString()} ready {dateRiskCount === 1 ? 'title may lose its' : 'titles may lose their'} watch date</p>
                             <p className="mt-1">This connection may not keep the original date for these titles. Choose “Only titles with exact dates” before previewing to skip them{connection.platform === 'jellyfin' ? '. Keep your import report for possible date recovery.' : '.'}</p>
                         </div>}
-                        {skippedBreakdown && <div data-theme-part="panel" className="rounded-2xl border border-border/40 bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">
+                        {skippedBreakdown && <div data-theme-part="panel" className="rounded-2xl border border-border/40 surface-well p-3 text-xs leading-relaxed text-muted-foreground">
                             <p className="font-medium text-foreground">{skippedBreakdown.total.toLocaleString()} records are skipped safely</p>
                             <p>Nothing will be written for these records. {skippedBreakdown.removed > 0 && <>{skippedBreakdown.removed.toLocaleString()} were removed from the Stremio library. </>}{skippedBreakdown.destinationMissing > 0 && <>{skippedBreakdown.destinationMissing.toLocaleString()} could not be found in the destination library. </>}{skippedBreakdown.alignment > 0 && <>{skippedBreakdown.alignment.toLocaleString()} episode {skippedBreakdown.alignment === 1 ? 'mapping could' : 'mappings could'} not be verified. </>}{skippedBreakdown.other > 0 && <>{skippedBreakdown.other.toLocaleString()} need review. </>}</p>
                         </div>}
                         {undatedCount > 0 && <p className="flex items-start gap-2 text-xs text-muted-foreground"><Info aria-hidden="true" className="h-4 w-4 shrink-0" />{undatedCount.toLocaleString()} {undatedCount === 1 ? 'title has' : 'titles have'} no exact watch time and will be sent without a date.</p>}
                         {alreadySavedCount > 0 && <p className="flex items-start gap-2 text-xs text-muted-foreground"><ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0" />{alreadySavedCount.toLocaleString()} {alreadySavedCount === 1 ? 'title is' : 'titles are'} already saved here and won’t be copied again.</p>}
                         {connection.platform === 'jellyfin' && <p className="text-xs leading-relaxed text-muted-foreground">Already saved can include history this destination copied from linked trackers or a shared account.</p>}
-                        <div data-theme-part="panel" className="space-y-2 rounded-2xl border border-border/40 bg-muted/20 p-3">
+                        <div data-theme-part="panel" className="space-y-2 rounded-2xl border border-border/40 surface-well p-3">
                             <p className="flex items-center gap-2 text-xs font-medium"><Info aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />Import details and limits</p>
                             {!plan.source.complete && <p className="text-xs leading-relaxed text-warning">Some source history could not be verified as complete. Only the titles in this preview can be copied; existing destination history is kept.</p>}
                             {summaryNotes.length > 0 && <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">{summaryNotes.map(note => <li key={note}>{readableNote(note)}</li>)}</ul>}
@@ -543,8 +543,8 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                                     <StatusChip size="sm" variant={statusVariants[status]} icon={status === 'applied' ? <CheckCircle2 /> : undefined}>{statusLabel(status)}</StatusChip>
                                 </div>
                                 <div className="grid gap-2 text-xs leading-relaxed text-muted-foreground sm:grid-cols-2">
-                                    <p className="rounded-lg bg-muted/30 px-2.5 py-2">From your source: {migrationStateLabel(row.source)}</p>
-                                    {row.target && <p className="rounded-lg bg-muted/30 px-2.5 py-2">{result?.verified ? 'Saved here' : 'Currently here'}: {migrationStateLabel(result?.verified || row.target)}</p>}
+                                    <p className="rounded-lg surface-well px-2.5 py-2">From your source: {migrationStateLabel(row.source)}</p>
+                                    {row.target && <p className="rounded-lg surface-well px-2.5 py-2">{result?.verified ? 'Saved here' : 'Currently here'}: {migrationStateLabel(result?.verified || row.target)}</p>}
                                 </div>
                                 {row.status === 'ready' && row.patch && !result && <p className="flex items-center gap-1.5 text-xs text-primary"><Import aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />Will add: {migrationStateLabel(row.patch)}</p>}
                                 <p className="text-xs leading-relaxed">{rowExplanation(row, result)}</p>

@@ -55,6 +55,9 @@ server/tests/*
 !server/tests/sync-sections-compression.test.js
 !server/tests/sync-delta-pull.test.js
 !server/tests/sync-reuse-push.test.js
+!server/tests/perf-loop1.test.js
+!server/tests/hardening-loop45.test.js
+!server/tests/whats-new-parser.test.js
 src/**/*.test.ts
 
 # Temporary files

@@ -6,7 +6,8 @@ import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import { useSyncStore } from '@/store/syncStore'
 import { useFailoverStore, type FailoverRule } from '@/store/failoverStore'
-import { LogOut, Users, Package, Activity, BarChart3, Settings, HelpCircle, KeyRound, StickyNote, MoreHorizontal, X, Search, CloudOff, RefreshCw, Cloud, Zap, ZapOff, AlertTriangle, Check, Eye, EyeOff } from 'lucide-react'
+import { LogOut, Users, Package, Activity, BarChart3, Settings, HelpCircle, KeyRound, StickyNote, MoreHorizontal, X, Search, CloudOff, Cloud, Zap, ZapOff, AlertTriangle, Check, Eye, EyeOff, LoaderCircle } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { PriorityPillNav } from '@/components/ui/priority-nav'
 import { useAccountStore, getAccountEmail } from '@/store/accountStore'
 import { useUIStore } from '@/store/uiStore'
@@ -235,7 +236,7 @@ export function MobileBottomNav() {
           >
             <div className="flex items-center justify-between px-5 pt-5 pb-3">
                 <span id={sheetTitleId} className="text-xs font-medium uppercase text-foreground/60">More</span>
-                <Button variant="ghost" onClick={() => setMoreOpen(false)} className="h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
+                <Button variant="ghost" onClick={() => setMoreOpen(false)} className="phone-target phone-target-square h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
                     <X className="h-4 w-4" />
                 </Button>
             </div>
@@ -532,7 +533,7 @@ function AutopilotStatusDetails({ status, activeCount, staleCount = 0, unchecked
         </PopoverClose>
       )}
       <Button size="sm" variant="outline" className="w-full" disabled={busy} onClick={refresh}>
-        <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />
+        <AnimatedRefreshIcon isRefreshing={busy} className="h-3.5 w-3.5" />
         {busy ? 'Refreshing...' : 'Refresh status'}
       </Button>
     </div>
@@ -572,7 +573,7 @@ function SyncFailureRow({ failure, account }: { failure: SyncFailure; account: A
         <p className="truncate font-medium text-foreground/80">{failure.name}</p>
         {failure.causes.map(cause => <p key={cause} className="break-words text-muted-foreground">{cause}</p>)}
       </div>
-      <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-xs" disabled={busy} onClick={retry}>
+      <Button size="sm" variant="outline" className="phone-target h-6 shrink-0 px-2 text-xs" disabled={busy} onClick={retry}>
         {busy ? 'Retrying...' : 'Retry'}
       </Button>
     </li>
@@ -646,7 +647,7 @@ function SyncStatusDetails({ state, isAuthenticated, busy, lastSyncedAt, lastChe
         onClick={handleSyncNow}
         disabled={!isAuthenticated || busy || pushing}
       >
-        <RefreshCw className={cn('h-3.5 w-3.5', (busy || pushing) && 'animate-spin')} />
+        <AnimatedRefreshIcon isRefreshing={busy || pushing} className="h-3.5 w-3.5" />
         {busy || pushing ? 'Syncing...' : 'Sync now'}
       </Button>
       </div>
@@ -926,7 +927,7 @@ export function Header() {
                     {vaultAttention > 0 && <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-warning" />}
                   </button>
                 </PopoverTrigger>
-                <PopoverContent align="end" sideOffset={8} className="w-[min(380px,92vw)] overflow-hidden rounded-2xl border-border/40 p-0 shadow-2xl">
+                <PopoverContent align="end" sideOffset={8} className="w-[min(380px,92vw)] overflow-hidden rounded-2xl p-0">
                   {vaultMenuSeen && <Suspense fallback={null}><VaultKeysMenu onClose={() => setVaultOpen(false)} /></Suspense>}
                 </PopoverContent>
               </Popover>
@@ -990,7 +991,7 @@ export function Header() {
                       {!auth.isAuthenticated ? (
                         <CloudOff className="h-3 w-3 text-muted-foreground" />
                       ) : isSyncing || isRefreshingFromCloud ? (
-                        <RefreshCw className="h-3 w-3 text-primary animate-spin" />
+                        <LoaderCircle className="h-3 w-3 text-primary animate-spin" />
                       ) : (
                         <Cloud className="h-3 w-3 text-muted-foreground" />
                       )}
@@ -1046,32 +1047,38 @@ export function Header() {
 
       <OfflineBanner />
 
-      <div data-theme-part="mobile-status" className="md:hidden relative z-50 pointer-events-auto flex flex-nowrap items-center justify-center gap-0.5 h-10 px-1 overflow-hidden whitespace-nowrap border-b border-border/30 bg-card/60 backdrop-blur-sm text-muted-foreground">
-        <Link to="/vault" aria-label={vaultAttention > 0 ? `Vault keys, ${vaultAttention} need attention` : 'Vault keys'} className="relative flex shrink-0 items-center gap-1 text-xs min-h-10 px-2.5" onPointerEnter={() => preloadRouteChunk('/vault')} onFocus={() => preloadRouteChunk('/vault')} onTouchStart={() => preloadRouteChunk('/vault')}>
-          <KeyRound className="h-3 w-3" />
-          <span className="font-semibold tabular-nums">{vaultKeys.length}</span>
-          {vaultAttention > 0 && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning" />}
+      <div data-theme-part="mobile-status" className="md:hidden relative z-50 pointer-events-auto flex flex-nowrap items-center justify-center gap-0.5 h-10 px-1 overflow-x-clip whitespace-nowrap border-b border-border/30 bg-card/60 backdrop-blur-sm text-muted-foreground">
+        <Link to="/vault" aria-label={vaultAttention > 0 ? `Vault keys, ${vaultAttention} need attention` : 'Vault keys'} className="relative top-[3px] flex h-11 min-w-11 shrink-0 items-center px-2.5 text-xs" onPointerEnter={() => preloadRouteChunk('/vault')} onFocus={() => preloadRouteChunk('/vault')} onTouchStart={() => preloadRouteChunk('/vault')}>
+          <span className="flex -translate-y-[3px] items-center justify-center gap-1">
+            <KeyRound className="h-3 w-3" />
+            <span className="font-semibold tabular-nums">{vaultKeys.length}</span>
+            {vaultAttention > 0 && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning" />}
+          </span>
         </Link>
         <Popover>
           <PopoverTrigger asChild>
-            <button type="button" aria-label={autopilotWorkerEnabled === false ? AUTOPILOT_WORKER_OFF_TITLE : `Autopilot ${autopilotStatus}`} className="flex shrink-0 items-center gap-1 text-xs min-h-10 px-2.5">
-              {autopilotSegment.icon === 'alert' ? <AlertTriangle className="h-3 w-3 text-warning" /> : autopilotSegment.icon === 'zap' ? <Zap className="h-3 w-3 text-warning" /> : <ZapOff className="h-3 w-3" />}
-              <span className={`font-semibold ${showAutopilotChip && autopilotWorkerEnabled !== false ? 'text-warning' : ''}`}>{autopilotWorkerEnabled === false ? 'Off' : autopilotStatus === 'Live' ? `Live · ${activeRulesCount}` : autopilotStatus}</span>
+            <button type="button" aria-label={autopilotWorkerEnabled === false ? AUTOPILOT_WORKER_OFF_TITLE : `Autopilot ${autopilotStatus}`} className="relative top-[3px] flex h-11 min-w-11 shrink-0 items-center px-2.5 text-xs">
+              <span className="flex -translate-y-[3px] items-center justify-center gap-1">
+                {autopilotSegment.icon === 'alert' ? <AlertTriangle className="h-3 w-3 text-warning" /> : autopilotSegment.icon === 'zap' ? <Zap className="h-3 w-3 text-warning" /> : <ZapOff className="h-3 w-3" />}
+                <span className={`font-semibold ${showAutopilotChip && autopilotWorkerEnabled !== false ? 'text-warning' : ''}`}>{autopilotWorkerEnabled === false ? 'Off' : autopilotStatus === 'Live' ? `Live · ${activeRulesCount}` : autopilotStatus}</span>
+              </span>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="center" sideOffset={4} collisionPadding={8} className="w-72 p-4">
+          <PopoverContent align="center" sideOffset={-1} collisionPadding={8} className="w-72 p-4">
             <AutopilotStatusDetails status={autopilotStatus} activeCount={activeRulesCount} staleCount={autopilotStaleCount} uncheckedCount={autopilotUncheckedCount} errorCount={autopilotErrorCount} notMonitoredCount={autopilotNotMonitoredCount} safeMode={activeSafeMode} checkedAt={autopilotCheckedAt} onRefresh={pullServerState} attention={autopilotAttentionRows} pullFailed={statePullFailed || pulseUnreachable} pullPartial={statePullPartial} workerEnabled={autopilotWorkerEnabled} hasRules={hasRules} />
           </PopoverContent>
         </Popover>
         <Popover>
           <PopoverTrigger asChild>
-            <button type="button" aria-label="Sync status" className="flex min-w-0 shrink items-center gap-1 text-xs min-h-10 px-2.5">
-              {!auth.isAuthenticated ? <CloudOff className="h-3 w-3 shrink-0" /> : isSyncing || isRefreshingFromCloud ? <RefreshCw className="h-3 w-3 shrink-0 text-primary animate-spin" /> : <Cloud className="h-3 w-3 shrink-0" />}
-              <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${syncDotColor}`} />
-              <span className="truncate font-semibold">{mobileSyncLabel}</span>
+            <button type="button" aria-label="Sync status" className="relative top-[3px] flex h-11 min-w-11 shrink items-center px-2.5 text-xs">
+              <span className="flex min-w-0 -translate-y-[3px] items-center justify-center gap-1">
+                {!auth.isAuthenticated ? <CloudOff className="h-3 w-3 shrink-0" /> : isSyncing || isRefreshingFromCloud ? <LoaderCircle className="h-3 w-3 shrink-0 text-primary animate-spin" /> : <Cloud className="h-3 w-3 shrink-0" />}
+                <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${syncDotColor}`} />
+                <span className="truncate font-semibold tabular-nums">{mobileSyncLabel}</span>
+              </span>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="center" sideOffset={4} collisionPadding={8} className={SYNC_POPOVER_CLASS}>
+          <PopoverContent align="center" sideOffset={-1} collisionPadding={8} className={SYNC_POPOVER_CLASS}>
             <SyncStatusDetails
               state={syncState}
               isAuthenticated={auth.isAuthenticated}

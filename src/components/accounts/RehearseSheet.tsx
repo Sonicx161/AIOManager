@@ -155,7 +155,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="!grid-cols-none !gap-0 !p-0 flex flex-col overflow-hidden !max-h-[92vh] rounded-t-3xl sm:!max-w-lg text-card-foreground" data-testid="rehearse-sheet">
-                <div className="shrink-0 bg-card px-4 pb-3 pt-1 sm:px-8 sm:pb-5 sm:pt-3">
+                <div className="shrink-0 border-b border-border/30 px-4 pb-3 pt-1 sm:px-8 sm:pb-5 sm:pt-3">
                     <DialogTitle className="flex min-w-0 items-center gap-2"><FlaskConical className="h-5 w-5 text-primary" aria-hidden="true" />Rehearse a failover</DialogTitle>
                     <p className="mt-2 text-sm text-foreground/60">Nothing changes. Pick an addon to pretend is down and see what Autopilot would do.</p>
                 </div>
@@ -172,7 +172,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
                             </Select>
                         </div>
 
-                        <div data-theme-part="panel" className="space-y-1 rounded-2xl border border-border/40 bg-card p-3 shadow-sm sm:p-4">
+                        <div data-theme-part="panel" className="surface-well space-y-1 rounded-2xl p-3 sm:p-4">
                             {tiers.map((tier, i) => {
                                 const check = tierChecks[tier.url]
                                 const logo = resolveAddon(tier.url).logo
@@ -209,7 +209,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
                         {result && (
                             <div
                                 data-testid="rehearse-verdict"
-                                className="flex items-start gap-2.5 rounded-xl border border-border/40 bg-muted/20 px-3.5 py-2.5 text-sm text-muted-foreground"
+                                className="surface-well flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-sm text-muted-foreground"
                             >
                                 {result.kind === 'outage'
                                     ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
@@ -234,7 +234,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
                                         const entry = getPlatformEntry(platform.platformId)
                                         const from = result.activeIndex === -1 ? '' : nameOf(result.activeIndex)
                                         return (
-                                            <li key={platform.platformId} data-theme-part="card" data-testid="rehearse-platform" className="flex items-center gap-3 rounded-2xl border border-border/40 bg-card/50 p-3 shadow-sm">
+                                            <li key={platform.platformId} data-theme-part="card" data-testid="rehearse-platform" className="surface-card flex items-center gap-3 rounded-2xl p-3">
                                                 <PlatformLogo platform={platform.platformId} className="h-6 w-6 shrink-0" />
                                                 <div className="min-w-0 flex-1">
                                                     <p className="text-sm font-semibold">{entry?.name ?? platform.platformId}{platform.logins > 1 ? ` (${platform.logins} logins)` : ''}</p>
@@ -258,7 +258,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
                                 {notifyOff
                                     ? <p className="text-sm text-muted-foreground">Notifications are off for this rule.</p>
                                     : (
-                                        <div data-theme-part="panel" className="space-y-1 rounded-2xl border border-border/40 bg-muted/20 p-3 text-sm" data-testid="rehearse-notification">
+                                        <div data-theme-part="panel" className="surface-well space-y-1 rounded-2xl p-3 text-sm" data-testid="rehearse-notification">
                                             <p className="font-semibold">{notification.title}</p>
                                             <p className="break-all text-muted-foreground">{notification.message}</p>
                                             <p className="text-xs text-muted-foreground/60">{webhookLabel}</p>
@@ -269,7 +269,7 @@ export function RehearseSheet({ open, onOpenChange, rule, resolveAddon }: Rehear
                     </div>
                 </div>
 
-                <div className="shrink-0 bg-card px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-8">
+                <div className="shrink-0 border-t border-border/30 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-8">
                     <div className="flex justify-end gap-3 [&_button]:h-11 [&_button]:rounded-full [&_button]:px-5">
                         <Button variant="outline" size="sm" onClick={() => void runChecks()} disabled={!settled}>
                             <RefreshCw className="h-4 w-4" />Run again

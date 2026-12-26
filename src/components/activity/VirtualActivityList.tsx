@@ -16,7 +16,7 @@ import { estimateRowHeight, SAVED_GROUP_DATE, type FeedRow, type FeedViewMode } 
 
 const OVERSCAN_ROWS = 6
 /** Rows of extra runway kept mounted on both sides of the viewport. */
-const GRID_CLASSES = 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4'
+const GRID_CLASSES = 'grid grid-cols-2 items-stretch sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4'
 
 // The compact app shell clips the page and scrolls #main-content, while wide
 // screens scroll the document (Layout.tsx). The windowed list must observe
@@ -76,7 +76,7 @@ export function ActivityDateHeader({ date, watchCount, formatDateHeader }: {
 /** Card plus the wrapper that carries the item id for focus/keyboard handling. */
 const ActivityItemSlot = memo(function ActivityItemSlot({ entry, slot }: { entry: ActivityItem; slot: ActivityCardSlotProps }) {
     return (
-        <div data-activity-item={entry.id} className="min-w-0">
+        <div data-activity-item={entry.id} className={cn('min-w-0', slot.viewMode === 'grid' && 'h-full')}>
             <ActivityItemCard
                 entry={entry}
                 liveItem={slot.liveById?.get(entry.id)}

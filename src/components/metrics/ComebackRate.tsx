@@ -26,7 +26,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
     }
 
     return (
-        <div ref={ref} className="space-y-2">
+        <div ref={ref} className="min-w-0 space-y-2">
             {titles.map((t, i) => {
                 const isLong = t.gap > 90
                 const color = isLong ? CHART_PALETTE.orange.text : CHART_PALETTE.purple.text
@@ -34,7 +34,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                     <m.div
                         key={`${t.name}-${i}`}
                         data-theme-part="panel"
-                        className="flex items-center gap-3 rounded-2xl border border-border/35 bg-muted/15 p-2.5"
+                        className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/35 bg-muted/15 p-2.5"
                         initial={{ opacity: 0, x: -8 }}
                         animate={inView ? { opacity: 1, x: 0 } : { opacity: 0, x: -8 }}
                         transition={{ type: 'spring', stiffness: 120, damping: 20, delay: i * 0.06 }}
@@ -49,9 +49,9 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                             )}
                         </div>
                         <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-semibold">{t.name}</div>
-                            <div className="mt-0.5 flex items-center gap-1.5">
-                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted/50">
+                            <div className="truncate text-sm font-semibold" title={t.name}>{t.name}</div>
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                                <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted/50">
                                     <m.div
                                         className="h-full rounded-full"
                                         style={{ background: color }}

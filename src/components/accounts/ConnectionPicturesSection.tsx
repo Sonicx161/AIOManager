@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Image as ImageIcon, Loader2, RefreshCw } from 'lucide-react'
+import { Image as ImageIcon, Loader2 } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -1045,7 +1046,7 @@ export function ConnectionPicturesSection({ accountId }: ConnectionPicturesSecti
                     onClick={() => void refresh()}
                     disabled={readPhase === 'loading'}
                 >
-                    <RefreshCw className={cn('h-3.5 w-3.5', readPhase === 'loading' && 'animate-spin')} aria-hidden />
+                    <AnimatedRefreshIcon isRefreshing={readPhase === 'loading'} className="h-3.5 w-3.5" />
                     Refresh
                 </Button>
                 <Button
@@ -1221,7 +1222,7 @@ function chipFor(status: PictureRowStatus, override: PictureSpec | undefined, lo
         return <span className={cn(base, 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500')}>Matches account</span>
     }
     if (status.mode === 'own') {
-        return <span className={cn(base, 'border-border/60 bg-muted/30 text-foreground')}>Own picture</span>
+        return <span className={cn(base, 'border-border/60 surface-well text-foreground')}>Own picture</span>
     }
     return <span className={cn(base, 'border-amber-500/30 bg-amber-500/10 text-amber-500')}>Pending sync</span>
 }

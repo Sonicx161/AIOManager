@@ -56,13 +56,6 @@ const SETTINGS_INDEX: SettingSearchEntry[] = [
         keywords: ['version', 'build', 'release', 'commit', 'about', 'changelog'],
     },
     {
-        id: 'install-app',
-        page: 'appearance-privacy',
-        title: 'Install App',
-        description: 'Add AIOManager to your device for an app-like window.',
-        keywords: ['install', 'app', 'pwa', 'desktop', 'standalone', 'progressive web app', 'installable'],
-    },
-    {
         id: 'privacy-mode',
         page: 'appearance-privacy',
         title: 'Privacy Mode',
@@ -150,6 +143,13 @@ const SETTINGS_INDEX: SettingSearchEntry[] = [
         title: 'Repair & Recovery',
         description: 'Repair all accounts, re-authenticate expired accounts, re-check connections and copy diagnostics.',
         keywords: ['repair', 'recovery', 'fix', 're-authenticate', 'reauth', 'expired', 're-check', 'diagnostics', 'troubleshoot', 'broken', 'unknown addon'],
+    },
+    {
+        id: 'install-app',
+        page: 'devices-maintenance',
+        title: 'Install the app',
+        description: 'Add AIOManager to your device for an app-like window.',
+        keywords: ['install', 'install the app', 'app', 'pwa', 'desktop', 'standalone', 'progressive web app', 'installable'],
     },
     {
         id: 'remembered-devices',
@@ -331,7 +331,7 @@ export function SettingsSearch({ onNavigate, onQueryChange, className, popoverCl
                 aria-controls="settings-search-listbox"
                 aria-autocomplete="list"
                 aria-activedescendant={showResults && results[activeIndex] ? `settings-search-option-${results[activeIndex].entry.id}` : undefined}
-                className={compact ? 'h-8 rounded-lg border-border/40 bg-muted/30 pl-9 pr-8 text-xs' : 'h-9 rounded-2xl border-border/45 bg-card pl-9 pr-9 text-sm shadow-sm'}
+                className={compact ? 'phone-target h-8 rounded-lg border-border/40 bg-muted/30 pl-9 pr-8 text-xs' : 'phone-target h-9 rounded-2xl border-border/45 bg-card pl-9 pr-9 text-sm shadow-sm'}
             />
             {query && (
                 <button

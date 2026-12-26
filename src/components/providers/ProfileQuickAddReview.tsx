@@ -195,7 +195,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                     </div>
                                 )}
                                 {email && (
-                                    <div data-theme-part="panel" className="flex items-center justify-between gap-2 rounded-xl border border-border/40 bg-muted/20 px-3 py-2">
+                                    <div data-theme-part="panel" className="flex items-center justify-between gap-2 rounded-xl border border-border/40 surface-well px-3 py-2">
                                         <span className="min-w-0 truncate text-xs text-muted-foreground">{maskEmailLevel(email, privacyEnabled ? privacyLevelEmail : 0)}</span>
                                         <span className="shrink-0 text-[11px] text-muted-foreground/70">login</span>
                                     </div>

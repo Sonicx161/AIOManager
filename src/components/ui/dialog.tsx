@@ -473,21 +473,20 @@ const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTML
         onTouchEnd={handleTouchEnd}
         style={dragOffset > 0 ? { transform: `translateY(${dragOffset}px)`, transition: 'none' } : undefined}
         className={cn(
-          'fixed z-50 grid w-full gap-4 overflow-y-auto overflow-x-hidden',
+          'fixed z-50 grid w-full gap-4 overflow-y-auto overflow-x-hidden [&>*]:min-w-0',
           // Mobile: bottom sheet anchored to the bottom of the viewport. Opens on the
           // Cider spring curve (slight overshoot); the state flip drives the transform
           // so nothing runs at mount with a stale implicit end state.
           'left-0 right-0 bottom-0 top-auto max-h-[92vh] p-4',
-          'rounded-t-2xl rounded-b-none border-t border-[color:var(--chrome-line)]',
-          'bg-card shadow-[0_-8px_32px_hsl(0_0%_0%/0.24)]',
+          'surface-dialog rounded-t-3xl rounded-b-none',
+          'max-[639px]:shadow-[0_-8px_32px_hsl(0_0%_0%/0.24)]!',
           'max-[639px]:transition-transform max-[639px]:duration-[420ms] max-[639px]:ease-[cubic-bezier(0.38,0.8,0.32,1.07)]',
           // Reduced motion removes every transition at both breakpoints; the
           // important marker wins over the responsive transition utilities below.
           'motion-reduce:animate-none motion-reduce:!transition-none',
           // sm and up: centered modal, Cider's entrance curve with a small scale
           'sm:left-[50%] sm:right-auto sm:top-[50%] sm:bottom-auto sm:translate-x-[-50%] sm:translate-y-[-50%]',
-          'sm:max-w-lg sm:max-h-[95vh] sm:rounded-2xl sm:border sm:border-[color:var(--chrome-line)]',
-          'sm:shadow-[0_24px_64px_hsl(0_0%_0%/0.24)]',
+          'sm:max-w-lg sm:max-h-[95vh] sm:rounded-2xl',
           'sm:p-6',
           'sm:transition-[transform,opacity] sm:duration-[320ms] sm:ease-[cubic-bezier(0.22,1,0.36,1)]',
           state === 'open'
@@ -510,7 +509,7 @@ const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTML
               onOpenChange?.(false)
             }}
             aria-label="Close dialog"
-            className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full bg-muted/30 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:right-3 sm:top-3 sm:h-8 sm:w-8"
+            className="surface-raised absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full text-foreground/70 transition-[filter,background-color,color] hover:brightness-110 hover:text-foreground sm:right-3 sm:top-3 sm:h-8 sm:w-8"
           >
             <X className="h-3.5 w-3.5" />
             <span className="sr-only">Close</span>

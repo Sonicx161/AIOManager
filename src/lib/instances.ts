@@ -19,7 +19,7 @@ export const instances: Instance[] = [
   },
   {
     id: 'midnight',
-    name: "Midnight's",
+    name: 'Midnight',
     hostedBy: '@midnightignite',
     hostedByUrl: 'https://addonsfortheweebs.midnightignite.me/addons',
     description: 'Hosted by the TorBox community manager.',
@@ -27,7 +27,7 @@ export const instances: Instance[] = [
   },
   {
     id: 'yeb',
-    name: "Yeb's",
+    name: 'Yeb',
     hostedBy: '@nhyyeb',
     hostedByUrl: 'https://fortheweak.cloud',
     description: 'Hosted by an AIOManager community member.',
@@ -35,12 +35,12 @@ export const instances: Instance[] = [
   },
   {
     id: 'kuu',
-    name: "Kuu's",
+    name: 'Kuu',
     url: 'https://aiomanager.stremio.ru',
   },
   {
     id: 'ibby-beta',
-    name: "Ibby's (beta)",
+    name: 'Ibby (beta)',
     hostedBy: '@IbbyLabs',
     hostedByUrl: 'https://ibbylabs.dev',
     description: 'Hosted by an AIOManager community member. Tracks the beta release channel.',
@@ -49,7 +49,7 @@ export const instances: Instance[] = [
   },
   {
     id: 'kuu-beta',
-    name: "Kuu's (beta)",
+    name: 'Kuu (beta)',
     hostedBy: '@Kuu',
     description: 'Tracks the beta release channel. Fixes land here first for early testing before they reach the stable release.',
     warning: 'Runs pre-release builds. If something breaks here, check the stable instance before reporting it.',
@@ -57,7 +57,7 @@ export const instances: Instance[] = [
   },
   {
     id: 'yeb-beta',
-    name: "Yeb's (beta)",
+    name: 'Yeb (beta)',
     hostedBy: '@nhyyeb',
     hostedByUrl: 'https://fortheweak.cloud',
     description: 'Tracks the beta release channel. Fixes land here first for early testing before they reach the stable release.',

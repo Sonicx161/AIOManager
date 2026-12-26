@@ -18,8 +18,8 @@ export function SettingsGroup({ children, className }: { children: ReactNode; cl
 }
 
 /** Inset to the label: group padding (10) + row padding (6) + tile (28) + gap (12). */
-export function SettingsRowSeparator() {
-    return <div aria-hidden className="ml-14 h-px bg-border/40" />
+export function SettingsRowSeparator({ className }: { className?: string }) {
+    return <div aria-hidden className={cn('ml-14 h-px bg-border/40', className)} />
 }
 
 export function SettingsGroupLabel({ children }: { children: ReactNode }) {
@@ -59,8 +59,8 @@ export function SettingsRow({ icon: Icon, leading, label, trailing, htmlFor, onC
                 </span>
             )}
             {htmlFor
-                ? <label htmlFor={htmlFor} className="min-w-0 flex-1 cursor-pointer truncate text-sm font-medium">{label}</label>
-                : <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>}
+                ? <label htmlFor={htmlFor} title={typeof label === 'string' ? label : undefined} className="min-w-0 flex-1 cursor-pointer break-words [overflow-wrap:anywhere] text-sm font-medium">{label}</label>
+                : <span title={typeof label === 'string' ? label : undefined} className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-sm font-medium">{label}</span>}
             {trailing}
         </>
     )
@@ -149,8 +149,8 @@ export function SettingsValueRow<T extends string | number>({ icon, label, value
                             <Icon className="h-[15px] w-[15px]" aria-hidden />
                         </span>
                     )}
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
-                    <span className="max-w-[45%] truncate text-xs text-muted-foreground">{value}</span>
+                    <span title={label} className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-sm font-medium">{label}</span>
+                    <span title={value} className="max-w-[45%] min-w-0 break-words [overflow-wrap:anywhere] text-xs text-muted-foreground">{value}</span>
                     <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60" aria-hidden />
                 </button>
             </DropdownMenuTrigger>

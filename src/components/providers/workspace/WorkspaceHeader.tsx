@@ -39,7 +39,7 @@ export function WorkspaceStatusPill({ status, label, children }: { status: PillS
                     {chip}
                 </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-[min(20rem,calc(100vw-2rem))] space-y-3 rounded-2xl border-border/40 p-4" onClick={e => { if ((e.target as HTMLElement).closest('[data-close-popover]')) setOpen(false) }}>
+            <PopoverContent align="start" className="w-[min(20rem,calc(100vw-2rem))] space-y-3 rounded-2xl p-4" onClick={e => { if ((e.target as HTMLElement).closest('[data-close-popover]')) setOpen(false) }}>
                 {children}
             </PopoverContent>
         </Popover>

@@ -25,7 +25,7 @@ import { maskEmailLevel, maskNameLevel, maskProfileLevel } from '@/lib/utils'
 import { PlatformLogo } from '@/components/providers/ConnectionPrimitives'
 import { SourceUrlBox } from './SourceUrlBox'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
-import { ManifestJSONEditor } from './ManifestJSONEditor'
+import { ManifestJSONEditor, type ManifestDraftState } from './ManifestJSONEditor'
 import { AddonCardPreview } from './AddonCardPreview'
 import { destinationRowLabel, destinationState, destinationSummary, destinationPolicyChanged } from './destination-labels'
 
@@ -52,6 +52,8 @@ export function AddonMetadataDialog({
     const [draftExcludedPlatforms, setDraftExcludedPlatforms] = useState<Set<string>>(new Set())
     const [draftExcludedConnections, setDraftExcludedConnections] = useState<Set<string>>(new Set())
     const [saving, setSaving] = useState(false)
+    const [manifestDraft, setManifestDraft] = useState<ManifestDraftState>({ manifest: null, dirty: false })
+    const [manifestResetSignal, setManifestResetSignal] = useState(0)
     const [error, setError] = useState<string | null>(null)
     const isPrivacyModeEnabled = useUIStore((state) => state.isPrivacyModeEnabled)
     const privacyLevelNames = useUIStore(state => state.privacyLevelNames)
@@ -90,7 +92,8 @@ export function AddonMetadataDialog({
         customName !== (addon.metadata?.customName || '') ||
         customLogo !== (addon.metadata?.customLogo || '') ||
         customDescription !== (addon.metadata?.customDescription || '') ||
-        destinationsDirty
+        destinationsDirty ||
+        manifestDraft.dirty
 
 
     useEffect(() => {
@@ -107,6 +110,7 @@ export function AddonMetadataDialog({
             // toggle of a LIVE row adds or drops an id.
             setDraftExcludedPlatforms(new Set(addon.destinations?.excludedPlatforms || []))
             setDraftExcludedConnections(new Set(addon.destinations?.excludedConnections || []))
+            setManifestDraft({ manifest: null, dirty: false })
             setError(null)
         }
     }, [open, addon])
@@ -153,6 +157,18 @@ export function AddonMetadataDialog({
         setSaving(true)
         setError(null)
         try {
+            if (manifestDraft.dirty) {
+                if (!manifestDraft.manifest) {
+                    setError('The manifest JSON is invalid. Fix it before saving.')
+                    setSaving(false)
+                    return
+                }
+                await useAccountStore.getState().updateAddonSettings(
+                    accountId,
+                    addon.transportUrl,
+                    { manifest: manifestDraft.manifest }
+                )
+            }
             const nextDestinations = destinationsDirty ? normalizeDestinations({
                 excludedPlatforms: [...draftExcludedPlatforms],
                 excludedConnections: [...draftExcludedConnections],
@@ -189,6 +205,7 @@ export function AddonMetadataDialog({
             setCustomName('')
             setCustomLogo('')
             setCustomDescription('')
+            setManifestResetSignal(n => n + 1)
             onOpenChange(false) // Close dialog so parent re-renders with fresh addon data
         } catch (err) {
             if (import.meta.env.DEV) console.error(err)
@@ -224,14 +241,14 @@ export function AddonMetadataDialog({
                 </DialogHeader>
 
                 <Tabs defaultValue="customize" className="min-w-0 w-full">
-                    <TabsList className="mb-2 w-full flex-nowrap sm:w-fit">
-                        <TabsTrigger value="customize" className="flex-1 px-2 text-xs sm:flex-none sm:px-3.5 sm:text-sm">
+                    <TabsList className="mb-2 w-full max-sm:grid-cols-3 sm:w-fit">
+                        <TabsTrigger value="customize" className="min-w-0 px-2 text-xs sm:px-3.5 sm:text-sm">
                             Customize
                         </TabsTrigger>
-                        <TabsTrigger value="destinations" className="flex-1 px-2 text-xs sm:flex-none sm:px-3.5 sm:text-sm">
+                        <TabsTrigger value="destinations" className="min-w-0 px-2 text-xs sm:px-3.5 sm:text-sm">
                             Destinations
                         </TabsTrigger>
-                        <TabsTrigger value="advanced" className="flex-1 px-2 text-xs sm:flex-none sm:px-3.5 sm:text-sm">
+                        <TabsTrigger value="advanced" className="min-w-0 px-2 text-xs sm:px-3.5 sm:text-sm">
                             Advanced
                         </TabsTrigger>
                     </TabsList>
@@ -242,7 +259,7 @@ export function AddonMetadataDialog({
                         panels, so inactive ones are hidden via the data-state
                         class instead of unmounting. */}
                     <TabsContent value="customize" forceMount className="min-w-0 data-[state=inactive]:hidden">
-                        <div className="flex flex-col-reverse gap-6 pb-4 pt-2 md:grid md:grid-cols-2">
+                        <div className="flex flex-col gap-6 pb-4 pt-2 md:grid md:grid-cols-2">
                             <div className="min-w-0 space-y-4">
 
                                 <div className="space-y-2">
@@ -359,6 +376,9 @@ export function AddonMetadataDialog({
                                     logo={customLogo}
                                     description={customDescription}
                                 />
+                                <p className="text-[11px] text-muted-foreground md:hidden">
+                                    Preview only. Switches here are not interactive.
+                                </p>
                             </div>
                         </div>
                     </TabsContent>
@@ -366,7 +386,7 @@ export function AddonMetadataDialog({
                     <TabsContent value="destinations" forceMount className="data-[state=inactive]:hidden">
                         {platforms.length > 0 ? (
                             <div className="min-w-0">
-                                <div data-theme-part="panel" data-testid="destinations-picker" className="rounded-2xl border border-border/40 bg-muted/20 px-4 py-1.5">
+                                <div data-theme-part="panel" data-testid="destinations-picker" className="surface-well rounded-2xl px-4 py-1.5">
                                     {platforms.map((platform, index) => {
                                         const platformConns = destinationConnections.filter(c => c.platform === platform)
                                         const row = destinationRows[index]
@@ -447,6 +467,8 @@ export function AddonMetadataDialog({
 
                             <ManifestJSONEditor
                                 manifest={addon.manifest}
+                                onDraftChange={setManifestDraft}
+                                resetSignal={manifestResetSignal}
                                 onSave={async (newManifest) => {
                                     await useAccountStore.getState().updateAddonSettings(
                                         accountId,
@@ -463,16 +485,16 @@ export function AddonMetadataDialog({
                 {error && <p role="alert" className="text-sm text-destructive font-medium">{error}</p>}
                 </div>
 
-                <div className="relative -mx-4 -mb-4 shrink-0 border-t border-border/40 bg-card px-4 pb-4 pt-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6 [&_button]:rounded-full [&_button]:px-5">
+                <div className="relative -mx-4 -mb-4 shrink-0 border-t border-border/30 px-4 pb-4 pt-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6 [&_button]:rounded-full [&_button]:px-5">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                         <Button type="button" variant="subtle" className="order-last h-9 w-full sm:order-none sm:h-11 sm:w-auto" onClick={handleReset} disabled={saving}>
                             Reset to Defaults
                         </Button>
-                        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-3 [&_button]:h-11">
+                        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-3 [&_button]:h-11 [&>*:last-child:nth-child(odd)]:col-span-2">
                             <Button variant="subtle" onClick={() => onOpenChange(false)} disabled={saving}>
                                 Cancel
                             </Button>
-                            <Button onClick={handleSave} disabled={saving || !hasChanges}>
+                            <Button onClick={handleSave} disabled={saving || !hasChanges || (manifestDraft.dirty && !manifestDraft.manifest)}>
                                 {saving ? 'Syncing...' : 'Save & Sync'}
                             </Button>
                         </div>

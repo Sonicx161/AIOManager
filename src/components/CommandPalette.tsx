@@ -856,12 +856,12 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
         {deployAddonId && <PaletteDeployDialog addonId={deployAddonId} onClose={() => setDeployAddonId(null)} />}
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogContent
-                className="sm:max-w-[min(92vw,42rem)] sm:max-w-2xl p-0 gap-0 overflow-hidden sm:rounded-[2rem] border border-border/50 bg-card/90 shadow-2xl ring-1 ring-white/5 backdrop-blur-2xl [&>button:last-child]:hidden"
+                className="surface-dialog sm:max-w-[min(92vw,42rem)] sm:max-w-2xl p-0 gap-0 overflow-hidden sm:rounded-[2rem] [&>button:last-child]:hidden"
                 onKeyDown={handleKeyDown}
             >
                 <DialogTitle className="sr-only">Command palette</DialogTitle>
 
-                <div data-theme-part="field" className="mx-3 mt-3 flex items-center gap-3 rounded-2xl border border-border/40 bg-muted/25 px-4 py-3 shadow-inner">
+                <div data-theme-part="field" className="surface-well mx-3 mt-3 flex items-center gap-3 rounded-2xl px-4 py-3">
                     <Search className="h-4 w-4 text-muted-foreground/80 flex-shrink-0" />
                     <input
                         data-theme-part="inline-input"
@@ -917,7 +917,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
 
 
                 {!coarsePointer && (
-                <div data-theme-part="toolbar" className="m-3 mt-0 hidden items-center gap-4 rounded-2xl border border-border/35 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground sm:flex">
+                <div data-theme-part="toolbar" className="surface-well m-3 mt-0 hidden items-center gap-4 rounded-2xl px-4 py-2.5 text-xs text-muted-foreground sm:flex">
                     <span className="flex items-center gap-1">
                         <kbd data-theme-part="badge" className="rounded-lg border border-border/50 bg-background/40 px-1.5 py-0.5 text-xs shadow-sm">↑↓</kbd>
                         Navigate

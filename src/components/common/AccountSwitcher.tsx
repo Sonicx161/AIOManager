@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useId, type KeyboardEvent } from 'react'
+import { useState, useRef, useEffect, useMemo, useId, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, ChevronDown, Search } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -29,6 +29,10 @@ interface PaginationModeProps {
     onNext: () => void
     prevLabel?: string
     nextLabel?: string
+    /** Borderless controls meant to sit inside a shared capsule. */
+    flush?: boolean
+    /** Slot rendered between the account trigger and the pager. */
+    middle?: ReactNode
 }
 
 interface FilterModeProps {
@@ -45,7 +49,11 @@ interface FilterModeProps {
 
 type AccountSwitcherProps = PaginationModeProps | FilterModeProps
 
-const OUTLINE_BTN = "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl text-xs font-medium h-8 px-3 border border-border/40 bg-muted/30 shadow-sm hover:bg-muted/50 hover:text-foreground transition-colors"
+const OUTLINE_BTN = "surface-raised hover:brightness-110 transition-[filter,background-color] phone-target inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-medium text-foreground"
+
+// Lifted keys sit inside the sunken capsule; the pager stays quiet and flush.
+const FLUSH_BTN = "surface-raised phone-target inline-flex h-7 min-w-0 max-sm:flex-1 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-foreground transition-[filter,background-color] hover:brightness-110 aria-expanded:border-transparent aria-[expanded=true]:surface-raised max-sm:px-2 max-sm:gap-1"
+const FLUSH_ICON_BTN = "phone-target inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground max-sm:w-6"
 
 export function AccountAvatar({ account, size = 'sm' }: { account: Account; size?: 'sm' | 'md' }) {
     const dim = size === 'sm' ? 'w-5 h-5' : 'w-6 h-6'
@@ -102,6 +110,7 @@ function SearchableDropdown({
     dropdownMinWidth,
     emptyLabel,
     ariaLabel,
+    flushTrigger,
 }: {
     accounts: Account[]
     selectedId: string
@@ -112,6 +121,7 @@ function SearchableDropdown({
     dropdownMinWidth?: number
     emptyLabel?: string
     ariaLabel?: string
+    flushTrigger?: boolean
 }) {
     const [open, setOpen] = useState(false)
     const [search, setSearch] = useState('')
@@ -197,7 +207,7 @@ function SearchableDropdown({
             data-theme-part="popover"
             onKeyDown={handleDropdownKeyDown}
             style={{ position: 'fixed', top: dropdownPos.top, left: dropdownPos.left, width: dropdownPos.width, zIndex: 40 }}
-            className="bg-card border border-border/40 rounded-2xl shadow-lg overflow-hidden"
+            className="surface-card rounded-2xl overflow-hidden shadow-lg"
         >
             <div className="p-2 border-b border-border/40">
                 <div className="relative">
@@ -209,11 +219,11 @@ function SearchableDropdown({
                         onChange={e => setSearch(e.target.value)}
                         placeholder={searchPlaceholder || 'Search accounts...'}
                         aria-label={searchPlaceholder || 'Search accounts'}
-                        className="w-full h-8 pl-8 pr-3 text-xs bg-muted/30 border border-border/40 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30"
+                        className="surface-well w-full h-8 pl-8 pr-3 text-xs rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30"
                     />
                 </div>
             </div>
-            <div className="max-h-60 overflow-y-auto p-1">
+            <div className="max-h-60 overflow-y-auto px-1 pt-1 pb-2 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_10px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%_-_10px),transparent)]">
                 {allLabel && (
                     <button
                         data-account-option
@@ -247,7 +257,7 @@ function SearchableDropdown({
     ) : null
 
     return (
-        <div ref={containerRef}>
+        <div ref={containerRef} className={flushTrigger ? 'flex min-w-0 max-sm:flex-1 [&>button]:min-w-0 [&>button]:max-w-full [&>button]:max-sm:flex-1' : undefined}>
             <button
                 ref={buttonRef}
                 type="button"
@@ -262,14 +272,22 @@ function SearchableDropdown({
                 {selectedAccount ? (
                     <>
                         <AccountAvatar account={selectedAccount} size="sm" />
-                        <span className="flex-1 text-left truncate">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
+                        {flushTrigger ? (
+                            <span className="min-w-4 max-w-[140px] truncate text-xs font-medium text-foreground max-sm:max-w-none max-sm:flex-1 max-sm:text-left">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
+                        ) : (
+                            <span className="flex-1 text-left truncate">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
+                        )}
                     </>
                 ) : allLabel ? (
                     <span className="flex-1 text-left truncate">{allLabel}</span>
                 ) : (
                     <span className="flex-1 text-left truncate">{emptyLabel || 'Select'}</span>
                 )}
-                <ChevronDown className="h-4 w-4 opacity-50 ml-auto shrink-0" />
+                {flushTrigger ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                    <ChevronDown className="h-4 w-4 opacity-50 ml-auto shrink-0" />
+                )}
             </button>
             {dropdown}
         </div>
@@ -294,8 +312,43 @@ export function AccountSwitcher(props: AccountSwitcherProps) {
         )
     }
 
-    const { accounts, selectedId, onSelect, onPrev, onNext, prevLabel, nextLabel } = props
+    const { accounts, selectedId, onSelect, onPrev, onNext, prevLabel, nextLabel, flush, middle } = props
     const currentIndex = accounts.findIndex(a => a.id === selectedId)
+
+    if (flush) {
+        return (
+            <>
+                <SearchableDropdown
+                    accounts={accounts}
+                    selectedId={selectedId}
+                    onSelect={onSelect}
+                    buttonClassName={FLUSH_BTN}
+                    dropdownMinWidth={220}
+                    flushTrigger
+                    ariaLabel="Switch account"
+                />
+                {middle && <div className="contents">{middle}</div>}
+                {accounts.length > 1 && (
+                    <>
+                        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border/50" aria-hidden="true" />
+                        <Tooltip content={prevLabel || 'Previous account'} side="bottom">
+                            <button type="button" data-theme-part="button" className={FLUSH_ICON_BTN} onClick={onPrev} aria-label="Previous account">
+                                <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+                        </Tooltip>
+                        <span className="shrink-0 whitespace-nowrap px-1 text-xs font-medium tabular-nums text-muted-foreground select-none max-sm:px-0.5" aria-label={`Account ${currentIndex + 1} of ${accounts.length}`}>
+                            {currentIndex >= 0 ? currentIndex + 1 : '-'}/{accounts.length}
+                        </span>
+                        <Tooltip content={nextLabel || 'Next account'} side="bottom">
+                            <button type="button" data-theme-part="button" className={FLUSH_ICON_BTN} onClick={onNext} aria-label="Next account">
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+                        </Tooltip>
+                    </>
+                )}
+            </>
+        )
+    }
 
     return (
         <div className="inline-flex items-center gap-1.5">

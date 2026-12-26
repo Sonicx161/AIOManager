@@ -1036,10 +1036,10 @@ export function ActivityPage() {
         <div className="space-y-6 overflow-x-hidden">
             <Tabs value={activeView} onValueChange={(v) => { setActiveView(v as 'feed' | 'foryou'); setForYouAccountId(null) }}>
                 <TabsList>
-                    <TabsTrigger value="feed" className="h-8 px-4 text-xs">
+                    <TabsTrigger value="feed" className="phone-target h-8 max-md:h-11 px-4 text-xs">
                         Activity Feed
                     </TabsTrigger>
-                    <TabsTrigger value="foryou" className="h-8 px-4 text-xs" onMouseEnter={() => { void ForYouPage.preload() }} onFocus={() => { void ForYouPage.preload() }}>
+                    <TabsTrigger value="foryou" className="phone-target h-8 max-md:h-11 px-4 text-xs" onMouseEnter={() => { void ForYouPage.preload() }} onFocus={() => { void ForYouPage.preload() }}>
                         For You
                     </TabsTrigger>
                 </TabsList>
@@ -1069,7 +1069,7 @@ export function ActivityPage() {
                         placeholder="Search history..."
                         value={searchInput}
                         onChange={(e) => handleSearchChange(e.target.value)}
-                        className="pl-9 pr-9 h-8 py-0 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors w-full"
+                        className="pl-9 pr-9 h-8 py-0 text-xs w-full"
                         data-search-focus
                     />
                     {searchInput && (
@@ -1087,7 +1087,7 @@ export function ActivityPage() {
                 {/* Filters - Left aligned to match search */}
                 <div className={cn(
                     "grid w-full gap-2 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:min-w-0",
-                    accountOptions.length > 1 ? "grid-cols-2" : "grid-cols-1"
+                    accountOptions.length > 1 ? "grid-cols-2 [&>*:last-child:nth-child(odd)]:col-span-2" : "grid-cols-1"
                 )}>
                     {accountOptions.length > 1 && (
                         <AccountSwitcher
@@ -1097,7 +1097,7 @@ export function ActivityPage() {
                             onSelect={handleUserFilterChange}
                             allLabel="All Users"
                             placeholder="Search users..."
-                            buttonClassName="inline-flex h-8 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-border/40 bg-muted/30 px-3 text-xs font-medium shadow-sm transition-colors hover:bg-muted/50 hover:text-foreground"
+                            buttonClassName="surface-raised hover:brightness-110 transition-[filter,background-color] phone-target inline-flex h-8 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-medium text-foreground"
                         />
                     )}
 
@@ -1106,7 +1106,7 @@ export function ActivityPage() {
                         try { localStorage.setItem('activity-time-filter', val) } catch {}
                         triggerSync()
                     }}>
-                        <SelectTrigger className="h-8 w-full sm:w-[120px] text-xs font-medium">
+                        <SelectTrigger className="phone-target h-8 w-full text-xs font-medium sm:w-[120px]">
                             <SelectValue placeholder="All Time" />
                         </SelectTrigger>
                         <SelectContent>
@@ -1127,7 +1127,7 @@ export function ActivityPage() {
                                 try { localStorage.setItem('activity-since-date', e.target.value) } catch {}
                                 triggerSync()
                             }}
-                            className="col-span-full h-8 w-full sm:w-[150px] text-xs font-medium"
+                            className="phone-target col-span-full h-8 w-full sm:w-[150px] text-xs font-medium"
                         />
                     )}
                 </div>
@@ -1139,7 +1139,7 @@ export function ActivityPage() {
                     size="sm"
                     onClick={() => fetchActivity()}
                         disabled={isLoading}
-                        className="w-full text-xs font-medium gap-1.5 sm:w-auto"
+                        className="phone-target w-full text-xs font-medium gap-1.5 sm:w-auto"
                     >
                         <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={isLoading} />
                         Refresh
@@ -1152,14 +1152,14 @@ export function ActivityPage() {
                         if (isBulkMode || selectedItems.size > 0) handleDeselectAll()
                         else setIsBulkMode(true)
                         }}
-                        className="w-full text-xs font-medium gap-1.5 sm:w-auto"
+                        className="phone-target w-full text-xs font-medium gap-1.5 sm:w-auto"
                     >
                         {isSelecting ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
                         {isSelecting ? 'Cancel' : 'Select'}
                     </Button>
 
                     {/* Grid / List toggle */}
-                    <div data-theme-part="tabs-list" className="flex items-center bg-muted/50 rounded-lg p-0.5 border border-border/40 gap-0.5 shrink-0">
+                    <div data-theme-part="tabs-list" className="surface-well flex items-center rounded-full p-0.5 gap-0.5 shrink-0">
                         <Tooltip content="Grid view" side="bottom">
                         <Button
                             variant="ghost"
@@ -1168,9 +1168,9 @@ export function ActivityPage() {
                             data-state={viewMode === 'grid' ? 'active' : 'inactive'}
                             onClick={() => handleViewModeChange('grid')}
                             className={cn(
-                                'h-8 w-8 rounded-lg p-0',
+                                'phone-target phone-target-square h-8 w-8 rounded-full p-0',
                                 viewMode === 'grid'
-                                    ? 'bg-background shadow-sm text-foreground'
+                                    ? 'surface-raised text-foreground'
                                     : 'text-muted-foreground hover:text-foreground'
                             )}
                             aria-label="Grid view"
@@ -1186,9 +1186,9 @@ export function ActivityPage() {
                             data-state={viewMode === 'list' ? 'active' : 'inactive'}
                             onClick={() => handleViewModeChange('list')}
                             className={cn(
-                                'h-8 w-8 rounded-lg p-0',
+                                'phone-target phone-target-square h-8 w-8 rounded-full p-0',
                                 viewMode === 'list'
-                                    ? 'bg-background shadow-sm text-foreground'
+                                    ? 'surface-raised text-foreground'
                                     : 'text-muted-foreground hover:text-foreground'
                             )}
                             aria-label="List view"

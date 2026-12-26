@@ -71,7 +71,7 @@ export function AddonCardPreview({ addon, accountId, name, logo, description }: 
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                     <span
-                        className={`mr-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent px-0.5 ${enabled ? 'justify-end bg-success' : 'justify-start bg-muted-foreground/25 shadow-[inset_0_0_0_1px_hsl(var(--border)/0.6)]'}`}
+                        className={`mr-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent px-0.5 opacity-40 md:opacity-100 ${enabled ? 'justify-end bg-success' : 'justify-start bg-muted-foreground/25 shadow-[inset_0_0_0_1px_hsl(var(--border)/0.6)]'}`}
                     >
                         <span className={`block h-5 w-5 rounded-full shadow-lg ${enabled ? 'bg-background' : 'bg-foreground/70'}`} />
                     </span>

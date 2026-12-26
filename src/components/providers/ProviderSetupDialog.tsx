@@ -150,7 +150,7 @@ export function ProviderSetupDialog({ open, onOpenChange, onComplete, onBackToPi
     return (
         <Dialog open={open} onOpenChange={handleClose}>
             <DialogContent className="max-w-lg">
-                <DialogHeader>
+                <DialogHeader className="pr-12">
                     <DialogTitle>Add Hydra Connection</DialogTitle>
                     <DialogDescription>
                         Push addons to a Hydra-compatible server.

@@ -23,9 +23,9 @@ export function MediaReadBanner({ issues, accountName, onRetry, busy }: MediaRea
                     <p className="text-foreground">{entry.headline}</p>
                     <div className="flex flex-wrap items-center gap-2">
                         {entry.reconnectAccountId && (
-                            <Button size="sm" variant="outline" onClick={() => reconnect(entry.reconnectAccountId!)}>Reconnect</Button>
+                            <Button size="sm" variant="outline" className="phone-target max-md:min-h-11" onClick={() => reconnect(entry.reconnectAccountId!)}>Reconnect</Button>
                         )}
-                        <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>Retry</Button>
+                        <Button size="sm" variant="ghost" className="phone-target max-md:min-h-11" disabled={busy} onClick={onRetry}>Retry</Button>
                     </div>
                     <details>
                         <summary className="cursor-pointer font-medium">Details</summary>

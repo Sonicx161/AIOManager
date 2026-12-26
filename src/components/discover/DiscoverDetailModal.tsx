@@ -186,7 +186,7 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
       <DialogContent
         className={cn(
           '!grid-cols-none !gap-0 !p-0 flex flex-col overflow-hidden',
-          '!max-w-full sm:!max-w-4xl sm:rounded-2xl bg-card text-card-foreground shadow-2xl ring-1 ring-border/30 max-h-[90vh]',
+          'surface-dialog !max-w-full sm:!max-w-4xl sm:rounded-2xl text-card-foreground max-h-[90vh]',
         )}
         hideClose
       >

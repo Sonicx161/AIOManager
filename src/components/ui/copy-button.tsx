@@ -50,7 +50,7 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
           ref={ref}
           type="button"
           className={cn(
-            'relative inline-flex items-center justify-center shrink-0',
+            'hit-area relative inline-flex items-center justify-center shrink-0',
             variantClasses[variant],
             className
           )}

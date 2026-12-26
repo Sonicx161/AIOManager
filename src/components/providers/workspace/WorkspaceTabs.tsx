@@ -26,7 +26,7 @@ export function WorkspaceTabs({ label, tabs, value, onValueChange, header, actio
             <div data-theme-part="tab-workspace-header" className={cn('flex min-w-0 items-center gap-2 border-b border-border/40 bg-card/70 px-2 py-2 sm:px-3', !header && 'rounded-t-2xl')}>
                 <TabsList
                     aria-label={label}
-                    className="w-full min-w-0 flex-1 flex-nowrap justify-start overflow-x-auto max-sm:[&>[role=tab]]:min-h-11"
+                    className="w-full min-w-0 flex-1 flex-nowrap overflow-x-auto justify-start [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[&>[role=tab]]:min-h-11"
                 >
                     {tabs.map(tab => (
                         <TabsTrigger

@@ -295,8 +295,8 @@ function AuthenticatedAppContent() {
         useSyncStore.getState().refreshFromCloud().then(async () => {
           // Only a sync that really ran seeds the refocus gate.
           if (await useAccountStore.getState().syncAllAccounts()) lastFullSyncAt = Date.now()
-        }).catch(e => { if (import.meta.env.DEV) console.error(e); import('@/hooks/use-toast').then(({ toast }) => { toast({ title: 'Sync failed', description: 'Data may be stale. Try refreshing.', variant: 'destructive' }) }) })
-         useFailoverStore.getState().syncServerState().catch(e => { if (import.meta.env.DEV) console.error(e); import('@/hooks/use-toast').then(({ toast }) => { toast({ title: 'Sync failed', description: 'Data may be stale. Try refreshing.', variant: 'destructive' }) }) })
+        }).catch(e => { if (import.meta.env.DEV) console.error(e); import('@/hooks/use-toast').then(({ toast }) => { toast({ id: 'sync-failed-bootstrap', title: 'Sync failed', description: 'Data may be stale. Try refreshing.', variant: 'destructive' }) }) })
+         useFailoverStore.getState().syncServerState().catch(e => { if (import.meta.env.DEV) console.error(e); import('@/hooks/use-toast').then(({ toast }) => { toast({ id: 'sync-failed-bootstrap', title: 'Sync failed', description: 'Data may be stale. Try refreshing.', variant: 'destructive' }) }) })
       }, 1500)
       return () => clearTimeout(t)
     }

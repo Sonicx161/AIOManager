@@ -11,7 +11,6 @@ import { useAccounts } from '@/hooks/useAccounts'
 import { useAddons } from '@/hooks/useAddons'
 import { getLatestAddonVersion, maskEmailLevel, maskNameLevel, isNewerVersion, cn } from '@/lib/utils'
 import { AccountSwitcher } from '@/components/common/AccountSwitcher'
-import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { useAccountStore, getAccountEmail, getStremioAuthKey, hasPlatformConnection } from '@/store/accountStore'
 import { pushAddonsToPlatform } from '@/lib/account-compat'
 import { buildSavedAddonIndex } from '@/lib/saved-addon-index'
@@ -20,7 +19,7 @@ import { useAddonStore } from '@/store/addonStore'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
-import { ArrowLeft, GripVertical, Library, Save, Plus, Search, X, Layers, Trash2, ChevronDown, Zap, Check, Shield, EyeOff, Copy, Download, User, Edit2, LayoutGrid, List, Wand2 } from 'lucide-react'
+import { ArrowLeft, GripVertical, Library, Save, Plus, Search, X, Layers, Trash2, ChevronDown, Zap, Check, Shield, EyeOff, Copy, Download, Edit2, LayoutGrid, List, Wand2 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { AnimatedRefreshIcon, AnimatedUpdateIcon, AnimatedShieldIcon } from '../ui/AnimatedIcons'
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from "react"
@@ -689,145 +688,141 @@ export function AddonList({ accountId }: AddonListProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate('/')}
-            aria-label="Back to accounts"
-            className="mt-0.5 h-9 w-9 shrink-0 rounded-xl border border-border/40 bg-card text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-          <AccountAvatar account={account} size="lg" />
-          <div className="min-w-0 space-y-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="truncate text-2xl font-semibold tracking-tight md:text-3xl">{displayName}</h2>
-              {updatesAvailable.length > 0 && (
-                <span data-theme-part="badge" className="rounded-full bg-primary/12 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
-                  {updatesAvailable.length} update{updatesAvailable.length !== 1 ? 's' : ''} available
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>{addons.length} installed</span>
-              <span className="text-border">/</span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="ghost" aria-label={`Active setup: ${activeProfileName}`} className="h-7 gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground">
-                    <User className="h-3.5 w-3.5" />
-                    <span className="text-muted-foreground/70">Setup:</span>
-                    <span className="truncate max-w-[140px]">{activeProfileName}</span>
-                    <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-72 max-w-[calc(100vw-2rem)]">
-                  <div className="border-b border-border/40 px-3 py-3">
-                    <p className="text-xs font-semibold">Setups · Addons + Autopilot rules</p>
-                    <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">One active setup for this local account. Switching changes its addons and activates that setup’s Autopilot rules.</p>
-                  </div>
-                  <DropdownMenuItem
-                    className="gap-2"
-                    onClick={() => handleSwitchProfile('default')}
-                    disabled={!account.activeProfileId}
-                  >
-                    <User className="h-4 w-4 text-muted-foreground shrink-0" />
-                    <span className={!account.activeProfileId ? 'font-semibold' : ''}>{'Main Setup'}</span>
-                    {!account.activeProfileId && <Check className="ml-auto h-4 w-4 text-primary" />}
-                  </DropdownMenuItem>
-                  {(account.profiles || []).filter(p => p.id !== 'default').map(p => (
-                    <div key={p.id} className="group relative">
-                      <DropdownMenuItem
-                        className="gap-2 pr-20 group-hover:bg-accent group-hover:text-accent-foreground"
-                        onClick={() => handleSwitchProfile(p.id)}
-                        disabled={account.activeProfileId === p.id}
-                      >
-                        <User className="h-4 w-4 text-muted-foreground shrink-0" />
-                        <span className={`truncate flex-1 text-left ${account.activeProfileId === p.id ? 'font-semibold' : ''}`}>{p.name}</span>
-                        {account.activeProfileId === p.id && <Check className="h-4 w-4 text-primary shrink-0" />}
-                      </DropdownMenuItem>
-                      <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-50 group-hover:opacity-100 transition-opacity sm:opacity-60">
-                        <Tooltip content={`Rename ${p.name}`} side="top">
-                          <DropdownMenuItem
-                            className="h-7 w-7 p-0 flex items-center justify-center text-muted-foreground hover:text-foreground rounded hover:bg-muted transition-colors"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setProfileEditName(p.name);
-                              setProfileToEdit({ id: p.id, name: p.name });
-                            }}
-                            aria-label={`Rename ${p.name}`}
-                          >
-                            <Edit2 className="h-3.5 w-3.5" />
-                          </DropdownMenuItem>
-                        </Tooltip>
-                        <Tooltip content={`Delete ${p.name}`} side="top">
-                          <DropdownMenuItem
-                            className="h-7 w-7 p-0 flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-colors"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setProfileToDelete({ id: p.id, name: p.name });
-                            }}
-                            aria-label={`Delete ${p.name}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </DropdownMenuItem>
-                        </Tooltip>
+      <Tabs value={activeAccountTab} onValueChange={handleTabChange} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+          {/* Back docks with the tabs in one pill on desktop; on phone the
+              shell melts away so back joins the capsule row above the tabs. */}
+          <div className="surface-well order-1 inline-flex items-center gap-0.5 rounded-[14px] p-[3px] max-sm:contents">
+            <Tooltip content="Back to accounts" side="bottom">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                aria-label="Back to accounts"
+                className="phone-target order-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground max-sm:order-1 max-sm:surface-well"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+            </Tooltip>
+            <span className="order-2 mx-1 h-4 w-px shrink-0 bg-border/50 max-sm:hidden" aria-hidden="true" />
+            {/* Tabs use py-1 here so both header pills are 38px tall. */}
+            <TabsList bare className="order-3 max-sm:w-full max-sm:surface-well max-sm:rounded-2xl max-sm:p-1">
+              <TabsTrigger value="addons" className="relative py-1">
+                Installed Addons
+                {addons.length > 0 && (
+                  <span data-theme-part="badge" className="ml-2 flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold text-muted-foreground max-sm:ml-1 max-sm:px-1">
+                    {addons.length}
+                  </span>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="failover" className="py-1">
+                Autopilot
+              </TabsTrigger>
+              <TabsTrigger value="changelog" className="py-1">
+                Changelog
+              </TabsTrigger>
+              <TabsTrigger value="connections" className="py-1" onPointerEnter={preloadConnectionManager} onFocus={preloadConnectionManager}>
+                Connections
+              </TabsTrigger>
+            </TabsList>
+          </div>
+
+          <div data-account-switcher-pill className="surface-well order-2 inline-flex min-w-0 max-w-full items-center gap-1 rounded-full p-1 max-sm:flex-1 max-sm:p-0.5 max-sm:gap-0.5">
+            <AccountSwitcher
+              mode="pagination"
+              flush
+              accounts={accounts}
+              selectedId={accountId}
+              onSelect={(id) => navigate(`/account/${id}?tab=${activeTab}`)}
+              onPrev={() => prevAccount && navigate(`/account/${prevAccount?.id}?tab=${activeTab}`)}
+              onNext={() => nextAccount && navigate(`/account/${nextAccount?.id}?tab=${activeTab}`)}
+              prevLabel={prevAccount ? `Previous: ${prevAccount.name || getAccountEmail(prevAccount)}` : undefined}
+              nextLabel={nextAccount ? `Next: ${nextAccount.name || getAccountEmail(nextAccount)}` : undefined}
+              middle={(
+                <DropdownMenu className="min-w-0 max-sm:flex-1">
+                    <DropdownMenuTrigger asChild>
+                      <button type="button" aria-label={`Active setup: ${activeProfileName}`} className="surface-raised phone-target inline-flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-foreground transition-[filter,background-color] hover:brightness-110 data-[state=open]:surface-raised max-sm:w-full max-sm:min-w-0 max-sm:flex-1 max-sm:px-2 max-sm:gap-1">
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 max-w-[130px] truncate text-xs font-medium text-foreground max-sm:max-w-none max-sm:flex-1 max-sm:text-left">{activeProfileName}</span>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
+                      <div className="border-b border-border/40 px-3 py-3">
+                        <p className="text-xs font-semibold">Setups · Addons + Autopilot rules</p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">One active setup for this local account. Switching changes its addons and activates that setup’s Autopilot rules.</p>
                       </div>
-                    </div>
-                  ))}
-                  <DropdownMenuItem
-                    onClick={() => {
-                      setIsCreateProfileOpen(true);
-                    }}
-                    className="gap-2 text-primary focus:text-primary"
-                  >
-                    <Plus className="h-4 w-4 shrink-0" />
-                    Create setup
-                  </DropdownMenuItem>
-                  <div className="border-t border-border/40 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">Need a separate person or Nuvio profile? Open Connections to manage its login and local account.</div>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                      <DropdownMenuItem
+                        className="gap-2"
+                        onClick={() => handleSwitchProfile('default')}
+                        disabled={!account.activeProfileId}
+                      >
+                        <Layers className="h-4 w-4 text-muted-foreground shrink-0" />
+                        <span className={!account.activeProfileId ? 'font-semibold' : ''}>{'Main Setup'}</span>
+                        {!account.activeProfileId && <Check className="ml-auto h-4 w-4 text-primary" />}
+                      </DropdownMenuItem>
+                      {(account.profiles || []).filter(p => p.id !== 'default').map(p => (
+                        <div key={p.id} className="group relative">
+                          <DropdownMenuItem
+                            className="gap-2 pr-20 group-hover:bg-accent group-hover:text-accent-foreground"
+                            onClick={() => handleSwitchProfile(p.id)}
+                            disabled={account.activeProfileId === p.id}
+                          >
+                            <Layers className="h-4 w-4 text-muted-foreground shrink-0" />
+                            <span className={`truncate flex-1 text-left ${account.activeProfileId === p.id ? 'font-semibold' : ''}`}>{p.name}</span>
+                            {account.activeProfileId === p.id && <Check className="h-4 w-4 text-primary shrink-0" />}
+                          </DropdownMenuItem>
+                          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-50 group-hover:opacity-100 transition-opacity sm:opacity-60">
+                            <Tooltip content={`Rename ${p.name}`} side="top">
+                              <DropdownMenuItem
+                                className="h-7 w-7 p-0 flex items-center justify-center text-muted-foreground hover:text-foreground rounded hover:bg-muted transition-colors"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setProfileEditName(p.name);
+                                  setProfileToEdit({ id: p.id, name: p.name });
+                                }}
+                                aria-label={`Rename ${p.name}`}
+                              >
+                                <Edit2 className="h-3.5 w-3.5" />
+                              </DropdownMenuItem>
+                            </Tooltip>
+                            <Tooltip content={`Delete ${p.name}`} side="top">
+                              <DropdownMenuItem
+                                className="h-7 w-7 p-0 flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-colors"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setProfileToDelete({ id: p.id, name: p.name });
+                                }}
+                                aria-label={`Delete ${p.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </DropdownMenuItem>
+                            </Tooltip>
+                          </div>
+                        </div>
+                      ))}
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setIsCreateProfileOpen(true);
+                        }}
+                        className="gap-2 text-primary focus:text-primary"
+                      >
+                        <Plus className="h-4 w-4 shrink-0" />
+                        Create setup
+                      </DropdownMenuItem>
+                      <div className="border-t border-border/40 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">Need a separate person or Nuvio profile? Open Connections to manage its login and local account.</div>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+              )}
+            />
+            {updatesAvailable.length > 0 && (
+              <span data-theme-part="badge" title={`${updatesAvailable.length} update${updatesAvailable.length !== 1 ? 's' : ''} available`} className="ml-0.5 shrink-0 rounded-full bg-primary/12 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
+                <span className="sr-only">{updatesAvailable.length} updates available</span>
+                <span aria-hidden="true">{updatesAvailable.length}</span>
+              </span>
+            )}
           </div>
         </div>
 
-        {accounts.length > 1 && (
-          <div data-theme-part="panel" className="self-end rounded-2xl border border-border/40 bg-card p-1.5 shadow-sm sm:self-auto" data-account-switcher-pill>
-            <AccountSwitcher
-            mode="pagination"
-            accounts={accounts}
-            selectedId={accountId}
-            onSelect={(id) => navigate(`/account/${id}?tab=${activeTab}`)}
-            onPrev={() => prevAccount && navigate(`/account/${prevAccount?.id}?tab=${activeTab}`)}
-            onNext={() => nextAccount && navigate(`/account/${nextAccount?.id}?tab=${activeTab}`)}
-            prevLabel={prevAccount ? `Previous: ${prevAccount.name || getAccountEmail(prevAccount)}` : undefined}
-            nextLabel={nextAccount ? `Next: ${nextAccount.name || getAccountEmail(nextAccount)}` : undefined}
-          />
-          </div>
-        )}
-      </div>
-
-      <Tabs value={activeAccountTab} onValueChange={handleTabChange} className="space-y-4">
-          <TabsList>
-          <TabsTrigger value="addons" className="relative">
-            Installed Addons
-            {addons.length > 0 && (
-              <span data-theme-part="badge" className="ml-2 flex h-5 min-w-5 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold text-muted-foreground max-sm:ml-1 max-sm:px-1">
-                {addons.length}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="failover">
-            Autopilot
-          </TabsTrigger>
-          <TabsTrigger value="changelog">
-            Changelog
-          </TabsTrigger>
-          <TabsTrigger value="connections" onPointerEnter={preloadConnectionManager} onFocus={preloadConnectionManager}>
-            Connections
-          </TabsTrigger>
-        </TabsList>
 
         <TabsContent value="addons" animated={false} className="space-y-4">
           <ResurrectedNotice accountId={accountId} />
@@ -841,7 +836,7 @@ export function AddonList({ accountId }: AddonListProps) {
                   ref={searchInputRef}
                   type="text"
                   placeholder="Search addons..."
-                  className="pl-9 pr-9 h-8 text-xs w-full bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors"
+                  className="phone-target text-ellipsis pl-9 pr-9 h-8 text-xs w-full surface-well border border-border/40 focus:bg-muted/40 transition-colors"
                   value={searchQuery}
                   onChange={(e) => handleSearchChange(e.target.value)}
                   data-search-focus
@@ -858,16 +853,16 @@ export function AddonList({ accountId }: AddonListProps) {
                 )}
               </div>
               <div data-theme-part="tabs-list" className="hidden items-center bg-muted/50 rounded-lg p-0.5 border border-border/40 gap-0.5 shrink-0 md:flex">
-                <Button variant="ghost" size="sm" data-theme-part="tab" data-state={addonListView === 'grid' ? 'active' : 'inactive'} className={`h-8 w-8 rounded-lg p-0 ${addonListView === 'grid' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`} onClick={() => setAddonListView('grid')} aria-label="Grid view">
+                <Button variant="ghost" size="sm" data-theme-part="tab" data-state={addonListView === 'grid' ? 'active' : 'inactive'} className={`h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11 ${addonListView === 'grid' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`} onClick={() => setAddonListView('grid')} aria-label="Grid view">
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </Button>
-                <Button variant="ghost" size="sm" data-theme-part="tab" data-state={addonListView === 'list' ? 'active' : 'inactive'} className={`h-8 w-8 rounded-lg p-0 ${addonListView === 'list' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`} onClick={() => setAddonListView('list')} aria-label="List view">
+                <Button variant="ghost" size="sm" data-theme-part="tab" data-state={addonListView === 'list' ? 'active' : 'inactive'} className={`h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11 ${addonListView === 'list' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`} onClick={() => setAddonListView('list')} aria-label="List view">
                   <List className="h-3.5 w-3.5" />
                 </Button>
               </div>
             </div>
 
-            <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
+            <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end [&>*:last-child:nth-child(odd)]:col-span-2">
 
               {!isSelectionMode && (
                 <>
@@ -877,7 +872,7 @@ export function AddonList({ accountId }: AddonListProps) {
                       disabled={addons.length === 0 || checkingUpdates}
                       size="sm"
                       variant="outline"
-                      className="w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                      className="phone-target w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
                     >
                       <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={checkingUpdates} />
                       <span>{checkingUpdates ? 'Refreshing...' : 'Refresh'}</span>
@@ -911,7 +906,7 @@ export function AddonList({ accountId }: AddonListProps) {
               {!isSelectionMode && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="outline" className="ml-0 w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto">
+                    <Button size="sm" variant="outline" className="phone-target ml-0 w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto">
                       <Layers className="h-3.5 w-3.5" />
                       <span className="sm:hidden">Actions</span>
                       <span className="hidden sm:inline">Bulk Actions</span>
@@ -1015,7 +1010,7 @@ export function AddonList({ accountId }: AddonListProps) {
                 size="sm"
                 variant="outline"
                 onClick={toggleSelectionMode}
-                className="w-full shrink-0 gap-1.5 h-8 px-3 text-xs font-medium sm:w-auto sm:px-4"
+                className="phone-target w-full shrink-0 gap-1.5 h-8 px-3 text-xs font-medium sm:w-auto sm:px-4"
               >
                 {isSelectionMode ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
                 <span>{isSelectionMode ? "Cancel" : "Select"}</span>
@@ -1026,7 +1021,7 @@ export function AddonList({ accountId }: AddonListProps) {
                   size="sm"
                   onClick={selectAllAddons}
                    variant="outline"
-                   className="w-full shrink-0 sm:w-auto sm:flex-none h-8 gap-1.5 text-xs font-medium"
+                   className="phone-target w-full shrink-0 sm:w-auto sm:flex-none h-8 gap-1.5 text-xs font-medium"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {selectedAddonUrls.size === filteredAddons.length && filteredAddons.length > 0 ? 'Deselect All' : 'Select All'}
@@ -1037,7 +1032,7 @@ export function AddonList({ accountId }: AddonListProps) {
                 <Button
                   onClick={() => openAddAddonDialog(accountId)}
                   size="sm"
-                  className="w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                  className="phone-target w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Install
@@ -1102,7 +1097,7 @@ export function AddonList({ accountId }: AddonListProps) {
                 const primaryRule = primaryRuleMap.get(normUrl)
                 return (
                   <div key={addonIdentity(addon)} data-addon-key={addonIdentity(addon)} className="h-full">
-                  <StaggerItem animate={cellIndex < addonColumns * 2}>
+                  <StaggerItem animate={!debouncedSearchQuery.trim()}>
                     <AddonCard
                       index={originalIndex}
                       addon={addon}

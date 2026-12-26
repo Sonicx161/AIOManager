@@ -40,10 +40,8 @@ const AlertDialogContent = React.forwardRef<
         ref={ref}
         className={cn(
             "fixed left-[50%] top-[50%] z-50 grid w-[95vw] sm:w-full max-w-sm translate-x-[-50%] translate-y-[-50%] gap-0 overflow-y-auto max-h-[95vh]",
-            "rounded-xl border border-border/40",
-            "bg-card",
-            "shadow-[0_24px_64px_hsl(0_0%_0%/0.24)]",
-            "transition-opacity duration-150 ease-out data-[state=open]:opacity-100 data-[state=closed]:opacity-0",
+            "surface-dialog rounded-xl",
+            "transition-[transform,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:!transition-none data-[state=open]:opacity-100 data-[state=closed]:opacity-0 data-[state=open]:scale-100 data-[state=closed]:scale-[.96]",
             className
         )}
         {...props}

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore, Suspense, type CSSProperties, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore, Suspense, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { m, AnimatePresence } from 'framer-motion'
 import { cn } from '@/lib/utils'
@@ -277,16 +277,24 @@ export function SettingsPage() {
         if (next === activeTab) return
         navigateToPage(next as SettingsPageId, true)
     }
-    // The app header is sticky and its nav row can wrap, so the bar pins below
-    // the measured header height and section jumps clear the whole chrome.
+    // The app header is sticky and its nav row can wrap, so section jumps
+    // clear the measured header height. The floating nav pill sits inside
+    // the header, so measure below its bottom edge plus a small gap.
     const [headerHeight, setHeaderHeight] = useState(105)
     useEffect(() => {
         const header = document.querySelector('header')
         if (!header) return
-        const update = () => setHeaderHeight(header.getBoundingClientRect().height)
+        const update = () => {
+            const headerRect = header.getBoundingClientRect()
+            const pill = header.querySelector('nav[aria-label="Main"], nav[aria-label="Dashboard"]') ?? header.querySelector('nav')
+            const pillBottom = pill ? pill.getBoundingClientRect().bottom : 0
+            setHeaderHeight(Math.max(headerRect.bottom, pillBottom) + 8)
+        }
         update()
         const observer = new ResizeObserver(update)
         observer.observe(header)
+        const pill = header.querySelector('nav')
+        if (pill) observer.observe(pill)
         return () => observer.disconnect()
     }, [])
     // Tab strip overflow: edge fades signal hidden tabs and the wheel scrolls
@@ -704,7 +712,7 @@ export function SettingsPage() {
                             </p>
                         </div>
                     </div>
-                    <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex">
+                    <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex [&>*:last-child:nth-child(odd)]:col-span-2">
                         <Button variant="outline" onClick={handleExport} disabled={exporting} className="w-full gap-2 sm:w-auto">
                             <Download className="h-4 w-4" />
                             {exporting ? 'Exporting...' : 'Export'}
@@ -814,12 +822,6 @@ export function SettingsPage() {
                 </SettingsGroup>
             </div>
 
-            {installable && (
-                <div data-settings-anchor="install-app" className={sectionAnchorClass('install-app')}>
-                    {sectionHeading('Install the app')}
-                    <InstallAppCard />
-                </div>
-            )}
         </>
     )
 
@@ -897,6 +899,13 @@ export function SettingsPage() {
     const renderDevicesMaintenanceSections = () => (
         <Suspense fallback={<LazySectionFallback />}>
             <SectionReady onReady={markLazySectionMounted} />
+            {installable && (
+                <div data-settings-anchor="install-app" className={sectionAnchorClass('install-app')}>
+                    {sectionHeading('Install the app')}
+                    <InstallAppCard />
+                </div>
+            )}
+
             <div data-settings-anchor="remembered-devices" className={sectionAnchorClass('remembered-devices')}>
                 <RememberedDevicesSection />
             </div>
@@ -929,12 +938,12 @@ export function SettingsPage() {
     const selectedPage = resolveSelectedPage(hash, isDesktop)
 
     return (
-        <div className="min-w-0" style={{ '--settings-scroll-clear': `${headerHeight + 132}px` } as CSSProperties}>
+        <div className="min-w-0" style={{ '--settings-scroll-clear': `${headerHeight + 16}px` } as CSSProperties}>
             <DashboardEntry className="mb-3 ml-auto flex w-fit" />
             {isDesktop && <h1 className="sr-only">Settings</h1>}
+            <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
             {isDesktop ? (
-                <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-                    <div className="sticky z-30 -mx-4 bg-background/95 px-4 py-3 backdrop-blur-sm" style={{ top: headerHeight }}>
+                    <div className="mb-6">
                         <div className="flex items-stretch gap-3">
                             <div className="relative min-w-0 max-w-fit flex-1">
                                 <TabsList ref={tabStripRef} onScroll={updateStripScroll} className="w-full min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -945,7 +954,7 @@ export function SettingsPage() {
                                                 key={tab.id}
                                                 value={tab.id}
                                                 className={cn(
-                                                    'h-8 px-4 text-xs',
+                                                    'h-8 px-3.5 text-xs',
                                                     tab.id === 'danger-zone' ? '[&_svg]:text-destructive' : undefined,
                                                 )}
                                             >
@@ -953,11 +962,7 @@ export function SettingsPage() {
                                                 {SETTINGS_TAB_SHORT_LABELS[tab.id]}
                                             </TabsTrigger>
                                         )
-                                    }).reduce((nodes, trigger, index) => {
-                                        if (index === SETTINGS_TABS.length - 1) nodes.push(<span key="danger-divider" aria-hidden className="mx-1 h-6 w-px shrink-0 bg-border/60" />)
-                                        nodes.push(trigger)
-                                        return nodes
-                                    }, [] as ReactNode[])}
+                                    })}
                                 </TabsList>
                                 <span aria-hidden className={cn('pointer-events-none absolute inset-y-px left-px w-12 rounded-l-2xl bg-gradient-to-r from-card from-40% to-transparent transition-opacity', stripScroll.left ? 'opacity-100' : 'opacity-0')} />
                                 <span aria-hidden className={cn('pointer-events-none absolute inset-y-px right-px w-12 rounded-r-2xl bg-gradient-to-l from-card from-40% to-transparent transition-opacity', stripScroll.right ? 'opacity-100' : 'opacity-0')} />
@@ -987,7 +992,6 @@ export function SettingsPage() {
                             </div>
                         </div>
                     </div>
-                </Tabs>
             ) : noticesOpen ? (
                 <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -1010,7 +1014,7 @@ export function SettingsPage() {
             ) : selectedPage === null ? (
                 <div className="min-w-0">
                     <div className="mb-4 flex items-baseline gap-2">
-                        <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+                        <h1 className="text-page-title">Settings</h1>
                         <span className="text-xs font-medium text-muted-foreground">v{__BUILD_VERSION__}</span>
                     </div>
                     <ToolbarShell className="w-full p-3 min-h-16" contentClassName="w-full">
@@ -1050,6 +1054,7 @@ export function SettingsPage() {
                     {selectedPage === 'danger-zone' && renderDangerZoneSections()}
                 </div>
             )}
+            </Tabs>
 
             <AlertDialog
                 open={!!pendingImport}
@@ -1057,7 +1062,7 @@ export function SettingsPage() {
                     if (!open && !importing) setPendingImport(null)
                 }}
             >
-                <AlertDialogContent className="max-w-lg">
+                <AlertDialogContent className="max-h-[88vh] overflow-y-auto max-w-lg">
                     <AlertDialogHeader>
                         <AlertDialogTitle className="flex items-center gap-2">
                             <FileJson className="h-5 w-5 text-primary" />
@@ -1093,13 +1098,13 @@ export function SettingsPage() {
                                     ['Settings', pendingImport.preview.counts.settings],
                                 ].map(([label, count]) => (
                                     <div key={label} data-theme-part="panel" className="rounded-xl border border-border/35 bg-background/60 p-3">
-                                        <p className="text-base font-semibold text-foreground">{count}</p>
+                                        <p className="text-base font-semibold tabular-nums text-foreground">{count}</p>
                                         <p className="text-muted-foreground">{label}</p>
                                     </div>
                                 ))}
                             </div>
 
-                            <div data-theme-part="panel" className="rounded-2xl border border-border/35 bg-background/50 p-3 text-xs text-muted-foreground">
+                            <div data-theme-part="panel" className="rounded-2xl border border-border/35 bg-background/50 p-3 text-xs tabular-nums text-muted-foreground">
                                 <p>
                                     {pendingImport.preview.counts.matchingAccounts} account{pendingImport.preview.counts.matchingAccounts !== 1 ? 's' : ''} appear to match existing local accounts by ID or email.
                                 </p>

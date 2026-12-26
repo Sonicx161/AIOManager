@@ -8,21 +8,27 @@ const Tabs = TabsPrimitive.Root
 /** One tab bar system: a pill card that wraps two-up on phone, or scrolls when it is a long rail. */
 const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
-  React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.List> & { bare?: boolean }
+>(({ className, bare, ...props }, ref) => {
   // Single-row lists (overflow-x-auto / flex-nowrap) scroll sideways; the rest
   // lay out two-up on phone so labels and count badges never overlap.
+  // Bare lists sit inside a shared pill that already carries the surface.
   const scrolls = !!className && /(^|\s)(overflow-x-auto|flex-nowrap)(\s|$)/.test(className)
+  const phoneCols3 = !!className && /(^|\s)max-sm:grid-cols-3(\s|$)/.test(className)
   return (
     <TabsPrimitive.List
       data-theme-part="tabs-list"
       ref={ref}
       className={cn(
-        "surface-well inline-flex h-auto w-fit max-w-full flex-wrap items-center justify-start gap-0.5 rounded-[14px] p-[3px] text-muted-foreground",
+        bare
+          ? "inline-flex h-auto w-fit max-w-full flex-wrap items-center justify-start gap-0.5 bg-transparent text-muted-foreground shadow-none sm:flex-nowrap sm:overflow-x-auto sm:[scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          : "surface-well inline-flex h-auto w-fit max-w-full flex-wrap items-center justify-start gap-0.5 rounded-[14px] p-[3px] text-muted-foreground sm:flex-nowrap sm:overflow-x-auto sm:[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         "max-sm:w-full max-sm:gap-1",
         scrolls
           ? "max-sm:flex-nowrap max-sm:overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          : "max-sm:grid max-sm:grid-cols-2",
+          : phoneCols3
+            ? "max-sm:grid max-sm:grid-cols-3"
+            : "max-sm:grid max-sm:grid-cols-2",
         className
       )}
       {...props}
@@ -41,7 +47,7 @@ const TabsTrigger = React.forwardRef<
       data-theme-part="tab"
       ref={ref}
       className={cn(
-        "hit-area relative inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-[11px] border border-transparent px-3.5 py-1.5 text-sm font-medium transition-[background-color,box-shadow,color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-9 max-sm:px-2 max-sm:text-xs max-[359px]:!text-[11px]",
+        "hit-area relative inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-[11px] border border-transparent px-3.5 py-1.5 text-sm font-medium transition-[background-color,box-shadow,color] disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-11 max-sm:px-2 max-sm:text-xs max-[359px]:!text-[11px]",
         "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
         activeClass,
         className

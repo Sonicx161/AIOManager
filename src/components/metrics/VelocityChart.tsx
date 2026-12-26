@@ -37,13 +37,13 @@ export function VelocityChart({ contentVelocity, loading }: VelocityChartProps) 
     return (
         <div ref={ref} className="space-y-2">
             {data.map((entry, index) => (
-                <div key={entry.name} data-theme-part="panel" className="rounded-2xl border border-border/35 bg-muted/15 p-3">
-                    <div className="mb-2 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
+                <div key={entry.name} data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/35 bg-muted/15 p-3">
+                    <div className="mb-2 flex min-w-0 items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-semibold">{entry.name}</div>
                             <div className="text-xs text-muted-foreground">{entry.episodes} episodes in {entry.days} day{entry.days === 1 ? '' : 's'}</div>
                         </div>
-                        <div className="text-right">
+                        <div className="shrink-0 text-right">
                             <div className="text-sm font-bold tabular-nums">{entry.velocity}</div>
                             <div className="text-xs uppercase tracking-wide text-muted-foreground">eps/day</div>
                         </div>

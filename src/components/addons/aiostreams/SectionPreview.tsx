@@ -84,7 +84,7 @@ export function SectionPreview({ data, label, children }: SectionPreviewProps) {
                 side="top"
                 align="center"
                 sideOffset={6}
-                className="w-64 rounded-xl border border-border/40 shadow-lg p-3"
+                className="w-64 rounded-xl p-3"
             >
                 <p className="text-xs font-medium text-muted-foreground uppercase mb-1.5">{label}</p>
                 {renderPreviewContent(data)}

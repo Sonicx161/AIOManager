@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Search } from 'lucide-react'
 import type { ThemePalette } from '@/data/themes'
-import { themeVariables } from '@/lib/theme-styles'
+import { isLightPalette, themeVariables } from '@/lib/theme-styles'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card } from '@/components/ui/card'
@@ -56,6 +56,9 @@ export function ThemeLivePreview({ palette, customCss, logoUrl }: { palette: The
         for (const [key, value] of Object.entries(themeVariables(palette))) {
             doc.documentElement.style.setProperty(key, value)
         }
+        const light = isLightPalette(palette)
+        doc.documentElement.style.colorScheme = light ? 'light' : 'dark'
+        doc.documentElement.classList.toggle('theme-light', light)
         const style = doc.getElementById('aioman-custom-theme-css')
         // textContent matches live application and cannot close the style tag.
         if (style) style.textContent = customCss
@@ -110,9 +113,9 @@ export function ThemeLivePreview({ palette, customCss, logoUrl }: { palette: The
                             <summary className="cursor-pointer py-1">More controls</summary>
                             <Card className="grid gap-2 mt-2 p-3">
                                 <select aria-label="Sample addon category" data-theme-part="select-trigger" className="h-9 rounded-xl border border-border/40 bg-muted/30 px-3 text-foreground">
-                                    <option>All addon types</option>
-                                    <option>Streams</option>
-                                    <option>Catalogs</option>
+                                    <option className="bg-popover text-popover-foreground">All addon types</option>
+                                    <option className="bg-popover text-popover-foreground">Streams</option>
+                                    <option className="bg-popover text-popover-foreground">Catalogs</option>
                                 </select>
                                 <Textarea aria-label="Sample note" placeholder="A note about this setup..." className="text-xs" />
                                 <label className="flex items-center justify-between gap-2 text-foreground">

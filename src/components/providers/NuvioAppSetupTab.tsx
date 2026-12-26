@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { Info, RefreshCw } from 'lucide-react'
+import { Info } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useAccountStore } from '@/store/accountStore'
@@ -73,7 +74,7 @@ export function NuvioAppSetupTab({ accountId, connection }: { accountId: string;
                     description="Catalog rows on this profile's home screen, in order."
                     footer={(
                         <Button variant="outline" size="sm" className="h-11 gap-1.5 text-xs sm:h-8" onClick={refresh} disabled={busy}>
-                            <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />
+                            <AnimatedRefreshIcon isRefreshing={busy} className="h-3.5 w-3.5" />
                             Refresh
                         </Button>
                     )}

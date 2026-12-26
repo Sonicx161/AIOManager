@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronRight, ExternalLink, Info, Lock, RefreshCw, Smile } from 'lucide-react'
+import { Check, ChevronRight, ExternalLink, Info, Lock, Smile } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn, maskEmailLevel, maskProfileLevel } from '@/lib/utils'
@@ -191,7 +192,7 @@ export function NuvioOverview({ accountId, connection, status, session, membersh
                                 </a>
                             </Button>
                             <Button variant="outline" size="sm" className="h-11 gap-1.5 text-xs sm:h-8" onClick={refresh} disabled={loading}>
-                                <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                                <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                                 Refresh
                             </Button>
                         </>

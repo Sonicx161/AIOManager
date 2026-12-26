@@ -20,8 +20,8 @@ import {
 } from './account-stat-chips'
 
 const chipClass = 'inline-flex h-4 items-center gap-1 leading-none'
-const countClass = 'text-[11px] font-medium leading-none tabular-nums'
-const triggerClass = 'cursor-pointer rounded-sm outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-primary/40'
+const countClass = 'text-[11px] max-sm:text-xs font-medium leading-none tabular-nums'
+const triggerClass = 'hit-area cursor-pointer rounded-sm transition-colors hover:bg-muted/50'
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation()
 
@@ -68,7 +68,7 @@ function ChangesPopoverBody({ account }: { account: Account }) {
         <button
           type="button"
           onClick={() => { void useAccountStore.getState().clearChangelog(account.id) }}
-          className="rounded-sm px-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="rounded-sm px-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           Clear
         </button>

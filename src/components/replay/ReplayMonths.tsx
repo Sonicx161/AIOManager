@@ -27,7 +27,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
 
     return (
         <section className="min-h-[100vh] w-full flex flex-col justify-center py-24 relative overflow-hidden">
-            <div className="container max-w-6xl px-6 mx-auto">
+            <div className="container max-w-6xl px-6 md:px-24 mx-auto">
                 <m.div
                     initial={{ opacity: 0, y: 20 }}
                     whileInView={{ opacity: 1, y: 0 }}
@@ -40,7 +40,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
             </div>
 
 
-            <div className="relative w-full z-10 px-6 max-w-7xl mx-auto">
+            <div className="relative w-full z-10 px-6 md:px-24 max-w-7xl mx-auto">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                     {data.monthlyBreakdown.map((month, i) => (
                         <m.div
@@ -99,7 +99,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
 
             <Dialog open={!!selectedMonth} onOpenChange={(open) => !open && setSelectedMonth(null)}>
                 <DialogContent
-                    className="sm:max-w-[600px] bg-popover border-white/10 text-white p-0 rounded-xl max-h-[85vh] overflow-y-auto no-scrollbar shadow-2xl"
+                    className="surface-dialog sm:max-w-[600px] text-foreground p-0 rounded-xl max-h-[85vh] overflow-y-auto no-scrollbar"
                 >
 
                     <div className="relative w-full p-6 md:p-8 pt-12 md:pt-16">
@@ -109,8 +109,8 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                                 <Calendar className="w-6 h-6 md:w-8 md:h-8" />
                             </div>
                             <div className="min-w-0 flex-1">
-                                <p className="text-white/50 font-bold uppercase text-xs mb-1 truncate">Monthly Summary</p>
-                                <DialogTitle className="text-3xl md:text-5xl font-bold truncate leading-tight text-white">
+                                <p className="text-muted-foreground font-bold uppercase text-xs mb-1 truncate">Monthly Summary</p>
+                                <DialogTitle className="text-3xl md:text-5xl font-bold truncate leading-tight text-foreground">
                                     {selectedMonth?.month} {selectedMonth?.monthKey?.split('-')[0]}
                                 </DialogTitle>
                             </div>
@@ -121,12 +121,12 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                     <div className="p-6 md:p-8 pt-0 space-y-6 md:space-y-8">
 
                         <div className="flex gap-4">
-                            <div className="flex-1 bg-white/5 backdrop-blur-md p-5 rounded-xl border border-white/5 relative overflow-hidden group">
+                            <div className="flex-1 bg-neutral-900 border border-white/10 text-white p-5 rounded-xl relative overflow-hidden group shadow-lg">
                                 <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                                 <div className="text-sm font-bold text-white/70 uppercase mb-1 relative z-10">Titles</div>
                                 <div className="text-3xl md:text-4xl font-bold relative z-10">{selectedMonth?.totalTitles}</div>
                             </div>
-                            <div className="flex-1 bg-white/5 backdrop-blur-md p-5 rounded-xl border border-white/5 relative overflow-hidden group">
+                            <div className="flex-1 bg-neutral-900 border border-white/10 text-white p-5 rounded-xl relative overflow-hidden group shadow-lg">
                                 <div className="absolute inset-0 bg-gradient-to-br from-primary/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                                 <div className="text-sm font-bold text-white/70 uppercase mb-1 relative z-10">Hours</div>
                                 <div className="text-3xl md:text-4xl font-bold relative z-10">{Math.round(selectedMonth?.totalHours || 0)}</div>
@@ -137,7 +137,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                         <div>
                             <div className="flex items-center gap-2 mb-4 px-2">
                                 <PlayCircle className="w-4 h-4 text-primary" />
-                                <h4 className="text-sm font-bold text-white/90 uppercase">Top Highlights</h4>
+                                <h4 className="text-sm font-bold text-foreground uppercase">Top Highlights</h4>
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 md:gap-4">
                                 {selectedMonth?.top3Titles?.map((title, i) => (
@@ -146,7 +146,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                                         type="button"
                                         aria-label={`#${i + 1} ${title.name}, open in Stremio`}
                                         onClick={() => handleTitleClick(title)}
-                                        className="relative block w-full cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aspect-[2/3] rounded-[20px] overflow-hidden border border-white/10 shadow-lg"
+                                        className="relative block w-full cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aspect-[2/3] rounded-[20px] overflow-hidden border border-border shadow-lg"
                                     >
                                         <Poster
                                             src={title.poster}
@@ -156,7 +156,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                                             className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-110"
                                             alt=""
                                         />
-                                        <div className="absolute inset-0 bg-gradient-to-t from-[#0d0d15]/90 via-[#0d0d15]/20 to-transparent opacity-90 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100 transition-opacity duration-300" />
+                                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-90 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100 transition-opacity duration-300" />
 
                                         <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md text-white px-2 py-0.5 rounded-lg text-sm font-bold italic shadow-md border border-white/10">
                                             #{i + 1}
@@ -170,7 +170,7 @@ export function ReplayMonths({ data }: ReplayMonthsProps) {
                                     </button>
                                 ))}
                                 {(!selectedMonth?.top3Titles || selectedMonth.top3Titles.length === 0) && (
-                                    <div className="col-span-3 flex flex-col items-center justify-center py-12 text-white/20 font-bold italic border border-dashed border-white/5 rounded-xl bg-white/5">
+                                    <div className="col-span-3 flex flex-col items-center justify-center py-12 text-muted-foreground/60 font-bold italic border border-dashed border-border rounded-xl surface-well">
                                         <Clock className="w-8 h-8 mb-2 opacity-20" />
                                         <div className="text-xs uppercase">No history found</div>
                                     </div>

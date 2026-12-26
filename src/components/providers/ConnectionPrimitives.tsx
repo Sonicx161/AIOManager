@@ -131,7 +131,7 @@ export function PlatformLogo({ platform, className, isHydra, product }: { platfo
     }
     if (isHydra) {
         return (
-            <div data-theme-part="image-tile" className={cn('relative overflow-hidden rounded-xl bg-muted/50', className)}>
+            <div data-theme-part="image-tile" className={cn('relative overflow-hidden rounded-xl bg-neutral-900', className)}>
                 <img src={hydraLogo} alt="Hydra" loading="lazy" className="h-full w-full object-contain p-1" />
             </div>
         )
@@ -139,7 +139,7 @@ export function PlatformLogo({ platform, className, isHydra, product }: { platfo
     const entry = getPlatformEntry(platform)
     if (entry) {
         return (
-            <div data-theme-part="image-tile" className={cn('relative overflow-hidden rounded-xl bg-muted/50', className)}>
+            <div data-theme-part="image-tile" className={cn('relative overflow-hidden rounded-xl', platform === 'hydra-outbound' ? 'bg-neutral-900' : 'bg-muted/50', className)}>
                 <img src={entry.logo} alt={entry.name} loading="lazy" className="h-full w-full object-contain p-1" />
             </div>
         )

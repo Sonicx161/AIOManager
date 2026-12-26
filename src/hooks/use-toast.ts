@@ -66,7 +66,13 @@ function removeToast(id: string) {
 
 // Standalone toast function that can be used outside of React components
 export function toast({ id: givenId, title, description, variant = 'default', icon, className, action, actionBelow, actionHint, actionTarget, duration, href, accountId, history }: ToastInput) {
-  const id = givenId ?? crypto.randomUUID()
+  // Errors dedupe by stable key: an identical active error replaces itself
+  // (timer resets) instead of stacking a second copy.
+  const descText = typeof description === 'string' ? description : ''
+  const errorKey = variant === 'destructive' || variant === 'warning' || variant === 'attention'
+    ? `toast-error:${title}:${descText}:${accountId ?? ''}`
+    : null
+  const id = givenId ?? errorKey ?? crypto.randomUUID()
   const newToast: Toast = { id, title, description, variant, icon, className, action, actionBelow, actionHint, actionTarget, duration, href, accountId, history, createdAt: Date.now() }
 
   const existingTimer = toastTimers.get(id)

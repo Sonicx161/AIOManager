@@ -105,15 +105,15 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
         data-theme-part="addon-card"
         data-selected={Boolean(isSelected)}
         {...longPressProps}
-        role={isSelectionMode ? "button" : undefined}
+        role={isSelectionMode ? "button" : "group"}
+        aria-label={savedAddon.name}
         aria-pressed={isSelectionMode ? Boolean(isSelected) : undefined}
-        tabIndex={isSelectionMode ? 0 : undefined}
+        tabIndex={0}
         className={cn(
-          "group flex flex-col h-full relative rounded-2xl p-3 sm:p-5 border transition-[transform,opacity,box-shadow] duration-200",
+          "surface-card surface-hover group flex flex-col h-full relative rounded-2xl p-3 sm:p-5",
           isSelectionMode ? "cursor-pointer" : "",
           isSelected
-            ? "bg-primary/12 border-primary/25 shadow-[0_0_15px_hsla(var(--primary)/0.2)]"
-            : "bg-card border-border/40 hover:border-border/80 shadow-sm"
+            ? "[--rx-fill:hsl(var(--primary)/0.12)] ring-2 ring-primary/20" : ""
         )}
         onClick={() => {
           if (isLongPressTriggered) return
@@ -121,7 +121,7 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
             onToggleSelect(savedAddon.id)
           }
         }}
-        onKeyDown={isSelectionMode ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleCardActivate() } } : undefined}
+        onKeyDown={isSelectionMode ? (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); handleCardActivate() } } : undefined}
       >
         {isSelected && (
           <div data-theme-part="checkbox" data-state="checked" className="absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center border-2 border-background shadow-lg bg-primary">
@@ -182,8 +182,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                     if (!params.tag && !params.variant) return null
                     return (
                       <Tooltip content={`Params: ${params.tag ? `tag=${params.tag}` : ''}${params.tag && params.variant ? ', ' : ''}${params.variant ? `v=${params.variant}` : ''}`}>
-                        <span aria-label="Has addon params" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                          {params.tag ? <Tag className="h-3 w-3" /> : <Layers className="h-3 w-3" />}
+                        <span role="img" aria-label="Has addon params" data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-primary">
+                          {params.tag ? <Tag className="h-3 w-3" aria-hidden="true" /> : <Layers className="h-3 w-3" aria-hidden="true" />}
                         </span>
                       </Tooltip>
                     )
@@ -191,29 +191,29 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                   {savedAddon.syncWithInstalled && (
                     hasUpdate ? (
                       <Tooltip content={`${manifestChangeLabel || 'A newer version is available to push to your installed accounts'} (${getSyncScopeLabel(savedAddon.syncAccountIds)})`}>
-                        <span aria-label="Update ready" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-                          <ArrowUpCircle className="h-3 w-3" />
+                        <span role="img" aria-label="Update ready" data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-warning">
+                          <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
                         </span>
                       </Tooltip>
                     ) : (
                       <Tooltip content={`In sync with your installed accounts (${getSyncScopeLabel(savedAddon.syncAccountIds)})`}>
-                        <span aria-label="In sync" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success">
-                          <Link2 className="h-3 w-3" />
+                        <span role="img" aria-label="In sync" data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-success">
+                          <Link2 className="h-3 w-3" aria-hidden="true" />
                         </span>
                       </Tooltip>
                     )
                   )}
                   {savedAddon.sourceType === 'cloned-from-account' && (
                     <Tooltip content="Cloned addon">
-                      <span aria-label="Cloned addon" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                        <Copy className="h-3 w-3" />
+                      <span role="img" aria-label="Cloned addon" data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-primary">
+                        <Copy className="h-3 w-3" aria-hidden="true" />
                       </span>
                     </Tooltip>
                   )}
                   {hasManifestShapeChange && (
                     <Tooltip content={manifestChangeLabel || 'Manifest catalogs or resources changed'}>
-                      <span aria-label={manifestChangeLabel || 'Manifest catalogs or resources changed'} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-                        <FileEdit className="h-3 w-3" />
+                      <span role="img" aria-label={manifestChangeLabel || 'Manifest catalogs or resources changed'} data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-warning">
+                        <FileEdit className="h-3 w-3" aria-hidden="true" />
                       </span>
                     </Tooltip>
                   )}
@@ -222,8 +222,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                     if (status.status === 'restoring') {
                       return (
                         <Tooltip content="Restoring...">
-                          <span aria-label="Restoring..." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-                            <Loader2 className="h-3 w-3 animate-spin" />
+                          <span role="img" aria-label="Restoring..." data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-primary">
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           </span>
                         </Tooltip>
                       )
@@ -231,8 +231,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                     if (status.circuitState === 'open') {
                       return (
                         <Tooltip content="Auto-restore disabled after repeated failures. 30m cooldown.">
-                          <span aria-label="Auto-restore disabled after repeated failures. 30m cooldown." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive">
-                            <AlertCircle className="h-3 w-3" />
+                          <span role="img" aria-label="Auto-restore disabled after repeated failures. 30m cooldown." data-theme-part="badge" className="inline-flex items-center justify-center p-0.5 text-destructive">
+                            <AlertCircle className="h-3 w-3" aria-hidden="true" />
                           </span>
                         </Tooltip>
                       )
@@ -283,7 +283,7 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                   size="sm"
                   onClick={handleUpdate}
                   disabled={updating}
-                  className="h-5 px-2 gap-0.5 text-xs font-bold uppercase bg-primary/12 text-primary border border-primary/25 hover:bg-primary/20 hover:text-primary shrink-0"
+                  className="surface-pill h-6 px-2.5 gap-1 text-xs font-semibold text-primary [--rx-fill:hsl(var(--primary)/0.14)] shrink-0"
                 >
                   {updating ? 'Updating...' : <><AnimatedUpdateIcon className="h-3 w-3" isAnimating={updating} /> {hasVersionUpdate ? 'Update' : 'Refresh'}</>}
                 </Button>
@@ -294,12 +294,8 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                   <span
                     key={tag}
                     data-theme-part="badge"
-                    className="text-xs pointer-events-none px-1.5 py-0 rounded-full leading-5 font-medium"
-                    style={{
-                      background: color.bg,
-                      color: color.text,
-                      border: `1px solid ${color.border}`
-                    }}
+                    className="surface-pill text-xs pointer-events-none px-2 py-0 rounded-full leading-5 font-medium"
+                    style={{ '--rx-fill': color.fill, color: color.text } as React.CSSProperties}
                   >
                     {tag}
                   </span>

@@ -174,7 +174,7 @@ export function SourceUrlBox({
         ) : (
           <button
             type="button"
-            className="min-w-0 flex-1 cursor-text truncate text-left font-mono text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+            className="phone-target min-w-0 flex-1 cursor-text truncate text-left font-mono text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
             onClick={beginEdit}
             disabled={disabled}
             aria-label="Replace URL"
@@ -185,9 +185,9 @@ export function SourceUrlBox({
 
         {!isEditing && (
           <div className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/url:opacity-100 [@media(hover:hover)]:focus-within:opacity-100">
-            <CopyButton value={sourceUrl} variant="inline" iconSize={12} className="h-6 w-6 flex items-center justify-center rounded-md text-muted-foreground hover:bg-background/70 hover:text-foreground" />
+            <CopyButton value={sourceUrl} variant="inline" iconSize={12} className="phone-target phone-target-square h-6 w-6 flex items-center justify-center rounded-md text-muted-foreground hover:bg-background/70 hover:text-foreground" />
             <Tooltip content="Open in Stremio">
-              <Button type="button" variant="ghost" size="icon" className="h-6 w-6 flex items-center justify-center text-muted-foreground hover:bg-background/70 hover:text-foreground" onClick={() => { window.location.href = getStremioLink(sourceUrl) }} aria-label="Open in Stremio">
+              <Button type="button" variant="ghost" size="icon" className="phone-target phone-target-square h-6 w-6 flex items-center justify-center text-muted-foreground hover:bg-background/70 hover:text-foreground" onClick={() => { window.location.href = getStremioLink(sourceUrl) }} aria-label="Open in Stremio">
                 <ExternalLink className="h-3.5 w-3.5" />
               </Button>
             </Tooltip>

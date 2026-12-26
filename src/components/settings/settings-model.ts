@@ -32,7 +32,7 @@ const LEGACY_TAB_TO_PAGE: Readonly<Record<string, SettingsPageId>> = {
     identity: 'account-sync',
     appearance: 'appearance-privacy',
     privacy: 'appearance-privacy',
-    'install-app': 'appearance-privacy',
+    'install-app': 'devices-maintenance',
     about: 'account-sync',
     advanced: 'updates-activity',
     notifications: 'updates-activity',

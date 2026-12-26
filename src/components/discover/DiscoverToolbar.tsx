@@ -6,7 +6,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip } from '@/components/ui/tooltip'
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { cn } from '@/lib/utils'
-import { LayoutGrid, RefreshCw, Rows3, Search, SlidersHorizontal, Sparkles, Star, X } from 'lucide-react'
+import { LayoutGrid, Rows3, Search, SlidersHorizontal, Sparkles, Star, X } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { RESOURCE_LABELS, type DiscoverCategory, type DiscoverSortBy } from '@/api/discover'
 
 // Refine facets applied client-side to the loaded results (the public directory API does not
@@ -97,15 +98,15 @@ export function DiscoverToolbar({
 
   return (
     <div className="flex flex-col gap-2">
-      <ToolbarShell contentClassName="w-full gap-2 sm:gap-3">
-        <div className="relative flex-1 min-w-0 sm:w-80">
+      <ToolbarShell contentClassName="w-full flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <div className="relative w-full sm:flex-1 sm:min-w-0 sm:max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             ref={searchRef}
             placeholder="Search community addons..."
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            className="pl-9 pr-9 h-8 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors"
+            className="phone-target pl-9 pr-9 h-8 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors"
           />
           {search && (
             <Button
@@ -121,15 +122,15 @@ export function DiscoverToolbar({
           )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap sm:ml-auto sm:flex-nowrap sm:shrink-0">
+        <div className="flex w-full items-center gap-2 flex-wrap sm:ml-auto sm:w-auto sm:flex-nowrap sm:shrink-0">
           {showSort && (
-            <div data-theme-part="tabs-list" className="flex items-center bg-muted/50 rounded-xl p-0.5 border border-border/40 gap-0.5">
+            <div data-theme-part="tabs-list" className="surface-well flex items-center rounded-full p-0.5 gap-0.5">
               <Button
                 variant="ghost"
                 size="sm"
                 data-theme-part="tab"
                 data-state={sortBy === 'stars' ? 'active' : 'inactive'}
-                className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', sortBy === 'stars' ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+                className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', sortBy === 'stars' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 onClick={() => onSortByChange('stars')}
               >
                 <Star className="h-3.5 w-3.5" />
@@ -140,7 +141,7 @@ export function DiscoverToolbar({
                 size="sm"
                 data-theme-part="tab"
                 data-state={sortBy === 'createdAt' ? 'active' : 'inactive'}
-                className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', sortBy === 'createdAt' ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+                className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', sortBy === 'createdAt' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 onClick={() => onSortByChange('createdAt')}
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -150,7 +151,7 @@ export function DiscoverToolbar({
           )}
 
           {showSort && onToggleCompact && (
-            <div data-theme-part="tabs-list" className="flex items-center bg-muted/50 rounded-xl p-0.5 border border-border/40 gap-0.5">
+            <div data-theme-part="tabs-list" className="surface-well flex items-center rounded-full p-0.5 gap-0.5">
               <Tooltip content="Grid view" side="bottom">
               <Button
                 variant="ghost"
@@ -159,7 +160,7 @@ export function DiscoverToolbar({
                 data-theme-part="tab"
                 data-state={!compact ? 'active' : 'inactive'}
                 aria-label="Grid view"
-                className={cn('h-7 rounded-lg px-2', !compact ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+                className={cn('h-8 rounded-full px-2.5 max-md:min-h-11', !compact ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 onClick={() => { if (compact) onToggleCompact() }}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
@@ -173,7 +174,7 @@ export function DiscoverToolbar({
                 data-theme-part="tab"
                 data-state={compact ? 'active' : 'inactive'}
                 aria-label="Compact view"
-                className={cn('h-7 rounded-lg px-2', compact ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+                className={cn('h-8 rounded-full px-2.5 max-md:min-h-11', compact ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 onClick={() => { if (!compact) onToggleCompact() }}
               >
                 <Rows3 className="h-3.5 w-3.5" />
@@ -201,12 +202,12 @@ export function DiscoverToolbar({
                   variant="outline"
                   size="icon"
                   ripple={false}
-                  className="h-8 w-8 shrink-0"
+                  className="phone-target phone-target-square h-8 w-8 shrink-0"
                   onClick={onRefresh}
                   disabled={refreshing}
                   aria-label={refreshing ? 'Refreshing addon directory' : 'Refresh addon directory'}
                 >
-                  <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+                  <AnimatedRefreshIcon isRefreshing={refreshing} className="h-3.5 w-3.5" />
                 </Button>
               </Tooltip>
             </div>
@@ -217,7 +218,7 @@ export function DiscoverToolbar({
               <Button
                 variant={activeFilterCount > 0 ? 'secondary' : 'outline'}
                 size="sm"
-                className="h-8 gap-1.5 text-xs"
+                className="phone-target h-8 gap-1.5 text-xs"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 Filters{activeFilterCount > 0 ? ` · ${activeFilterCount}` : ''}
@@ -263,7 +264,7 @@ export function DiscoverToolbar({
           <Button
             variant={showAdult ? 'secondary' : 'outline'}
             size="sm"
-            className="h-8 text-xs font-medium px-2.5"
+            className="phone-target h-8 text-xs font-medium px-2.5"
             onClick={onToggleAdult}
           >
             {showAdult ? 'Adult: on' : 'Adult: off'}

@@ -1,9 +1,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { Bell, X } from 'lucide-react'
+import { Bell } from 'lucide-react'
 import { useInboxStore } from '@/store/notificationInbox'
 import { unreadCount } from '@/lib/notification-history'
 import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
-import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { lazyChunk } from '@/lib/lazy-chunk'
@@ -20,11 +19,6 @@ function BottomSheet({ open, onClose, label, children }: { open: boolean; onClos
         hideClose
         className="flex flex-col gap-0 overflow-hidden p-0 pb-[env(safe-area-inset-bottom,0px)] max-h-[85vh]"
       >
-        <div className="flex shrink-0 items-center justify-end px-2 pt-1">
-          <Button variant="ghost" onClick={onClose} className="h-11 w-11 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close notifications">
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
         {children}
       </DialogContent>
     </Dialog>
@@ -74,15 +68,15 @@ export function InboxBell({ placement }: { placement: 'desktop' | 'mobile' }) {
   if (placement === 'mobile') {
     return (
       <>
-        <button type="button" aria-label="Notifications" onClick={() => setOpenAndSee(true)} className="relative flex min-h-10 shrink-0 items-center px-2.5">
-          <span className="relative">
+        <button type="button" aria-label="Notifications" onClick={() => setOpenAndSee(true)} className="relative top-[3px] -mr-2.5 flex h-11 w-11 shrink-0 items-center px-2.5">
+          <span className="relative -translate-y-[3px]">
             <Bell className="h-3.5 w-3.5" />
             {badge}
           </span>
           {unread > 0 && <span className="sr-only">{unread} unread</span>}
         </button>
         <BottomSheet open={open} onClose={close} label="Notification inbox">
-          {panelSeen && <Suspense fallback={null}><InboxPanel onClose={close} listClassName="min-h-0 flex-1" /></Suspense>}
+          {panelSeen && <Suspense fallback={null}><InboxPanel onClose={close} showClose listClassName="min-h-0 flex-1" /></Suspense>}
         </BottomSheet>
       </>
     )
@@ -106,7 +100,7 @@ export function InboxBell({ placement }: { placement: 'desktop' | 'mobile' }) {
           {unread > 0 && <span className="sr-only">{unread} unread</span>}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={8} className="flex w-[min(400px,92vw)] flex-col overflow-hidden rounded-2xl border-border/40 p-0 shadow-2xl">
+      <PopoverContent align="end" sideOffset={8} className="flex w-[min(400px,92vw)] flex-col overflow-hidden rounded-2xl p-0">
         {panelSeen && <Suspense fallback={null}><InboxPanel onClose={close} listClassName="max-h-[420px]" /></Suspense>}
       </PopoverContent>
     </Popover>

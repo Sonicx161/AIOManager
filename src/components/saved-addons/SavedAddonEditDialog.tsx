@@ -15,14 +15,14 @@ interface SavedAddonEditDialogProps {
 export function SavedAddonEditDialog({ savedAddon, deployedAccounts = [], open, onOpenChange }: SavedAddonEditDialogProps) {
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
-                <DialogHeader>
+            <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-3xl">
+                <DialogHeader className="pr-12">
                     <DialogTitle>Edit Saved Addon</DialogTitle>
                     <DialogDescription>
                         Customize how this saved addon appears and where it lives in your library.
                     </DialogDescription>
                 </DialogHeader>
-                <SavedAddonDetails savedAddon={savedAddon} deployedAccounts={deployedAccounts} onClose={() => onOpenChange(false)} />
+                <div className="min-h-0 flex-1 overflow-y-auto"><SavedAddonDetails savedAddon={savedAddon} deployedAccounts={deployedAccounts} onClose={() => onOpenChange(false)} /></div>
             </DialogContent>
         </Dialog>
     )

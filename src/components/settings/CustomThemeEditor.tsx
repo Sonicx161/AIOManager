@@ -626,7 +626,7 @@ export function CustomThemeEditor({ editingTheme, onClose }: CustomThemeEditorPr
                                                     </Button>
                                                 </PopoverTrigger>
                                             </Tooltip>
-                                            <PopoverContent className="w-[min(320px,90vw)] p-0 border-white/10 shadow-2xl overflow-hidden rounded-xl" align="start">
+                                            <PopoverContent className="w-[min(320px,90vw)] p-0 overflow-hidden rounded-xl" align="start">
                                                 <div className="flex flex-col h-[360px] bg-popover">
                                                     <div className="p-3 border-b border-border/10 bg-muted/20">
                                                         <div className="relative">

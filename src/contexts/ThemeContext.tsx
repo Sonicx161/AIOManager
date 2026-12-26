@@ -62,7 +62,9 @@ function applyTheme(palette: ThemePalette) {
     }
     // Glass surfaces swap rim and tint tokens between light and dark palettes;
     // the hairline chrome tokens read the same marker.
-    root.classList.toggle('theme-light', isLightPalette(palette))
+    const light = isLightPalette(palette)
+    root.classList.toggle('theme-light', light)
+    root.style.colorScheme = light ? 'light' : 'dark'
 }
 
 function applyThemeOption(option: ThemeOption) {

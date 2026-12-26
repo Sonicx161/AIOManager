@@ -60,7 +60,7 @@ export function AddSavedAddonDialog({
               value={addUrl}
               onChange={(e) => setAddUrl(e.target.value)}
               placeholder="Paste one or more manifest URLs (one per line)"
-              className="min-h-[120px] bg-muted/30 border-border"
+              className="min-h-[120px] surface-well border-border"
             />
           </div>
 

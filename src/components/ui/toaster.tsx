@@ -45,7 +45,7 @@ function ToastAction({ toast, onDone, below }: { toast: Toast; onDone: () => voi
       type="button"
       onClick={() => { action.onClick(); onDone() }}
       className={cn(
-        'shrink-0 rounded-lg border border-border/50 bg-muted/50 px-2.5 py-1.5 text-xs font-bold tabular-nums text-foreground transition-colors hover:bg-muted',
+        'shrink-0 surface-pill rounded-lg px-2.5 py-1.5 text-xs font-bold tabular-nums text-foreground transition-colors hover:brightness-105',
         below && 'mt-2 w-fit'
       )}
     >
@@ -78,7 +78,7 @@ export function Toaster() {
               exit={{ opacity: 0, y: -10, scale: 0.96 }}
               transition={{ duration: 0.24, ease: 'easeOut' }}
               className={cn(
-                "pointer-events-auto relative w-full max-w-sm overflow-hidden rounded-[1.35rem] border border-border/45 bg-card/95 text-card-foreground shadow-[0_10px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/[0.03] backdrop-blur-md",
+                "surface-dialog pointer-events-auto relative w-full max-w-sm overflow-hidden rounded-[1.35rem] text-card-foreground",
                 toast.className
               )}
             >

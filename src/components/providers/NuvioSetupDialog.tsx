@@ -267,7 +267,7 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                 <div className="min-h-[200px]">
                     {step === 'login' && (
                         <div className="space-y-4 mt-2">
-                            <div data-theme-part="tabs-list" className="relative grid grid-cols-2 gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40">
+                            <div data-theme-part="tabs-list" className="relative grid grid-cols-2 gap-0.5 rounded-xl surface-well p-0.5 border border-border/40">
                                 <div
                                     aria-hidden="true"
                                     data-theme-part="tab-indicator"
@@ -365,7 +365,7 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                             </div>
 
                             {showAdvanced && (
-                                <div data-theme-part="panel" className="space-y-3 rounded-xl border border-border/40 bg-muted/20 p-3">
+                                <div data-theme-part="panel" className="space-y-3 rounded-xl border border-border/40 surface-well p-3">
                                     <p className="text-xs text-muted-foreground">
                                         Point this connection at a self-hosted or alternate Nuvio backend. Leave blank to use the default.
                                     </p>

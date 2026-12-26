@@ -48,7 +48,7 @@ export default function KronoriumSearchDialog(props: SharedProps) {
         >
             <SearchDialogOverlay className="backdrop-blur-none" />
             <SearchDialogContent onClickCapture={handleContentClick} onKeyDownCapture={handleEscape}>
-                <SearchDialogHeader>
+                <SearchDialogHeader className="[@media(max-width:767px)]:[&>input]:min-h-11">
                     <SearchDialogIcon />
                     <SearchDialogInput placeholder="Search the Kronorium..." />
                     <SearchDialogClose />

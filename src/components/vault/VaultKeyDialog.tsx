@@ -5,6 +5,8 @@ import {
     Dialog,
     DialogContent,
     DialogDescription,
+    DialogFooter,
+    DialogHeader,
     DialogTitle,
     DialogBack,
     DialogAltHistory,
@@ -64,7 +66,7 @@ const CATEGORY_COLOR: Record<string, { text: string; bg: string }> = {
     'Metadata & Trackers': { text: 'text-warning', bg: 'bg-warning/10' },
     'AI Services': { text: 'text-info', bg: 'bg-info/10' },
     'VPN': { text: 'text-primary', bg: 'bg-primary/12' },
-    'Custom': { text: 'text-muted-foreground', bg: 'bg-muted/30' },
+    'Custom': { text: 'text-muted-foreground', bg: 'surface-well' },
 }
 
 function tint(group: string) {
@@ -77,7 +79,7 @@ function ProviderButton({ p, onSelect }: { p: RegistryProvider; onSelect: (p: Re
         <button data-theme-part="button"
             type="button"
             onClick={() => onSelect(p)}
-            className="flex items-center gap-3 rounded-xl border border-border/40 bg-muted/10 px-3 py-3 text-left transition-colors hover:border-border/70 hover:bg-muted/25"
+            className="flex items-center gap-3 rounded-xl border border-border/40 surface-well px-3 py-3 text-left transition-colors hover:border-border/70 hover:bg-muted/25"
         >
             <span data-theme-part="badge" className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/40 text-xs font-bold ${c.bg} ${c.text}`}>
                 <ProviderLogo
@@ -138,7 +140,7 @@ function formatExpiryDate(iso: string): string {
 
 function SheetGroup({ children }: { children: React.ReactNode }) {
     return (
-        <div data-theme-part="panel" className="divide-y divide-border/30 overflow-hidden rounded-2xl border border-border/40 bg-muted/10">
+        <div data-theme-part="panel" className="divide-y divide-border/30 overflow-hidden rounded-2xl border border-border/40 surface-well">
             {children}
         </div>
     )
@@ -360,7 +362,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                     </DialogDescription>
 
                     <div className="space-y-4 py-1">
-                        <div data-theme-part="field" className="flex h-9 items-center gap-2 rounded-lg border border-border/40 bg-muted/30 px-2.5 transition-colors focus-within:border-border">
+                        <div data-theme-part="field" className="flex h-9 items-center gap-2 rounded-lg border border-border/40 surface-well px-2.5 transition-colors focus-within:border-border">
                             <Search className="h-3.5 w-3.5 text-muted-foreground" />
                             <input
                                 data-theme-part="inline-input"
@@ -422,7 +424,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                                                 key={group}
                                                 type="button"
                                                 onClick={() => setPickerCategory(group)}
-                                                className="flex items-center gap-3 rounded-xl border border-border/40 bg-muted/10 px-3 py-3.5 text-left transition-colors hover:border-border/70 hover:bg-muted/25"
+                                                className="flex items-center gap-3 rounded-xl border border-border/40 surface-well px-3 py-3.5 text-left transition-colors hover:border-border/70 hover:bg-muted/25"
                                             >
                                                 <span data-theme-part="badge" className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border/40 ${c.bg} ${c.text}`}>
                                                     <Icon className="h-[18px] w-[18px]" />
@@ -468,7 +470,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
     ])
 
     const setupGuide = selected.setup ? (
-        <div data-theme-part="panel" className="space-y-2 rounded-2xl border border-border/40 bg-muted/15 p-4">
+        <div data-theme-part="panel" className="space-y-2 rounded-2xl border border-border/40 surface-well p-4">
             <div className="text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
                 How to get your {selected.credentialLabel.toLowerCase()}
             </div>
@@ -786,7 +788,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                         )}
 
                         {selected.description && (
-                            <div data-theme-part="panel" className="flex gap-3 rounded-2xl border border-border/40 bg-muted/25 p-3 text-xs leading-relaxed text-muted-foreground">
+                            <div data-theme-part="panel" className="flex gap-3 rounded-2xl border border-border/40 surface-well p-3 text-xs leading-relaxed text-muted-foreground">
                                 <Info className="mt-0.5 h-4 w-4 shrink-0" />
                                 <p>{selected.description}</p>
                             </div>
@@ -846,36 +848,42 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                     onBack={back}
                     onForward={goForward}
                 />
-                <form onSubmit={handleSubmit} className="space-y-4">
-                    <div className="flex items-center gap-2 pb-1">
-                        {page === 'root' ? (
-                            <>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    onClick={() => onOpenChange(false)}
-                                    disabled={saving}
-                                    className="h-11 shrink-0 rounded-full px-3 text-sm font-semibold text-muted-foreground hover:text-foreground"
-                                >
-                                    Cancel
-                                </Button>
+                <form onSubmit={handleSubmit} className="min-w-0 w-full space-y-4">
+                    {page === 'root' ? (
+                        <div className="relative min-w-0 pr-16">
+                            <DialogHeader className="pr-12 space-y-1">
+                                <DialogTitle className="min-w-0 truncate text-base">{entryName}</DialogTitle>
+                                <DialogDescription className="text-xs">{status}</DialogDescription>
+                            </DialogHeader>
+                            <span className="absolute right-0 top-0 flex items-center gap-1">
                                 {canForward && (
                                     <Button
                                         type="button"
                                         variant="ghost"
+                                        size="icon"
                                         onClick={goForward}
                                         aria-label="Forward"
-                                        className="h-11 w-11 shrink-0 rounded-full p-0 text-sm font-semibold disabled:opacity-35"
+                                        className="h-8 w-8 rounded-full text-sm font-semibold text-muted-foreground hover:text-foreground disabled:opacity-35"
                                     >
                                         <ChevronRight className="h-4 w-4" />
                                     </Button>
                                 )}
-                                <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-bold">{entryName}</DialogTitle>
-                                <Button type="submit" disabled={loading || saving} className="h-11 shrink-0 rounded-full px-4 text-sm font-bold">
-                                    {saving ? 'Saving...' : 'Done'}
-                                </Button>
-                            </>
-                        ) : (
+                                <button
+                                    type="button"
+                                    data-theme-part="button"
+                                    data-variant="ghost"
+                                    onClick={() => onOpenChange(false)}
+                                    disabled={saving}
+                                    aria-label="Close dialog"
+                                    className="flex h-8 w-8 items-center justify-center rounded-full surface-well text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                    <span className="sr-only">Close</span>
+                                </button>
+                            </span>
+                        </div>
+                    ) : (
+                        <div className="flex items-center gap-2 pb-1">
                             <>
                                 <span className="flex shrink-0 items-center gap-1">
                                     <Button
@@ -900,10 +908,21 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                                 <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-bold">{PAGE_TITLES[page]}</DialogTitle>
                                 <span aria-hidden="true" className="h-11 w-[72px] shrink-0" />
                             </>
-                        )}
-                    </div>
+                        </div>
+                    )}
 
                     {renderPage()}
+
+                    {page === 'root' && (
+                        <DialogFooter className="pt-2">
+                            <Button type="button" variant="subtle" onClick={() => onOpenChange(false)} disabled={saving}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={loading || saving}>
+                                {saving ? 'Saving...' : 'Done'}
+                            </Button>
+                        </DialogFooter>
+                    )}
                 </form>
             </DialogContent>
         </Dialog>

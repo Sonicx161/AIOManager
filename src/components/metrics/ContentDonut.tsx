@@ -191,12 +191,12 @@ export function ContentDonut({ typeCounts, loading }: ContentDonutProps) {
             </div>
             <div className="space-y-2">
                 {data.map((entry, index) => (
-                    <div key={entry.name} data-theme-part="panel" className="flex items-center justify-between rounded-2xl border border-border/35 bg-muted/15 px-3 py-2">
-                        <span className="flex items-center gap-2 text-sm font-medium">
+                    <div key={entry.name} data-theme-part="panel" className="flex min-w-0 items-center justify-between rounded-2xl border border-border/35 bg-muted/15 px-3 py-2">
+                        <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
                             <span className="h-2.5 w-2.5 rounded-full" style={{ background: entry.color }} />
                             {entry.name}
                         </span>
-                        <span className="text-sm font-bold tabular-nums">{percents[index]}%</span>
+                        <span className="shrink-0 text-sm font-bold tabular-nums">{percents[index]}%</span>
                     </div>
                 ))}
             </div>

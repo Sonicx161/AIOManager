@@ -127,7 +127,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
       <div className="pointer-events-none absolute inset-y-0 left-0 w-3/5 bg-gradient-to-r from-black/60 via-black/20 to-transparent" />
 
       {/* Hero Content */}
-      <div className="relative flex h-full flex-col justify-end gap-3 px-6 pb-8 pt-10 sm:px-10 max-w-3xl">
+      <div className="relative flex h-full flex-col justify-end gap-3 px-6 pb-20 pt-10 sm:px-10 sm:pb-8 max-w-3xl">
         <m.div
           key={`${addon.uuid}-content`}
           initial={{ opacity: 0, y: 12 }}
@@ -226,7 +226,7 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
             data-theme-part="button"
             aria-label="Previous featured addon"
             onClick={(e) => { e.stopPropagation(); go(-1) }}
-            className="absolute left-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/70 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-card"
+            className="absolute left-2 top-3 hidden h-9 w-9 items-center justify-center rounded-full border border-border/40 bg-card/70 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-card sm:flex sm:top-1/2 sm:-translate-y-1/2"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -235,11 +235,11 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
             data-theme-part="button"
             aria-label="Next featured addon"
             onClick={(e) => { e.stopPropagation(); go(1) }}
-            className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/70 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-card"
+            className="absolute right-2 top-3 hidden h-9 w-9 items-center justify-center rounded-full border border-border/40 bg-card/70 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-card sm:flex sm:top-1/2 sm:-translate-y-1/2"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
-          <div className="absolute bottom-3 right-4 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <div className="absolute bottom-3 right-4 hidden items-center gap-1.5 sm:flex" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
             {addons.map((a, i) => (
               <button
                 key={a.uuid}
@@ -249,6 +249,39 @@ export function DiscoverHero({ addons, isSaved, savingKey, onSave, onConfigure, 
                 className={cn('h-1.5 rounded-full transition-all', i === active ? 'w-5 bg-primary' : 'w-1.5 bg-foreground/30 hover:bg-foreground/50')}
               />
             ))}
+          </div>
+          <div className="absolute inset-x-0 bottom-2 flex items-center justify-center gap-2 px-3 sm:hidden" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              data-theme-part="button"
+              aria-label="Previous featured addon"
+              onClick={(e) => { e.stopPropagation(); go(-1) }}
+              className="phone-target flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-lg backdrop-blur transition-colors hover:bg-black/75"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+              {addons.map((a, i) => (
+                <button
+                  key={a.uuid}
+                  type="button"
+                  aria-label={`Spotlight ${i + 1}`}
+                  onClick={() => setIndex(i)}
+                  className="flex h-11 w-6 min-w-0 shrink items-center justify-center overflow-hidden"
+                >
+                  <span className={cn('block h-1.5 shrink-0 rounded-full transition-all', i === active ? 'w-5 bg-primary' : 'w-1.5 bg-white/40')} />
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-theme-part="button"
+              aria-label="Next featured addon"
+              onClick={(e) => { e.stopPropagation(); go(1) }}
+              className="phone-target flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-lg backdrop-blur transition-colors hover:bg-black/75"
+            >
+              <ChevronRight className="h-5 w-5" />
+            </button>
           </div>
         </>
       )}

@@ -644,7 +644,7 @@ export function DangerZone() {
                                         <button
                                             type="button"
                                             onClick={() => togglePurgeAccount(accountId)}
-                                            className="flex w-full items-center justify-between gap-2 border-b border-border/30 bg-muted/30 px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-muted/50"
+                                            className="flex w-full items-center justify-between gap-2 border-b border-border/30 surface-well px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-muted/50"
                                         >
                                             <span className="truncate">{accountId || 'Unassigned account'}</span>
                                             <span className="shrink-0 font-normal normal-case">select account</span>

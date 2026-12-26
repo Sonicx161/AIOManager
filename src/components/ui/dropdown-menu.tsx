@@ -192,6 +192,21 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
     const reduceMotion = useReducedMotion()
     const sheet = pickMenuPresentation(phone, containsMenuItem(children)) === 'sheet'
     const [visible, setVisible] = React.useState(false)
+    const [flipUp, setFlipUp] = React.useState(false)
+
+    // Desktop menus otherwise always open downward and clip near the fold.
+    React.useLayoutEffect(() => {
+        if (sheet || !context.open) {
+            setFlipUp(false)
+            return
+        }
+        const trigger = context.triggerRef.current
+        const menu = menuRef.current
+        if (!trigger || !menu) return
+        const t = trigger.getBoundingClientRect()
+        const spaceBelow = window.innerHeight - t.bottom
+        setFlipUp(spaceBelow < menu.offsetHeight + 8 && t.top > menu.offsetHeight + 8)
+    }, [sheet, context.open, context.triggerRef])
     // Pointer-driven sheet drag: keeps drag-to-dismiss without pulling frame
     // motion's projection/drag feature bundle into the boot chunk.
     const [dragY, setDragY] = React.useState(0)
@@ -348,7 +363,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
               >
               <div
                 data-theme-part="menu-sheet"
-                className="rounded-t-3xl border-t border-border/40 bg-card pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground shadow-[0_-8px_32px_hsl(0_0%_0%/0.32)]"
+                className="surface-dialog rounded-t-3xl pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground [--rx-dialog-shadow:0_-8px_32px_hsl(0_0%_0%/0.32)]"
                 style={{
                   transform: `translateY(${dragY}px)`,
                   transition: dragging ? 'none' : 'transform 0.25s cubic-bezier(0.38, 0.8, 0.32, 1)',
@@ -378,7 +393,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
                   tabIndex={-1}
                   data-theme-part="menu"
                   data-state="open"
-                  className="mx-3 max-h-[60dvh] overflow-y-auto overscroll-contain rounded-2xl border border-border/40 bg-muted/20 outline-none"
+                  className="surface-card mx-3 max-h-[60dvh] overflow-y-auto overscroll-contain rounded-2xl outline-none"
                   {...props}
                   onKeyDown={handleMenuKeyDown}
                 >
@@ -387,7 +402,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
                 <button
                   type="button"
                   onClick={dismissSheet}
-                  className="mx-3 mt-2 flex min-h-[52px] w-[calc(100%-1.5rem)] items-center justify-center rounded-2xl border border-border/40 bg-muted/30 text-sm font-semibold"
+                  className="surface-raised mx-3 mt-2 flex min-h-[52px] w-[calc(100%-1.5rem)] items-center justify-center rounded-2xl text-sm font-semibold text-foreground transition-[filter,background-color] hover:brightness-110"
                 >
                   Cancel
                 </button>
@@ -408,21 +423,22 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
         data-theme-part="menu"
         data-state={context.open ? 'open' : 'closed'}
         style={{
-          marginTop: sideOffset ? `${sideOffset}px` : undefined,
+          marginTop: !flipUp && sideOffset ? `${sideOffset}px` : undefined,
+          marginBottom: flipUp && sideOffset ? `${sideOffset}px` : undefined,
           willChange: 'transform, opacity',
         }}
         className={cn(
-          'absolute z-50 min-w-[8rem] overflow-hidden rounded-2xl border border-border/40 bg-card p-1 text-card-foreground shadow-lg',
+          'surface-dialog absolute z-50 min-w-[8rem] overflow-hidden rounded-2xl p-1 text-card-foreground',
           // Cider's open spring: transform overshoots slightly, opacity rides the entrance curve.
           '[transition:transform_240ms_cubic-bezier(0.38,0.8,0.32,1.07),opacity_240ms_cubic-bezier(0.22,1,0.36,1),box-shadow_150ms_ease-out]',
           'motion-reduce:transition-none',
-          'origin-top',
+          flipUp ? 'origin-bottom' : 'origin-top',
           visible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 -translate-y-1',
           !context.open && 'pointer-events-none',
           align === 'end' && 'right-0',
           align === 'start' && 'left-0',
           align === 'center' && 'left-1/2 -translate-x-1/2',
-          'top-full mt-1',
+          flipUp ? 'bottom-full mb-1' : 'top-full mt-1',
           className
         )}
         {...props}

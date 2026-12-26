@@ -48,14 +48,14 @@ export function ConfirmationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent hideClose className={cn("max-w-md gap-0 overflow-hidden p-0", details && "flex flex-col")}>
+      <DialogContent hideClose className={cn("flex max-h-[88vh] max-w-md flex-col gap-0 overflow-hidden p-0")}>
         <DialogHeader className={cn("items-center px-6 pb-5 pt-7 text-center", details && "min-h-0 overflow-y-auto")}>
           <DialogTitle className="text-xl tracking-tight">{title}</DialogTitle>
           <DialogDescription className="max-w-sm space-y-2 text-pretty text-sm leading-6">
             {description}
           </DialogDescription>
           {impactItems && impactItems.length > 0 && (
-            <div data-theme-part="panel" className="mt-4 w-full rounded-2xl border border-border/40 bg-muted/25 p-3 text-left">
+            <div data-theme-part="panel" className="surface-well mt-4 w-full rounded-2xl p-3 text-left">
               <div className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">Impact</div>
               <div className="space-y-1.5">
                 {impactItems.map((item, index) => (
@@ -69,7 +69,7 @@ export function ConfirmationDialog({
           )}
           {details}
         </DialogHeader>
-        <DialogFooter className={cn("grid grid-cols-2 gap-3 px-4 pb-4 pt-0 sm:grid-cols-2", details && "shrink-0")}>
+        <DialogFooter className={cn("px-4 pb-4 pt-0", details && "shrink-0")}>
           <Button
             variant="subtle"
             onClick={() => onOpenChange(false)}

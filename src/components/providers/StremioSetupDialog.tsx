@@ -142,7 +142,7 @@ export function StremioSetupDialog({ accountId, open, onOpenChange, onComplete, 
         <>
             <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value) }}>
                 <DialogContent>
-                    <DialogHeader>
+                    <DialogHeader className="pr-12">
                         <DialogTitle>Add a Stremio login</DialogTitle>
                         <DialogDescription>
                             Sign in with a Stremio account to bind it to this AIOManager account. Each login keeps its own sealed session; the first one stays the primary addon connection.

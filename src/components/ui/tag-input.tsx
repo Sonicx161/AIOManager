@@ -118,17 +118,19 @@ export function TagInput({ value, onChange, placeholder, suggestions }: TagInput
                     aria-haspopup="listbox"
                 />
             </div>
-            {inputValue.trim() && (
-                <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-xs text-primary"
-                    onClick={() => addTags(inputValue)}
-                >
-                    Add
-                </Button>
-            )}
+            {/* Slot stays reserved while empty so typing never re-wraps the input. */}
+            <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={`h-6 px-2 text-xs text-primary ${inputValue.trim() ? '' : 'invisible'}`}
+                disabled={!inputValue.trim()}
+                tabIndex={inputValue.trim() ? undefined : -1}
+                aria-hidden={inputValue.trim() ? undefined : true}
+                onClick={() => addTags(inputValue)}
+            >
+                Add
+            </Button>
             {dropdownOpen && (
                 <div data-theme-part="menu"
                     id={suggestionMenuId}

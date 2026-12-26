@@ -96,7 +96,7 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
                 type="button"
                 data-theme-part="button"
                 aria-label={`Drag ${catalog.name || catalog.id} to reorder`}
-                className="flex h-10 w-10 shrink-0 cursor-grab items-center justify-center rounded-lg border border-border/45 bg-muted/20 text-muted-foreground transition-colors hover:border-border/70 hover:bg-accent hover:text-foreground active:cursor-grabbing"
+                className="flex h-10 w-10 shrink-0 cursor-grab items-center justify-center rounded-lg border border-border/45 surface-well text-muted-foreground transition-colors hover:border-border/70 hover:bg-accent hover:text-foreground active:cursor-grabbing"
                 style={{ touchAction: 'none' }}
             >
                 <GripVertical className="h-4 w-4" />
@@ -326,8 +326,8 @@ export function CatalogEditorDialog({
                     </DialogDescription>
                 </DialogHeader>
                 {isCinemeta && (
-                    <div data-theme-tone="status" data-theme-part="panel" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
-                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
                         <span>
                             Stremio keeps official Cinemeta catalog labels, so renames may still show as Popular, New, or Featured there. Deleting and reordering Cinemeta catalogs still applies.
                         </span>
@@ -335,7 +335,7 @@ export function CatalogEditorDialog({
                 )}
 
                 {homeBulkState.eligibleCount > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/45 bg-muted/10 px-2 py-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/45 surface-well px-2 py-1.5">
                         <span className="mr-auto inline-flex items-center gap-1.5 px-1 text-xs font-semibold text-muted-foreground">
                             <Home className="h-3.5 w-3.5" />
                             Show on Home
@@ -347,7 +347,7 @@ export function CatalogEditorDialog({
                             onClick={() => handleBulkHomeVisibility(true)}
                             disabled={!homeBulkState.canEnableAll || saving}
                             aria-label="Enable Show on Home for all eligible catalogs"
-                            className="h-11 sm:h-7 rounded-full px-3 sm:px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1"
+                            className="h-11 sm:h-7 rounded-full border border-border/50 px-3 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1 disabled:border-border disabled:text-foreground/60 disabled:opacity-100 sm:px-2.5"
                         >
                             Enable All
                         </Button>
@@ -358,7 +358,7 @@ export function CatalogEditorDialog({
                             onClick={() => handleBulkHomeVisibility(false)}
                             disabled={!homeBulkState.canDisableAll || saving}
                             aria-label="Disable Show on Home for all eligible catalogs"
-                            className="h-11 sm:h-7 rounded-full px-3 sm:px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1"
+                            className="h-11 sm:h-7 rounded-full border border-border/50 px-3 text-xs font-semibold text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-offset-1 disabled:border-border disabled:text-foreground/60 disabled:opacity-100 sm:px-2.5"
                         >
                             Disable All
                         </Button>
@@ -367,7 +367,7 @@ export function CatalogEditorDialog({
 
                 <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] -mr-2 pr-3 py-4">
                     {catalogs.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-border/45 bg-muted/10 py-10 text-center text-sm text-muted-foreground">
+                        <div className="rounded-xl border border-dashed border-border/45 surface-well py-10 text-center text-sm text-muted-foreground">
                             This addon has no catalogs
                         </div>
                     ) : (

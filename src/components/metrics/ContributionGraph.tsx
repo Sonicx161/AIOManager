@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CHART_PALETTE } from '@/lib/chart-colors'
 import { CALENDAR_CELL as CELL, CALENDAR_GAP as GAP, weekColumnIntrinsicSize } from '@/components/metrics/calendar-grid'
@@ -11,6 +11,8 @@ interface ContributionGraphProps {
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 export const RICH_CELL_MAX_WEEKS = 27
+
+const playsWord = (count: number) => (count === 1 ? 'play' : 'plays')
 
 function getIntensity(count: number, max: number): number {
     if (count === 0) return 0
@@ -30,6 +32,7 @@ const INTENSITY_COLORS = [
 ]
 
 export function ContributionGraph({ dailyActivity, loading }: ContributionGraphProps) {
+    const [selectedLabel, setSelectedLabel] = useState<string | null>(null)
     const { weeks, monthBorders, maxVal, total } = useMemo(() => {
         const entries = Object.entries(dailyActivity)
         if (entries.length === 0) return { weeks: [] as { date: string; count: number }[][], monthBorders: [] as { label: string; weekIndex: number }[], maxVal: 0, total: 0 }
@@ -106,6 +109,8 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
 
     const labelColWidth = 28
     const weekWidth = CELL + GAP
+    // Labels within 24px of the content edge peek as a clipped tail when pinned right.
+    const visibleMonthBorders = monthBorders.filter(mb => mb.weekIndex * weekWidth >= 24)
     const gridWidth = weeks.length * weekWidth
     // Long all-time histories can contain many years of empty days. Rendering a
     // Radix tooltip and a Framer Motion controller for every cell makes several
@@ -117,13 +122,13 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
     const intrinsic = weekColumnIntrinsicSize(CELL, GAP)
 
     return (
-        <div data-theme-part="panel" className="rounded-2xl border border-border/35 bg-muted/15 p-3">
+        <div data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/35 bg-muted/15 p-3">
             <div className="mb-3 flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">{total} plays in this period</span>
+                <span className="text-xs font-medium text-muted-foreground" aria-live="polite">{selectedLabel ?? `${total} ${playsWord(total)} in this period`}</span>
             </div>
             <div
                 ref={scrollRef}
-                className="overflow-x-auto"
+                className="max-w-full overflow-x-auto"
                 onPointerDown={() => { userScrolledRef.current = true }}
                 onWheel={() => { userScrolledRef.current = true }}
                 onTouchStart={() => { userScrolledRef.current = true }}
@@ -131,7 +136,7 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                 <div style={{ minWidth: `${labelColWidth + gridWidth + 10}px` }}>
                     <div className="relative mb-1" style={{ height: '16px', marginLeft: `${labelColWidth}px` }}>
                         <div className="relative h-4" style={{ width: `${gridWidth}px` }} aria-hidden="true">
-                            {monthBorders.map((mb, i) => (
+                            {visibleMonthBorders.map((mb, i) => (
                                 <span
                                     key={i}
                                     className="absolute top-0 text-[10px] font-medium text-muted-foreground/70"
@@ -169,12 +174,19 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                                         const day = week[di]
                                         if (!day) return <div key={di} style={{ height: `${CELL}px`, width: `${CELL}px` }} />
                                         const intensity = getIntensity(day.count, maxVal)
-                                        const label = day.count > 0 ? `${day.date}: ${day.count} plays` : `${day.date}: no activity`
+                                        const label = day.count > 0 ? `${day.date}: ${day.count} ${playsWord(day.count)}` : `${day.date}: no activity`
+                                        const isSelected = selectedLabel === label
                                         const cell = useLightweightCells ? (
-                                            <div
+                                            <button
                                                 key={di}
+                                                type="button"
                                                 title={label}
-                                                aria-hidden="true"
+                                                aria-label={label}
+                                                aria-pressed={isSelected}
+                                                tabIndex={-1}
+                                                onClick={() => setSelectedLabel(label)}
+                                                onFocus={() => setSelectedLabel(label)}
+                                                className="shrink-0 cursor-pointer appearance-none border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                                 style={{
                                                     height: `${CELL}px`,
                                                     width: `${CELL}px`,
@@ -183,11 +195,17 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                                                 }}
                                             />
                                         ) : (
-                                            <div
+                                            <button
                                                 key={di}
+                                                type="button"
+                                                aria-label={label}
+                                                aria-pressed={isSelected}
+                                                onClick={() => setSelectedLabel(label)}
+                                                onFocus={() => setSelectedLabel(label)}
+                                                onMouseEnter={() => setSelectedLabel(label)}
                                                 // Compositor entrance (fade from 0, zoom from half) with the same
                                                 // per-cell stagger: hundreds of JS springs rewrite style every frame.
-                                                className="animate-in fade-in zoom-in-50 fill-mode-backwards duration-300 motion-reduce:animate-none"
+                                                className="animate-in fade-in zoom-in-50 fill-mode-backwards duration-300 motion-reduce:animate-none shrink-0 cursor-pointer appearance-none border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                                 style={{
                                                     height: `${CELL}px`,
                                                     width: `${CELL}px`,

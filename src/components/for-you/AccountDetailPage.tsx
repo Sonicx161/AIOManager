@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Info, Sparkles, Bookmark, LayoutGrid, RefreshCw, Upload } from 'lucide-react'
+import { ArrowLeft, Info, Sparkles, Bookmark, LayoutGrid, Upload } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useWatchHistory } from '@/hooks/useWatchHistory'
 import { historyEntryToActivityItem } from '@/lib/activity-utils'
 import { cn, formatStaleAgo, loadImdbTmdbCache } from '@/lib/utils'
@@ -330,7 +331,7 @@ export function AccountDetailPage({ accountId, onBack }: AccountDetailPageProps)
                         disabled={recsLoading}
                         className="h-8 gap-1.5 text-xs font-medium"
                     >
-                        <RefreshCw className={recsLoading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+                        <AnimatedRefreshIcon isRefreshing={recsLoading} className="h-3.5 w-3.5" />
                         Refresh
                     </Button>
                     {hasEnoughHistory && hasPmdbKey && (

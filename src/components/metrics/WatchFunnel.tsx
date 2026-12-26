@@ -28,13 +28,13 @@ export function WatchFunnel({ funnel, loading }: WatchFunnelProps) {
                 const previous = index === 0 ? entry.count : data[index - 1].count
                 const retention = previous > 0 ? Math.round((entry.count / previous) * 100) : 0
                 return (
-                    <div key={entry.stage} data-theme-part="panel" className="rounded-2xl border border-border/35 bg-muted/15 p-3">
-                        <div className="mb-2 flex items-center justify-between gap-3">
-                            <div>
+                    <div key={entry.stage} data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/35 bg-muted/15 p-3">
+                        <div className="mb-2 flex min-w-0 items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
                                 <div className="text-sm font-semibold">{entry.stage}</div>
                                 <div className="text-xs text-muted-foreground">{index === 0 ? 'All starts' : `${retention}% from previous step`}</div>
                             </div>
-                            <div className="text-lg font-bold tabular-nums">{entry.count}</div>
+                            <div className="shrink-0 text-lg font-bold tabular-nums">{entry.count}</div>
                         </div>
                         <div className="h-2 overflow-hidden rounded-full bg-muted/50">
                             <m.div

@@ -7,7 +7,7 @@ import { useToast } from '@/hooks/use-toast'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { normalizeCommandText } from '@/lib/command-search'
 import { createCustomThemeId, parseThemePalette } from '@/lib/theme-utils'
 
@@ -452,7 +452,7 @@ export function ThemeSection({ theme, setTheme }: ThemeSectionProps) {
                 )}
             </div>
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-start">
                 <div className="relative w-full sm:w-64">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
                     <Input
@@ -474,36 +474,25 @@ export function ThemeSection({ theme, setTheme }: ThemeSectionProps) {
                         </button>
                     )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Theme category">
-                    {THEME_FILTERS.map(category => (
-                        <button
-                            key={category.id}
-                            type="button"
-                            data-theme-part="tab"
-                            data-state={filter === category.id ? 'active' : 'inactive'}
-                            aria-pressed={filter === category.id}
-                            onClick={() => { setFilter(category.id); resetPagination() }}
-                            className={cn(
-                                'rounded-full px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                filter === category.id
-                                    ? 'bg-primary/12 font-medium text-primary'
-                                    : 'text-muted-foreground hover:bg-muted/30 hover:text-foreground'
-                            )}
-                        >
-                            {category.label}
-                        </button>
-                    ))}
-                    {filtersActive && (
-                        <button
-                            type="button"
-                            data-theme-part="button"
-                            onClick={resetFilters}
-                            className="ml-1 rounded-full px-2 py-1 text-xs text-primary underline-offset-2 transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                            Clear filters
-                        </button>
-                    )}
-                </div>
+                <Tabs value={filter} onValueChange={value => { setFilter(value as ThemeFilter); resetPagination() }}>
+                    <TabsList aria-label="Theme category" className="flex-wrap">
+                        {THEME_FILTERS.map(category => (
+                            <TabsTrigger key={category.id} value={category.id} className="px-2.5 py-1 text-xs">
+                                {category.label}
+                            </TabsTrigger>
+                        ))}
+                    </TabsList>
+                </Tabs>
+                {filtersActive && (
+                    <button
+                        type="button"
+                        data-theme-part="button"
+                        onClick={resetFilters}
+                        className="rounded-full px-2 py-1 text-xs text-primary underline-offset-2 transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:ml-auto"
+                    >
+                        Clear filters
+                    </button>
+                )}
             </div>
 
             {filtersActive && (
@@ -596,9 +585,8 @@ export function ThemeSection({ theme, setTheme }: ThemeSectionProps) {
                 .filter(section => section.shown && (!filtersActive || section.matching.length > 0))
                 .map(section => (
                     <div key={section.key} className="space-y-4">
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center justify-between gap-3">
                             <span className="text-xs font-medium text-foreground/60">{section.heading}</span>
-                            <div className="flex-1 h-px bg-border/50" />
                             <span className="text-xs text-muted-foreground/60">
                                 {section.visible.length < section.total ? `${section.visible.length} of ${section.total}` : section.total} themes
                             </span>

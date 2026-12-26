@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useAccounts } from '@/hooks/useAccounts'
 import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
-import { AlertCircle, Search, Trash2, RefreshCw, RefreshCcw, Users, GripHorizontal, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
+import { AlertCircle, Search, Trash2, RefreshCcw, Users, GripHorizontal, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
@@ -565,7 +565,7 @@ export function AccountList() {
                   onClick={() => {
                     openAddAccountDialog(firstExpiredAccount)
                   }}
-                  className="mt-2 h-8 border-warning/35 bg-background/60 text-warning hover:bg-warning/10"
+                  className="mt-2 h-8 border-warning/35 surface-well text-warning hover:bg-warning/10"
                 >
                   Fix {expiredAccounts.length > 1 ? `${expiredAccounts.length} expired accounts` : 'expired account'}
                 </Button>
@@ -590,7 +590,7 @@ export function AccountList() {
             <Input
               ref={searchInputRef}
               placeholder="Search accounts..."
-              className="pl-9 pr-9 h-8 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors w-full"
+              className="phone-target pl-9 pr-9 h-8 text-xs surface-well border border-border/40 focus:bg-muted/40 transition-colors w-full"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               data-search-focus
@@ -605,13 +605,13 @@ export function AccountList() {
               </button>
             )}
           </div>
-          <div data-theme-part="tabs-list" className="flex items-center bg-muted/50 rounded-lg p-0.5 border border-border/40 gap-0.5 shrink-0">
+          <div data-theme-part="tabs-list" className="surface-well flex items-center rounded-full p-0.5 gap-0.5 shrink-0">
             <Button
               variant="ghost"
               size="sm"
               data-theme-part="tab"
               data-state={accountsView === 'grid' ? 'active' : 'inactive'}
-              className={`h-8 w-8 rounded-lg p-0 ${accountsView === 'grid' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`phone-target phone-target-square h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11 ${accountsView === 'grid' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
               onClick={() => setAccountsView('grid')}
               aria-label="Grid view"
             >
@@ -622,7 +622,7 @@ export function AccountList() {
               size="sm"
               data-theme-part="tab"
               data-state={accountsView === 'list' ? 'active' : 'inactive'}
-              className={`h-8 w-8 rounded-lg p-0 ${accountsView === 'list' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`phone-target phone-target-square h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11 ${accountsView === 'list' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
               onClick={() => setAccountsView('list')}
               aria-label="List view"
             >
@@ -632,7 +632,7 @@ export function AccountList() {
         </div>
 
 
-        <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap shrink-0">
+        <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap shrink-0 [&>*:last-child:nth-child(odd)]:col-span-2">
           {!isSelectionActive && (
             <>
               <DropdownMenu open={refreshMenuOpen || checkingUpdates || syncingAll} onOpenChange={(o) => { if (!checkingUpdates && !syncingAll) setRefreshMenuOpen(o) }}>
@@ -640,7 +640,7 @@ export function AccountList() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                    className="phone-target w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
                     disabled={loading || accounts.length === 0}
                   >
                     <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={loading} />
@@ -654,7 +654,7 @@ export function AccountList() {
                     disabled={loading}
                     className="py-2.5 px-3 rounded-lg gap-2 text-sm font-medium"
                   >
-                    <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+                    <AnimatedRefreshIcon isRefreshing={loading} className="h-4 w-4 shrink-0" />
                     Refresh Addon Lists
                   </DropdownMenuItem>
                   <DropdownMenuItem
@@ -690,7 +690,7 @@ export function AccountList() {
                   variant="outline"
                   onClick={handleUpdateAll}
                   disabled={updatingAll}
-                  className="order-first col-span-full w-full gap-1.5 h-8 text-xs font-medium sm:order-none sm:col-span-auto sm:w-auto sm:flex-none"
+                  className="phone-target order-first col-span-full w-full gap-1.5 h-8 text-xs font-medium tabular-nums sm:order-none sm:col-span-auto sm:w-auto sm:flex-none"
                 >
                   {updatingAll
                     ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -705,7 +705,7 @@ export function AccountList() {
                   size="sm"
                   variant="outline"
                   onClick={handleClearAllChangelog}
-                  className="w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                  className="phone-target w-full gap-1.5 h-8 text-xs font-medium tabular-nums sm:w-auto"
                 >
                   <History className="h-3.5 w-3.5" />
                   Clear All ({totalChangelogCount})
@@ -715,7 +715,7 @@ export function AccountList() {
                 <Button
                   size="sm"
                   variant="outline"
-                  className="w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
+                  className="phone-target w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
                   onClick={() => setReorderDialogOpen(true)}
                 >
                   <GripHorizontal className="h-3.5 w-3.5" />
@@ -729,13 +729,13 @@ export function AccountList() {
             size="sm"
             variant="outline"
             onClick={toggleSelectionMode}
-            className={`ml-0 w-full gap-1.5 h-8 text-xs font-medium ${isSelectionActive ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`}
+            className={`phone-target ml-0 w-full gap-1.5 h-8 text-xs font-medium ${isSelectionActive ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`}
           >
             {isSelectionActive ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
             <span>{isSelectionActive ? 'Cancel' : 'Select'}</span>
           </Button>
           {!isSelectionActive && (
-            <Button size="sm" className={`w-full gap-1.5 h-8 text-xs font-medium ${addAccountSpansFull ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`} onClick={() => openAddAccountDialog()}>
+            <Button size="sm" className={`phone-target w-full gap-1.5 h-8 text-xs font-medium ${addAccountSpansFull ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`} onClick={() => openAddAccountDialog()}>
               <Plus className="h-3.5 w-3.5" />
               <span className="sm:hidden">Add</span>
               <span className="hidden sm:inline">Add Account</span>
@@ -885,7 +885,7 @@ export function AccountList() {
 
       <Dialog open={showBulkActions} onOpenChange={setShowBulkActions}>
         <DialogContent className="max-h-[92vh] sm:max-w-3xl lg:max-w-5xl flex flex-col overflow-hidden p-0 gap-0">
-          <DialogHeader className="px-6 pb-2 pt-6 pr-16 sm:pr-6">
+          <DialogHeader className="px-6 pb-2 pt-6 pr-16 sm:pr-12">
             <DialogTitle>Bulk Actions</DialogTitle>
             <DialogDescription>
               Apply installs, syncs, removals, and protection changes across selected accounts.

@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useState } from 'react'
-import { RefreshCw, Laptop, Fingerprint, AlertCircle, Pencil } from 'lucide-react'
+import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Laptop, Fingerprint, AlertCircle, Pencil, LoaderCircle } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -15,6 +16,47 @@ import {
     revokeRememberedDevicesEverywhere,
     type RememberedDeviceRow,
 } from '@/lib/device-session'
+
+type DeviceOs = 'windows' | 'mac' | 'android' | 'linux' | 'generic'
+
+/** Device labels look like "Chrome on Windows"; the OS is after " on ". */
+function deviceOsOf(label: string): DeviceOs {
+    const os = label.toLowerCase().split(/\s+on\s+/).pop() ?? ''
+    if (os.includes('windows') || os.includes('win')) return 'windows'
+    if (os.includes('mac') || os.includes('ios') || os.includes('ipad')) return 'mac'
+    if (os.includes('android')) return 'android'
+    if (os.includes('linux') || os.includes('ubuntu') || os.includes('fedora')) return 'linux'
+    return 'generic'
+}
+
+/** Monochrome OS marks; lucide has no brand marks, so these are inline SVGs. */
+const OS_MARKS: Record<Exclude<DeviceOs, 'generic'>, ReactNode> = {
+    windows: (
+        <svg viewBox="0 0 16 16" aria-hidden="true" className="h-[15px] w-[15px]"><path fill="currentColor" d="M1 3.4 7 2.5v5H1zM8 2.3l7-1v6.2H8zM1 8.5h6v5l-6-.9zM8 8.5h7v6.2l-7-1z" /></svg>
+    ),
+    mac: (
+        <svg viewBox="0 0 16 16" aria-hidden="true" className="h-[15px] w-[15px]"><path fill="currentColor" d="M11.3 8.4c0-1.5 1.2-2.2 1.3-2.3-.7-1-1.8-1.1-2.2-1.2-.9-.1-1.8.5-2.2.5-.5 0-1.2-.5-2-.5-1 0-2 .6-2.5 1.5-1.1 1.9-.3 4.6.8 6.1.5.8 1.1 1.6 2 1.6.8 0 1.1-.5 2-.5.9 0 1.4-.8 1.9-1.5.6-.9.8-1.7.8-1.7s-1.8-.7-1.9-2.5zM9.6 3.7c.4-.5.7-1.2.6-1.9-.6 0-1.4.4-1.8 1-.4.5-.7 1.2-.6 1.8.6.1 1.3-.3 1.8-.9z" /></svg>
+    ),
+    android: (
+        <svg viewBox="0 0 16 16" aria-hidden="true" className="h-[15px] w-[15px]"><path fill="currentColor" d="M2.6 10.6a5.4 5.4 0 0 1 10.8 0z" /><circle cx="5.8" cy="8.7" r=".8" fill="var(--card)" /><circle cx="10.2" cy="8.7" r=".8" fill="var(--card)" /><path stroke="currentColor" strokeWidth="1.1" fill="none" d="m4.8 4.6-1-1.6m7.4 1.6 1-1.6" /></svg>
+    ),
+    linux: (
+        <svg viewBox="0 0 16 16" aria-hidden="true" className="h-[15px] w-[15px]"><path fill="currentColor" d="M8 1.4c2 0 3.2 1.6 3.2 3.7 0 1.5-.4 2.4.3 3.7.7 1.4.8 2.9-.1 3.8-.8.9-2 .9-3.4.9s-2.6 0-3.4-.9c-.9-.9-.8-2.4-.1-3.8.7-1.3.3-2.2.3-3.7C4.8 3 6 1.4 8 1.4z" /><ellipse cx="8" cy="10" rx="2.1" ry="2.6" fill="var(--card)" /><circle cx="6.9" cy="5.3" r=".6" fill="var(--card)" /><circle cx="9.1" cy="5.3" r=".6" fill="var(--card)" /></svg>
+    ),
+}
+
+function DeviceOsMark({ label, tier }: { label: string; tier: RememberedDeviceRow['tier'] }) {
+    const os = deviceOsOf(label)
+    return (
+        <span data-os={os} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border/30 surface-well text-muted-foreground">
+            {tier === 'prf'
+                ? <Fingerprint className="h-3.5 w-3.5" />
+                : os === 'generic'
+                    ? <Laptop className="h-3.5 w-3.5" />
+                    : OS_MARKS[os]}
+        </span>
+    )
+}
 
 function formatDate(iso: string | null): string {
     if (!iso) return 'Not used yet'
@@ -33,13 +75,9 @@ interface DeviceRowProps {
 
 const DeviceRow = memo(function DeviceRow({ row, isThisDevice, busy, onRevoke, onRename }: DeviceRowProps) {
     return (
-        <div data-theme-part="panel" className="rounded-2xl border border-border/35 bg-background/35 p-2.5 sm:p-3 space-y-2">
+        <div data-theme-part="panel" className="rounded-2xl border border-border/35 surface-well p-2.5 sm:p-3 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border/30 bg-muted/20">
-                    {row.tier === 'prf'
-                        ? <Fingerprint className="h-3.5 w-3.5 text-muted-foreground" />
-                        : <Laptop className="h-3.5 w-3.5 text-muted-foreground" />}
-                </div>
+                <DeviceOsMark label={row.label || ''} tier={row.tier} />
                 <span className="min-w-0 flex-1 truncate text-xs font-bold">{row.label || 'Remembered device'}</span>
                 <span data-theme-part="badge" className="rounded-full bg-muted/50 px-1.5 py-0.5 text-xs font-bold text-muted-foreground">
                     {row.tier === 'prf' ? 'Passkey' : 'Device key'}
@@ -61,7 +99,7 @@ const DeviceRow = memo(function DeviceRow({ row, isThisDevice, busy, onRevoke, o
                 </Button>
                 <Button
                     variant="outline"
-                    size="sm"
+                   
                     className="h-7 shrink-0 gap-1.5 text-xs font-semibold text-destructive hover:text-destructive"
                     disabled={busy}
                     onClick={() => onRevoke(row)}
@@ -189,7 +227,7 @@ export function RememberedDevicesSection() {
                         disabled={busy}
                         onClick={() => refresh().catch(() => setLoadFailed(true))}
                     >
-                        <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                        <AnimatedRefreshIcon isRefreshing={busy} className="h-3.5 w-3.5" />
                     </Button>
                 </div>
 
@@ -241,7 +279,7 @@ export function RememberedDevicesSection() {
                     </p>
                     <Button
                         variant="outline"
-                        size="sm"
+                       
                         className="w-full shrink-0 gap-1.5 text-xs font-semibold text-destructive hover:text-destructive sm:w-auto"
                         disabled={busy || rows === null}
                         onClick={() => setConfirmEverywhere(true)}
@@ -290,11 +328,11 @@ export function RememberedDevicesSection() {
                         onKeyDown={(e) => { if (e.key === 'Enter' && renameValue.trim() && !renameBusy) { e.preventDefault(); void handleRename() } }}
                     />
                     <DialogFooter>
-                        <Button variant="subtle" size="sm" onClick={() => setRenameTarget(null)} disabled={renameBusy}>
+                        <Button variant="subtle" onClick={() => setRenameTarget(null)} disabled={renameBusy}>
                             Cancel
                         </Button>
-                        <Button size="sm" onClick={() => void handleRename()} disabled={renameBusy || !renameValue.trim()}>
-                            {renameBusy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
+                        <Button onClick={() => void handleRename()} disabled={renameBusy || !renameValue.trim()}>
+                            {renameBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}
                             Rename
                         </Button>
                     </DialogFooter>

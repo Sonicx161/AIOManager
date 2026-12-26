@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Rocket, Lock, Key, LogIn, RefreshCw, Eye, EyeOff, ShieldAlert, UserRound, Fingerprint } from 'lucide-react'
+import { Rocket, Lock, Key, LogIn, Eye, EyeOff, ShieldAlert, UserRound, Fingerprint, LoaderCircle } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { useSearchParams, useNavigate, Link } from 'react-router-dom'
 import { useTheme } from '@/contexts/ThemeContext'
@@ -415,8 +415,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                 <Tabs value={mode} onValueChange={(v) => { setMode(v as 'login' | 'register'); setShowPassword(false); }} className="w-full">
                     {!registrationsClosed && (
                         <TabsList className="mb-4 grid w-full grid-cols-2">
-                            <TabsTrigger value="login" className="h-8">Login</TabsTrigger>
-                            <TabsTrigger value="register" className="h-8">New Account</TabsTrigger>
+                            <TabsTrigger value="login" className="phone-target h-8 max-md:h-11">Login</TabsTrigger>
+                            <TabsTrigger value="register" className="phone-target h-8 max-md:h-11">New Account</TabsTrigger>
                         </TabsList>
                     )}
 
@@ -501,7 +501,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                             <CardFooter>
                                 <Button className="w-full gap-2" size="xl" onClick={handleRegister} disabled={isRegistering || showRegSuccess || (regPass.length > 0 && regPass.length < 8) || !passwordsMatch}>
                                     {isRegistering ? (
-                                        <RefreshCw className="h-4 w-4 animate-spin" />
+                                        <LoaderCircle className="h-4 w-4 animate-spin" />
                                     ) : (
                                         <Rocket className="h-4 w-4" />
                                     )}
@@ -677,7 +677,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                     disabled={loading || isUnlocking}
                                 >
                                     {loading || isUnlocking ? (
-                                        <RefreshCw className="h-4 w-4 animate-spin" />
+                                        <LoaderCircle className="h-4 w-4 animate-spin" />
                                     ) : (
                                         <LogIn className="h-4 w-4" />
                                     )}
@@ -708,7 +708,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                                 disabled={deviceBusy}
                                             >
                                                 {deviceBusy ? (
-                                                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                                                 ) : (
                                                     <Fingerprint className="h-3.5 w-3.5" />
                                                 )}

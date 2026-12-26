@@ -1,18 +1,20 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 
-type StatusChipVariant = 'muted' | 'primary' | 'success' | 'warning' | 'destructive'
-type StatusChipSize = 'sm' | 'md'
+type StatusChipVariant = 'muted' | 'primary' | 'success' | 'warning' | 'destructive' | 'info'
+type StatusChipSize = 'xs' | 'sm' | 'md'
 
 const variantClasses: Record<StatusChipVariant, string> = {
-  muted: 'border-border/40 bg-muted/40 text-muted-foreground',
-  primary: 'border-primary/25 bg-primary/12 text-primary',
-  success: 'border-success/25 bg-success/10 text-success',
-  warning: 'border-warning/25 bg-warning/10 text-warning',
-  destructive: 'border-destructive/25 bg-destructive/10 text-destructive',
+  muted: 'surface-pill [--rx-fill:hsl(var(--muted)/0.4)] text-muted-foreground',
+  primary: 'surface-pill [--rx-fill:hsl(var(--primary)/0.12)] text-primary',
+  success: 'surface-pill [--rx-fill:hsl(var(--success)/0.1)] text-success',
+  warning: 'surface-pill [--rx-fill:hsl(var(--warning)/0.1)] text-warning',
+  destructive: 'surface-pill [--rx-fill:hsl(var(--destructive)/0.1)] text-destructive',
+  info: 'surface-pill [--rx-fill:hsl(var(--info)/0.12)] text-info',
 }
 
 const sizeClasses: Record<StatusChipSize, string> = {
+  xs: 'h-5 px-2 text-[10px]',
   sm: 'h-6 px-2 text-xs',
   md: 'h-8 px-3 text-xs',
 }

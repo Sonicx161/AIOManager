@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
-import { Check, ChevronDown, Globe, Loader2, Monitor, Play, RefreshCw, Smartphone, Tv, X } from 'lucide-react'
+import { Check, ChevronDown, Gamepad2, Globe, Loader2, Monitor, Play, Smartphone, Tablet, Tv, X } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { cn, maskNameLevel, openStremioDetail } from '@/lib/utils'
 import { rgbCss, type ArtworkChrome } from '@/lib/artwork-color'
 import { useTheme } from '@/contexts/ThemeContext'
@@ -18,7 +19,8 @@ import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avat
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
 import { acquireSessionPanel } from '@/lib/jellyfin/session-hub'
-import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteDeviceIconKind, remoteItemType, remoteMayBeBackgrounded, remoteProviderValues, sortRemoteDevices, sourceNativeItemId, waitForRemoteStart } from '@/lib/jellyfin/remote-play'
+import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteItemType, remoteMayBeBackgrounded, remoteProviderValues, sortRemoteDevices, sourceNativeItemId, waitForRemoteStart } from '@/lib/jellyfin/remote-play'
+import { identifyClient } from '@/lib/jellyfin/client-identity'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
@@ -229,11 +231,11 @@ function useIsPhone(): boolean {
 const LazyDeviceGlyph = lazy(() => import('@/components/activity/device-icons').then(module => ({ default: module.DeviceGlyph })))
 
 function DeviceGlyph({ device }: { device: JellyfinRemoteDevice }) {
-    const kind = remoteDeviceIconKind(device)
-    const Icon = kind === 'tv' ? Tv : kind === 'phone' ? Smartphone : kind === 'desktop' ? Monitor : Globe
+    const kind = identifyClient(device).kind
+    const Icon = kind === 'tv' ? Tv : kind === 'phone' ? Smartphone : kind === 'tablet' ? Tablet : kind === 'console' ? Gamepad2 : kind === 'browser' ? Globe : Monitor
     return (
         <Suspense fallback={<Icon className="h-4 w-4 shrink-0" />}>
-            <LazyDeviceGlyph device={device} />
+            <LazyDeviceGlyph device={device} badge={false} />
         </Suspense>
     )
 }
@@ -1129,7 +1131,7 @@ export function UniversalPlayButton({
                     onClick={() => void refreshDevices(true)}
                     className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8 sm:w-8"
                 >
-                    <RefreshCw className={cn('h-3.5 w-3.5', anyLoading && 'animate-spin')} />
+                    <AnimatedRefreshIcon isRefreshing={anyLoading} className="h-3.5 w-3.5" />
                 </button>
                 <button
                     type="button"
@@ -1213,7 +1215,7 @@ export function UniversalPlayButton({
                                         onClick={() => void refreshDevices(true, view.target.connection.id)}
                                         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-8 sm:w-8"
                                     >
-                                        <RefreshCw className={cn('h-3.5 w-3.5', view.state?.status === 'loading' && 'animate-spin')} />
+                                        <AnimatedRefreshIcon isRefreshing={view.state?.status === 'loading'} className="h-3.5 w-3.5" />
                                     </button>
                                 </div>
                             )

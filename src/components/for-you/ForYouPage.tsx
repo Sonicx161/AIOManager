@@ -1,7 +1,8 @@
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { m, AnimatePresence } from 'framer-motion'
 import { Link } from 'react-router-dom'
-import { ChevronLeft, ChevronRight, RefreshCw, AlertCircle, Sparkles, ArrowRight, Dice3, Info, Search, Bookmark, LayoutGrid, Upload } from 'lucide-react'
+import { ChevronLeft, ChevronRight, AlertCircle, Sparkles, ArrowRight, Dice3, Info, Search, Bookmark, LayoutGrid, Upload } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { ContentRailSkeleton } from '@/components/ui/content-rail'
@@ -696,15 +697,15 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                         <span className="truncate">Search movies, series, anime, people…</span>
                     </button>
                 </div>
-                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:ml-auto sm:gap-2">
+                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:ml-auto sm:gap-2 [&>*:last-child:nth-child(odd)]:col-span-2">
                     <Button
                         variant="outline"
                         size="sm"
                         onClick={handleReload}
                         disabled={recsLoading || historyLoading}
-                        className="h-8 gap-1.5 text-xs font-medium"
+                        className="h-8 w-full gap-1.5 text-xs font-medium sm:w-auto"
                     >
-                        <RefreshCw className={recsLoading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+                        <AnimatedRefreshIcon isRefreshing={recsLoading} className="h-3.5 w-3.5" />
                         Refresh
                     </Button>
                     {hasHistory && hasPmdbKey && (
@@ -716,7 +717,7 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                                 size="sm"
                                 onClick={() => setPmdbDialogOpen(true)}
                                 disabled={recsLoading}
-                                className="h-8 gap-1.5 text-xs font-medium"
+                                className="h-8 w-full gap-1.5 text-xs font-medium sm:w-auto"
                             >
                                 <Upload className="h-3.5 w-3.5" />
                                 Publish to PMDB
@@ -735,7 +736,7 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                                 variant="outline"
                                 size="sm"
                                 disabled
-                                className="h-8 gap-1.5 text-xs font-medium opacity-50"
+                                className="h-8 w-full gap-1.5 text-xs font-medium opacity-50 sm:w-auto"
                             >
                                 <Upload className="h-3.5 w-3.5" />
                                 Publish to PMDB
@@ -746,7 +747,7 @@ export function ForYouPage({ onAccountClick, active = true }: ForYouPageProps) {
                         variant="outline"
                         size="sm"
                         onClick={() => setCatalogOpen(true)}
-                        className="h-8 gap-1.5 text-xs font-medium"
+                        className="h-8 w-full gap-1.5 text-xs font-medium sm:w-auto"
                     >
                         <LayoutGrid className="h-3.5 w-3.5" />
                         Shelves

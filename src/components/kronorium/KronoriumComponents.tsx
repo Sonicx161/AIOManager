@@ -449,7 +449,7 @@ export function DemoAddonCard({
             </div>
 
             <div className="flex flex-col gap-2 px-4 py-3 border-t bg-muted/5">
-                <div className="grid grid-cols-2 gap-1.5 w-full">
+                <div className="grid grid-cols-2 gap-1.5 w-full [&>*:last-child:nth-child(odd)]:col-span-2">
                     <Button variant="outline" size="sm" className="h-8 text-xs font-semibold gap-1.5">
                         <Settings2 className="h-3.5 w-3.5" /> Configure
                     </Button>

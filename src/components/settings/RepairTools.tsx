@@ -59,7 +59,7 @@ function ActionRow({
     return (
         <div data-theme-part="panel" className="flex flex-col gap-3 rounded-2xl border border-border/35 bg-background/35 p-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
-                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-border/35 bg-muted/25">
+                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center text-muted-foreground">
                     <SquircleOverlay />
                     <span className="relative z-10 text-muted-foreground">{icon}</span>
                 </div>

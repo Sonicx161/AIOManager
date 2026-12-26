@@ -31,9 +31,9 @@ export const LiveProgressBadge = memo(function LiveProgressBadge({ sample, runti
     const remainingMinutes = runtimeTicks > 0 ? Math.max(0, Math.round((runtimeTicks - positionTicks) / TICKS_PER_MILLISECOND / 60000)) : 0
     if (badgePct === undefined) return null
     return (
-        <div ref={ref} className="flex items-center gap-2 max-w-xs">
-            <Progress value={badgePct} className="h-1 flex-1" />
-            <span className="text-xs font-bold text-muted-foreground/60 tabular-nums">
+        <div ref={ref} className="flex min-w-0 items-center gap-2">
+            <Progress value={badgePct} aria-label="Watch progress" className="surface-well h-[5px] min-w-0 flex-1" />
+            <span className="shrink-0 text-xs font-bold text-foreground tabular-nums">
                 {badgePct}%{percent > 0 && remainingMinutes > 0 && ` · ${remainingMinutes}m`}
             </span>
         </div>

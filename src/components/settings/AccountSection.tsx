@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
-import { Check, User, Clock, RefreshCw, Upload, Download } from 'lucide-react'
+import { Check, User, Clock, Upload, Download, LoaderCircle } from 'lucide-react'
 import { ImageUploadButton } from '@/components/ui/image-upload-button'
 import { useSyncStore } from '@/store/syncStore'
 import { useUIStore } from '@/store/uiStore'
@@ -30,7 +30,7 @@ export function AccountSection() {
         return (
             <section>
                 <div data-theme-part="panel" className="rounded-[1.75rem] border border-dashed border-border/50 bg-card/60 p-8 text-center text-sm text-muted-foreground shadow-sm">
-                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-2xl border border-border/40 bg-muted/30">
+                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center text-muted-foreground">
                         <User className="h-4 w-4" />
                     </div>
                     Cloud Sync is not connected. Log in to manage your account.
@@ -134,11 +134,11 @@ export function AccountSection() {
 
                     <div className="grid gap-2">
                         <Button variant="default" className="gap-2" onClick={() => syncToRemote()} disabled={isSyncing}>
-                            {isSyncing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                            {isSyncing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                             Push to Cloud
                         </Button>
                         <Button variant="outline" className="gap-2" onClick={() => syncFromRemote()} disabled={isSyncing}>
-                            {isSyncing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                            {isSyncing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                             Pull from Cloud
                         </Button>
                     </div>

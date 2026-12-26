@@ -56,7 +56,7 @@ export function AccountSetupCreateDialog({
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <DialogHeader>
+        <DialogHeader className="pr-12">
           <DialogTitle>Create setup</DialogTitle>
           <DialogDescription>
             Save an addon collection and its own Autopilot rules inside {accountName}. Switching setups activates both together.
@@ -78,7 +78,7 @@ export function AccountSetupCreateDialog({
             <p><strong className="font-medium text-foreground">One setup is active at a time.</strong> Creating a setup activates it. Its addons sync to this account’s enabled connections, and its Autopilot rules become active. Your other setups stay saved.</p>
             <p>For people or remote profiles that need different collections at the same time, manage each in a separate local account. Nuvio’s Profiles tab can create that local account for you.</p>
           </div>
-          <div data-theme-part="panel" className="flex items-start justify-between gap-4 rounded-xl border border-border/45 bg-muted/25 p-3">
+          <div data-theme-part="panel" className="flex items-start justify-between gap-4 rounded-xl border border-border/45 surface-well p-3">
             <div className="space-y-1">
               <Label htmlFor="clone" className="text-sm font-semibold">
                 Clone current setup

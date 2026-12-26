@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { resolveDeviceName, subscribeDeviceNameRequest } from '@/lib/device-session'
 
@@ -24,7 +24,7 @@ export function DeviceNameDialog() {
     return (
         <Dialog open={!!request} onOpenChange={(open) => { if (!open && !busy) finish(null) }}>
             <DialogContent className="sm:max-w-sm">
-                <DialogHeader>
+                <DialogHeader className="pr-12">
                     <DialogTitle>Name this device</DialogTitle>
                     <DialogDescription>
                         Shows on the sign-in screen and in Settings under Remembered devices.
@@ -38,14 +38,14 @@ export function DeviceNameDialog() {
                     autoFocus
                     onKeyDown={(e) => { if (e.key === 'Enter' && value.trim() && !busy) { e.preventDefault(); finish(value) } }}
                 />
-                <div className="flex justify-end gap-2">
-                    <Button variant="subtle" size="sm" onClick={() => finish(null)} disabled={busy}>
+                <DialogFooter>
+                    <Button variant="subtle" onClick={() => finish(null)} disabled={busy}>
                         Skip
                     </Button>
-                    <Button size="sm" onClick={() => finish(value)} disabled={busy || !value.trim()}>
+                    <Button onClick={() => finish(value)} disabled={busy || !value.trim()}>
                         {busy ? 'Saving' : 'Save and remember'}
                     </Button>
-                </div>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     )

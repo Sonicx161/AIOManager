@@ -117,7 +117,7 @@ export function AccountPickerDialog({
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent className="sm:max-w-lg">
-                <DialogHeader>
+                <DialogHeader className="pr-12">
                     <DialogTitle>{title}</DialogTitle>
                     <DialogDescription>{description}</DialogDescription>
                 </DialogHeader>

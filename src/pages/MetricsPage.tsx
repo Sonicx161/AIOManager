@@ -110,9 +110,9 @@ function formatEpisodeLabel(item: { season?: number | null; episode?: number | n
 
 // Full class strings so Tailwind still sees every utility it must generate.
 const AWARD_TONES = {
-    info: { icon: 'bg-info/10 text-info', badge: 'border-info/20 bg-info/10 text-xs text-info' },
-    warning: { icon: 'bg-warning/10 text-warning', badge: 'border-warning/20 bg-warning/10 text-xs text-warning' },
-    success: { icon: 'bg-success/10 text-success', badge: 'border-success/20 bg-success/10 text-xs text-success' },
+    info: { icon: 'bg-info/10 text-info', badge: 'surface-pill text-xs text-info [--rx-fill:hsl(var(--info)/0.12)]' },
+    warning: { icon: 'bg-warning/10 text-warning', badge: 'surface-pill text-xs text-warning [--rx-fill:hsl(var(--warning)/0.12)]' },
+    success: { icon: 'bg-success/10 text-success', badge: 'surface-pill text-xs text-success [--rx-fill:hsl(var(--success)/0.12)]' },
 } as const
 
 function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }: {
@@ -139,7 +139,7 @@ function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }:
                     <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
                         <div className="flex min-w-0 items-center gap-2">
                             <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
-                            <span className="truncate text-sm font-bold">{maskName(u.name)}</span>
+                            <span className="truncate text-sm font-bold" title={u.name}>{maskName(u.name)}</span>
                         </div>
                         <Badge variant="outline" className={`shrink-0 ${AWARD_TONES[tone].badge}`}>
                             {u.badge}
@@ -351,7 +351,7 @@ export function MetricsPage() {
     const overviewTab = useMemo(() => {
         if (!stats || stats._error) return null
         return (
-                        <TabsContent value="overview" className="space-y-6">
+                        <TabsContent value="overview" className="min-w-0 space-y-6">
                         {stats.totalItems === 0 ? (
                             <MetricsEmptyState />
                         ) : (
@@ -360,7 +360,7 @@ export function MetricsPage() {
 
 
                         {/* KEY METRICS GRID */}
-                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 [&>*]:min-w-0">
                             {[
                                 { icon: Activity, label: 'Total Plays', value: stats.totalItems, enter: entrance?.totalItems, color: 'text-primary', bg: 'bg-primary/12', border: 'border-primary/15', tooltip: 'Total items watched in period' },
                                 { icon: Zap, label: 'Max Binge Session', value: stats.bingeMasters?.[0]?.bingeDuration || 0, enter: entrance?.binge, color: 'text-warning', bg: 'bg-warning/10', border: 'border-warning/15', tooltip: 'Most titles watched in one session. Approximate watch times and likely bulk imports are excluded.' },
@@ -511,7 +511,7 @@ export function MetricsPage() {
                                     {rankedProfileCount(stats.awards)} ranked
                                 </StatusChip>
                             </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 [&>*]:min-w-0">
                                 <AwardCard
                                     icon={<Moon className="h-4 w-4" />}
                                     tone="info"
@@ -555,18 +555,18 @@ export function MetricsPage() {
                                 </div>
                                 <StatusChip variant="muted">{stats.streakMasters?.length || 0} profiles</StatusChip>
                             </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 [&>*]:min-w-0">
                                 {stats.streakMasters?.map((u, i: number) => (
                                     <Card key={u.id} className="rounded-2xl border-border/40 bg-muted/25 shadow-none">
-                                        <CardContent className="p-4 flex items-center justify-between">
-                                            <div className="flex items-center gap-4">
+                                        <CardContent className="p-4 flex min-w-0 items-center justify-between gap-3">
+                                            <div className="flex min-w-0 items-center gap-4">
                                                 <div className="font-semibold text-sm text-muted-foreground/70">#{i + 1}</div>
                                                 <div>
-                                                    <div className="font-semibold">{maskAccountName(u.name)}</div>
+                                                    <div className="truncate font-semibold" title={maskAccountName(u.name)}>{maskAccountName(u.name)}</div>
                                                     <div className="text-xs text-muted-foreground">{u.currentStreak > 0 ? "Active now" : "Inactive"}</div>
                                                 </div>
                                             </div>
-                                            <div className="text-right space-y-1">
+                                            <div className="shrink-0 text-right space-y-1">
                                                 <div>
                                                     <span className="text-2xl font-bold tabular-nums">{u.bestStreak}</span>
                                                     <span className="text-xs font-medium text-muted-foreground ml-1">best</span>
@@ -615,7 +615,7 @@ export function MetricsPage() {
                                                 <Crown className="h-3.5 w-3.5 text-warning" />
                                                 Most replayed
                                             </div>
-                                            <div className="mt-3 truncate text-lg font-bold tracking-tight">{stats.theLoop?.item?.name || 'No loop yet'}</div>
+                                            <div className="mt-3 truncate text-lg font-bold tracking-tight" title={stats.theLoop?.item?.name || 'No loop yet'}>{stats.theLoop?.item?.name || 'No loop yet'}</div>
                                             <p className="mt-1 text-xs text-muted-foreground">
                                                 {stats.theLoop ? `${stats.theLoop.count} plays in this window.` : 'Repeat favorites will appear here.'}
                                             </p>
@@ -651,7 +651,7 @@ export function MetricsPage() {
                                                         <PlayCircle className="h-3 w-3" />
                                                         Where it began
                                                     </div>
-                                                    <div className="truncate text-sm font-bold">{fw.item.name}</div>
+                                                    <div className="truncate text-sm font-bold" title={fw.item.name}>{fw.item.name}</div>
                                                     <div className="text-xs text-muted-foreground">{relativeTime}</div>
                                                 </div>
                                                 <div className="shrink-0 text-right">
@@ -676,7 +676,7 @@ export function MetricsPage() {
     }, [stats, entrance, ticked, maskAccountName, openDetail, selectedPeriodLabel])
 
     return (
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4 overflow-x-clip">
             <Tabs defaultValue="overview" className="w-full" aria-busy={isRefreshing}>
                 <div className="relative mb-4 space-y-3">
                     <ToolbarShell contentClassName="gap-2 sm:gap-3">
@@ -689,7 +689,7 @@ export function MetricsPage() {
 
                         <div className={cn(
                             "grid w-full gap-2 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:min-w-0",
-                            activeAccounts.length > 1 ? "grid-cols-2" : "grid-cols-1"
+                            activeAccounts.length > 1 ? "grid-cols-2 [&>*:last-child:nth-child(odd)]:col-span-2" : "grid-cols-1"
                         )}>
                             {activeAccounts.length > 1 && (
                                 <AccountSwitcher
@@ -699,12 +699,12 @@ export function MetricsPage() {
                                     onSelect={setSelectedAccountId}
                                     allLabel="All Users"
                                     placeholder="Search users..."
-                                    buttonClassName="inline-flex h-8 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-border/40 bg-muted/30 px-3 text-xs font-medium shadow-sm transition-colors hover:bg-muted/50 hover:text-foreground"
+                                    buttonClassName="surface-raised hover:brightness-110 transition-[filter,background-color] phone-target inline-flex h-8 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-medium text-foreground"
                                 />
                             )}
 
                             <Select value={selectedPeriod} onValueChange={(value) => setSelectedPeriod(value as MetricPeriodId)}>
-                                <SelectTrigger className="h-8 w-full sm:w-[142px] text-xs font-medium">
+                                <SelectTrigger className="phone-target h-8 w-full text-xs font-medium sm:w-[142px]">
                                     <SelectValue placeholder="All Time" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -776,7 +776,7 @@ export function MetricsPage() {
                 </div>
 
                 {viewState === 'error' ? (
-                    <TabsContent value="overview" className="space-y-6">
+                    <TabsContent value="overview" className="min-w-0 space-y-6">
                         <div className="flex flex-col items-center justify-center py-24 gap-4 text-center">
                             <Activity className="h-8 w-8 text-muted-foreground opacity-50" />
                             <div>
@@ -786,9 +786,9 @@ export function MetricsPage() {
                         </div>
                     </TabsContent>
                 ) : viewState === 'skeleton' || !stats ? (
-                    <TabsContent value="overview" className="space-y-6">
+                    <TabsContent value="overview" className="min-w-0 space-y-6">
                         <div className="space-y-4 animate-in fade-in duration-500">
-                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 [&>*]:min-w-0">
                                 {Array.from({ length: 4 }).map((_, i) => (
                                     <StatCardSkeleton key={i} />
                                 ))}
@@ -801,14 +801,14 @@ export function MetricsPage() {
                     </TabsContent>
                 ) : (<>
                     {overviewTab}
-                <TabsContent value="community" className="space-y-6">
+                <TabsContent value="community" className="min-w-0 space-y-6">
                     {/* User Profiles */}
                     <div className="space-y-4">
                         <div className="flex items-center justify-between gap-3">
                             <h2 className="text-sm font-semibold">User Profiles</h2>
                             <StatusChip variant="muted">{stats.userPersonas?.length || 0} profiles</StatusChip>
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 [&>*]:min-w-0">
                             {stats.userPersonas?.map((u) => {
                                 const traits = stats.userTraits?.find((t) => t.id === u.id)
                                 const profileAccount = uniqueAccountsById.get(u.id) ?? undefined
@@ -827,8 +827,8 @@ export function MetricsPage() {
                                                                 <Tooltip key={bi} content={PERSONA_DESCRIPTIONS[b.type] || 'Earned through watch behavior'} side="top">
                                                                     <span
                                                                         data-theme-part="badge"
-                                                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-xs font-medium border cursor-help"
-                                                                        style={{ background: s.bg, color: s.text, borderColor: s.border }}
+                                                                        className="surface-pill inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-xs font-medium cursor-help"
+                                                                        style={{ '--rx-fill': s.bg, color: s.text } as React.CSSProperties}
                                                                     >
                                                                         <BadgeIcon className="h-2.5 w-2.5" />
                                                                         {b.type}
@@ -843,7 +843,7 @@ export function MetricsPage() {
                                             {traits && (
                                                 <div className="flex gap-2">
                                                     <Tooltip content={CHRONOTYPE_DESCRIPTIONS[traits.chronotype.label] || 'Peak watching time'} side="top">
-                                                        <div data-theme-part="panel" className="flex items-center gap-2 p-2 bg-muted/30 rounded-xl border border-border/40 flex-1 min-w-0 cursor-help">
+                                                        <div data-theme-part="panel" className="surface-pill flex items-center gap-2 p-2 rounded-xl flex-1 min-w-0 cursor-help [--rx-fill:hsl(var(--muted)/0.3)]">
                                                             {(() => {
                                                                 const ChronoIcon = IconMap[traits.chronotype.icon] || Clock
                                                                 const s = CHART_PALETTE[traits.chronotype.color] || CHART_PALETTE.blue
@@ -859,7 +859,7 @@ export function MetricsPage() {
                                                         </div>
                                                     </Tooltip>
                                                     <Tooltip content={FORMAT_DESCRIPTIONS[traits.formatLoyalty.label] || 'Content format preference'} side="top">
-                                                        <div data-theme-part="panel" className="flex items-center gap-2 p-2 bg-muted/30 rounded-xl border border-border/40 flex-1 min-w-0 cursor-help">
+                                                        <div data-theme-part="panel" className="surface-pill flex items-center gap-2 p-2 rounded-xl flex-1 min-w-0 cursor-help [--rx-fill:hsl(var(--muted)/0.3)]">
                                                             {(() => {
                                                                 const FormatIcon = IconMap[traits.formatLoyalty.icon] || LayoutGrid
                                                                 const s = CHART_PALETTE[traits.formatLoyalty.color] || CHART_PALETTE.blue
@@ -931,14 +931,14 @@ export function MetricsPage() {
                                                     </div>
                                                 </div>
 
-                                                <div className="flex items-center gap-2 self-end sm:self-center">
+                                                <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 self-end sm:self-center">
                                                     {user.bingeDuration > 0 && stats.bingeMasters?.[0]?.id === user.id && (
-                                                        <Badge variant="outline" className="bg-primary/12 text-primary border-primary/25 px-2 py-0.5 text-xs sm:text-xs font-bold italic">
+                                                        <Badge variant="outline" className="surface-pill px-2 py-0.5 text-xs font-bold italic text-primary [--rx-fill:hsl(var(--primary)/0.12)]">
                                                             BINGE KING
                                                         </Badge>
                                                     )}
                                                     {user.currentStreak > 0 && (
-                                                        <Badge className="bg-success text-white hover:bg-success/80 font-bold px-2 py-0.5 text-xs sm:text-xs animate-pulse">
+                                                        <Badge variant="outline" className="surface-pill px-2 py-0.5 text-xs font-bold text-success [--rx-fill:hsl(var(--success)/0.14)]">
                                                             ON FIRE
                                                         </Badge>
                                                     )}
@@ -985,8 +985,8 @@ export function MetricsPage() {
                 </TabsContent >
 
                 {/* TAB 4: THE VAULT (Hall of Fame) */}
-                <TabsContent value="collection" className="space-y-6">
-                    <div className="grid md:grid-cols-2 gap-4">
+                <TabsContent value="collection" className="min-w-0 space-y-6">
+                    <div className="grid min-w-0 md:grid-cols-2 gap-4 [&>*]:min-w-0">
                         {/* FORMAT DNA */}
                         <Card className="rounded-2xl border-border/40 bg-card/50 shadow-sm">
                             <CardHeader className="pb-3">
@@ -1033,7 +1033,7 @@ export function MetricsPage() {
                             </div>
                             <StatusChip variant="muted">{stats.sharedUniverse?.length || 0} shared</StatusChip>
                         </div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4 [&>*]:min-w-0">
                             {stats.sharedUniverse?.map((c, i: number) => {
                                 const sharedAccs = c.accounts.map(
                                     (acc: { id: string }) => accountsById.get(acc.id)
@@ -1094,7 +1094,7 @@ export function MetricsPage() {
                             <StatusChip variant="muted">{stats.topAllTime?.length || 0} titles</StatusChip>
                         </div>
                         {stats.topAllTime?.length > 0 ? (
-                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4 [&>*]:min-w-0">
                                 {stats.topAllTime?.map((stat, i: number) => {
                                     const watchAccs = watchersByItemId.get(stat.item.itemId) ?? []
                                     return (
@@ -1170,9 +1170,9 @@ export function MetricsPage() {
 
 
                 {/* TAB 6: PERSONALITY (Watch DNA) */}
-                <TabsContent value="insights" className="space-y-6">
+                <TabsContent value="insights" className="min-w-0 space-y-6">
                     {/* ACTIVITY PATTERNS */}
-                    <div className="grid md:grid-cols-2 gap-4">
+                    <div className="grid min-w-0 md:grid-cols-2 gap-4 [&>*]:min-w-0">
                         <Card className="rounded-2xl border-border/40 bg-card/50 shadow-sm">
                             <CardHeader className="pb-3">
                                 <CardTitle className="flex items-center gap-2 text-sm">
@@ -1211,7 +1211,7 @@ export function MetricsPage() {
                     </Card>
 
                     {/* WATCH FUNNEL + SESSION DEPTH */}
-                    <div className="grid md:grid-cols-2 gap-4">
+                    <div className="grid min-w-0 md:grid-cols-2 gap-4 [&>*]:min-w-0">
                         <Card className="rounded-2xl border-border/40 bg-card/50 shadow-sm">
                             <CardHeader className="pb-3">
                                 <CardTitle className="flex items-center gap-2 text-sm">Watch Funnel</CardTitle>
@@ -1235,7 +1235,7 @@ export function MetricsPage() {
                     </div>
 
                     {/* DROP-OFF POINT + COMEBACKS */}
-                    <div className="grid md:grid-cols-2 gap-4">
+                    <div className="grid min-w-0 md:grid-cols-2 gap-4 [&>*]:min-w-0">
                         <Card className="rounded-2xl border-border/40 bg-card/50 shadow-sm">
                             <CardHeader className="pb-3">
                                 <CardTitle className="flex items-center gap-2 text-sm">

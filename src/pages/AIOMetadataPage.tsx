@@ -40,9 +40,10 @@ import { AIOMetadataActionsTab } from '@/components/addons/aiometadata/AIOMetada
 import { BulkAccountPicker } from '@/components/accounts/BulkAccountPicker'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
 import {
-    ArrowLeft, ExternalLink, Eye, EyeOff,
-    ArrowRightLeft, RefreshCw, Database, Image, KeyRound, LayoutGrid, Users, Tag,
+    ArrowLeft, ExternalLink, Eye, EyeOff, ArrowRightLeft, Database,
+    Image, KeyRound, LayoutGrid, Users, Tag,
 } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 
 type Section = 'overview' | 'config' | 'users' | 'sync'
 
@@ -292,7 +293,7 @@ export function AIOMetadataPage() {
                                         ...(refreshError ? [{ label: 'Last error', value: refreshError, tone: 'destructive' as const }] : []),
                                     ]} />
                                     <Button size="sm" variant="outline" className="h-9 w-full text-xs" data-close-popover onClick={handleRefresh} disabled={loading}>
-                                        <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                                        <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                                         Refresh
                                     </Button>
                                 </WorkspaceStatusPill>
@@ -300,7 +301,7 @@ export function AIOMetadataPage() {
                             identity={[maskedBase, version, maskedAccount].filter(Boolean).join(' · ')}
                             actions={<>
                                 <WorkspaceAction onClick={handleRefresh} disabled={loading}>
-                                    <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                                    <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                                     Refresh
                                 </WorkspaceAction>
                                 {configureUrl && (

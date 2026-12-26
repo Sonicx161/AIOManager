@@ -1,4 +1,4 @@
-import { XCircle, AlertCircle, RefreshCw } from 'lucide-react'
+import {XCircle, AlertCircle, LoaderCircle} from 'lucide-react'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 
@@ -39,7 +39,7 @@ export function OperationProgress({
     const inner = (
         <div className="flex items-center gap-3">
             {isRunning
-                ? <RefreshCw className="h-5 w-5 shrink-0 text-primary animate-spin motion-reduce:animate-none" />
+                ? <LoaderCircle className="h-5 w-5 shrink-0 text-primary animate-spin motion-reduce:animate-none" />
                 : status === 'error'
                     ? <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
                     : <XCircle className="h-5 w-5 shrink-0 text-muted-foreground" />}

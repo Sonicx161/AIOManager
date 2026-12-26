@@ -16,7 +16,7 @@ export function RegisterSuccessDialog({ registeredId, hasCopied, onCopied, onEnt
     return (
         <Dialog open onOpenChange={(open) => { if (!open && !hasCopied) return; if (!open) onClose() }}>
             <DialogContent className="sm:max-w-md" hideClose>
-                <DialogHeader>
+                <DialogHeader className="pr-12">
                     <div className="flex justify-center mb-4">
                         <div className="h-12 w-12 rounded-full bg-success/10 flex items-center justify-center">
                             <Rocket className="h-6 w-6 text-success" />

@@ -52,7 +52,7 @@ const OverviewRowItem = memo(function OverviewRowItem({ row, account }: { row: O
     >
       {account && <AccountAvatar account={account} size="md" />}
       <div className="min-w-0 flex-1 md:flex-none md:basis-[28%]">
-        <p className="truncate text-sm font-semibold tracking-tight">{row.accountName}</p>
+        <p className="truncate text-sm font-semibold tracking-tight" title={row.accountName}>{row.accountName}</p>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
           {row.chain || 'No addons in the chain'}{row.moreRules > 0 ? ` · +${row.moreRules} more rule${row.moreRules === 1 ? '' : 's'}` : ''}
         </p>
@@ -195,7 +195,10 @@ export function FailoverOverviewPage() {
         </h1>
         {notice && (
           <Tooltip content={notice.detail} side="bottom">
-            <StatusChip variant="warning" role="status">{notice.label}</StatusChip>
+            <span role="status" className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground">
+              <AlertTriangle className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
+              {notice.label}
+            </span>
           </Tooltip>
         )}
       </div>

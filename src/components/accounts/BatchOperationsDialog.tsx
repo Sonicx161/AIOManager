@@ -1610,7 +1610,7 @@ export function BatchOperationsDialog({
       </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 px-4 pb-4 pt-2 lg:px-6">
+      <div className="grid grid-cols-2 gap-3 px-4 pb-4 pt-2 lg:px-6 [&>*:last-child:nth-child(odd)]:col-span-2">
         <Button
           type="button"
           variant="subtle"

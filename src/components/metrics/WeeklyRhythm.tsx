@@ -33,9 +33,9 @@ export function WeeklyRhythm({ weeklyRhythm, loading }: WeeklyRhythmProps) {
 
     return (
         <div ref={ref} data-theme-part="panel" className="rounded-2xl border border-border/35 bg-muted/15 p-3">
-            <div className="mb-3 flex items-center justify-between">
-                <span className="text-xs font-medium text-muted-foreground">{subtitle}</span>
-                <span className="text-xs font-bold">{total} plays</span>
+            <div className="mb-3 flex min-w-0 items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{subtitle}</span>
+                <span className="shrink-0 text-xs font-bold">{total} plays</span>
             </div>
             <div className="grid grid-cols-7 gap-2">
                 {DAY_LABELS.map((day, i) => {

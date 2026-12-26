@@ -6,11 +6,11 @@ import { memo, useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import type { Connection, ConnectionStatus } from '@/types/connection'
 import { connectionStatusParts, displayStatus, friendlyConnectionError, tokenExpiry } from '@/lib/connection-format'
-import { connectionGroupKey, connectionStatusLabel, connectionStatusTone, type ConnectionStatusTone } from '@/lib/connection-grouping'
+import { connectionGroupKey, connectionStateSummary, type ConnectionStateTone } from '@/lib/connection-grouping'
 import { connectionPresentation } from './connection-state'
 import { PlatformLogo, connectionLabel, connectionLogoProduct } from './ConnectionPrimitives'
 
-const TONE_DOT: Record<ConnectionStatusTone, string> = {
+const STATE_DOT: Record<ConnectionStateTone, string> = {
     success: 'bg-success',
     warning: 'bg-warning',
     destructive: 'bg-destructive',
@@ -72,12 +72,6 @@ export const ConnectionCard = memo(function ConnectionCard({
 
     const { showLive } = connectionPresentation(enabled, display)
 
-    const tint =
-        !showLive ? undefined :
-        display === 'expired' || display === 'error' ? 'border-destructive/30' :
-        display === 'expiring' || display === 'degraded' ? 'border-warning/30' :
-        undefined
-
     const statusParts = connectionStatusParts({
         name,
         identity: email,
@@ -95,12 +89,14 @@ export const ConnectionCard = memo(function ConnectionCard({
         lastError,
     }
     const expiring = enabled && display === 'expiring'
-    const statusLabel = expiring ? 'Expiring' : connectionStatusLabel(stateInput)
-    const statusTone: ConnectionStatusTone = expiring ? 'warning' : connectionStatusTone(stateInput)
+    const stateSummary = connectionStateSummary(stateInput)
+    const statusLabel = expiring ? 'Expiring' : stateSummary.label
+    const statusTone: ConnectionStateTone = expiring ? 'warning' : stateSummary.tone
     const statusDetail = [
+        stateSummary.detail,
         statusParts.activity,
         expiry.label ?? undefined,
-        showLive ? friendlyConnectionError(lastError) : 'Sync is paused',
+        showLive ? friendlyConnectionError(lastError) : undefined,
     ].filter(Boolean).join(' \u00b7 ')
     const attentionText = !showLive ? undefined
         : lastError ? friendlyConnectionError(lastError)
@@ -122,8 +118,7 @@ export const ConnectionCard = memo(function ConnectionCard({
                 'group grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-border/40 bg-card px-3 py-2 text-left text-card-foreground shadow-sm sm:gap-4 sm:rounded-2xl sm:px-4 sm:py-3',
                 'transition-[background-color,border-color] duration-200 hover:border-border/70 hover:bg-card/95',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                !enabled && 'bg-card/60',
-                tint
+                !enabled && 'bg-card/60'
             )}
         >
             <PlatformLogo platform={connection.platform} product={connectionLogoProduct(connection)} className="h-10 w-10 shrink-0 sm:h-11 sm:w-11" isHydra={connection.connectionType === 'hydra-outbound'} />
@@ -144,13 +139,13 @@ export const ConnectionCard = memo(function ConnectionCard({
                             onClick={e => e.stopPropagation()}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                            <span className={cn('h-1.5 w-1.5 rounded-full', TONE_DOT[statusTone])} aria-hidden="true" />
+                            <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', STATE_DOT[statusTone])} aria-hidden="true" />
                             <span className="text-[11px] font-medium">{statusLabel}</span>
                         </span>
                     </Tooltip>
                 </div>
                 {attentionText && (
-                    <p className={cn('min-w-0 line-clamp-1 break-words text-[11px] leading-tight sm:hidden', lastError ? 'text-destructive' : 'text-warning')}>
+                    <p className={cn('min-w-0 truncate text-[11px] leading-tight', lastError ? 'text-destructive' : 'text-warning')} title={attentionText}>
                         {attentionText}
                     </p>
                 )}

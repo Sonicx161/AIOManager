@@ -36,7 +36,7 @@ export function SecretUrlInput({ value, onChange, placeholder, className, id, ar
                 onFocus={() => setFocused(true)}
                 onBlur={() => setFocused(false)}
                 readOnly={masked}
-                className={cn('bg-muted/30 border-border', className, privacyOn && value && 'pr-11 sm:pr-9')}
+                className={cn(className, privacyOn && value && 'pr-11 sm:pr-9')}
             />
             {privacyOn && value && (
                 <Button

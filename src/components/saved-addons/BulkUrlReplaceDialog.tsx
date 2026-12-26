@@ -243,7 +243,7 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden">
-                <DialogHeader className="p-6 pb-4">
+                <DialogHeader className="pr-12 border-b border-border/30 p-6 pb-4">
                     <DialogTitle className="flex items-center gap-2">
                         <Wand2 className="h-5 w-5 text-primary" />
                         Bulk URL Fragment Replace
@@ -319,7 +319,7 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
                                 </p>
                             )}
 
-                            <ScrollArea className="h-[300px] w-full rounded-xl border bg-muted/20">
+                            <ScrollArea className="surface-well h-[300px] w-full rounded-xl">
                                 <div className="p-4 space-y-4">
                                     {displayItems.length === 0 ? (
                                         <div className="h-[260px] flex flex-col items-center justify-center text-center space-y-2 opacity-60">
@@ -405,14 +405,14 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
                     </div>
                 </div>
 
-                <DialogFooter className="gap-3 px-4 pb-4 pt-0">
+                <DialogFooter className="gap-3 border-t border-border/30 px-4 pb-4 pt-3">
                     <Button variant="subtle" onClick={() => onOpenChange(false)} disabled={isExecuting}>
                         {results.some(r => r.status === 'success') ? 'Close' : 'Cancel'}
                     </Button>
                     <Button
                         onClick={handleRun}
                         disabled={runnableItems.length === 0 || isExecuting || !findText.trim()}
-                        className="bg-primary hover:bg-primary/90 gap-2"
+                        className="gap-2"
                     >
                         {isExecuting ? (
                             <>

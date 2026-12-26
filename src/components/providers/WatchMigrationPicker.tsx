@@ -21,7 +21,7 @@ const WatchMigrationDialog = lazy(() => import('./WatchMigrationDialog').then(mo
 function StepPills({ label, steps, shortSteps, current }: { label: string; steps: string[]; shortSteps?: string[]; current: number }) {
     return <ol aria-label={label} className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
         {steps.map((step, index) => { const short = shortSteps?.[index] ?? step; return <li key={step} aria-current={index === current ? 'step' : undefined} className="flex items-center gap-1">
-            <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs', index === current ? 'border-primary/25 bg-primary/10 font-medium text-foreground' : 'border-border/40 bg-muted/30 text-muted-foreground')}>
+            <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs', index === current ? 'border-primary/25 bg-primary/10 font-medium text-foreground' : 'border-border/40 surface-well text-muted-foreground')}>
                 <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] tabular-nums', index === current ? 'bg-primary text-primary-foreground' : 'bg-muted')}>{index + 1}</span>
                 {short === step ? step : <><span className="hidden sm:inline">{step}</span><span className="sm:hidden">{short}</span></>}
             </span>
@@ -69,8 +69,8 @@ export function WatchMigrationPicker({ accountId, embedded = false }: { accountI
                     })}</SelectContent>
                 </Select>
                 {selected
-                    ? <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><PlatformLogo platform={selected.platform} className="mt-0.5 h-4 w-4 shrink-0 rounded-[5px]" /><span className="min-w-0 flex-1">Selected: {selectedLabel}. This connection receives the changes you approve.</span></div>
-                    : destinations.length ? <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground"><Import aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">No destination yet. You’ll choose the source and preview every change next.</span></div>
+                    ? <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 surface-well px-3 py-2 text-xs leading-relaxed text-muted-foreground"><PlatformLogo platform={selected.platform} className="mt-0.5 h-4 w-4 shrink-0 rounded-[5px]" /><span className="min-w-0 flex-1">Selected: {selectedLabel}. This connection receives the changes you approve.</span></div>
+                    : destinations.length ? <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border/40 surface-well px-3 py-2 text-xs leading-relaxed text-muted-foreground"><Import aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">No destination yet. You’ll choose the source and preview every change next.</span></div>
                     : <p className="text-xs leading-relaxed text-muted-foreground">Add a supported media connection as a destination to continue.</p>}
             </div>
             <aside data-theme-part="panel" className="min-w-0 space-y-3 rounded-2xl border border-border/40 bg-card p-4 shadow-sm">
@@ -98,7 +98,7 @@ export function WatchMigrationPicker({ accountId, embedded = false }: { accountI
         </div>}
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogContent>
-                <DialogHeader><DialogTitle>Choose an import destination</DialogTitle><DialogDescription>Select the connection that should receive watch history. You’ll choose the source and preview every change next.</DialogDescription></DialogHeader>
+                <DialogHeader className="pr-12"><DialogTitle>Choose an import destination</DialogTitle><DialogDescription>Select the connection that should receive watch history. You’ll choose the source and preview every change next.</DialogDescription></DialogHeader>
                 <StepPills label="Watch history import progress" steps={['Destination', 'Source & preview', 'Import']} current={0} />
                 {destinationPicker}
                 <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button><Button disabled={!selected} onClick={() => { setImportId(destinationId); setOpen(false) }}>Continue</Button></DialogFooter>

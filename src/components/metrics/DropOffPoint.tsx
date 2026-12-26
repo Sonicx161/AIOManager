@@ -23,8 +23,8 @@ export function DropOffPoint({ avgEpisodes, loading }: DropOffPointProps) {
     const fillCount = Math.min(Math.round(avgEpisodes), maxEps)
 
     return (
-        <div ref={ref} data-theme-part="panel" className="rounded-2xl border border-border/35 bg-muted/15 p-4 space-y-3">
-            <div className="flex items-center gap-3">
+        <div ref={ref} data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/35 bg-muted/15 p-4 space-y-3">
+            <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl shrink-0" style={{ background: color + '22' }}>
                     <TrendingDown className="h-4 w-4" style={{ color }} />
                 </div>
@@ -35,7 +35,7 @@ export function DropOffPoint({ avgEpisodes, loading }: DropOffPointProps) {
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5">{insight}</div>
                 </div>
-                <div className="shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold" style={{ background: color + '22', color }}>
+                <div className="surface-pill shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold" style={{ '--rx-fill': color + '22', color } as React.CSSProperties}>
                     {label}
                 </div>
             </div>

@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react'
 import { m } from 'framer-motion'
-import { FileDown, RefreshCw, Trash2, ShieldCheck, Settings, Heart } from 'lucide-react'
+import { FileDown, LoaderCircle, RefreshCw, Trash2, ShieldCheck, Settings, Heart } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface AnimatedIconProps {
@@ -39,24 +40,37 @@ export const AnimatedUpdateIcon = ({ className, isAnimating = false }: AnimatedI
     )
 }
 
-export const AnimatedRefreshIcon = ({ className, isAnimating = false }: AnimatedIconProps) => {
+// Round loader: turns smoothly, rests between turns, pauses while hidden.
+// Idle refresh actions keep the static RefreshCw glyph (see AnimatedRefreshIcon).
+export const RoundSpinner = ({ className }: { className?: string }) => {
+    const [hidden, setHidden] = useState(false)
+    useEffect(() => {
+        const update = () => setHidden(document.hidden)
+        update()
+        document.addEventListener('visibilitychange', update)
+        return () => document.removeEventListener('visibilitychange', update)
+    }, [])
     return (
-        <m.div
-            animate={{
-                rotate: isAnimating ? 360 : 0
-            }}
-            transition={isAnimating ? {
-                duration: 1,
-                repeat: Infinity,
-                ease: "linear",
-            } : {
-                duration: 0.3
-            }}
-            className={cn("flex items-center justify-center", className)}
-        >
-            <RefreshCw className="h-full w-full" />
-        </m.div>
+        <LoaderCircle
+            className={cn('svg-overflow-visible round-spinner motion-reduce:animate-none', className)}
+            style={hidden ? { animationPlayState: 'paused' } : undefined}
+            aria-hidden="true"
+        />
     )
+}
+
+interface AnimatedRefreshIconProps {
+    className?: string
+    isAnimating?: boolean
+    isRefreshing?: boolean
+}
+
+// Idle shows the RefreshCw glyph; refreshing swaps to the round spinner.
+export const AnimatedRefreshIcon = ({ className, isAnimating = false, isRefreshing }: AnimatedRefreshIconProps) => {
+    const refreshing = isRefreshing ?? isAnimating
+    return refreshing
+        ? <RoundSpinner className={className} />
+        : <RefreshCw className={cn('svg-overflow-visible', className)} aria-hidden="true" />
 }
 
 

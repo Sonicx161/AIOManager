@@ -24,7 +24,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn, maskEmailLevel, maskNameLevel } from '@/lib/utils'
 import { maxByNumericKey } from '@/lib/sort-keys'
-import { AlertTriangle, Pencil, RefreshCw, ChevronRight, StickyNote, AlertCircle, MoreVertical, RotateCw, Trash, Play } from 'lucide-react'
+import { AlertTriangle, Pencil, RefreshCw, ChevronRight, StickyNote, AlertCircle, MoreVertical, RotateCw, Trash, Play, LoaderCircle } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useLibraryCache } from '@/store/libraryCache'
 import { activityForAccount } from '@/lib/account-activity-index'
 import { useAccountStore, getAccountEmail, getStremioAuthKey, hasPlatformConnection } from '@/store/accountStore'
@@ -127,8 +128,8 @@ export const AccountListRow = memo(function AccountListRow({
             onFocus={() => { if (!isSelectionMode) prefetchAccountDetail(account.id) }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleCardClick() } }}
             className={cn(
-                'group relative flex cursor-pointer items-center gap-2 rounded-[1.35rem] border border-border/45 bg-card/80 px-3 py-3 shadow-sm transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:bg-card/95 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:gap-3 sm:px-4',
-                isSelected && 'border-primary/45 bg-primary/8 shadow-[0_0_0_1px_hsl(var(--primary)/0.18)]',
+                'surface-card surface-hover group relative flex cursor-pointer items-center gap-2 rounded-[1.35rem] px-3 py-3 sm:gap-3 sm:px-4',
+                isSelected && '[--rx-fill:hsl(var(--primary)/0.1)] shadow-[0_0_0_1px_hsl(var(--primary)/0.18)]',
                 isMenuOpen && 'z-40'
             )}
         >
@@ -156,27 +157,30 @@ export const AccountListRow = memo(function AccountListRow({
 
                 <div className="flex items-center gap-2 min-w-0">
                     <span className="truncate text-sm font-semibold tracking-tight">{displayName}</span>
+                    {/* One reserved status slot: error, expired and syncing share it, so the name never re-truncates. */}
+                    <span className="inline-flex w-6 shrink-0 items-center justify-center">
                     {status.isError && (
                         <Tooltip content={errorPlatformName ? `${errorPlatformName} failed to sync. Try syncing again. If it keeps failing, check its credentials.` : 'Try syncing again. If it keeps failing, open account settings and update credentials.'} side="top">
-                            <span data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive shrink-0">
-                                <AlertTriangle className="h-3 w-3" />
+                            <span role="img" data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive shrink-0">
+                                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                             </span>
                         </Tooltip>
                     )}
-                    {status.isExpired && (
+                    {!status.isError && status.isExpired && (
                         <Tooltip content={expiredPlatformName ? `${expiredPlatformName} session expired. Re-authenticate this account to refresh it.` : 'A session token was rejected. Re-authenticate this account to refresh it.'} side="top">
-                            <span data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning shrink-0">
-                                <AlertCircle className="h-3 w-3" />
+                            <span role="img" data-theme-part="badge" aria-label={status.label} className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning shrink-0">
+                                <AlertCircle className="h-3 w-3" aria-hidden="true" />
                             </span>
                         </Tooltip>
                     )}
-                    {status.refreshing && (
+                    {!status.isError && !status.isExpired && status.refreshing && (
                         <Tooltip content="Syncing this account..." side="top">
-                            <span data-theme-part="badge" aria-label="Syncing" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary shrink-0">
-                                <RefreshCw className="h-3 w-3 animate-spin" />
+                            <span role="img" data-theme-part="badge" aria-label="Syncing" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary shrink-0">
+                                <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
                             </span>
                         </Tooltip>
                     )}
+                    </span>
                 </div>
 
 
@@ -249,7 +253,7 @@ export const AccountListRow = memo(function AccountListRow({
                         }}
                         disabled={loading}
                     >
-                        <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                        <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                     </Button>
                 </Tooltip>
                 <Tooltip content="Edit" side="top">
@@ -293,7 +297,7 @@ export const AccountListRow = memo(function AccountListRow({
                                 toast({ variant: 'destructive', title: 'Sync Failed', description: `Could not sync ${displayName}: ${err instanceof Error ? err.message : 'unknown error'}`, accountId: account.id })
                             }
                         }} disabled={loading}>
-                            <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? 'animate-spin' : ''}`} /> Sync
+                            <AnimatedRefreshIcon isRefreshing={loading} className="h-4 w-4 shrink-0" /> Sync
                         </DropdownMenuItem>
                         <DropdownMenuItem className="gap-2" onClick={async (e) => {
                             e.stopPropagation()

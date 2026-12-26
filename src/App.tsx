@@ -14,6 +14,12 @@ const LoginPage = lazyChunk(() => import('@/pages/LoginPage').then(m => ({ defau
 
 const KronoriumShell = lazyChunk(() => import('@/components/app/KronoriumShell').then(m => ({ default: m.default })))
 
+// Dev-only design catalog: tree-shaken out when the build gate is off.
+const designCatalogEnabled = import.meta.env.DEV || import.meta.env.VITE_DESIGN_CATALOG === '1'
+const DesignSystemPage = designCatalogEnabled
+  ? lazyChunk(() => import('@/pages/DesignSystemPage').then(m => ({ default: m.DesignSystemPage })))
+  : null
+
 // The authenticated app (all stores, the sync engine and the shell) is a
 // separate chunk: an unauthenticated cold boot never downloads or evaluates it.
 const AuthenticatedApp = lazyChunk(() => import('./AuthenticatedApp'))
@@ -131,6 +137,15 @@ function App() {
   }
 
   if (!baseReady) return <LoadingScreen />
+
+  const isDesignCatalogRoute = designCatalogEnabled && window.location.pathname === '/design-system'
+  if (isDesignCatalogRoute && DesignSystemPage) {
+    return (
+      <Suspense fallback={<AppLoader variant="route" />}>
+        <DesignSystemPage />
+      </Suspense>
+    )
+  }
 
   const isKronoriumRoute = window.location.pathname.startsWith('/kronorium')
   if (isKronoriumRoute) {

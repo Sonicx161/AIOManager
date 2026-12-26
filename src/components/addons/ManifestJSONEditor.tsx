@@ -5,12 +5,22 @@ import { Code2, RotateCcw } from 'lucide-react'
 import type { AddonManifest } from '@/types/addon'
 import { toast } from '@/hooks/use-toast'
 
+/** Draft mode reports the parsed draft upward so the owning dialog owns saving. */
+export interface ManifestDraftState {
+    manifest: AddonManifest | null
+    dirty: boolean
+}
+
 interface ManifestJSONEditorProps {
     manifest: AddonManifest
     onSave: (manifest: AddonManifest) => Promise<void>
+    /** Draft mode: edits stage upward instead of saving from this editor. */
+    onDraftChange?: (draft: ManifestDraftState) => void
+    /** Bump to pull the draft text back to the original (the dialog reset). */
+    resetSignal?: number
 }
 
-export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps) {
+export function ManifestJSONEditor({ manifest, onSave, onDraftChange, resetSignal = 0 }: ManifestJSONEditorProps) {
     const [jsonText, setJsonText] = useState('')
     const [error, setError] = useState<string | null>(null)
     const [saving, setSaving] = useState(false)
@@ -39,39 +49,71 @@ export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps
         }
     }, [dirty, manifest])
 
+    const parseDraft = (text: string): AddonManifest | null => {
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(text)
+        } catch {
+            return null
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+        const obj = parsed as Record<string, unknown>
+        if (!obj.id || typeof obj.id !== 'string') return null
+        if (!obj.version || typeof obj.version !== 'string') return null
+        return parsed as AddonManifest
+    }
+
+    const validateDraft = (text: string): string | null => {
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(text)
+        } catch (e) {
+            return e instanceof Error ? e.message : 'Invalid JSON'
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return 'Manifest must be a JSON object'
+        }
+        const obj = parsed as Record<string, unknown>
+        if (!obj.id || typeof obj.id !== 'string') return 'Manifest must have a string "id" field'
+        if (!obj.version || typeof obj.version !== 'string') return 'Manifest must have a string "version" field'
+        return null
+    }
+
+    const reportDraft = (text: string, isDirty: boolean) => {
+        if (!onDraftChange) return
+        onDraftChange({ manifest: isDirty ? parseDraft(text) : null, dirty: isDirty })
+    }
+
     const handleChange = (value: string) => {
         setJsonText(value)
         setDirty(value !== originalJsonRef.current)
-        setError(null)
+        setError(validateDraft(value))
+        reportDraft(value, value !== originalJsonRef.current)
     }
 
+    // A bump of resetSignal pulls the draft back to the original manifest.
+    useEffect(() => {
+        if (resetSignal === 0) return
+        setJsonText(originalJsonRef.current)
+        setDirty(false)
+        setError(null)
+        reportDraft(originalJsonRef.current, false)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [resetSignal])
+
+    const draftMode = !!onDraftChange
+
     const handleSave = async () => {
-        let parsed: unknown
-        try {
-            parsed = JSON.parse(jsonText)
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Invalid JSON')
+        const validationError = validateDraft(jsonText)
+        if (validationError) {
+            setError(validationError)
             return
         }
-
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            setError('Manifest must be a JSON object')
-            return
-        }
-
-        const obj = parsed as Record<string, unknown>
-        if (!obj.id || typeof obj.id !== 'string') {
-            setError('Manifest must have a string "id" field')
-            return
-        }
-        if (!obj.version || typeof obj.version !== 'string') {
-            setError('Manifest must have a string "version" field')
-            return
-        }
+        const parsed = JSON.parse(jsonText) as AddonManifest
 
         setSaving(true)
         try {
-            await onSave(parsed as AddonManifest)
+            await onSave(parsed)
             setDirty(false)
             toast({ title: 'Manifest Updated', description: 'Advanced manifest changes saved.' })
         } catch (e) {
@@ -85,6 +127,7 @@ export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps
         setJsonText(originalJsonRef.current)
         setDirty(false)
         setError(null)
+        reportDraft(originalJsonRef.current, false)
     }
 
     return (
@@ -98,12 +141,18 @@ export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps
             </div>
 
             <div className="border-t border-border/40 p-4 space-y-3">
+                {error && (
+                    <div data-theme-tone="status" data-theme-part="panel" role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+                        <p className="text-xs text-destructive font-medium">{error}</p>
+                    </div>
+                )}
+
                 <textarea
                     data-theme-part="textarea"
                     value={jsonText}
                     onChange={(e) => handleChange(e.target.value)}
                     onKeyDown={(e) => {
-                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        if (!draftMode && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                             e.preventDefault()
                             if (dirty && !saving) handleSave()
                         }
@@ -113,12 +162,26 @@ export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps
                     placeholder="{}"
                 />
 
-                {error && (
-                    <div data-theme-tone="status" data-theme-part="panel" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
-                        <p className="text-xs text-destructive font-medium">{error}</p>
+                {draftMode ? (
+                    <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs text-muted-foreground">
+                            Edit the raw manifest JSON. Save &amp; Sync applies it.
+                        </p>
+                        <Tooltip content="Revert to original" side="top">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={handleReset}
+                                disabled={!dirty}
+                                className="gap-1.5 text-xs shrink-0"
+                            >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Reset
+                            </Button>
+                        </Tooltip>
                     </div>
-                )}
-
+                ) : (
                 <div className="flex items-center justify-between">
                     <p className="text-xs text-muted-foreground">
                         Edit the raw manifest JSON. Apply saves it right away.
@@ -148,6 +211,7 @@ export function ManifestJSONEditor({ manifest, onSave }: ManifestJSONEditorProps
                         </Button>
                     </div>
                 </div>
+                )}
             </div>
         </div>
     )

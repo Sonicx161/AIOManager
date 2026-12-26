@@ -40,7 +40,7 @@ function DiagnosticStat({
         )}>
             <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 <span className={cn(
-                    "inline-flex h-6 w-6 items-center justify-center rounded-lg border border-border/35 bg-muted/25",
+                    "inline-flex h-6 w-6 items-center justify-center text-muted-foreground",
                     tone === 'success' && "border-success/20 bg-success/10 text-success",
                     tone === 'warning' && "border-warning/20 bg-warning/10 text-warning",
                     tone === 'destructive' && "border-destructive/20 bg-destructive/10 text-destructive"

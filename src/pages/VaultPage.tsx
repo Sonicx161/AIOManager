@@ -14,11 +14,13 @@ import { VaultEmptyState } from '@/components/common/PageEmptyStates'
 import { CircularProgress } from '@/components/ui/circular-progress'
 import { NumberTicker } from '@/components/ui/number-ticker'
 import {
-    Lock, Plus, Search, Eye, EyeOff, Edit2, Trash2, ExternalLink,
-    RefreshCw, ShieldCheck, Shield, Clock, AlertTriangle, List,
-    Cloud, Layers, Cable, Database, Magnet, Type, Activity,
-    Sparkles, Wrench, ChevronLeft, X, ArrowDownAZ, ArrowUpDown, Hash,
+    Lock, Plus, Search, Eye, EyeOff, Edit2,
+    Trash2, ExternalLink, ShieldCheck, Shield, Clock, AlertTriangle,
+    List, Cloud, Layers, Cable, Database, Magnet,
+    Type, Activity, Sparkles, Wrench, ChevronLeft, X,
+    ArrowDownAZ, ArrowUpDown, Hash,
 } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { VAULT_GROUPS, getKeyAbbr, PROVIDERS, resolveVaultGroup } from '@/lib/constants'
 import { cn, getTimeAgo } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
@@ -192,64 +194,64 @@ function KeyDetailPanel({
         <div className="p-4 sm:p-6 lg:p-10 xl:p-12 max-w-5xl mx-auto w-full">
             <div className="flex items-start gap-3 sm:gap-4 lg:gap-6 mb-7 lg:mb-9">
                 <ProviderTile k={keyData} size={56} />
-                <div className="flex min-w-0 flex-1 items-start justify-between gap-3 pt-1">
-                    <div className="min-w-0">
+                <div className="flex min-w-0 flex-1 flex-col gap-3 pt-1 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 w-full sm:w-auto">
                         <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-0.5">
                             {group}
                         </div>
                         <h1 className="truncate text-2xl lg:text-3xl font-bold tracking-tight leading-tight">{keyData.name}</h1>
-                        <div className="text-xs text-muted-foreground mt-1.5 flex items-center gap-2 flex-wrap">
-                            <span>{providerLabel}</span>
-                            <span>·</span>
+                        <div className="text-xs text-muted-foreground mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="min-w-0 truncate">{providerLabel}</span>
+                            <span className="shrink-0">·</span>
                             <StatusDot status={health?.status} daysRemaining={daysRemaining} />
-                            <span>{isActive ? 'Active' : isExpired ? 'Expired' : isError ? 'Error' : 'Unknown'}</span>
-                            <span>·</span>
-                            <span>Updated {getTimeAgo(new Date(keyData.updatedAt))}</span>
+                            <span className="shrink-0">{isActive ? 'Active' : isExpired ? 'Expired' : isError ? 'Error' : 'Unknown'}</span>
+                            <span className="shrink-0">·</span>
+                            <span className="shrink-0 whitespace-nowrap">Updated {getTimeAgo(new Date(keyData.updatedAt))}</span>
                             {isExpiring && (
                                 <>
-                                    <span>·</span>
-                                    <span className="text-warning font-semibold flex items-center gap-1">
+                                    <span className="shrink-0">·</span>
+                                    <span className="flex shrink-0 items-center gap-1 text-warning font-semibold">
                                         <AlertTriangle className="w-3 h-3" /> Rotate soon
                                     </span>
                                 </>
                             )}
                         </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex w-full shrink-0 items-center gap-1.5 sm:w-auto">
                         <Button
                             variant="outline"
                             size="sm"
                             onClick={onEdit}
-                            className="min-h-11 min-w-11 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium shadow-sm sm:h-8 sm:min-h-0 sm:min-w-0"
+                            className="surface-raised min-h-11 min-w-11 flex-1 gap-1.5 rounded-lg px-2.5 text-xs font-medium sm:h-8 sm:min-h-0 sm:min-w-0 sm:flex-none"
                         >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            <span className="hidden min-[380px]:inline">Edit</span>
+                            <Edit2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Edit</span>
                         </Button>
                         <Tooltip content="Delete key" side="bottom">
                             <Button
                                 variant="outline"
                                 size="sm"
                                 onClick={onDelete}
-                                className="min-h-11 min-w-11 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:text-destructive sm:h-8 sm:min-h-0 sm:min-w-0"
+                                className="surface-raised min-h-11 min-w-11 flex-1 gap-1.5 rounded-lg px-2.5 text-xs font-medium text-destructive/80 hover:text-destructive sm:h-8 sm:min-h-0 sm:min-w-0 sm:flex-none"
                             >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span className="hidden min-[380px]:inline">Delete</span>
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Delete</span>
                             </Button>
                         </Tooltip>
                     </div>
                 </div>
             </div>
 
-            <div data-theme-part="field" className="rounded-2xl border border-border overflow-hidden mb-5">
-                <div className="px-5 py-3 border-b border-border bg-muted/40 flex items-center justify-between">
+            <div data-theme-part="field" className="surface-card rounded-2xl overflow-hidden mb-5">
+                <div className="px-5 pt-4 pb-2 flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">API Key</span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                         <button
                             data-theme-part="button"
                             onClick={() => setReveal(r => !r)}
-                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted/60 sm:h-7 sm:min-h-0"
+                            className="surface-raised flex min-h-11 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:brightness-110 sm:h-7 sm:min-h-0"
                         >
-                            {reveal ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            {reveal ? <EyeOff className="w-3 h-3 shrink-0" /> : <Eye className="w-3 h-3 shrink-0" />}
                             {reveal ? 'Hide' : 'Reveal'}
                         </button>
                         <button
@@ -259,52 +261,56 @@ function KeyDetailPanel({
                                 setCopied(true)
                                 setTimeout(() => setCopied(false), 1200)
                             }}
-                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted/60 sm:h-7 sm:min-h-0"
+                            className="surface-raised flex min-h-11 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary hover:brightness-110 sm:h-7 sm:min-h-0"
                         >
                             {copied ? '✓ Copied' : 'Copy'}
                         </button>
                     </div>
                 </div>
-                <div className="px-5 py-6">
-                    <div className="font-mono text-sm break-all tracking-wide select-all">
-                        {reveal ? keyData.value : '•'.repeat(Math.min(keyData.value.length, 40))}
+                <div className="px-5 pb-5 pt-2">
+                    <div className="surface-well rounded-xl px-4 py-4">
+                        <div className="font-mono text-sm break-all tracking-wide select-all">
+                            {reveal ? keyData.value : '•'.repeat(Math.min(keyData.value.length, 40))}
+                        </div>
                     </div>
                 </div>
             </div>
 
             {keyData.serverUrl && (
-                <div data-theme-part="field" className="rounded-2xl border border-border overflow-hidden mb-5">
-                    <div className="px-5 py-3 border-b border-border bg-muted/40 flex items-center justify-between">
+                <div data-theme-part="field" className="surface-card rounded-2xl overflow-hidden mb-5">
+                    <div className="px-5 pt-4 pb-2 flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Server</span>
                         <a
                             data-theme-part="button"
                             href={keyData.serverUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted/60 sm:h-7 sm:min-h-0"
+                            className="surface-raised flex min-h-11 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary hover:brightness-110 sm:h-7 sm:min-h-0"
                         >
-                            <ExternalLink className="w-3 h-3" />
+                            <ExternalLink className="w-3 h-3 shrink-0" />
                             Open
                         </a>
                     </div>
-                    <div className="px-5 py-4">
-                        <span className="font-mono text-sm break-all tracking-wide select-all">{keyData.serverUrl}</span>
+                    <div className="px-5 pb-5 pt-2">
+                        <div className="surface-well rounded-xl px-4 py-3">
+                            <span className="font-mono text-sm break-all tracking-wide select-all">{keyData.serverUrl}</span>
+                        </div>
                     </div>
                 </div>
             )}
 
             {health && (
-                <div data-theme-part="panel" className="rounded-2xl border border-border overflow-hidden mb-5">
-                    <div className="px-5 py-3 border-b border-border bg-muted/40 flex items-center justify-between">
+                <div data-theme-part="panel" className="surface-card rounded-2xl overflow-hidden mb-5">
+                    <div className="px-5 pt-4 pb-2 flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Subscription</span>
                         <Button
                             variant="ghost"
                             size="sm"
                             onClick={onRefresh}
                             disabled={isRefreshing}
-                            className="min-h-11 gap-1 text-xs text-muted-foreground sm:h-7 sm:min-h-0"
+                            className="surface-raised min-h-11 gap-1 rounded-full px-2.5 text-xs text-muted-foreground hover:brightness-110 sm:h-7 sm:min-h-0"
                         >
-                            <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+                            <AnimatedRefreshIcon isRefreshing={isRefreshing} className="w-3 h-3" />
                             Sync
                         </Button>
                     </div>
@@ -351,31 +357,31 @@ function KeyDetailPanel({
             )}
 
             <div className="grid grid-cols-1 gap-4 mb-5 sm:grid-cols-2 xl:grid-cols-4">
-                <div data-theme-part="panel" className="rounded-2xl border border-border p-4">
+                <div data-theme-part="panel" className="surface-card rounded-2xl p-4">
                     <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-1">Provider</div>
                     <div className="text-sm font-semibold flex items-center gap-2">
                         <ProviderTile k={keyData} size={20} />
                         {providerLabel}
                     </div>
                 </div>
-                <div data-theme-part="panel" className="rounded-2xl border border-border p-4">
+                <div data-theme-part="panel" className="surface-card rounded-2xl p-4">
                     <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-1">Group</div>
                     <div className="text-sm font-semibold">{group}</div>
                 </div>
-                <div data-theme-part="panel" className="rounded-2xl border border-border p-4">
+                <div data-theme-part="panel" className="surface-card rounded-2xl p-4">
                     <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-1">Last Checked</div>
                     <div className="text-sm font-semibold">
                         {health?.lastChecked ? getTimeAgo(new Date(health.lastChecked)) : 'Never'}
                     </div>
                 </div>
-                <div data-theme-part="panel" className="rounded-2xl border border-border p-4">
+                <div data-theme-part="panel" className="surface-card rounded-2xl p-4">
                     <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground mb-1">Key ID</div>
                     <div className="text-sm font-mono text-muted-foreground truncate">{keyData.id.slice(0, 8)}…</div>
                 </div>
             </div>
 
             {dashboardUrl && (
-                <div data-theme-part="panel" className="rounded-2xl border border-border divide-y divide-border mb-5">
+                <div data-theme-part="panel" className="surface-card rounded-2xl overflow-hidden mb-5">
                     <a
                         data-theme-part="button"
                         href={dashboardUrl}
@@ -557,6 +563,10 @@ export function VaultPage() {
     // instead of one button tree per entry, while every row keeps its identity.
     const desktopListRef = useRef<HTMLDivElement>(null)
     const mobileListRef = useRef<HTMLDivElement>(null)
+    // Opening a key swaps list for detail in the same scroll box; restart at top.
+    useEffect(() => {
+        if (mobileDetailId) mobileListRef.current?.scrollTo({ top: 0 })
+    }, [mobileDetailId])
     const desktopVirtualizer = useVirtualizer({
         count: visibleKeys.length,
         getScrollElement: () => desktopListRef.current,
@@ -879,10 +889,10 @@ export function VaultPage() {
                         <>
                             <div className="flex items-center gap-2 px-5 pt-5 pb-4 shrink-0">
                                 <div className="flex-1 min-w-0">
-                                    <h1 className="text-lg font-bold tracking-tight">Vault</h1>
+                                    <h1 className="text-page-title">Vault</h1>
                                     <p className="text-xs text-muted-foreground mt-0.5">{formatEntryCount(keys.length)}</p>
                                 </div>
-                                <Button size="sm" onClick={handleOpenAdd} className="gap-1.5">
+                                <Button size="sm" onClick={handleOpenAdd} className="phone-target gap-1.5">
                                     <Plus className="w-3 h-3" strokeWidth={2.5} /> Add
                                 </Button>
                             </div>
@@ -934,7 +944,7 @@ export function VaultPage() {
                                         disabled={isRefreshing}
                                         className="w-full justify-start gap-2 text-xs text-muted-foreground hover:text-foreground"
                                     >
-                                        <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                                        <AnimatedRefreshIcon isRefreshing={isRefreshing} className="w-3.5 h-3.5" />
                                         Refresh All
                                     </Button>
                                 </Tooltip>
@@ -957,7 +967,7 @@ export function VaultPage() {
                                 <Button
                                     variant="outline"
                                     size="sm"
-                                    className="h-8 shrink-0 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium shadow-sm"
+                                    className="surface-raised h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:brightness-110"
                                     onClick={() => {
                                         setDesktopFilterOpen(true)
                                         setSelectedId(null)
@@ -968,10 +978,10 @@ export function VaultPage() {
                                     Back
                                 </Button>
                                 <div className="min-w-0 flex-1">
-                                    <h2 className="truncate text-lg font-bold tracking-tight leading-tight">{filterLabel}</h2>
+                                    <h2 className="break-words text-page-title leading-tight">{filterLabel}</h2>
                                     <p className="text-xs text-muted-foreground">{formatEntryCount(visibleKeys.length)}</p>
                                 </div>
-                                <Button size="sm" onClick={handleOpenAdd} className="gap-1.5">
+                                <Button size="sm" onClick={handleOpenAdd} className="phone-target gap-1.5">
                                     <Plus className="w-3 h-3" strokeWidth={2.5} /> Add
                                 </Button>
                             </div>
@@ -1071,7 +1081,7 @@ export function VaultPage() {
                                     Choose a vault entry from the navigation list to reveal, rotate, or edit its key information.
                                 </p>
                             </div>
-                            <Button size="sm" onClick={handleOpenAdd} className="gap-1.5">
+                            <Button size="sm" onClick={handleOpenAdd} className="phone-target gap-1.5">
                                 <Plus className="h-3.5 w-3.5" /> Add Entry
                             </Button>
                         </div>
@@ -1086,7 +1096,7 @@ export function VaultPage() {
                         <Button
                             variant="outline"
                             size="sm"
-                            className="h-8 shrink-0 gap-1.5 rounded-lg bg-background/80 px-2.5 text-xs font-medium shadow-sm"
+                            className="surface-raised h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:brightness-110"
                             onClick={() => {
                                 if (mobileDetailId) {
                                     setMobileDetailId(null)
@@ -1103,7 +1113,7 @@ export function VaultPage() {
                     )}
                     <div className="flex-1 min-w-0">
                         <div className="min-w-0">
-                            <h2 className="truncate text-lg font-bold tracking-tight leading-tight">
+                            <h2 className="break-words text-page-title leading-tight">
                                 {mobileDetailId
                                     ? 'Key Details'
                                     : mobileFilterOpen
@@ -1120,7 +1130,7 @@ export function VaultPage() {
                         </div>
                     </div>
                     {!mobileDetailId && (
-                        <Button size="sm" onClick={handleOpenAdd} className="gap-1.5 px-2.5">
+                        <Button size="sm" onClick={handleOpenAdd} className="phone-target gap-1.5 px-2.5">
                             <Plus className="w-3 h-3" strokeWidth={2.5} />
                             <span className="hidden min-[360px]:inline">Add</span>
                         </Button>
@@ -1160,7 +1170,7 @@ export function VaultPage() {
                                     disabled={isRefreshing}
                                     className="h-9 w-full justify-start gap-2 text-xs text-muted-foreground"
                                 >
-                                    <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                                    <AnimatedRefreshIcon isRefreshing={isRefreshing} className="h-3.5 w-3.5" />
                                     Refresh All
                                 </Button>
                             </Tooltip>
@@ -1178,7 +1188,7 @@ export function VaultPage() {
                             </Tooltip>
                         </div>
                     ) : mobileDetailId ? (
-                        <div className="relative">
+                        <div className="relative scroll-mt-2">
                             {(() => {
                                 const k = keys.find(k => k.id === mobileDetailId)
                                 if (!k) return null

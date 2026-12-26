@@ -535,7 +535,7 @@ function TB({ label, icon: Icon, onClick, disabled, className }: { label: string
                 onClick={onClick}
                 disabled={disabled}
                 aria-label={label}
-                className={cn("h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 disabled:opacity-30", className)}
+                className={cn("h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 disabled:opacity-30", className)}
             >
                 <Icon className="h-3.5 w-3.5" />
             </Button>
@@ -1286,30 +1286,30 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
 
                 <div className="ml-auto flex items-center gap-1.5 shrink-0">
                     {viewMode === 'edit' && (
-                        <Button variant="ghost" size="sm" onClick={handleSave} className="h-7 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary min-[560px]:hidden">
+                        <Button variant="ghost" size="sm" onClick={handleSave} className="phone-target h-7 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary min-[560px]:hidden">
                             Save
                         </Button>
                     )}
                     <Tooltip content={viewLabel} side="top">
-                        <div data-theme-part="tabs-list" data-theme-inset className="inline-flex p-0.5 rounded-md bg-muted/40 border border-border/40 mr-2">
+                        <div data-theme-part="tabs-list" data-theme-inset className="surface-well inline-flex items-center gap-0.5 p-0.5 rounded-full mr-2">
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'preview' ? 'active' : 'inactive'} onClick={() => setViewMode('preview')}
-                                    className={cn('h-6 px-2.5 rounded text-[11px] font-medium transition-[transform,opacity,box-shadow]', viewMode === 'preview' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>Preview</button>
+                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11', viewMode === 'preview' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Preview</button>
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'edit' ? 'active' : 'inactive'} onClick={() => setViewMode('edit')}
-                                    className={cn('h-6 px-2.5 rounded text-[11px] font-medium transition-[transform,opacity,box-shadow]', viewMode === 'edit' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>Edit</button>
+                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11', viewMode === 'edit' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Edit</button>
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'split' ? 'active' : 'inactive'} onClick={() => setViewMode('split')}
-                                    className={cn('h-6 px-2.5 rounded text-[11px] font-medium transition-[transform,opacity,box-shadow] hidden md:block', viewMode === 'split' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>Split</button>
+                                    className={cn('inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors hidden md:inline-flex max-md:min-h-11', viewMode === 'split' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Split</button>
                         </div>
                     </Tooltip>
 
                     <Tooltip content={note.pinned ? 'Unpin' : 'Pin'} side="top">
                         <Button variant="ghost" onClick={() => updateNote(note.id, { pinned: !note.pinned })}
                             aria-label={note.pinned ? 'Unpin note' : 'Pin note'}
-                            className={cn('h-7 w-7 flex items-center justify-center p-0 rounded-md transition-colors', note.pinned ? 'text-warning bg-warning/10' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
+                            className={cn('h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center p-0 rounded-md transition-colors', note.pinned ? 'text-warning bg-warning/10' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground')}>
                             <Pin className="h-3.5 w-3.5" />
                         </Button>
                     </Tooltip>
                     <Tooltip content="Delete" side="top">
-                        <Button variant="ghost" aria-label="Delete note" onClick={() => setShowDeleteConfirm(true)} className="h-7 w-7 flex items-center justify-center p-0 rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors">
+                        <Button variant="ghost" aria-label="Delete note" onClick={() => setShowDeleteConfirm(true)} className="h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center p-0 rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors">
                             <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                     </Tooltip>
@@ -1375,7 +1375,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                     <Tooltip content="Syntax Help" side="top">
                         <Button variant="ghost" onClick={() => setShowHelp(v => !v)}
                             aria-label="Syntax help"
-                            className={cn('h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showHelp ? 'bg-muted/60' : 'hover:bg-muted/50')}>
+                            className={cn('h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showHelp ? 'bg-muted/60' : 'hover:bg-muted/50')}>
                             <HelpCircle className="h-3.5 w-3.5" />
                         </Button>
                     </Tooltip>
@@ -1451,7 +1451,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 <Tooltip content="Shortcuts" side="top">
                     <Button variant="ghost" onClick={() => setShowShortcuts(v => !v)}
                         aria-label="Keyboard shortcuts"
-                        className={cn('h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showShortcuts ? 'bg-muted/60' : 'hover:bg-muted/50')}>
+                        className={cn('h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showShortcuts ? 'bg-muted/60' : 'hover:bg-muted/50')}>
                         <Keyboard className="h-3.5 w-3.5" />
                     </Button>
                 </Tooltip>
@@ -1888,7 +1888,7 @@ export function NotesPage() {
             <div className={cn('flex flex-col min-h-0 flex-1', sidebarCollapsed && 'md:hidden')}>
                 <div className="flex items-center gap-2 px-3 pt-4 pb-2 shrink-0">
                     <div className="flex-1 min-w-0">
-                        <h1 className="text-lg font-bold tracking-tight">
+                        <h1 className="truncate text-page-title">
                             {view === 'trash' ? 'Recently Deleted' : 'Notes'}
                         </h1>
                         <p className="text-xs text-muted-foreground mt-0.5">

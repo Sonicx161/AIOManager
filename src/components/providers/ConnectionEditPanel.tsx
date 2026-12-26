@@ -1,12 +1,14 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { TabsContent } from '@/components/ui/tabs'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/common/EmptyState'
 import { Trash2, ArrowLeft, Loader2, Mail, Lock, Key, RefreshCw, Eye, EyeOff, QrCode, BookOpen, Users, Power, Zap, TriangleAlert, KeyRound } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useConnectionStore } from '@/store/connectionStore'
 import { useAccountStore, getCachedAuthKey, getEncryptionKey, getAccountEmail, getStremioConnection } from '@/store/accountStore'
@@ -132,7 +134,7 @@ function ReauthCard({ title, description, methods, headerAction, footer }: {
             </div>
             {methods.length > 1 && (
                 <div data-theme-part="tabs-list" className={cn(
-                    'relative grid gap-0.5 rounded-xl bg-muted/30 p-0.5 border border-border/40',
+                    'relative grid gap-0.5 rounded-xl surface-well p-0.5 border border-border/40',
                     methods.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
                 )}>
                     <div
@@ -658,7 +660,7 @@ function AutopilotRulesRemovalDialog({ accountId, connection, rules, open, onOpe
                     </DialogDescription>
                 </DialogHeader>
                 {visibleRules.length > 0 && (
-                    <div className="rounded-2xl border border-border/40 bg-muted/20 p-3">
+                    <div className="rounded-2xl border border-border/40 surface-well p-3">
                         <ul className="space-y-2">
                             {visibleRules.map(rule => (
                                 <li key={rule.id} className="flex items-center gap-2 text-sm font-medium">
@@ -677,7 +679,7 @@ function AutopilotRulesRemovalDialog({ accountId, connection, rules, open, onOpe
                     </p>
                 )}
                 <DialogFooter className="gap-2">
-                    <div className="grid w-full grid-cols-2 gap-3 sm:w-auto">
+                    <div className="grid w-full grid-cols-2 gap-3 sm:w-auto [&>*:last-child:nth-child(odd)]:col-span-2">
                         <Button type="button" variant="subtle" disabled={busy !== null} onClick={() => onOpenChange(false)}>
                             Cancel
                         </Button>
@@ -1265,12 +1267,15 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
                             <p className="text-xs font-medium">Add <strong>{selected.name}</strong></p>
                             <div className="space-y-1">
                                 <Label htmlFor="stremio-profile-destination">Add to</Label>
-                                <select id="stremio-profile-destination" value={destination} disabled={adding}
-                                    onChange={event => setDestination(event.target.value === 'existing' ? 'existing' : 'new')}
-                                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
-                                    <option value="new">New AIOManager account</option>
-                                    <option value="existing">Existing account</option>
-                                </select>
+                                <Select value={destination} disabled={adding} onValueChange={value => setDestination(value === 'existing' ? 'existing' : 'new')}>
+                                    <SelectTrigger id="stremio-profile-destination" aria-label="Add to" className="h-9 w-full rounded-md px-2 text-sm">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="new">New AIOManager account</SelectItem>
+                                        <SelectItem value="existing">Existing account</SelectItem>
+                                    </SelectContent>
+                                </Select>
                             </div>
                             {destination === 'new' ? (
                                 <div className="space-y-1">
@@ -1280,11 +1285,14 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
                             ) : (
                                 <div className="space-y-1">
                                     <Label htmlFor="stremio-profile-account">AIOManager account</Label>
-                                    <select id="stremio-profile-account" value={targetAccountId} disabled={adding}
-                                        onChange={event => setTargetAccountId(event.target.value)}
-                                        className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
-                                        {accounts.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
-                                    </select>
+                                    <Select value={targetAccountId} disabled={adding} onValueChange={setTargetAccountId}>
+                                        <SelectTrigger id="stremio-profile-account" aria-label="AIOManager account" className="h-9 w-full rounded-md px-2 text-sm">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {accounts.map(target => <SelectItem key={target.id} value={target.id}>{target.name}</SelectItem>)}
+                                        </SelectContent>
+                                    </Select>
                                 </div>
                             )}
                             {selected.hasPin && !manual && (
@@ -1679,7 +1687,7 @@ export function ConnectionEditPanel({
                 )}
                 <Tooltip content="Enable this connection to sync it." disabled={enabled}>
                     <WorkspaceAction onClick={handleSync} disabled={syncing || !enabled}>
-                        <RefreshCw className={cn('h-3.5 w-3.5', syncing && 'animate-spin')} />
+                        <AnimatedRefreshIcon isRefreshing={syncing} className="h-3.5 w-3.5" />
                         {syncing ? 'Syncing...' : 'Sync'}
                     </WorkspaceAction>
                 </Tooltip>

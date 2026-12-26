@@ -285,8 +285,8 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0" onKeyDownCapture={handleEscape}>
-                <div className="relative flex items-center gap-3 border-b border-border/40 px-3 py-2 sm:px-4 sm:py-3">
+            <DialogContent hideClose className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0" onKeyDownCapture={handleEscape}>
+                <div className="relative flex items-center gap-3 border-b border-border/40 px-3 py-2 pr-14 sm:px-4 sm:py-3 sm:pr-14">
                     <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <input
                         data-theme-part="input"
@@ -308,7 +308,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                     )}
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
                     {showPersonView && (
                         <>
                             <div className="mb-3 flex items-center gap-3">

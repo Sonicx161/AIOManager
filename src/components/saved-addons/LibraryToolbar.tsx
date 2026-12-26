@@ -82,7 +82,7 @@ export function LibraryToolbar({
             placeholder="Search addons..."
             aria-label="Search addons"
             className={cn(
-              'pl-9 h-8 text-xs w-full bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors',
+              'phone-target text-ellipsis pl-9 h-8 text-xs w-full bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors',
               searchQuery ? 'pr-9' : 'pr-4'
             )}
             value={searchQuery}
@@ -107,7 +107,7 @@ export function LibraryToolbar({
           data-ctrl="filters"
           onClick={onToggleMobileFilters}
           aria-label="Filters"
-          className="flex h-8 shrink-0 gap-1.5 rounded-lg px-3 text-xs font-medium md:hidden"
+          className="phone-target flex h-8 shrink-0 gap-1.5 rounded-lg px-3 text-xs font-medium md:hidden"
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>Filters</span>
@@ -116,7 +116,7 @@ export function LibraryToolbar({
               data-theme-part="badge"
               data-ctrl="filters-badge"
               data-count={filterCount}
-              className="ml-0.5 w-4 h-4 flex items-center justify-center text-xs font-semibold bg-primary text-primary-foreground rounded-full shrink-0"
+              className="ml-0.5 w-4 h-4 flex items-center justify-center text-xs font-semibold tabular-nums bg-primary text-primary-foreground rounded-full shrink-0"
             >
               {filterCount}
             </span>
@@ -131,7 +131,7 @@ export function LibraryToolbar({
               data-ctrl="view-grid"
               data-state={viewMode === 'grid' ? 'active' : 'inactive'}
               aria-label="Grid view"
-              className={cn('h-8 w-8 rounded-lg p-0', viewMode === 'grid' ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+              className={cn('h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11', viewMode === 'grid' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
               onClick={() => onViewModeChange('grid')}
             >
               <Grid className="h-3.5 w-3.5" />
@@ -145,7 +145,7 @@ export function LibraryToolbar({
               data-ctrl="view-list"
               data-state={viewMode === 'list' ? 'active' : 'inactive'}
               aria-label="List view"
-              className={cn('h-8 w-8 rounded-lg p-0', viewMode === 'list' ? 'bg-background shadow-sm text-foreground hover:bg-background' : 'text-muted-foreground hover:text-foreground')}
+              className={cn('h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11', viewMode === 'list' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
               onClick={() => onViewModeChange('list')}
             >
               <List className="h-3.5 w-3.5" />
@@ -154,12 +154,12 @@ export function LibraryToolbar({
         </div>
       </div>
 
-      <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end lg:flex-nowrap">
+      <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end lg:flex-nowrap [&>*:last-child:nth-child(odd)]:col-span-2">
         {savedAddonsCount > 0 && (
           <div
             data-theme-part="badge"
             data-ctrl="health-counts"
-            className="hidden xl:flex items-center gap-2 px-2.5 h-8 rounded-md bg-muted/40 border border-border/40 text-xs font-medium text-muted-foreground shrink-0"
+            className="hidden xl:flex min-w-[4.25rem] items-center justify-center gap-2 px-2.5 h-8 rounded-md bg-muted/40 border border-border/40 text-xs font-medium tabular-nums text-muted-foreground shrink-0"
           >
             <Tooltip content={`${healthSummary.online} online`} side="top">
               <span className="flex items-center gap-1">
@@ -197,7 +197,7 @@ export function LibraryToolbar({
             variant="outline"
             data-ctrl="refresh"
             aria-label="Refresh"
-            className="w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
+            className="phone-target w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
           >
             <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={busy} />
             {/* Labeled on phone and at xl; icon + tooltip + aria-label from sm to xl
@@ -207,7 +207,7 @@ export function LibraryToolbar({
         </Tooltip>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="outline" data-ctrl="actions" className="ml-0 w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto">
+            <Button size="sm" variant="outline" data-ctrl="actions" className="phone-target ml-0 w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto">
               <Layers className="h-3.5 w-3.5" />
               <span>Actions</span>
               {updatesCount > 0 && (
@@ -215,7 +215,7 @@ export function LibraryToolbar({
                   data-theme-part="badge"
                   data-ctrl="actions-badge"
                   data-count={updatesCount}
-                  className="ml-1 w-4 h-4 flex items-center justify-center text-xs font-semibold bg-primary text-primary-foreground rounded-full shrink-0"
+                  className="ml-1 w-4 h-4 flex items-center justify-center text-xs font-semibold tabular-nums bg-primary text-primary-foreground rounded-full shrink-0"
                 >
                   {updatesCount}
                 </span>
@@ -247,7 +247,7 @@ export function LibraryToolbar({
           variant="outline"
           onClick={onToggleSelectionMode}
           data-ctrl="select"
-          className="w-full shrink-0 gap-1.5 h-8 px-3 text-xs font-medium sm:w-auto"
+          className="phone-target w-full shrink-0 gap-1.5 h-8 px-3 text-xs font-medium sm:w-auto"
         >
           {isSelectionMode ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
           <span>{isSelectionMode ? 'Cancel' : 'Select'}</span>
@@ -257,7 +257,7 @@ export function LibraryToolbar({
           size="sm"
           data-ctrl="add-addon"
           aria-label="Add Addon"
-          className="w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
+          className="phone-target w-full shrink-0 gap-1.5 h-8 text-xs font-medium sm:w-auto"
         >
           <Plus className="h-3.5 w-3.5" />
           <span className="sm:hidden">Add</span>

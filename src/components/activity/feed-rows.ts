@@ -445,7 +445,7 @@ export function detectGridColumns(matches: (query: string) => boolean, fallback 
 const GRID_GAP = 16
 const LIST_SPACING = 12
 const LIST_CARD_HEIGHT = 134
-const GRID_META_HEIGHT = 40
+const GRID_META_HEIGHT = 108
 
 /** Best-effort row size estimates; runtime measurement corrects them after mount. */
 export function estimateRowHeight(

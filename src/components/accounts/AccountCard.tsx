@@ -28,7 +28,8 @@ import { useLibraryCache } from '@/store/libraryCache'
 import { activityForAccount } from '@/lib/account-activity-index'
 import { Account } from '@/types/account'
 import type { ActivityItem } from '@/types/activity'
-import { AlertCircle, MoreVertical, Pencil, RefreshCw, Trash, GripVertical, ArrowUpRight, RotateCw, StickyNote, Undo2, Redo2, Bold, Italic, List, ListOrdered, Link2, Check, Trash2, KeyRound, CloudOff, LogIn } from 'lucide-react'
+import { AlertCircle, MoreVertical, Pencil, Trash, GripVertical, ArrowUpRight, RotateCw, StickyNote, Undo2, Redo2, Bold, Italic, List, ListOrdered, Link2, Check, Trash2, KeyRound, CloudOff, LogIn } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useNavigate } from 'react-router-dom'
 import { cn, maskEmailLevel, maskNameLevel } from '@/lib/utils'
 import { STICKY_NOTE_MAX_LENGTH } from '@/lib/constants'
@@ -329,9 +330,9 @@ export const AccountCard = memo(function AccountCard({
       onMouseEnter={() => { if (!isSelectionMode) prefetchAccountDetail(account.id) }}
       onFocus={() => { if (!isSelectionMode) prefetchAccountDetail(account.id) }}
       className={cn(
-        'group relative flex h-full min-h-[13rem] min-w-0 cursor-pointer flex-col rounded-2xl border border-border/40 bg-card shadow-sm transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
-        isSelectionMode && 'hover:border-primary/45',
-        isSelected && 'border-primary/35 bg-primary/10 ring-2 ring-primary/20',
+        'surface-card surface-hover group relative flex h-full min-h-[13rem] min-w-0 cursor-pointer flex-col rounded-2xl',
+        isSelectionMode && '',
+        isSelected && '[--rx-fill:hsl(var(--primary)/0.1)] ring-2 ring-primary/20',
         isMenuOpen && 'z-40'
       )}
       onClick={(e) => {
@@ -402,7 +403,7 @@ export const AccountCard = memo(function AccountCard({
                       </span>
                     )}
                     {!hasPlatformSources && (
-                      <span className="border-r border-border/50 pr-2 text-[11px]">Local</span>
+                      <span className="border-r border-border/50 pr-2 text-[11px] max-sm:text-xs">Local</span>
                     )}
                     <span className="whitespace-nowrap">{account.addons.length} addon{account.addons.length !== 1 ? 's' : ''}</span>
                   </span>
@@ -438,7 +439,7 @@ export const AccountCard = memo(function AccountCard({
                       disabled={loading}
                       className="gap-2"
                     >
-                      <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+                      <AnimatedRefreshIcon isRefreshing={loading} className="h-4 w-4 shrink-0" />
                       Sync
                     </DropdownMenuItem>
                     <DropdownMenuItem
@@ -455,7 +456,7 @@ export const AccountCard = memo(function AccountCard({
                       disabled={loading}
                       className="gap-2 cursor-pointer"
                     >
-                      <RefreshCw className={`h-4 w-4 shrink-0 text-warning ${loading ? 'animate-spin' : ''}`} />
+                      <AnimatedRefreshIcon isRefreshing={loading} className="h-4 w-4 shrink-0 text-warning" />
                       Repair
                     </DropdownMenuItem>
                     <DropdownMenuItem
@@ -499,7 +500,7 @@ export const AccountCard = memo(function AccountCard({
                   <AddonPreviewTile key={`${addon.transportUrl}-${i}`} src={addon.manifest.logo} name={addon.manifest.name} />
                 ))}
                 {remainingCount > 0 && (
-                  <span className="ml-0.5 text-[11px] text-muted-foreground">+{remainingCount}</span>
+                  <span className="ml-0.5 text-[11px] max-sm:text-xs text-muted-foreground">+{remainingCount}</span>
                 )}
               </div>
             )}
@@ -509,43 +510,47 @@ export const AccountCard = memo(function AccountCard({
               <p className="py-1 text-xs text-muted-foreground">No addons yet</p>
             )}
             {status.isError && isStabilized && errorPanelCopy && (
-              <div data-theme-tone="status" data-theme-part="panel" className={cn('rounded-xl p-3 mt-3', errorPanelCopy.tone === 'warning' ? 'border border-warning/25 bg-warning/10' : 'border border-destructive/50 bg-destructive/10')}>
-                <div className="flex items-start gap-2">
+              <div data-theme-tone="status" data-theme-part="panel" className="mt-3">
+                <div className="flex items-start gap-2.5">
                   {errorPanelCopy.kind === 'unreachable'
-                    ? <CloudOff className={cn('h-4 w-4 flex-shrink-0 mt-0.5', errorPanelCopy.tone === 'warning' ? 'text-warning' : 'text-destructive')} aria-hidden="true" />
+                    ? <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                     : errorPanelCopy.kind === 'unknown'
-                      ? <AlertCircle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" aria-hidden="true" />
-                      : <KeyRound className="h-4 w-4 text-warning flex-shrink-0 mt-0.5" aria-hidden="true" />}
-                  <div className="flex-1 min-w-0">
+                      ? <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      : <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                  <div className="min-w-0 flex-1">
                     <p className={cn('text-sm font-medium', errorPanelCopy.tone === 'warning' ? 'text-warning' : 'text-destructive')}>{errorPanelCopy.title}</p>
-                    <p className={cn('text-xs mt-0.5', errorPanelCopy.tone === 'warning' ? 'text-warning/80' : 'text-destructive/80')}>{errorPanelCopy.body}</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{errorPanelCopy.body}</p>
                   </div>
                 </div>
                 {errorPanelCopy.action === 'signin' && (
-                  <Button
-                    onClick={handleOpenSignIn}
-                    className="w-full mt-2.5 gap-1.5 rounded-[10px] bg-warning text-warning-foreground hover:bg-warning/90 max-sm:h-10"
-                  >
-                    <LogIn className="h-3.5 w-3.5" />
-                    {errorPanelCopy.actionLabel}
-                  </Button>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      onClick={handleOpenSignIn}
+                      className="h-9 gap-1.5 rounded-full bg-warning px-4 text-xs font-semibold text-warning-foreground hover:bg-warning/90 max-sm:h-10"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      {errorPanelCopy.actionLabel}
+                    </Button>
+                  </div>
                 )}
                 {errorPanelCopy.action === 'retry' && (
-                  <Button
-                    variant="outline"
-                    onClick={handleRetrySync}
-                    className="w-full mt-2.5 gap-2 rounded-[10px] border-destructive/30 text-destructive hover:bg-destructive/20 max-sm:h-10"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" />
-                    {errorPanelCopy.actionLabel}
-                  </Button>
-                )}
-                {errorPanelCopy.action === 'retry-or-edit' && (
-                  <div className="mt-2.5 flex gap-2">
+                  <div className="mt-3 flex flex-wrap gap-2">
                     <Button
                       variant="outline"
                       onClick={handleRetrySync}
-                      className="w-full gap-2 rounded-[10px] border-destructive/30 text-destructive hover:bg-destructive/20 max-sm:h-10"
+                      className="h-9 gap-2 rounded-full px-4 text-xs font-semibold max-sm:h-10"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      {errorPanelCopy.actionLabel}
+                    </Button>
+                  </div>
+                )}
+                {errorPanelCopy.action === 'retry-or-edit' && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={handleRetrySync}
+                      className="h-9 gap-2 rounded-full px-4 text-xs font-semibold max-sm:h-10"
                     >
                       <RotateCw className="h-3.5 w-3.5" />
                       {errorPanelCopy.actionLabel}
@@ -553,7 +558,7 @@ export const AccountCard = memo(function AccountCard({
                     <Button
                       variant="outline"
                       onClick={(e) => { e.stopPropagation(); handleEdit() }}
-                      className="w-full gap-1.5 rounded-[10px] max-sm:h-10"
+                      className="h-9 gap-1.5 rounded-full px-4 text-xs font-semibold max-sm:h-10"
                     >
                       <Pencil className="h-3 w-3" />
                       {errorPanelCopy.secondaryActionLabel}
@@ -621,7 +626,7 @@ export const AccountCard = memo(function AccountCard({
       {(noteMounted || noteOpen) && (
       <Dialog open={noteOpen} onOpenChange={handleNoteClose}>
         <DialogContent
-          className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] border-border/45 bg-card p-0 shadow-[0_24px_80px_hsl(0_0%_0%/0.32)] sm:max-w-xl"
+          className="surface-dialog flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] p-0 sm:max-w-xl"
           onMouseDown={e => e.stopPropagation()}
           onTouchStart={e => e.stopPropagation()}
         >
@@ -641,7 +646,7 @@ export const AccountCard = memo(function AccountCard({
 
           {noteIsEditing ? (
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-              <div data-theme-part="toolbar" className="flex items-center gap-1 rounded-2xl border border-border/35 bg-muted/50 p-1">
+              <div data-theme-part="toolbar" className="surface-well flex items-center gap-1 rounded-2xl p-1">
                 <Tooltip content="Undo" side="top"><Button variant="ghost" size="icon" className={noteToolbarButtonClass} onClick={noteUndo} disabled={noteHistoryIdx === 0} aria-label="Undo"><Undo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                 <Tooltip content="Redo" side="top"><Button variant="ghost" size="icon" className={noteToolbarButtonClass} onClick={noteRedo} disabled={noteHistoryIdx >= noteHistory.length - 1} aria-label="Redo"><Redo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                 <div className="mx-1 h-5 w-px bg-border/60" />
@@ -661,7 +666,7 @@ export const AccountCard = memo(function AccountCard({
                 )}
               </div>
 
-              <div data-theme-part="panel" className="min-h-0 flex-1 overflow-hidden rounded-2xl border border-border/35 bg-background">
+              <div data-theme-part="panel" className="surface-well min-h-0 flex-1 overflow-hidden rounded-2xl">
                 <Textarea
                   ref={noteTextareaRef}
                   data-autofocus="true"
@@ -734,7 +739,7 @@ export const AccountCard = memo(function AccountCard({
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-              <div data-theme-part="panel" className="min-h-[160px] overflow-auto rounded-2xl border border-border/35 bg-background p-4 text-sm leading-relaxed whitespace-pre-wrap break-words">
+              <div data-theme-part="panel" className="surface-well min-h-[160px] overflow-auto rounded-2xl p-4 text-sm leading-relaxed whitespace-pre-wrap break-words">
                 {noteValue || <span className="text-muted-foreground/60 italic">No note yet.</span>}
               </div>
               <div className="flex items-center justify-between">

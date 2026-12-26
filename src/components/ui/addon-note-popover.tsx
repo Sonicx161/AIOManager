@@ -269,7 +269,7 @@ export function AddonNoteEditor({
 
             <Dialog open={open} onOpenChange={(v) => { if (!v) handleClose(); else setOpen(true) }}>
                 <DialogContent
-                    className="flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] border-border/45 bg-card p-0 shadow-[0_24px_80px_hsl(0_0%_0%/0.32)] sm:max-w-xl"
+                    className="surface-dialog flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] p-0 sm:max-w-xl"
                     onMouseDown={e => e.stopPropagation()}
                     onTouchStart={e => e.stopPropagation()}
                 >
@@ -292,7 +292,7 @@ export function AddonNoteEditor({
 
                     {isEditing ? (
                         <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-                            <div data-theme-part="toolbar" className="flex items-center gap-1 rounded-2xl border border-border/35 bg-muted/50 p-1">
+                            <div data-theme-part="toolbar" className="surface-well flex items-center gap-1 rounded-2xl p-1">
                                 <Tooltip content="Undo (Ctrl+Z)" side="top"><Button variant="ghost" size="icon" className={toolbarButtonClass} onClick={handleUndo} disabled={historyIndex === 0}><Undo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                                 <Tooltip content="Redo (Ctrl+Y)" side="top"><Button variant="ghost" size="icon" className={toolbarButtonClass} onClick={handleRedo} disabled={historyIndex >= history.length - 1}><Redo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                                 <div className="mx-1 h-5 w-px bg-border/60" />
@@ -308,7 +308,7 @@ export function AddonNoteEditor({
                                 )}
                             </div>
 
-                            <div data-theme-part="field" className="min-h-0 flex-1 overflow-hidden rounded-2xl border border-border/35 bg-background">
+                            <div data-theme-part="field" className="surface-well min-h-0 flex-1 overflow-hidden rounded-2xl">
                                 <Textarea
                                     data-theme-part="inline-input"
                                     ref={textareaRef}
@@ -384,7 +384,7 @@ export function AddonNoteEditor({
                         </div>
                     ) : (
                         <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-                            <div data-theme-part="field" className="min-h-[160px] overflow-auto rounded-2xl border border-border/35 bg-background p-4 text-sm leading-relaxed space-y-1 prose-sm break-words overflow-wrap-anywhere">
+                            <div data-theme-part="field" className="surface-well min-h-[160px] overflow-auto rounded-2xl p-4 text-sm leading-relaxed space-y-1 prose-sm break-words overflow-wrap-anywhere">
                                 {renderMarkdown(value)}
                             </div>
                             <div className="flex items-center justify-end">

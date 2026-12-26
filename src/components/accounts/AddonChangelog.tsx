@@ -11,6 +11,14 @@ interface AddonChangelogProps {
     accountId?: string
 }
 
+/** Quiet sentence-case action chip, the same chip for every action. */
+const ACTION_CHIP_LABEL: Record<string, string> = {
+    installed: 'Added',
+    removed: 'Removed',
+    replaced: 'Replaced',
+    updated: 'Updated',
+}
+
 export function AddonChangelog({ accountId }: AddonChangelogProps) {
     const changelog = useAccountStore((state) => state.changelog)
     const accounts = useAccountStore((state) => state.accounts)
@@ -47,23 +55,24 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
     }
 
     return (
-        <div data-theme-part="panel" className="rounded-2xl border border-border/40 overflow-hidden flex flex-col bg-card/50 shadow-sm">
-            <div className="flex items-center justify-between gap-3 border-b border-border/30 px-3 py-2">
-                <div>
-                    <p className="text-sm font-semibold">{accountId ? 'Account Changelog' : 'Changelog'}</p>
-                    <p className="text-xs text-muted-foreground">Updates, installs and removals</p>
-                </div>
+        <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+                <h3 className="flex items-center gap-2 text-lg font-semibold">
+                    <Clock className="h-5 w-5" />
+                    {accountId ? 'Account Changelog' : 'Changelog'}
+                </h3>
                 {filteredChangelog.length > 0 && (
                     <Button
                         variant="ghost"
                         size="sm"
-                        className="h-8 text-xs text-muted-foreground hover:text-foreground"
+                        className="ml-auto h-8 rounded-full text-xs text-muted-foreground hover:text-foreground"
                         onClick={() => clearChangelog(accountId)}
                     >
                         Clear
                     </Button>
                 )}
             </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">Updates, installs and removals</p>
             {/* Radix renders the viewport content as display:table, which lets long rows widen past the card. */}
             <ScrollArea className="max-h-[calc(100vh-12rem)] min-h-[200px] [&_[data-radix-scroll-area-viewport]>div]:block!">
                 {filteredChangelog.length === 0 ? (
@@ -76,19 +85,19 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
                             <Clock className="h-5 w-5 text-muted-foreground opacity-40" />
                         </div>
                         <p className="text-sm text-muted-foreground">No changes recorded yet</p>
-                        <p style={{ fontFamily: '"Inter", monospace', fontSize: '10px', color: 'hsl(var(--muted-foreground) / 0.6)', letterSpacing: '0.05em' }}>
+                        <p className="text-[10px] tracking-[0.05em] text-muted-foreground/60">
                             Updates, installs and removals will appear here
                         </p>
                     </div>
                 ) : (
-                    <div className="p-3 flex flex-col gap-2">
+                    <div data-theme-part="panel" className="mt-2 flex flex-col rounded-2xl px-2.5 py-1">
                         {filteredChangelog.map((entry) => {
                             const currentAddon = resolveEntryAddon(entry)
                             const addonName = currentAddon?.metadata?.customName || entry.addonName
                             const addonLogo = currentAddon?.metadata?.customLogo || entry.addonLogo
                             return (
-                            <div key={entry.id} data-theme-part="panel" className="flex items-center justify-between gap-3 text-sm bg-card border border-border/40 rounded-xl px-3 py-2.5 shadow-sm hover:shadow-md hover:border-border transition-[transform,opacity,box-shadow]">
-                                <div className="flex gap-3 items-center min-w-0">
+                            <div key={entry.id} className="flex items-center justify-between gap-3 rounded-xl px-1.5 py-2.5 text-sm transition-colors hover:bg-muted/25">
+                                <div className="flex min-w-0 items-center gap-3">
                                     <div className="relative shrink-0">
                                         <AddonIcon
                                             name={addonName}
@@ -108,14 +117,11 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
                                     </div>
                                     <div className="min-w-0">
                                         <div className="flex items-center gap-2 mb-0.5">
-                                            <p className="font-semibold truncate leading-none">
+                                            <p className="font-semibold truncate leading-snug">
                                                 {addonName}
                                             </p>
-                                            <span data-theme-part="badge" className={`text-xs font-bold px-1 py-0.5 rounded uppercase ${entry.action === 'installed' ? 'bg-success/10 text-success' :
-                                                entry.action === 'removed' ? 'bg-destructive/10 text-destructive' :
-                                                    entry.action === 'replaced' ? 'bg-warning/10 text-warning' : 'bg-primary/12 text-primary'
-                                                }`}>
-                                                {entry.action}
+                                            <span data-theme-part="badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold leading-snug text-muted-foreground">
+                                                {ACTION_CHIP_LABEL[entry.action] ?? entry.action}
                                             </span>
                                         </div>
                                         <p className="text-xs text-muted-foreground">
@@ -123,18 +129,18 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
                                             {!accountId && ` • ${getAccountName(entry.accountId)}`}
                                         </p>
                                         {entry.action === 'replaced' && entry.oldAddonUrl && entry.newAddonUrl && (
-                                            <p className="mt-0.5 max-w-[48rem] font-mono text-[11px] text-muted-foreground/70 [overflow-wrap:anywhere]">
+                                            <p className="mt-0.5 min-w-0 max-w-full truncate font-mono text-[11px] text-muted-foreground/70">
                                                 {maskSecretUrl(entry.oldAddonUrl)} {'->'} {maskSecretUrl(entry.newAddonUrl)}
                                             </p>
                                         )}
                                         {entry.addonUrl && (
-                                            <p className="mt-0.5 max-w-[48rem] font-mono text-[11px] text-muted-foreground/70 [overflow-wrap:anywhere]">
+                                            <p className="mt-0.5 min-w-0 max-w-full truncate font-mono text-[11px] text-muted-foreground/70">
                                                 {maskSecretUrl(entry.addonUrl)}
                                             </p>
                                         )}
                                     </div>
                                 </div>
-                                <span className="text-xs text-muted-foreground font-medium shrink-0 pt-1">
+                                <span className="shrink-0 pt-1 text-xs font-medium text-muted-foreground">
                                     {getTimeAgo(new Date(entry.timestamp))}
                                 </span>
                             </div>

@@ -294,7 +294,7 @@ export function IntegrationsSection() {
                     </div>
 
                     {loading ? (
-                        <div data-theme-part="panel" className="flex items-center gap-2 rounded-2xl border border-border/30 bg-background/35 p-3 text-xs text-muted-foreground">
+                        <div data-theme-part="panel" className="flex items-center gap-2 rounded-2xl border border-border/30 surface-well p-3 text-xs text-muted-foreground">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             Loading configured keys...
                         </div>
@@ -315,11 +315,11 @@ export function IntegrationsSection() {
                                     <div
                                         key={provider.provider}
                                         data-theme-part="panel"
-                                        className="rounded-2xl border border-border/35 bg-background/35 p-2.5 sm:p-3 space-y-2"
+                                        className="rounded-2xl border border-border/35 surface-well p-2.5 sm:p-3 space-y-2"
                                     >
                                         <div className="flex items-center gap-2">
                                         <div
-                                            className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/35 bg-muted/25 overflow-hidden"
+                                            className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-muted-foreground"
                                         >
                                             <SquircleOverlay />
                                             {option?.logo ? (
@@ -404,7 +404,7 @@ export function IntegrationsSection() {
                                                     <button
                                                         type="button"
                                                         data-theme-part="input"
-                                                        className="flex h-8 min-w-0 flex-1 cursor-text items-center truncate rounded-lg border border-border/30 bg-muted/20 px-2 font-mono text-xs text-muted-foreground transition-colors hover:border-border/50 hover:text-foreground"
+                                                        className="flex h-8 min-w-0 flex-1 cursor-text items-center truncate rounded-lg border border-border/30 surface-well px-2 font-mono text-xs text-muted-foreground transition-colors hover:border-border/50 hover:text-foreground"
                                                         onClick={() => {
                                                             setInlineEditProvider(provider.provider)
                                                             setInlineEditValue(keyRevealed || '')
@@ -494,12 +494,12 @@ export function IntegrationsSection() {
                                                 isSelected
                                                     ? 'border-primary/40 bg-primary/10 text-primary'
                                                     : opt.available
-                                                        ? 'border-border/40 bg-muted/25 text-muted-foreground hover:bg-muted/40 hover:text-foreground'
-                                                        : 'border-border/30 bg-muted/10 text-muted-foreground/50 cursor-not-allowed'
+                                                        ? 'border-border/40 surface-well text-muted-foreground hover:bg-muted/40 hover:text-foreground'
+                                                        : 'border-border/30 surface-well text-muted-foreground/50 cursor-not-allowed'
                                             }`}
                                         >
                                             <span
-                                                className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center overflow-hidden rounded border border-border/35 bg-muted/25"
+                                                className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center overflow-hidden rounded border border-border/35 surface-well"
                                             >
                                                 {opt.logo ? (
                                                     <img src={opt.logo} alt="" className="h-full w-full object-contain p-0.5" />
@@ -636,7 +636,7 @@ export function IntegrationsSection() {
                             </Label>
                             <div className="grid gap-2">
                                 {detectedInstances.length === 0 && (
-                                    <p data-theme-part="panel" className="rounded-xl border border-dashed border-border/40 bg-muted/10 px-3 py-2 text-xs text-muted-foreground/60">
+                                    <p data-theme-part="panel" className="rounded-xl border border-dashed border-border/40 surface-well px-3 py-2 text-xs text-muted-foreground/60">
                                         No AIOMetadata instances detected from your accounts. Add one manually below.
                                     </p>
                                 )}
@@ -659,7 +659,7 @@ export function IntegrationsSection() {
                                             className={`flex items-start gap-2.5 rounded-xl border p-2 sm:p-2.5 text-left transition-[border,background] ${
                                                 selectedInstance === instKey
                                                     ? 'border-primary/50 bg-primary/8'
-                                                    : 'border-border/40 bg-muted/15 hover:border-border/60 hover:bg-muted/25'
+                                                    : 'border-border/40 surface-well hover:border-border/60 hover:bg-muted/25'
                                             }`}
                                         >
                                             <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
@@ -698,7 +698,7 @@ export function IntegrationsSection() {
                                     className={`flex items-start gap-2.5 rounded-xl border p-2 sm:p-2.5 text-left transition-[border,background] ${
                                         selectedInstance === CUSTOM_INSTANCE_ID
                                             ? 'border-primary/50 bg-primary/8'
-                                            : 'border-border/40 bg-muted/15 hover:border-border/60 hover:bg-muted/25'
+                                            : 'border-border/40 surface-well hover:border-border/60 hover:bg-muted/25'
                                     }`}
                                 >
                                     <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
@@ -762,7 +762,7 @@ export function IntegrationsSection() {
                             </div>
                         </div>
 
-                        <div data-theme-part="panel" className="rounded-xl border border-border/30 bg-muted/15 p-1">
+                        <div data-theme-part="panel" className="rounded-xl border border-border/30 surface-well p-1">
                             <button
                                 type="button"
                                 data-theme-part="button"

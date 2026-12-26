@@ -26,17 +26,6 @@ import { createIntentPrefetchScheduler, type IntentPrefetchScheduler } from '@/l
 // App marks are a lazy chunk; the Now badge stays bare until it loads.
 const LazyDeviceGlyph = lazy(() => import('@/components/activity/device-icons').then(module => ({ default: module.DeviceGlyph })))
 
-const AVATAR_COLORS = [
-  'bg-blue-500/20 text-blue-400',
-  'bg-purple-500/20 text-purple-400',
-  'bg-green-500/20 text-green-400',
-  'bg-yellow-500/20 text-yellow-400',
-  'bg-rose-500/20 text-rose-400',
-  'bg-cyan-500/20 text-cyan-400',
-  'bg-orange-500/20 text-orange-400',
-  'bg-pink-500/20 text-pink-400',
-] as const
-
 function ItemAccountAvatar({ avatar, emoji, userName, showAvatar, onError }: {
     avatar?: string
     emoji?: string
@@ -218,10 +207,6 @@ export const ActivityItemCard = memo(({
 
     const remainingMinutes = duration && position ? Math.max(0, Math.round((duration - position) / 60000)) : 0
 
-    const getAvatarColor = (index: number) => {
-        return AVATAR_COLORS[index % AVATAR_COLORS.length]
-    }
-
     const warmStateRef = useRef({ item, onOpenDetail, isBulkMode })
     warmStateRef.current = { item, onOpenDetail, isBulkMode }
     const intentRef = useRef<IntentPrefetchScheduler | null>(null)
@@ -268,10 +253,14 @@ export const ActivityItemCard = memo(({
     }
 
 
+    const isWatchedCompleted = !isLive && badgePct !== undefined && badgePct >= 100
+    const episodePillLabel = episodeLabel && !episodeUnknown ? episodeLabel.replace(' ', ' · ') : episodeLabel
+
     if (viewMode === 'grid') {
         return (
             <div
-                className="group flex min-w-0 flex-col gap-1.5 cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                data-selected={isSelected || undefined}
+                className="surface-card surface-hover group flex h-full min-w-0 flex-col cursor-pointer rounded-2xl p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 role="button"
                 tabIndex={0}
                 onClick={handleClick}
@@ -283,17 +272,17 @@ export const ActivityItemCard = memo(({
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick() } }}
             >
 
-                <div className={cn(
-                    "relative aspect-[2/3] rounded-2xl overflow-hidden border transition-[transform,opacity,box-shadow] duration-200 shadow-sm group-hover:shadow-lg",
-                    isSelected ? `border-primary ring-2 ${isLight ? 'ring-primary/20' : 'ring-primary/10'} scale-[0.98]` : 'border-transparent group-hover:border-primary/40'
-                )}>
+                <div className="relative aspect-[2/3] shrink-0 overflow-hidden rounded-[11px] bg-muted">
 
                     {isSelected && (
-                        <div className="absolute top-2 left-2 z-30 w-6 h-6 rounded-full border-2 border-background shadow-lg flex items-center justify-center animate-in zoom-in-50 duration-200" style={{ background: 'hsl(var(--primary))' }}>
-                            <svg className="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                        </div>
+                        <>
+                            <div aria-hidden className="pointer-events-none absolute inset-0 z-30 rounded-[11px] ring-2 ring-primary ring-inset" />
+                            <div className="absolute top-2 right-2 z-30 flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg animate-in zoom-in-50 duration-200">
+                                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                                </svg>
+                            </div>
+                        </>
                     )}
 
                     <Poster
@@ -313,9 +302,6 @@ export const ActivityItemCard = memo(({
                     {item.source && <PlatformSourceBadge source={item.source} label={item.mediaObservation?.productName} mediaSources={item.mediaSources} />}
 
 
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-
-
                     {!isBulkMode && !isSelected && (
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
                             <div className="rounded-full border border-white/25 bg-black/75 p-3 shadow-xl">
@@ -325,11 +311,8 @@ export const ActivityItemCard = memo(({
                     )}
 
 
-                    <LiveProgressBar sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
-
-
                     {isLive && (
-                        <div className="absolute top-2 right-2 z-20">
+                        <div className={cn('absolute right-2 z-20', isSelected ? 'top-10' : 'top-2')}>
                             <Tooltip content={nowDescription} side="top">
                                 <span className={cn(
                                     "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide shadow-xl",
@@ -347,45 +330,49 @@ export const ActivityItemCard = memo(({
                     )}
 
 
-                    {(episodeLabel || (savedState && isEpisodeLike) || (badgePct !== undefined && !isLive)) && (
-                        <div className="absolute bottom-2 left-2 right-2 z-10 flex items-center gap-1.5">
-                            {episodeLabel && (
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-1 px-1 pt-2 pb-1">
+                    <p className="truncate text-xs font-bold leading-snug text-foreground" title={item.name}>{item.name}</p>
+
+                    <div className="flex min-h-[42px] flex-col justify-between gap-1">
+                        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-1.5">
+                            {isWatchedCompleted && (
+                                <span className="surface-pill inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-success [--rx-fill:hsl(var(--success)/0.18)]">
+                                    <Check className="h-3 w-3" strokeWidth={3.5} aria-hidden /> Watched
+                                </span>
+                            )}
+                            {episodePillLabel && (
                                 <span
                                     title={episodeTitle}
                                     className={cn(
-                                        "min-w-0 truncate text-xs px-1.5 py-0.5 rounded-full bg-black/75",
-                                        episodeUnknown ? 'font-medium text-white/70' : cn('font-bold', getAvatarColor(item.accountColorIndex).split(' ')[1])
+                                        "surface-pill inline-flex min-w-0 items-center gap-1.5 truncate rounded-full px-2 py-0.5 text-[11px] font-bold whitespace-nowrap",
+                                        episodeUnknown ? 'text-muted-foreground [--rx-fill:hsl(var(--muted)/0.5)]' : 'text-foreground [--rx-fill:hsl(var(--primary)/0.18)]'
                                     )}
                                 >
-                                    {episodeLabel}
+                                    {!episodeUnknown && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
+                                    <span className="truncate">{episodePillLabel}</span>
                                 </span>
                             )}
-
                             {savedState && isEpisodeLike && !episodeLabel && (
-                                <span className="min-w-0 truncate text-xs font-bold px-1.5 py-0.5 rounded-full bg-black/75 text-white/95">
-                                    {savedCount ? `${savedCount} ${savedCount === 1 ? 'episode' : 'episodes'} saved` : 'Saved episodes'}
+                                <span className="surface-pill inline-flex min-w-0 items-center rounded-full px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-foreground [--rx-fill:hsl(var(--muted)/0.5)]">
+                                    <span className="truncate">{savedCount ? `${savedCount} ${savedCount === 1 ? 'episode' : 'episodes'} saved` : 'Saved episodes'}</span>
                                 </span>
-                            )}
-
-                            {badgePct !== undefined && !isLive && (
-                                badgePct >= 100 ? (
-                                    <span className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-background/85 text-success shadow-sm backdrop-blur-sm">
-                                        <Check className="h-3.5 w-3.5 drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]" strokeWidth={3} />
-                                    </span>
-                                ) : (
-                                    <span className="ml-auto shrink-0 text-xs font-bold text-foreground bg-background/85 rounded-full px-1.5 py-0.5 ring-1 ring-black/20 shadow-sm backdrop-blur-sm">
-                                        {badgePct}%
-                                    </span>
-                                )
                             )}
                         </div>
-                    )}
-                </div>
+                        <div className="flex min-h-[18px] items-center">
+                            {isLive ? (
+                                <LiveProgressBadge sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
+                            ) : badgePct !== undefined && !isWatchedCompleted ? (
+                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                    <Progress value={badgePct} aria-label="Watch progress" className="surface-well h-[5px] min-w-0 flex-1" />
+                                    <span className="shrink-0 text-xs font-bold text-foreground tabular-nums">{badgePct}%</span>
+                                </div>
+                            ) : null}
+                        </div>
+                    </div>
 
-
-                <div className="px-0.5 space-y-0.5">
-                    <p className="font-bold text-xs text-foreground leading-snug line-clamp-1 truncate">{item.name}</p>
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="mt-auto flex min-w-0 items-center gap-1.5 pt-0.5">
                         <ItemAccountAvatar avatar={account?.avatar} emoji={account?.emoji} userName={userName} showAvatar={showAvatar} onError={() => setAvatarFailed(true)} />
                         <span className="min-w-0 truncate text-xs leading-snug text-muted-foreground font-medium" title={connectionLabel ? `${userName} · ${connectionLabel}` : undefined}>
                             {userName}
@@ -516,21 +503,19 @@ export const ActivityItemCard = memo(({
 
                 {liveSample
                     ? <LiveProgressBadge sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
-                    : badgePct !== undefined && (
-                    <div className="flex items-center gap-2 max-w-xs">
-                        <Progress value={badgePct} className="h-1 flex-1" />
-                        {badgePct >= 100 ? (
-                            <span className="flex items-center gap-1 text-xs font-bold text-success">
-                                <Check className="h-3.5 w-3.5" strokeWidth={3} />
-                                Completed
-                            </span>
-                        ) : (
-                            <span className="text-xs font-bold text-muted-foreground/60 tabular-nums">
-                                {badgePct}%{progress > 0 && remainingMinutes > 0 && ` · ${remainingMinutes}m`}
-                            </span>
-                        )}
+                    : badgePct !== undefined && (badgePct >= 100 ? (
+                        <span className="surface-pill inline-flex w-fit items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold text-success [--rx-fill:hsl(var(--success)/0.18)]">
+                            <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden />
+                            Watched
+                        </span>
+                    ) : (
+                    <div className="flex max-w-xs items-center gap-2">
+                        <Progress value={badgePct} aria-label="Watch progress" className="surface-well h-[5px] flex-1" />
+                        <span className="shrink-0 text-xs font-bold text-foreground tabular-nums">
+                            {badgePct}%{progress > 0 && remainingMinutes > 0 && ` · ${remainingMinutes}m`}
+                        </span>
                     </div>
-                )}
+                ))}
 
                 {savedState && isEpisodeLike && (
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">

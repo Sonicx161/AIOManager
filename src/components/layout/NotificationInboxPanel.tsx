@@ -1,7 +1,7 @@
 // Inbox list body, loaded on first open: the bell and its unread badge stay eager.
 import { useMemo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertCircle, AlertTriangle, ArrowUpRight, Bell, CheckCircle, KeyRound } from 'lucide-react'
+import { AlertCircle, AlertTriangle, ArrowUpRight, Bell, CheckCircle, KeyRound, X } from 'lucide-react'
 import { useInboxStore } from '@/store/notificationInbox'
 import { useAccountStore } from '@/store/accountStore'
 import { useUIStore } from '@/store/uiStore'
@@ -101,7 +101,7 @@ function EntryRow({ entry, onOpen }: { entry: InboxEntry; onOpen: () => void }) 
   )
 }
 
-export function InboxPanel({ onClose, listClassName }: { onClose: () => void; listClassName: string }) {
+export function InboxPanel({ onClose, showClose, listClassName }: { onClose: () => void; showClose?: boolean; listClassName: string }) {
   const entries = useInboxStore(s => s.entries)
   const markAllRead = useInboxStore(s => s.markAllRead)
   const clear = useInboxStore(s => s.clear)
@@ -121,6 +121,11 @@ export function InboxPanel({ onClose, listClassName }: { onClose: () => void; li
           <Button variant="ghost" size="sm" onClick={clear} disabled={entries.length === 0} className="h-7 px-2 text-xs font-bold text-muted-foreground hover:text-destructive">
             Clear
           </Button>
+          {showClose && (
+            <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close notifications" className="-mr-1.5 h-8 w-8 p-0 text-muted-foreground/70 hover:text-foreground">
+              <X className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </div>
       <div className={cn('custom-scrollbar overflow-y-auto overscroll-contain', listClassName)}>

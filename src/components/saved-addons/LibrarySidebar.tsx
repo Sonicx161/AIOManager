@@ -274,7 +274,7 @@ export function LibrarySidebar({
             />
           </div>
           {profiles.length > 0 && (
-            <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto border-t border-border/35 pt-2 custom-scrollbar">
+            <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto border-t border-border/35 pt-2 custom-scrollbar [mask-image:linear-gradient(to_bottom,black_85%,transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_85%,transparent)]">
               {renderProfiles(false)}
             </div>
           )}

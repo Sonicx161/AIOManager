@@ -92,7 +92,7 @@ function StaggerItem({
   }
   const index = indexRef.current
   const cascadeRef = useRef<boolean | undefined>(appBootSettled ? undefined : true)
-  const animDelay = cascadeRef.current === false ? 0 : index * delay
+  const animDelay = cascadeRef.current === false ? 0 : Math.min(index * delay, 0.24)
 
   useEffect(() => {
     if (!animate) {

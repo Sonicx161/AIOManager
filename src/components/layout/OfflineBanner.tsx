@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CloudOff, RefreshCw } from 'lucide-react'
+import { CloudOff } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useSyncStore } from '@/store/syncStore'
 import { getSyncApiPath } from '@/store/sync-store-helpers'
 import { latestNetworkFailure, nextProbeDelay, OFFLINE_BOOT_GRACE_MS, shouldShowOfflineBanner } from '@/lib/connectivity'
@@ -108,7 +109,7 @@ export function OfflineBanner() {
           Can&apos;t reach the server. Changes are saved here and will sync when it&apos;s back.
         </p>
         <Button size="sm" variant="ghost" onClick={() => { void retry() }} disabled={checking} className="h-7 shrink-0 gap-1.5 px-2 text-xs font-bold">
-          <RefreshCw className={checking ? 'h-3 w-3 animate-spin' : 'h-3 w-3'} />
+          <AnimatedRefreshIcon isRefreshing={checking} className="h-3 w-3" />
           Retry
         </Button>
       </div>

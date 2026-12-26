@@ -110,7 +110,7 @@ export function PicturePickerSheet({ row, open, onOpenChange, accountPicture, ac
                     <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="flex w-full flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center transition-colors hover:bg-muted/40"
+                        className="flex w-full flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed border-border/70 surface-well px-4 py-6 text-center transition-colors hover:bg-muted/40"
                     >
                         <ImagePlus className="h-7 w-7 text-muted-foreground" aria-hidden />
                         <span className="text-sm font-medium">Choose an image</span>
@@ -118,7 +118,7 @@ export function PicturePickerSheet({ row, open, onOpenChange, accountPicture, ac
                     </button>
                 )}
                 {tab === 'upload' && processing && (
-                    <div className="rounded-xl border border-border/50 bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
+                    <div className="rounded-xl border border-border/50 surface-well px-4 py-6 text-center text-sm text-muted-foreground">
                         Processing image...
                     </div>
                 )}

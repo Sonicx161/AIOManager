@@ -119,7 +119,7 @@ export function DiscoverInjectDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+        <DialogHeader className="pr-12">
           <DialogTitle>Add to AIOStreams</DialogTitle>
           <DialogDescription>
             {addonName.trim()

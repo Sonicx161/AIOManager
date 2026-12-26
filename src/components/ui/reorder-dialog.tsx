@@ -28,6 +28,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 interface ReorderDialogProps<T> {
   title: string
@@ -60,7 +61,7 @@ export function ReorderDialog<T>({
   open,
   onOpenChange,
   contentClassName = 'max-w-2xl',
-  bodyClassName = 'max-h-[70vh] overflow-y-auto py-4',
+  bodyClassName = 'min-h-0 flex-1 overflow-y-auto py-4',
   emptyMessage,
   saveErrorMessage = 'Failed to save order',
 }: ReorderDialogProps<T>) {
@@ -141,8 +142,8 @@ export function ReorderDialog<T>({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={contentClassName}>
-        <DialogHeader>
+      <DialogContent className={cn("flex max-h-[88vh] flex-col overflow-hidden", contentClassName)}>
+        <DialogHeader className="pr-12">
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>

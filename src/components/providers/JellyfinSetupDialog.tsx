@@ -54,7 +54,7 @@ function Example({ children }: { children: string }) {
 function CredentialHelp() {
     const [open, setOpen] = useState(false)
     return (
-        <div data-theme-part="panel" className="rounded-xl border border-border/30 bg-muted/20">
+        <div data-theme-part="panel" className="rounded-xl border border-border/30 surface-well">
             <button
                 type="button"
                 data-theme-part="button"
@@ -404,7 +404,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                             <button
                                 type="button"
                                 key={suggestion.id}
-                                className="flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg border border-border/40 bg-card/70 px-3 py-2 text-left hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg border border-border/40 surface-card px-3 py-2 text-left hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 onClick={() => {
                                     discoveryGeneration.current++
                                     discoveryRequest.current?.abort()
@@ -447,7 +447,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                                         key={user.id}
                                         aria-pressed={username === user.name}
                                         onClick={() => { clearPin(); setUsername(user.name) }}
-                                        className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-border/40 bg-card/70 px-2.5 py-1.5 text-left text-sm hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary/60 aria-pressed:bg-primary/5"
+                                        className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-border/40 surface-card px-2.5 py-1.5 text-left text-sm hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary/60 aria-pressed:bg-primary/5"
                                     >
                                         <JellyfinProfilePicture name={user.name} src={user.picture} />
                                         <span className="truncate">{maskNameLevel(user.name, namePrivacyLevel)}</span>
@@ -466,7 +466,7 @@ export function JellyfinSetupDialog({ open, onOpenChange, onComplete, reconnectC
                     {method === 'quickconnect' ? <>
                         {quickConnectPhase === 'pending' && quickConnectCode && <div className="space-y-2">
                             <p className="text-xs leading-relaxed text-muted-foreground">Approve this code in your Jellyfin app; AIOManager connects on its own.</p>
-                            <div className="rounded-xl border border-border/40 bg-muted/20 px-4 py-3" data-theme-part="panel">
+                            <div className="rounded-xl border border-border/40 surface-well px-4 py-3" data-theme-part="panel">
                                 <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
                                     <span>Enter this code in your Jellyfin app</span>
                                     <span className="font-mono text-[11px]">{quickConnectRemaining}</span>

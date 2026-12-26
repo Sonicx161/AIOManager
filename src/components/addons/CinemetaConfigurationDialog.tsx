@@ -299,15 +299,15 @@ export function CinemetaConfigurationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-2xl">
+        <DialogHeader className="pr-12">
           <DialogTitle>Configure Cinemeta</DialogTitle>
           <DialogDescription>
             Customize your Cinemeta addon by removing unwanted features
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-6">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-12">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex-1">

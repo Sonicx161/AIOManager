@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { ViewModeToggle } from '@/components/ui/view-mode-toggle'
 import {
   Dialog,
   DialogContent,
@@ -22,7 +23,7 @@ import { useUIStore } from '@/store/uiStore'
 import { useProfileStore } from '@/store/profileStore'
 import { AddonDescriptor } from '@/types/addon'
 import { useState, useMemo } from 'react'
-import { Search, Filter, Check, AlertCircle, Package, LayoutGrid, List, ShieldCheck, Loader2, Tag, Layers } from 'lucide-react'
+import { Search, Filter, Check, AlertCircle, Package, ShieldCheck, Loader2, Tag, Layers, ListChecks, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { AddonTag } from './AddonTag'
 import { AddonIcon } from '@/components/ui/addon-icon'
@@ -167,139 +168,82 @@ export function InstallSavedAddonDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="flex max-h-[calc(100dvh-1rem)] max-w-5xl flex-col gap-0 overflow-hidden p-0 sm:max-h-[92vh] sm:max-w-5xl">
-        <DialogHeader className="p-5 pb-2 pr-14 sm:p-6 sm:pb-3 sm:pr-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <DialogTitle className="text-2xl tracking-tight">Install from Library</DialogTitle>
-              <DialogDescription>
-                Pick saved addons and deploy them to this account in one pass.
-              </DialogDescription>
-            </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span data-theme-part="badge" className="rounded-full border border-border/40 bg-background/70 px-2.5 py-1 font-semibold tabular-nums">
-                {filteredAddons.length} shown
-              </span>
-              <span data-theme-part="badge" className="rounded-full border border-border/40 bg-background/70 px-2.5 py-1 font-semibold tabular-nums">
-                {installedSavedCount} installed
-              </span>
-            </div>
-          </div>
-
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-h-[85vh] sm:max-w-5xl">
+        <DialogHeader className="p-5 pb-3 pr-12 sm:p-6 sm:pb-3 sm:pr-12">
+          <DialogTitle className="text-2xl tracking-tight">Install from Library</DialogTitle>
+          <DialogDescription>
+            Pick saved addons and deploy them to this account in one pass.
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
-          <aside data-theme-part="panel" className="shrink-0 border-b border-border/40 bg-card/40 p-4 lg:border-b-0 lg:border-r">
-            <div className="grid gap-2 sm:grid-cols-2 lg:sticky lg:top-0 lg:block lg:space-y-3">
-              <div>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Filter Library</p>
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    placeholder="Search saved addons..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="h-9 bg-background/70 pl-9"
-                  />
-                </div>
-              </div>
-
-              <Select value={tagFilter} onValueChange={setTagFilter}>
-                <SelectTrigger className="h-9 w-full bg-background/70">
-                  <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
-                    <Filter className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate text-left text-foreground">{tagFilter === 'all' ? 'All Tags' : tagFilter}</span>
-                  </div>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Tags</SelectItem>
-                  {allTags.map(tag => (
-                    <SelectItem key={tag} value={tag}>{tag}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select value={profileFilter} onValueChange={setProfileFilter}>
-                <SelectTrigger className="h-9 w-full bg-background/70">
-                  <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate text-left text-foreground">
-                      {profileFilter === 'all' ? 'All Profiles' : profiles.find(p => p.id === profileFilter)?.name || 'Unknown'}
-                    </span>
-                  </div>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Profiles</SelectItem>
-                  {profiles.map(profile => (
-                    <SelectItem key={profile.id} value={profile.id}>{profile.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <div className="grid grid-cols-[1fr_auto] gap-2 sm:col-span-2 lg:col-span-auto">
-                <Button
-                  variant="subtle"
-                  size="sm"
-                  onClick={selectAll}
-                  className="h-9 gap-2"
-                  disabled={filteredAddons.length === 0}
-                >
-                  <Check className={cn("h-3.5 w-3.5", allFilteredSelected ? "opacity-100" : "opacity-0")} />
-                  {allFilteredSelected ? "Deselect" : "Select All"}
-                </Button>
-
-                <div data-theme-part="tabs-list" className="flex items-center rounded-xl border border-border/40 bg-background/70 p-0.5">
-                  <Tooltip content="Grid View" side="top">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-theme-part="tab"
-                      data-state={viewMode === 'grid' ? 'active' : 'inactive'}
-                      className={`h-8 w-8 rounded-lg p-0 ${viewMode === 'grid' ? 'bg-muted shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                      onClick={() => setViewMode('grid')}
-                      aria-label="Grid view"
-                    >
-                      <LayoutGrid className="h-3.5 w-3.5" />
-                    </Button>
-                  </Tooltip>
-                  <Tooltip content="List View" side="top">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-theme-part="tab"
-                      data-state={viewMode === 'list' ? 'active' : 'inactive'}
-                      className={`h-8 w-8 rounded-lg p-0 ${viewMode === 'list' ? 'bg-muted shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
-                      onClick={() => setViewMode('list')}
-                      aria-label="List view"
-                    >
-                      <List className="h-3.5 w-3.5" />
-                    </Button>
-                  </Tooltip>
-                </div>
-              </div>
-
-              <div data-theme-part="panel" className="hidden rounded-2xl border border-border/35 bg-background/35 p-3 text-xs text-muted-foreground sm:block lg:block">
-                <div className="flex justify-between gap-2">
-                  <span>Selected</span>
-                  <span className="font-semibold tabular-nums text-foreground">{selectedSavedAddonIds.size}</span>
-                </div>
-                <div className="mt-1 flex justify-between gap-2">
-                  <span>Matching</span>
-                  <span className="font-semibold tabular-nums text-foreground">{filteredAddons.length}</span>
-                </div>
-              </div>
+        <div className="px-5 pb-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative basis-full sm:basis-auto sm:min-w-[200px] sm:flex-1">
+              <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search saved addons..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="phone-target surface-well h-9 pl-9"
+              />
             </div>
-          </aside>
 
-          <div className="h-[34dvh] min-h-[220px] flex-1 overflow-y-auto overscroll-contain p-0 sm:h-[45vh] lg:h-[58vh]">
-            <div className="space-y-4 p-4 sm:p-6">
+            <Select value={tagFilter} onValueChange={setTagFilter}>
+              <SelectTrigger className="phone-target h-9 min-w-0 flex-1 basis-[calc(50%-4px)] sm:basis-auto sm:w-auto sm:flex-none sm:min-w-[132px]">
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
+                  <Filter className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate text-left text-foreground">{tagFilter === 'all' ? 'All Tags' : tagFilter}</span>
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Tags</SelectItem>
+                {allTags.map(tag => (
+                  <SelectItem key={tag} value={tag}>{tag}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-            <div className={cn(
-              "grid gap-3",
-              viewMode === 'grid' ? "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3" : "grid-cols-1"
-            )}>
+            <Select value={profileFilter} onValueChange={setProfileFilter}>
+              <SelectTrigger className="phone-target h-9 min-w-0 flex-1 basis-[calc(50%-4px)] sm:basis-auto sm:w-auto sm:flex-none sm:min-w-[148px]">
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate text-left text-foreground">
+                    {profileFilter === 'all' ? 'All Profiles' : profiles.find(p => p.id === profileFilter)?.name || 'Unknown'}
+                  </span>
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Profiles</SelectItem>
+                {profiles.map(profile => (
+                  <SelectItem key={profile.id} value={profile.id}>{profile.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={selectAll}
+              className="phone-target h-9 gap-2 px-3"
+              disabled={filteredAddons.length === 0}
+            >
+              {allFilteredSelected
+                ? <X className="h-3.5 w-3.5 shrink-0" />
+                : <ListChecks className="h-3.5 w-3.5 shrink-0" />}
+              {allFilteredSelected ? "Deselect" : "Select All"}
+            </Button>
+
+            <ViewModeToggle value={viewMode} onChange={setViewMode} className="shrink-0" />
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4 sm:px-6">
+          <div className={cn(
+            "grid gap-3",
+            viewMode === 'grid' ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1"
+          )}>
               {filteredAddons.length === 0 ? (
-                <div className="col-span-full rounded-[1.75rem] border border-dashed border-border/50 bg-muted/10 py-14 text-center text-muted-foreground">
+                <div data-theme-part="panel" className="surface-card col-span-full rounded-2xl py-14 text-center text-muted-foreground">
                   <Package className="h-12 w-12 mx-auto mb-3 opacity-20" />
                   <p>No saved addons match your filters.</p>
                 </div>
@@ -315,24 +259,27 @@ export function InstallSavedAddonDialog({
                       aria-label={addon.name}
                       data-theme-part="addon-card"
                       className={cn(
-                        "group relative cursor-pointer border text-left transition-[transform,opacity,box-shadow] hover:border-primary/45 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                        "surface-card surface-hover group relative cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
                         viewMode === 'grid'
-                          ? "flex min-h-[112px] flex-col rounded-[1.35rem] p-4 sm:min-h-[128px]"
+                          ? "flex min-h-[112px] flex-col rounded-2xl p-4 sm:min-h-[128px]"
                           : "grid grid-cols-[auto_1fr_auto] items-center gap-4 rounded-2xl p-3",
                         isSelected
-                          ? "border-primary/25 bg-primary/12 ring-1 ring-primary/25"
-                          : "border-border/40 bg-card/70",
-                        isInstalled && !isSelected && "border-dashed bg-muted/20 opacity-70"
+                          ? "[--rx-fill:hsl(var(--primary)/0.1)] ring-2 ring-primary/35"
+                          : "",
+                        isInstalled && !isSelected && "[--rx-fill:hsl(var(--muted)/0.35)]"
                       )}
                       onClick={() => toggleSavedAddon(addon.id)}
                     >
-                      <div aria-hidden="true" className={cn(
-                        "rounded-full border border-primary/20 flex items-center justify-center transition-[transform,opacity,box-shadow] z-10 shrink-0",
-                        viewMode === 'grid' ? "absolute top-3 right-3 h-6 w-6" : "h-6 w-6",
-                        isSelected ? "bg-primary border-primary scale-110" : "bg-background group-hover:border-primary/50"
-                      )}>
-                        {isSelected && <Check className="h-3 w-3 text-primary-foreground" />}
-                      </div>
+                      {!isInstalled && (
+                        <div aria-hidden="true" className={cn(
+                          "surface-pill flex items-center justify-center rounded-full z-10 shrink-0",
+                          viewMode === 'grid' ? "absolute top-3 right-3 h-6 w-6" : "h-6 w-6",
+                          isSelected ? "surface-lit text-primary-foreground [--rx-fill:hsl(var(--primary))]" : "border border-foreground/30 bg-background/50 text-transparent [--rx-fill:hsl(var(--foreground)/0.08)]"
+                        )}>
+                          {isSelected && <Check className="h-3 w-3" />}
+                        </div>
+                      )}
+                      {isInstalled && viewMode === 'list' && <span aria-hidden="true" className="h-6 w-6 shrink-0" />}
 
                       <div className={cn("flex min-w-0 flex-1 items-start gap-3", viewMode === 'grid' ? "mb-3 pr-6" : "")}>
                         <AddonIcon
@@ -360,7 +307,7 @@ export function InstallSavedAddonDialog({
                       )}>
                         <div className="flex flex-wrap justify-end gap-1">
                           {(() => { const p = extractAddonParams(addon.installUrl).params; if (!p.tag && !p.variant) return null; return (
-                            <span data-theme-part="badge" className="inline-flex min-w-0 max-w-[140px] items-center gap-0.5 rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+                            <span data-theme-part="badge" className="surface-pill inline-flex min-w-0 max-w-[140px] items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium text-primary [--rx-fill:hsl(var(--primary)/0.1)]">
                               {p.tag ? <Tag className="h-2.5 w-2.5 shrink-0" /> : <Layers className="h-2.5 w-2.5 shrink-0" />}
                               <span className="truncate">{p.tag || p.variant}</span>
                             </span>
@@ -374,7 +321,7 @@ export function InstallSavedAddonDialog({
                         </div>
 
                         {isInstalled && (
-                          <Badge variant="outline" className="text-xs h-5 px-1.5 font-normal bg-muted text-muted-foreground border-transparent">
+                          <Badge variant="outline" className="surface-pill h-5 px-1.5 font-normal text-muted-foreground">
                             Installed
                           </Badge>
                         )}
@@ -383,57 +330,56 @@ export function InstallSavedAddonDialog({
                   )
                 })
               )}
-            </div>
-            </div>
           </div>
         </div>
 
-        <div className="px-4 pb-4 pt-2">
-          {selectedSavedAddonIds.size > 0 && (
-            <div data-theme-part="panel" className="mb-4 rounded-2xl border border-primary/20 bg-primary/10 p-3 shadow-sm">
-              <p className="text-sm font-medium">Ready to install</p>
-              <p className="text-xs text-muted-foreground">
-                {selectedSavedAddonIds.size} addon{selectedSavedAddonIds.size !== 1 ? 's' : ''} will be installed to {accountId === 'all' ? 'all accounts' : 'this account'}.
-              </p>
-            </div>
-          )}
+        {(error || notice || success) && (
+          <div className="space-y-2 px-5 sm:px-6">
+            {error && (
+              <div data-theme-tone="status" data-theme-part="panel" className="surface-card flex items-center gap-2 rounded-xl p-3 text-sm text-destructive [--rx-fill:hsl(var(--destructive)/0.1)]">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {error}
+              </div>
+            )}
 
-          {error && (
-            <div data-theme-tone="status" data-theme-part="panel" className="mb-4 flex items-center gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4" />
-              {error}
-            </div>
-          )}
+            {notice && (
+              <div data-theme-tone="status" data-theme-part="panel" className="surface-well flex items-center gap-2 rounded-xl p-3 text-sm text-muted-foreground">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {notice}
+              </div>
+            )}
 
-          {notice && (
-            <div data-theme-tone="status" data-theme-part="panel" className="mb-4 flex items-center gap-2 rounded-xl border border-border/40 bg-muted/30 p-3 text-sm text-muted-foreground">
-              <AlertCircle className="h-4 w-4" />
-              {notice}
-            </div>
-          )}
+            {success && (
+              <div data-theme-tone="status" data-theme-part="panel" className="surface-card flex items-center gap-2 rounded-xl p-3 text-sm text-success [--rx-fill:hsl(var(--success)/0.1)]">
+                <Check className="h-4 w-4 shrink-0" />
+                Installation successful!
+              </div>
+            )}
+          </div>
+        )}
 
-          {success && (
-            <div data-theme-tone="status" data-theme-part="panel" className="mb-4 flex items-center gap-2 rounded-xl border border-success/20 bg-success/10 p-3 text-sm text-success">
-              <Check className="h-4 w-4" />
-              Installation successful!
-            </div>
-          )}
-
-          <DialogFooter className="grid grid-cols-2 gap-3 p-0 sm:grid-cols-2">
-            <Button variant="subtle" onClick={handleClose} disabled={loading && !success} ripple={false}>
+        <DialogFooter className="flex flex-col-reverse gap-2 border-t border-border/30 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p className="tabular-nums text-xs text-muted-foreground">
+            <span className={cn(selectedSavedAddonIds.size > 0 && "font-medium text-foreground")}>
+              {selectedSavedAddonIds.size} selected
+            </span>
+            {' · '}{filteredAddons.length} shown · {installedSavedCount} installed
+          </p>
+          <div className="flex gap-2 sm:shrink-0">
+            <Button variant="outline" onClick={handleClose} disabled={loading && !success} ripple={false} className="phone-target flex-1 sm:flex-none">
               {success ? 'Close' : 'Cancel'}
             </Button>
             <Button
               onClick={handleInstall}
               disabled={selectedSavedAddonIds.size === 0 || loading || success}
-              className="gap-2"
+              className="phone-target flex-1 gap-2 sm:flex-none"
               ripple={false}
             >
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               {loading ? 'Installing...' : success ? 'Installed' : 'Install Selected'}
             </Button>
-          </DialogFooter>
-        </div>
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

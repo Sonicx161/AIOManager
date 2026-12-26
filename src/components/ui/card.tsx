@@ -9,7 +9,7 @@ const Card = React.forwardRef<
     data-theme-part="card"
     ref={ref}
     className={cn(
-      'rounded-2xl border bg-card text-card-foreground shadow-sm outline-none',
+      'surface-card rounded-2xl text-card-foreground outline-none',
       className
     )}
     {...props}

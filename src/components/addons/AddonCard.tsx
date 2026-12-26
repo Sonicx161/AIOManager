@@ -67,7 +67,6 @@ import { AnimatedUpdateIcon, AnimatedRefreshIcon, AnimatedSettingsIcon, Animated
 import { AddonNoteEditor } from '@/components/ui/addon-note-popover'
 import { useLongPress } from '@/hooks/useLongPress'
 import { Tooltip } from '@/components/ui/tooltip'
-import { useTheme } from '@/contexts/ThemeContext'
 import { getEffectiveManifest } from '@/lib/addon-utils'
 import { lazyChunk } from '@/lib/lazy-chunk'
 
@@ -339,7 +338,6 @@ export const AddonCard = React.memo(function AddonCard({
   const currentAccount = useAccountStore(state => state.accounts.find(a => a.id === accountId))
   const isPrivacyModeEnabled = useUIStore((state) => state.isPrivacyModeEnabled)
   const { toast } = useToast()
-  const { isLight } = useTheme()
 
   const [saving, setSaving] = useState(false)
   const [updating, setUpdating] = useState(false)
@@ -880,43 +878,43 @@ export const AddonCard = React.memo(function AddonCard({
       {showPlatformSource && <PlatformSourceChip account={currentAccount} addon={addon} scope="addon" ofTotal={chipState.total} failing={chipState.failing} className="ml-1" />}
       {isCinemeta && (
         <Tooltip content="Official Addon">
-          <span aria-label="Official Addon" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-            <BadgeCheck className="h-3 w-3" />
+          <span role="img" aria-label="Official Addon" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-primary [--rx-fill:hsl(var(--primary)/0.12)]">
+            <BadgeCheck className="h-3 w-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
       {isPatched && (
         <Tooltip content="Cinemeta patches applied">
-          <span aria-label="Cinemeta patches applied" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-warning/20 bg-warning/10 text-warning">
-            <Bandage className="h-3 w-3" />
+          <span role="img" aria-label="Cinemeta patches applied" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-warning [--rx-fill:hsl(var(--warning)/0.12)]">
+            <Bandage className="h-3 w-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
       {hasUpdate && latestVersion && (
         <Tooltip content={`Update available: ${latestVersion}`}>
-          <span aria-label={`Update available: ${latestVersion}`} data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-primary/20 bg-primary/10 text-primary">
-            <ArrowUpCircle className="h-3 w-3" />
+          <span role="img" aria-label={`Update available: ${latestVersion}`} data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-primary [--rx-fill:hsl(var(--primary)/0.12)]">
+            <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
       {addon.flags?.protected && (
         <Tooltip content="Protected">
-          <span aria-label="Protected" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-success/20 bg-success/10 text-success">
-            <Shield className="h-3 w-3" />
+          <span role="img" aria-label="Protected" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-success [--rx-fill:hsl(var(--success)/0.12)]">
+            <Shield className="h-3 w-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
       {configureHidden && (
         <Tooltip content="Configure button hidden in Stremio">
-          <span aria-label="Configure button hidden in Stremio" data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-muted-foreground/20 bg-muted/30 text-muted-foreground">
-            <EyeOff className="h-3 w-3" />
+          <span role="img" aria-label="Configure button hidden in Stremio" data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-muted-foreground [--rx-fill:hsl(var(--muted)/0.5)]">
+            <EyeOff className="h-3 w-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
       {isPendingRemoval && (
         <Tooltip content="Deleting...">
-          <span aria-label="Deleting..." data-theme-part="badge" className="inline-flex items-center justify-center rounded-full border p-1 border-destructive/20 bg-destructive/10 text-destructive">
-            <Loader2 className="h-3 w-3 animate-spin" />
+          <span role="img" aria-label="Deleting..." data-theme-part="badge" className="surface-pill inline-flex items-center justify-center rounded-full p-1 text-destructive [--rx-fill:hsl(var(--destructive)/0.12)]">
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
@@ -991,12 +989,12 @@ export const AddonCard = React.memo(function AddonCard({
           role={isSelectionMode ? "button" : undefined}
           tabIndex={isSelectionMode ? 0 : undefined}
           className={cn(
-            'group relative rounded-[1.35rem] border bg-card/80 p-3 shadow-sm transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:bg-card/95 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
-            isOff ? 'border-dashed border-border/70' : 'border-border/45',
+            'surface-card surface-hover group relative rounded-[1.35rem] p-3',
+            isOff ? '[--rx-fill:hsl(var(--muted)/0.45)]' : '',
             isSelectionMode && isSelected
-              ? 'border-primary/35 bg-primary/10 ring-2 ring-primary/20'
+              ? '[--rx-fill:hsl(var(--primary)/0.1)] ring-2 ring-primary/20'
               : isSelectionMode
-                ? 'cursor-pointer hover:border-primary/45'
+                ? 'cursor-pointer'
                 : '',
             isMenuOpen && 'z-40'
           )}
@@ -1115,9 +1113,9 @@ export const AddonCard = React.memo(function AddonCard({
 
             {!isSelectionMode && (
               <>
-              <div className={cn('grid grid-cols-2 gap-1.5 sm:hidden', dimClass)}>
+              <div className={cn('grid grid-cols-2 gap-1.5 sm:hidden [&>*:last-child:nth-child(odd)]:col-span-2', dimClass)}>
                 <Tooltip content={configureTooltip}>
-                  <Button size="sm" onClick={handleConfigure} disabled={configureDisabled} className="h-8 gap-1.5 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
+                  <Button size="sm" onClick={handleConfigure} disabled={configureDisabled} className="h-8 gap-1.5 border border-border/40 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
                     <AnimatedSettingsIcon className="h-3.5 w-3.5" isAnimating={configuring} />
                     Configure
                   </Button>
@@ -1132,7 +1130,7 @@ export const AddonCard = React.memo(function AddonCard({
 
               <div className={cn('hidden grid-cols-3 gap-1.5 sm:grid xl:grid-cols-5', dimClass)}>
                 <Tooltip content={configureTooltip}>
-                  <Button size="sm" onClick={handleConfigure} disabled={configureDisabled} className="h-8 gap-1.5 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
+                  <Button size="sm" onClick={handleConfigure} disabled={configureDisabled} className="h-8 gap-1.5 border border-border/40 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
                     <AnimatedSettingsIcon className="h-3.5 w-3.5" isAnimating={configuring} />
                     Configure
                   </Button>
@@ -1140,7 +1138,7 @@ export const AddonCard = React.memo(function AddonCard({
 
                 {hasCatalogs && !managedCatalogs ? (
                   <Tooltip content={`Edit Catalogs (${effectiveCatalogCount})`}>
-                    <Button size="sm" onClick={() => setShowCatalogEditor(true)} disabled={removing} className="h-8 gap-1.5 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
+                    <Button size="sm" onClick={() => setShowCatalogEditor(true)} disabled={removing} className="h-8 gap-1.5 border border-border/40 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
                       <List className="h-3.5 w-3.5" />
                       Catalogs
                     </Button>
@@ -1155,7 +1153,7 @@ export const AddonCard = React.memo(function AddonCard({
                 )}
 
                 <Tooltip content="Edit name, logo & description" side="top">
-                  <Button size="sm" onClick={() => setShowMetadataDialog(true)} disabled={removing} className="h-8 gap-1.5 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
+                  <Button size="sm" onClick={() => setShowMetadataDialog(true)} disabled={removing} className="h-8 gap-1.5 border border-border/40 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
                     <Pencil className="h-3.5 w-3.5" />
                     Customize
                   </Button>
@@ -1169,7 +1167,7 @@ export const AddonCard = React.memo(function AddonCard({
                 )}
                 {!showSaveAction && (
                   <Tooltip content="Reinstalls this addon - also useful after making config changes to refresh settings without losing anything">
-                    <Button size="sm" onClick={handleUpdate} disabled={loading || updating || removing} className="h-8 gap-1.5 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
+                    <Button size="sm" onClick={handleUpdate} disabled={loading || updating || removing} className="h-8 gap-1.5 border border-border/40 bg-muted/40 text-xs font-semibold text-foreground/70 shadow-none hover:bg-muted/70">
                       <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={updating} />
                       Reinstall
                     </Button>
@@ -1192,11 +1190,11 @@ export const AddonCard = React.memo(function AddonCard({
         {...longPressProps}
         role={isSelectionMode ? "button" : undefined}
         tabIndex={isSelectionMode ? 0 : undefined}
-        className={`flex flex-col h-full rounded-2xl transition-[transform,opacity,box-shadow] duration-300 relative focus:outline-none ${isOff ? 'border-dashed border-border/70' : 'border-border/40'
+        className={`surface-card surface-hover flex flex-col h-full rounded-2xl relative focus:outline-none ${isOff ? '[--rx-fill:hsl(var(--muted)/0.45)]' : ''
           } ${isSelectionMode && isSelected
-            ? `ring-2 ${isLight ? 'ring-primary/25' : 'ring-primary/12'} border-primary/25 bg-primary/12`
+            ? 'ring-2 ring-primary/20 [--rx-fill:hsl(var(--primary)/0.1)]'
             : isSelectionMode
-              ? 'cursor-pointer hover:border-primary/50'
+              ? 'cursor-pointer'
               : ''
           } ${isMenuOpen ? 'z-40' : ''}`}
         onClick={(e) => {
@@ -1293,14 +1291,14 @@ export const AddonCard = React.memo(function AddonCard({
                 size="sm"
                 onClick={handleUpdate}
                 disabled={loading || updating || removing}
-                className="w-full gap-1.5 border-primary/25 bg-primary/12 text-xs font-semibold text-primary shadow-none hover:bg-primary/20 hover:text-primary"
+                className="w-full gap-1.5 text-xs font-semibold text-primary [--rx-fill:hsl(var(--primary)/0.14)]"
               >
                 <AnimatedUpdateIcon className="h-3.5 w-3.5" isAnimating={updating} />
                 {updating ? 'Updating...' : 'Update'}
               </Button>
             )}
 
-            <div className="grid grid-cols-2 gap-1.5 w-full">
+            <div className="grid grid-cols-2 gap-1.5 w-full [@media(max-width:767px)]:gap-2 [@media(max-width:767px)]:[&>button]:min-h-11 [&>*:last-child:nth-child(odd)]:col-span-2">
               <Tooltip content={configureTooltip}>
                 <Button
                   size="sm"
@@ -1392,7 +1390,7 @@ export const AddonCard = React.memo(function AddonCard({
 
       {showSaveMounted && <Dialog open={showSaveModal} onOpenChange={(open) => !open && closeSaveModal()}>
         <DialogContent>
-          <DialogHeader>
+          <DialogHeader className="pr-12">
             <DialogTitle>Save to Library</DialogTitle>
             <DialogDescription>
               Save this addon to your library.

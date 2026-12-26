@@ -61,19 +61,19 @@ export function KeybindingsHelp({ isOpen, onClose }: KeybindingsHelpProps) {
                 <DialogTitle className="sr-only">Keyboard Shortcuts</DialogTitle>
 
                 <div className="flex items-start gap-3 border-b border-border/40 bg-gradient-to-br from-card to-card/60 px-5 py-4">
-                    <div data-theme-part="badge" className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-border/35 bg-muted/25">
+                    <div data-theme-part="badge" className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-border/35 surface-well">
                         <SquircleOverlay />
                         <Keyboard className="relative z-10 h-4 w-4 text-muted-foreground" />
                     </div>
                     <div className="flex-1">
                         <h2 className="text-sm font-bold leading-tight">Keyboard Shortcuts</h2>
-                        <p className="text-xs text-muted-foreground mt-0.5">Press <kbd data-theme-part="badge" className="rounded border border-border/40 bg-muted/30 px-1 py-0.5 font-mono text-[10px]">?</kbd> anywhere to reopen.</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">Press <kbd data-theme-part="badge" className="rounded border border-border/40 surface-well px-1 py-0.5 font-mono text-[10px]">?</kbd> anywhere to reopen.</p>
                     </div>
                     <button data-theme-part="button"
                         type="button"
                         onClick={onClose}
                         aria-label="Close"
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border/40 bg-muted/30 text-muted-foreground transition-all hover:bg-muted/60 hover:text-foreground active:scale-95"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border/40 surface-well text-muted-foreground transition-all hover:bg-muted/60 hover:text-foreground active:scale-95"
                     >
                         <kbd className="text-[10px] font-mono">Esc</kbd>
                     </button>
@@ -94,7 +94,7 @@ export function KeybindingsHelp({ isOpen, onClose }: KeybindingsHelpProps) {
                                             <span className="text-xs text-muted-foreground">{item.desc}</span>
                                             <div className="flex items-center gap-0.5 shrink-0">
                                                 {item.keys.map((k, i) => (
-                                                    <kbd data-theme-part="badge" key={i} className="rounded-md border border-border/40 bg-muted/30 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground/70 min-w-[20px] text-center">
+                                                    <kbd data-theme-part="badge" key={i} className="rounded-md border border-border/40 surface-well px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground/70 min-w-[20px] text-center">
                                                         {k}
                                                     </kbd>
                                                 ))}
@@ -107,7 +107,7 @@ export function KeybindingsHelp({ isOpen, onClose }: KeybindingsHelpProps) {
                     })}
                 </div>
 
-                <div className="border-t border-border/30 bg-muted/15 px-5 py-3">
+                <div className="border-t border-border/30 surface-well px-5 py-3">
                     <p className="text-[10px] text-center text-muted-foreground/50">Shortcuts are off while typing in a field or a dialog is open.</p>
                 </div>
             </DialogContent>

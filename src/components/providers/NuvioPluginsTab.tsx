@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, Trash2, RefreshCw, Loader2, Copy, Link } from 'lucide-react'
+import { Plus, Trash2, Loader2, Copy, Link } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Input } from '@/components/ui/input'
@@ -130,7 +131,7 @@ export function NuvioPluginsPanel({ accountId, connection }: { accountId: string
                     disabled={loading || saving}
                     aria-label="Reload plugins"
                 >
-                    <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                    <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                 </Button>
             </div>
 

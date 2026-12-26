@@ -97,7 +97,7 @@ export function BulkEditDialog({ open, onOpenChange, selectedCount, availableTag
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-xl flex max-h-[calc(92dvh-1rem)] flex-col gap-0 overflow-hidden p-0 sm:p-0">
-                <DialogHeader className="p-5 pb-3 sm:p-6 sm:pb-4">
+                <DialogHeader className="border-b border-border/30 p-5 pb-3 sm:p-6 sm:pb-4">
                     <DialogTitle>Edit {selectedCount} Addon{selectedCount !== 1 ? 's' : ''}</DialogTitle>
                     <DialogDescription>
                         Configure tags and profile assignment for all selected library items.
@@ -148,7 +148,7 @@ export function BulkEditDialog({ open, onOpenChange, selectedCount, availableTag
                             <div className="grid gap-2">
                                 <Label htmlFor="profile" className="text-xs font-medium">Assign to Profile</Label>
                                 <Select value={selectedProfileId} onValueChange={setSelectedProfileId}>
-                                    <SelectTrigger className="bg-background">
+                                    <SelectTrigger>
                                         <SelectValue placeholder="No profile change" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -175,7 +175,7 @@ export function BulkEditDialog({ open, onOpenChange, selectedCount, availableTag
                                     <p className="text-xs text-muted-foreground">Automatically updates library entries when installed addons are updated.</p>
                                 </div>
                                 <Select value={String(syncWithInstalled)} onValueChange={(v) => setSyncWithInstalled(v === 'no-change' ? 'no-change' : v === 'true')}>
-                                    <SelectTrigger className="bg-background w-32 shrink-0">
+                                    <SelectTrigger className="w-32 shrink-0">
                                         <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -216,7 +216,7 @@ export function BulkEditDialog({ open, onOpenChange, selectedCount, availableTag
                     </div>
                 )}
 
-                <DialogFooter className="px-5 pb-5 sm:px-6 sm:pb-6">
+                <DialogFooter className="border-t border-border/30 px-5 pb-5 pt-3 sm:px-6 sm:pb-6">
                     <Button variant="subtle" onClick={() => onOpenChange(false)} disabled={loading}>
                         Cancel
                     </Button>

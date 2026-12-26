@@ -93,6 +93,7 @@ export default defineConfig(({ mode }) => {
         // Without this, an unset NODE_ENV lets react-dom bundle its development build into production.
         define: {
             'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || mode),
+            'import.meta.env.VITE_DESIGN_CATALOG': JSON.stringify(env.VITE_DESIGN_CATALOG === '1' ? '1' : '0'),
             __BUILD_VERSION__: JSON.stringify(pkg.version),
             __BUILD_COMMIT__: JSON.stringify(buildCommit),
         },

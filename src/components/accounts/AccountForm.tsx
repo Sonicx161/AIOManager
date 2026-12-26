@@ -167,7 +167,7 @@ function EmojiPickerContent({ emojiSearch, onEmojiSearchChange, emoji, isLight, 
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="Search emojis..."
-            className="pl-9 h-9 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 rounded-lg"
+            className="pl-9 h-9 text-xs rounded-lg"
             value={emojiSearch}
             onChange={(e) => onEmojiSearchChange(e.target.value)}
             autoFocus
@@ -218,7 +218,7 @@ function AvatarUrlInput({ id, avatar, setAvatar }: { id?: string; avatar: string
         onChange={(e) => setAvatar(e.target.value)}
         readOnly={avatar.startsWith('data:')}
         placeholder="https://example.com/avatar.png"
-        className="flex h-10 w-full rounded-md border border-border/50 bg-background/50 px-3 py-2 text-sm text-ellipsis transition-[border,box-shadow] file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
+        className="surface-well flex h-10 w-full rounded-md px-3 py-2 text-sm text-ellipsis file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         autoComplete="off"
         spellCheck={false}
       />
@@ -818,7 +818,7 @@ export function AccountForm() {
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="My Account"
-          className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+          className="h-11"
           autoFocus
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -844,17 +844,17 @@ export function AccountForm() {
             value={emoji}
             onChange={(e) => setEmoji(e.target.value)}
             placeholder="👤"
-            className="bg-background/50 border-muted focus:bg-background transition-colors w-14 h-14 text-center text-2xl p-0 rounded-xl shadow-inner"
+            className="w-14 h-14 text-center text-2xl p-0 rounded-xl"
             maxLength={4}
           />
 
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant="subtle" size="icon" className="h-14 w-14 rounded-xl bg-background/50 border-muted hover:bg-muted/50 transition-[transform,opacity,box-shadow] shadow-sm">
+              <Button variant="subtle" size="icon" className="h-14 w-14 rounded-xl">
                 <Smile className="h-6 w-6 opacity-60" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-[320px] p-0 border-border/10 shadow-2xl overflow-hidden rounded-xl" align="start">
+            <PopoverContent className="w-[320px] p-0 overflow-hidden rounded-xl" align="start">
               <EmojiPickerContent
                 emojiSearch={emojiSearch}
                 onEmojiSearchChange={setEmojiSearch}
@@ -934,7 +934,9 @@ export function AccountForm() {
             >
               <span className={cn(
                 'flex h-11 w-11 items-center justify-center rounded-2xl border transition-colors',
-                'border-border/45 bg-background/60 text-muted-foreground group-hover:text-foreground'
+                p.id === 'hydra-outbound'
+                  ? 'border-neutral-800 bg-neutral-900'
+                  : 'border-border/45 bg-background/60 text-muted-foreground group-hover:text-foreground'
               )}>
                 <img src={p.logo} alt={p.name} loading="lazy" className="h-6 w-6 rounded" />
               </span>
@@ -1019,9 +1021,9 @@ export function AccountForm() {
 
       {!isEditing && mode === 'credentials' && (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-muted/40 p-1">
-            <button type="button" data-theme-part="tab" data-state={authIntent === 'login' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('login'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'login' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground')}>Sign In</button>
-            <button type="button" data-theme-part="tab" data-state={authIntent === 'signup' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('signup'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'signup' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground')}>Create Account</button>
+          <div className="grid grid-cols-2 gap-1 rounded-full surface-well p-1">
+            <button type="button" data-theme-part="tab" data-state={authIntent === 'login' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('login'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'login' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Sign In</button>
+            <button type="button" data-theme-part="tab" data-state={authIntent === 'signup' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('signup'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'signup' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Create Account</button>
           </div>
           <p className="text-xs text-muted-foreground px-1">
             {authIntent === 'login'
@@ -1048,7 +1050,7 @@ export function AccountForm() {
               </div>
             </div>
 
-            <div data-theme-part="panel" className="grid gap-3 rounded-xl border border-border/40 bg-background/50 p-3">
+            <div data-theme-part="panel" className="surface-well grid gap-3 rounded-xl p-3">
               <div className="space-y-2">
                 <Label htmlFor="oauth-email" className="text-xs font-medium text-muted-foreground uppercase">Stremio Email</Label>
                 <Input
@@ -1062,7 +1064,7 @@ export function AccountForm() {
                     setEmail(e.target.value)
                   }}
                   placeholder="your@email.com"
-                  className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+                  className="h-11"
                 />
               </div>
               <div className="space-y-2">
@@ -1080,7 +1082,7 @@ export function AccountForm() {
                     }
                   }}
                   placeholder="Optional, but recommended"
-                  className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+                  className="h-11"
                 />
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -1097,7 +1099,6 @@ export function AccountForm() {
                   variant="subtle"
                   onClick={() => handleSaveOAuthAccount(false)}
                   disabled={submitting || oauthSaving || !encryptionKey}
-                  className="rounded-xl font-semibold text-xs"
                 >
                   {isEditing ? 'Use OAuth token only' : 'Continue with OAuth only'}
                 </Button>
@@ -1141,7 +1142,7 @@ export function AccountForm() {
               onChange={(e) => setAuthKey(e.target.value)}
               placeholder={isExpiredSession ? 'Paste a fresh Stremio auth key' : isEditing ? '••••• (encrypted)' : 'Enter your Stremio auth key'}
               required={!isEditing || isExpiredSession}
-              className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+              className="h-11"
             />
             {isExpiredSession && (
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1218,7 +1219,7 @@ export function AccountForm() {
               placeholder="your@email.com"
               required={!isEditing}
               autoFocus
-              className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+              className="h-11"
             />
           </div>
 
@@ -1232,7 +1233,7 @@ export function AccountForm() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder={isExpiredSession ? 'Enter password to restore sync' : isEditing ? 'Leave blank to keep unchanged' : 'Enter your password'}
               required={!isEditing}
-              className="bg-background/50 border-muted focus:bg-background transition-colors h-11"
+              className="h-11"
             />
             {isExpiredSession && (
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1306,7 +1307,9 @@ export function AccountForm() {
             >
               <span className={cn(
                 'flex h-11 w-11 items-center justify-center rounded-2xl border transition-colors',
-                'border-border/45 bg-background/60 text-muted-foreground group-hover:text-foreground'
+                p.id === 'hydra-outbound'
+                  ? 'border-neutral-800 bg-neutral-900'
+                  : 'border-border/45 bg-background/60 text-muted-foreground group-hover:text-foreground'
               )}>
                 <img src={p.logo} alt={p.name} loading="lazy" className="h-6 w-6 rounded" />
               </span>
@@ -1387,7 +1390,16 @@ export function AccountForm() {
               </Button>
             </span>
             <DialogTitle className="min-w-0 flex-1 truncate text-left text-lg font-bold leading-tight tracking-tight">Connections</DialogTitle>
-            <span aria-hidden="true" className="h-11 w-11 shrink-0" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => requestClose()}
+              aria-label="Close connections"
+              className="h-11 w-11 shrink-0 rounded-full p-0"
+            >
+              <X className="h-4 w-4" />
+            </Button>
           </>
         ) : (
           <>
@@ -1466,7 +1478,7 @@ export function AccountForm() {
                 <PopoverTrigger asChild>
                   <span aria-hidden="true" tabIndex={-1} className="pointer-events-none absolute left-1/2 top-1/2 h-px w-px" />
                 </PopoverTrigger>
-                <PopoverContent className="w-[320px] p-0 border-border/10 shadow-2xl overflow-hidden rounded-xl" align="center">
+                <PopoverContent className="w-[320px] p-0 overflow-hidden rounded-xl" align="center">
                   {emojiPickerContent}
                 </PopoverContent>
               </Popover>
@@ -1518,7 +1530,7 @@ export function AccountForm() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My Account"
-              className="h-11 rounded-xl border-muted bg-background/50 text-center text-base font-semibold focus:bg-background"
+              className="h-11 rounded-xl text-center text-base font-semibold"
               maxLength={32}
             />
           </div>
@@ -1579,7 +1591,7 @@ export function AccountForm() {
                           if (/^#[0-9a-fA-F]{0,6}$/.test(val)) setAccentColor(val)
                         }}
                         placeholder={accentColor === 'none' ? 'None' : "#hexcode"}
-                        className="font-mono text-xs bg-background/50 border-muted focus:bg-background h-10 rounded-xl"
+                        className="font-mono text-xs h-10 rounded-xl"
                         disabled={accentColor === 'none'}
                       />
                     </div>
@@ -1753,7 +1765,7 @@ export function AccountForm() {
     return (
       <>
       <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose() }}>
-        <DialogContent ref={editSheetRef} tabIndex={-1} className="outline-none sm:max-w-2xl" hideClose>
+        <DialogContent ref={editSheetRef} tabIndex={-1} className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden p-0 outline-none sm:max-h-[92vh] sm:max-w-2xl" hideClose>
           <DialogBack active={editPage === 'connections' && editCanBack} onBack={editPageBack} />
           {/* Registered before the Connections content so its panel history stays deeper in the shared Alt stack. */}
           <DialogAltHistory
@@ -1763,7 +1775,7 @@ export function AccountForm() {
             onBack={editPageBack}
             onForward={editPageForward}
           />
-          {renderEditingView()}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{renderEditingView()}</div>
         </DialogContent>
       </Dialog>
       <DiscardChangesDialog
@@ -1779,8 +1791,8 @@ export function AccountForm() {
   return (
     <>
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose() }}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden sm:max-h-[88vh] sm:max-w-2xl">
+        <DialogHeader className="shrink-0 border-b border-border/30 pb-3 pr-12">
           <DialogTitle>
             {wizardStep === 'identity'
               ? 'Create Account'
@@ -1801,7 +1813,7 @@ export function AccountForm() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="mt-4">
+        <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
           {wizardStep === 'identity'
             ? renderIdentityStep()
             : wizardStep === 'connect-more'
@@ -1824,30 +1836,28 @@ export function AccountForm() {
           )
         )}
 
-        <DialogFooter className="mt-6 pt-2">
+        <DialogFooter className="mt-4 shrink-0 gap-2.5 border-t border-border/30 pt-3">
           {wizardStep === 'identity' ? (
             <>
-              <Button type="button" variant="subtle" onClick={handleClose} className="rounded-xl font-semibold text-xs">
+              <Button type="button" variant="subtle" onClick={handleClose}>
                 Cancel
               </Button>
               <Button
                 type="button"
                 onClick={handleIdentityNext}
                 disabled={!name.trim()}
-                className="rounded-xl font-bold text-xs px-8"
               >
                 Next
               </Button>
             </>
           ) : wizardStep === 'connect-more' ? (
             <>
-              <Button type="button" variant="subtle" onClick={handleClose} className="rounded-xl font-semibold text-xs">
+              <Button type="button" variant="subtle" onClick={handleClose}>
                 Cancel
               </Button>
               <Button
                 type="button"
                 onClick={handleClose}
-                className="rounded-xl font-bold text-xs px-8"
               >
                 Finish
               </Button>
@@ -1865,7 +1875,6 @@ export function AccountForm() {
                     setWizardStep('identity')
                   }
                 }}
-                className="rounded-xl font-semibold text-xs"
               >
                 Back
               </Button>
@@ -1875,7 +1884,6 @@ export function AccountForm() {
                   variant="subtle"
                   onClick={handleSkipLocal}
                   disabled={submitting}
-                  className="rounded-xl font-semibold text-xs"
                 >
                   Skip for Now
                 </Button>
@@ -1885,7 +1893,6 @@ export function AccountForm() {
                   type="button"
                   onClick={(e) => handleSubmit(e as unknown as React.FormEvent)}
                   disabled={submitting || !encryptionKey}
-                  className="rounded-xl font-bold text-xs px-8"
                 >
                   {submitting ? 'Adding...' : !encryptionKey ? 'Vault Locked' : authIntent === 'login' ? 'Connect' : 'Connect & Create'}
                 </Button>

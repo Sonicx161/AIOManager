@@ -1,6 +1,6 @@
-import { ExternalLink, Info, RefreshCw } from 'lucide-react'
+import { ExternalLink, Info } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { SectionCard, SectionRow, SectionRows, WorkspaceError, WorkspaceLoading } from './workspace/SectionCard'
 import { stremioPlanRows, type PremiumStatus } from '@/lib/stremio-premium'
 import type { NuvioMemberStatus } from '@/lib/nuvio-tier'
@@ -78,7 +78,7 @@ export function StremioMembershipCard({ premium, state, onRefresh }: {
     const planRows = stremioPlanRows(premium?.plan, formatPremiumUntil)
     const refresh = onRefresh && state !== 'not-primary' && state !== 'locked' ? (
         <Button variant="outline" size="sm" className="h-11 gap-1.5 text-xs sm:h-8" onClick={onRefresh} disabled={state === 'loading'}>
-            <RefreshCw className={cn('h-3.5 w-3.5', state === 'loading' && 'animate-spin')} />
+            <AnimatedRefreshIcon isRefreshing={state === 'loading'} className="h-3.5 w-3.5" />
             Refresh
         </Button>
     ) : null

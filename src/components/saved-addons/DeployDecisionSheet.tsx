@@ -20,7 +20,7 @@ function applyToRestLabel(q: Pick<DeployQuestion, 'index' | 'total' | 'remaining
 
 function CopyRow({ lead, name, label }: { lead: string; name: string; label: string | null }) {
   return (
-    <div className="flex items-center gap-2.5 rounded-xl border border-border/35 bg-background/70 px-2.5 py-2">
+    <div className="flex items-center gap-2.5 rounded-xl border border-border/35 surface-well px-2.5 py-2">
       <span className="w-[104px] flex-none text-[11px] font-semibold uppercase tracking-[0.02em] text-muted-foreground">{lead}</span>
       <span aria-hidden="true" className="flex h-[30px] w-[30px] flex-none items-center justify-center rounded-[9px] bg-primary/15 text-[13px] font-bold text-primary">
         {name.charAt(0).toUpperCase()}
@@ -50,7 +50,7 @@ function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnsw
   const remaining = question.total - question.index
   return (
     <>
-      <DialogHeader className="items-center px-5 pb-1 pt-6 text-center sm:px-6 sm:pr-6 sm:text-center">
+      <DialogHeader className="items-center px-5 pb-1 pt-6 text-center sm:px-6 sm:pr-12 sm:text-center">
         <div data-theme-part="badge" className="mb-3 flex h-[52px] w-[52px] items-center justify-center rounded-[15px] border border-warning/35 bg-warning/10 text-warning">
           <AlertTriangle className="h-6 w-6" aria-hidden="true" />
         </div>
@@ -60,7 +60,7 @@ function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnsw
         </DialogDescription>
       </DialogHeader>
       <div className="px-5 sm:px-6">
-        <div id={copiesId} data-theme-part="panel" className="mt-3.5 rounded-[14px] border border-border/40 bg-background/60 p-[11px] text-left">
+        <div id={copiesId} data-theme-part="panel" className="mt-3.5 rounded-[14px] border border-border/40 surface-well p-[11px] text-left">
           <div className="mb-2 ml-0.5 text-[11px] font-semibold text-muted-foreground">Copies</div>
           <div className="space-y-2">
             <CopyRow lead="On this account" name={question.addonName} label={question.existingLabel} />
@@ -81,7 +81,7 @@ function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnsw
             role="switch"
             aria-checked={applyToRest}
             onClick={() => onApplyToRestChange(!applyToRest)}
-            className="mt-2.5 flex min-h-12 w-full items-center gap-[11px] rounded-xl border border-border/40 bg-background/70 px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="mt-2.5 flex min-h-12 w-full items-center gap-[11px] rounded-xl border border-border/40 surface-well px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span aria-hidden="true" className={cn('relative h-6 w-10 flex-none rounded-full transition-colors', applyToRest ? 'bg-primary' : 'bg-muted-foreground/40')}>
               <i className={cn('absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white transition-[left]', applyToRest ? 'left-[19px]' : 'left-[3px]')} />
@@ -90,7 +90,7 @@ function DeployDecisionBody({ question, applyToRest, onApplyToRestChange, onAnsw
           </button>
         )}
       </div>
-      <div className="mt-3.5 grid grid-cols-2 gap-2.5 px-5 pb-4 sm:px-6">
+      <div className="mt-3.5 flex flex-col-reverse gap-2.5 px-5 pb-4 sm:flex-row sm:items-center sm:justify-end sm:px-6 [&_button]:h-11 [&_button]:w-full [&_button]:rounded-full sm:[&_button]:w-auto">
         <Button data-autofocus="true" className="h-11 rounded-full" ripple={false} onClick={() => onAnswer({ choice: 'keep', applyToRest })}>
           Keep both
         </Button>

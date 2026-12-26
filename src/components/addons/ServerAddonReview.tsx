@@ -73,7 +73,7 @@ export function ServerAddonReview({ accountId }: { accountId: string }) {
     const count = review.names.length
     return (
         <>
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/40 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground" data-testid="server-addon-review-notice">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/40 surface-well px-3 py-1.5 text-xs text-muted-foreground" data-testid="server-addon-review-notice">
                 <span>
                     {count === 1 ? '1 addon from your account needs review.' : `${count} addons from your account need review.`}
                 </span>
@@ -99,7 +99,7 @@ export function ServerAddonReview({ accountId }: { accountId: string }) {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="min-h-0 space-y-1 overflow-y-auto rounded-xl border border-border/40 bg-muted/20 p-2" role="group" aria-label="Addons to keep">
+                    <div className="min-h-0 space-y-1 overflow-y-auto rounded-xl border border-border/40 surface-well p-2" role="group" aria-label="Addons to keep">
                         {review.names.map((name, index) => {
                             const id = `${ids}-${index}`
                             return (

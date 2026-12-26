@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { Heart, Loader2, Minus, RefreshCw, Search, Users } from 'lucide-react'
+import { Heart, Minus, RefreshCw, Search, Users } from 'lucide-react'
+import { RoundSpinner } from '@/components/ui/AnimatedIcons'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useUIStore } from '@/store/uiStore'
@@ -545,7 +546,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
                     {line}
                 </span>
                 {view.busy
-                    ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+                    ? <RoundSpinner className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     : view.allAbsent
                         ? <Minus className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                         : heartGlyph(view.heart, false)}
@@ -609,7 +610,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
                     </div>
                     <span className="flex-1 text-left truncate font-semibold">Everyone</span>
                     {everyone.busy
-                        ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+                        ? <RoundSpinner className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                         : heartGlyph(everyone.heart, false)}
                 </div>
                 <div className="my-1 border-t border-border/40" />
@@ -630,7 +631,12 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
             ? 'bg-white text-black hover:bg-white/90 shadow'
             : 'border border-white/20 bg-white/10 text-white hover:bg-white/20')
 
-    const heartGlyphTrigger = singleWorking ? <Loader2 className="animate-spin" /> : <Heart {...(faved ? { fill: HEART_FILL, stroke: HEART_FILL } : {})} />
+    const heartGlyphTrigger = (
+        <span className="relative inline-flex h-5 w-5 items-center justify-center">
+            <Heart {...(faved ? { fill: HEART_FILL, stroke: HEART_FILL } : {})} />
+            {singleWorking && <RoundSpinner className="absolute inset-0 h-5 w-5" />}
+        </span>
+    )
     const heartButton = (
         <Button
             ref={buttonRef}

@@ -43,7 +43,7 @@ export function NotificationsSection() {
                                 emptyLabel="Choose an account"
                                 ariaLabel="Autopilot webhooks account"
                                 // Capped so a long account name truncates instead of the row label.
-                                buttonClassName="inline-flex h-8 max-w-[11rem] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-border/40 bg-muted/30 px-3 text-xs font-medium shadow-sm transition-colors hover:bg-muted/50 hover:text-foreground sm:max-w-[14rem]"
+                                buttonClassName="surface-raised hover:brightness-110 transition-[filter,background-color] inline-flex h-8 max-w-[11rem] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-border/40 px-3 text-xs font-medium shadow-sm hover:text-foreground sm:max-w-[14rem]"
                             />
                         )}
                 />

@@ -27,12 +27,12 @@ export function DiscardChangesDialog({
 }: DiscardChangesDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent hideClose className="max-w-sm gap-0 p-0">
-        <DialogHeader className="px-6 pb-5 pt-7 text-center">
+      <DialogContent hideClose className="flex max-h-[88vh] max-w-sm flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="pr-12 px-6 pb-5 pt-7 text-center">
           <DialogTitle className="text-xl tracking-tight">{title}</DialogTitle>
           <DialogDescription className="text-pretty text-sm leading-6">{description}</DialogDescription>
         </DialogHeader>
-        <DialogFooter className="grid grid-cols-2 gap-3 px-4 pb-4 pt-0">
+        <DialogFooter className="px-4 pb-4 pt-0">
           <Button
             variant="subtle"
             data-autofocus="true"

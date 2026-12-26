@@ -48,6 +48,40 @@ function connectionStatusPriority(input: ConnectionGroupInput): number {
 
 export type ConnectionStatusTone = 'success' | 'warning' | 'destructive' | 'muted'
 
+/** Maria's state-tone name for the same four tones the rows render. */
+export type ConnectionStateTone = ConnectionStatusTone
+
+const STATUS_DETAIL: Record<ConnectionStatus, string> = {
+    active: 'Syncing normally.',
+    error: 'The last sync failed. Open the connection to see details and retry.',
+    expired: 'The session expired. Sign in again to keep syncing.',
+    degraded: 'Some requests failed. Open the connection to review the last error.',
+    pending: 'Waiting for the first sync to finish.',
+}
+
+/** The full sentence behind a row's short label; the row tooltip carries it. */
+export function connectionStateDetail(input: ConnectionGroupInput): string {
+    if (input.enabled === false) return 'Sync is paused for this connection. Turn it back on to resume.'
+    if (input.needsSignIn) return 'Sign in again to keep this connection syncing.'
+    return input.status ? STATUS_DETAIL[input.status] : 'Status unknown. Open the connection to check it.'
+}
+
+export interface ConnectionStateSummary {
+    group: ConnectionGroupKey
+    label: string
+    tone: ConnectionStateTone
+    detail: string
+}
+
+export function connectionStateSummary(input: ConnectionGroupInput): ConnectionStateSummary {
+    return {
+        group: connectionGroupKey(input),
+        label: connectionStatusLabel(input),
+        tone: connectionStatusTone(input),
+        detail: connectionStateDetail(input),
+    }
+}
+
 export function connectionStatusLabel(input: ConnectionGroupInput): string {
     if (input.enabled === false) return 'Paused'
     if (input.needsSignIn) return 'Needs sign-in'

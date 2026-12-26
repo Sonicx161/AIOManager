@@ -402,9 +402,9 @@ export function RuleDialog({
         <>
             <Dialog open={open} onOpenChange={(nextOpen) => { if (isSaving && !nextOpen) return; onOpenChange(nextOpen) }}>
                 <DialogContent
-                    className='!grid-cols-none !gap-0 !p-0 flex flex-col overflow-hidden !h-[92vh] !max-h-[92vh] rounded-t-3xl sm:!h-auto sm:!max-w-2xl sm:!max-h-[92vh] text-card-foreground'
+                    className='!grid-cols-none !gap-0 !p-0 flex flex-col overflow-hidden !h-[88vh] !max-h-[88vh] rounded-t-3xl sm:!h-auto sm:!max-w-2xl sm:!max-h-[88vh] text-card-foreground'
                 >
-                    <div className="shrink-0 bg-card px-4 pb-3 pt-1 sm:px-8 sm:pb-5 sm:pt-3">
+                    <div className="shrink-0 border-b border-border/30 px-4 pb-3 pt-1 sm:px-8 sm:pb-5 sm:pt-3">
                         <DialogTitle className="flex items-center gap-2 min-w-0">
                             {editingRuleId
                                 ? <><Pencil className="w-5 h-5 text-primary" /> Edit Priority Chain</>
@@ -425,7 +425,7 @@ export function RuleDialog({
                                     placeholder="e.g. My Primary Movies"
                                     value={ruleName}
                                     onChange={(e) => setRuleName(e.target.value)}
-                                    className="bg-muted/30 border-border rounded-xl"
+                                    className="surface-well border-border rounded-xl"
                                 />
                             </div>
 
@@ -464,12 +464,12 @@ export function RuleDialog({
                                 variant="ghost"
                                 size="sm"
                                 onClick={addToChain}
-                                className="w-full bg-muted/30 border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-12 rounded-2xl gap-2 mt-3"
+                                className="w-full surface-well border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-12 rounded-2xl gap-2 mt-3"
                             >
                                 <Plus className="w-4 h-4" /> Add Fallback Tier
                             </Button>
 
-                            <div data-theme-part="panel" className="bg-muted/20 border border-border/40 rounded-2xl p-4 space-y-3">
+                            <div data-theme-part="panel" className="surface-well rounded-2xl p-4 space-y-3">
                                 <div className="space-y-0.5">
                                     <label className="text-xs font-medium text-muted-foreground uppercase">Custom Health Checks (Optional)</label>
                                     <p className="text-xs text-muted-foreground/60">Watch a provider your addons depend on, like TorBox's API. When it goes down, the addons associated with it are skipped. Use the provider's API URL. Do not use your addon URLs.</p>
@@ -481,7 +481,7 @@ export function RuleDialog({
                                         <p className="text-xs leading-relaxed text-foreground/80 flex-1 pt-0.5">
                                             Saved before a recent fix, this check's scope may have been widened to all addons. Review the addons it applies to.
                                         </p>
-                                        <Button size="sm" variant="outline" className="h-7 px-3 text-xs shrink-0" onClick={focusFirstEmptyScopeCheck}>
+                                        <Button size="sm" variant="outline" className="phone-target h-7 px-3 text-xs shrink-0" onClick={focusFirstEmptyScopeCheck}>
                                             Review
                                         </Button>
                                     </div>
@@ -496,7 +496,7 @@ export function RuleDialog({
                                         <Button
                                             size="sm"
                                             variant="outline"
-                                            className="h-7 px-3 text-xs shrink-0"
+                                            className="phone-target h-7 px-3 text-xs shrink-0"
                                             onClick={() => setDismissedBackupRuleIds(prev => prev.filter(id => id !== editingRuleId))}
                                         >
                                             Review
@@ -558,7 +558,7 @@ export function RuleDialog({
                                                 if (el) checkRowRefs.current.set(index, el)
                                                 else checkRowRefs.current.delete(index)
                                             }}
-                                            className="rounded-xl border border-border/40 bg-muted/10 p-3 space-y-2"
+                                            className="rounded-xl border border-border/40 surface-well p-3 space-y-2"
                                             data-theme-part="panel"
                                         >
                                             <div className="flex gap-2 items-center">
@@ -627,7 +627,7 @@ export function RuleDialog({
                                                 {isExpanded && (
                                                     <div className="space-y-1.5">
                                                         {check.appliesTo.length === 0 ? (
-                                                            <p className="text-xs text-muted-foreground/70 px-3 py-2 bg-muted/30 rounded-xl">
+                                                            <p className="text-xs text-muted-foreground/70 px-3 py-2 surface-well rounded-xl">
                                                                 All addons in chain (not recommended unless all share the same provider)
                                                             </p>
                                                         ) : (
@@ -637,7 +637,7 @@ export function RuleDialog({
                                                                 const addonLogo = addon?.metadata?.customLogo || addon?.manifest.logo
                                                                 const isStale = staleUrls.includes(addonUrl)
                                                                 return (
-                                                                    <div data-theme-tone="status" key={addonUrl} data-theme-part="panel" className={`rounded-xl px-3 py-2 flex items-center gap-2 ${isStale ? 'border border-warning/25 bg-warning/[0.08]' : 'bg-muted/30'}`}>
+                                                                    <div data-theme-tone="status" key={addonUrl} data-theme-part="panel" className={`rounded-xl px-3 py-2 flex items-center gap-2 ${isStale ? 'border border-warning/25 bg-warning/[0.08]' : 'surface-well'}`}>
                                                                         <AddonIcon
                                                                             name={addonName}
                                                                             logo={addonLogo}
@@ -752,7 +752,7 @@ export function RuleDialog({
                                                                 key={`add-${index}-${check.appliesTo.join(',')}`}
                                                                 onValueChange={(val) => toggleAddonForCheck(index, val)}
                                                             >
-                                                                <SelectTrigger className="w-full bg-muted/30 border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-9 rounded-xl gap-2 font-normal">
+                                                                <SelectTrigger className="w-full border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-9 rounded-xl gap-2 font-normal">
                                                                     <Plus className="w-3.5 h-3.5" />
                                                                     <SelectValue placeholder="Add addon from chain" />
                                                                 </SelectTrigger>
@@ -791,21 +791,21 @@ export function RuleDialog({
                                         variant="ghost"
                                         size="sm"
                                         onClick={addCustomCheck}
-                                        className="w-full bg-muted/30 border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-9 rounded-xl gap-2"
+                                        className="w-full surface-well border border-dashed border-border/40 hover:bg-muted/50 text-foreground/60 hover:text-foreground h-9 rounded-xl gap-2"
                                     >
                                         <Plus className="w-3.5 h-3.5" /> Add URL
                                     </Button>
                                 )}
                             </div>
 
-                            <div data-theme-part="panel" className="bg-muted/20 border border-border/40 rounded-2xl p-4 space-y-3">
+                            <div data-theme-part="panel" className="surface-well rounded-2xl p-4 space-y-3">
                                 <label className="text-xs font-medium text-muted-foreground uppercase">Notifications</label>
 
                                 <Select
                                     value={ruleNotifyMode}
                                     onValueChange={(val: 'default' | 'custom' | 'off') => setRuleNotifyMode(val)}
                                 >
-                                    <SelectTrigger className="bg-muted/30 border-border rounded-xl">
+                                    <SelectTrigger className="border-border rounded-xl">
                                         <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -832,7 +832,7 @@ export function RuleDialog({
                                             step={1}
                                             value={cooldownMinutes}
                                             onChange={(e) => setCooldownMinutes(e.target.value)}
-                                            className="bg-muted/30 border-border rounded-xl"
+                                            className="surface-well border-border rounded-xl"
                                         />
                                     </div>
                                 )}
@@ -876,7 +876,7 @@ export function RuleDialog({
                                             placeholder="Autopilot triggered for {{rule}} on {{account}}: {{primary}} → {{backup}}"
                                             value={ruleMessageTemplate}
                                             onChange={(e) => setRuleMessageTemplate(e.target.value)}
-                                            className="bg-muted/30 border-border rounded-xl min-h-[60px] resize-none"
+                                            className="surface-well border-border rounded-xl min-h-[60px] resize-none"
                                         />
                                     </div>
                                 )}
@@ -885,14 +885,14 @@ export function RuleDialog({
                         </div>
                     </div>
 
-                    <div className="shrink-0 bg-card px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-8">
-                        <div className="flex justify-end gap-3 [&_button]:h-11 [&_button]:rounded-full [&_button]:px-5">
-                            <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isSaving}>
+                    <div className="shrink-0 border-t border-border/30 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-8">
+                        <div className="flex items-end justify-end gap-3 [&_button]:h-11 [&_button]:rounded-full [&_button]:px-5">
+                            <Button variant="subtle" onClick={() => onOpenChange(false)} disabled={isSaving}>
                                 Cancel
                             </Button>
                             <Button
                                 size="sm"
-                                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold"
+                                className="font-bold"
                                 onClick={handleSaveRule}
                                 disabled={chain.filter(u => !!u).length < 2 || isSaving}
                             >

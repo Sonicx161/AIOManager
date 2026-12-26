@@ -35,7 +35,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { isAddonConnection, type Connection } from '@/types/connection'
 import type { Account } from '@/types/account'
 import type { HydraDriverConfig } from '@/types/provider'
-import { RefreshCw, Plus, Zap, Link2, Key, ChevronRight, Users, History, AlertTriangle } from 'lucide-react'
+import { Plus, Zap, Link2, Key, ChevronRight, Users, History, AlertTriangle } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import { countActiveConnections } from './connection-state'
 import { cn } from '@/lib/utils'
@@ -63,7 +64,7 @@ function EditPanelFallback() {
     return (
         <div className="space-y-4" aria-busy="true">
             <div data-theme-part="skeleton" className="h-12 w-36 animate-pulse rounded-xl bg-muted/40" />
-            <div data-theme-part="skeleton" className="h-[420px] w-full animate-pulse rounded-2xl bg-muted/30" />
+            <div data-theme-part="skeleton" className="h-[420px] w-full animate-pulse rounded-2xl surface-well" />
         </div>
     )
 }
@@ -512,33 +513,6 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
         if (!wasPanelOpen.current && panelOpen) panelRef.current?.focus({ preventScroll: true })
         wasPanelOpen.current = panelOpen
     }, [panelOpen])
-    // Sheet-only phone polish: the tab strip is its own scrollable row, so keep the
-    // active tab scrolled into view and fade only the edges that hide more tabs.
-    // Desktop lays the strip and the actions on one line inside the fixed-width
-    // dialog and never overflows, so the fades never mount there.
-    const sheetTabListRef = useRef<HTMLDivElement>(null)
-    const [tabFades, setTabFades] = useState({ left: false, right: false })
-    const updateTabFades = useCallback(() => {
-        const el = sheetTabListRef.current
-        if (!el) return
-        const left = el.scrollLeft > 1
-        const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
-        setTabFades(prev => (prev.left === left && prev.right === right) ? prev : { left, right })
-    }, [])
-    useEffect(() => {
-        const el = sheetTabListRef.current
-        if (!el) return
-        const active = el.querySelector<HTMLElement>('[role=tab][data-state=active]')
-        if (active) {
-            const target = active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2
-            el.scrollTo({ left: Math.max(0, Math.min(target, el.scrollWidth - el.clientWidth)) })
-        }
-        updateTabFades()
-    }, [subTab, updateTabFades])
-    useEffect(() => {
-        window.addEventListener('resize', updateTabFades)
-        return () => window.removeEventListener('resize', updateTabFades)
-    }, [updateTabFades])
     const hasAny = resolvedConnections.length > 0 || subscribers.length > 0
     const hasApiKeyTab = !!statusAccount?.apiKey
     // Media-server connections never take addon pushes (isAddonConnection excludes jellyfin),
@@ -558,7 +532,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                             disabled={!!isSyncing}
                             aria-disabled={syncBlockedReason ? true : undefined}
                         >
-                            <RefreshCw className={cn('h-3.5 w-3.5', isSyncing && 'animate-spin')} />
+                            <AnimatedRefreshIcon isRefreshing={!!isSyncing} className="h-3.5 w-3.5" />
                             {isSyncing ? 'Syncing...' : 'Sync'}
                         </Button>
                     </Tooltip>
@@ -584,7 +558,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                             aria-disabled={syncBlockedReason ? true : undefined}
                             aria-label={isSyncing ? 'Syncing connections' : 'Sync connections'}
                         >
-                            <RefreshCw className={cn('h-4 w-4', isSyncing && 'animate-spin')} />
+                            <AnimatedRefreshIcon isRefreshing={!!isSyncing} className="h-4 w-4" />
                         </Button>
                     </Tooltip>
                     <Button
@@ -696,8 +670,8 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                                     <span className="text-xs font-medium tabular-nums text-muted-foreground/60">{group.items.length}</span>
                                 </div>
                                 {notice && (
-                                    <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning">
-                                        <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                    <div role="status" className="flex items-start gap-2 px-1 text-xs leading-relaxed text-muted-foreground">
+                                        <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
                                         <span>{notice}</span>
                                     </div>
                                 )}
@@ -830,15 +804,13 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                 <div ref={listRef} tabIndex={-1} className="outline-none">
                 {variant === 'sheet' ? (
                 <Tabs value={subTab} onValueChange={value => { if (!personSaving) setSubTab(value) }} className="min-w-0">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                        <div className="relative min-w-0 flex-1">
-                            <TabsList ref={sheetTabListRef} onScroll={updateTabFades} aria-label="Connection tools" className="w-full min-w-0 flex-nowrap overflow-x-auto rounded-xl border-0 bg-muted/25 p-1 shadow-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_[role=tab]]:px-3 [&_[role=tab]]:text-xs">
+                    <div className="flex flex-col gap-2">
+                        <div className="relative min-w-0">
+                            <TabsList aria-label="Connection tools" className="w-full min-w-0 sm:flex-nowrap sm:overflow-x-auto [&_[role=tab]]:px-3">
                                 {connectionTabTriggers}
                             </TabsList>
-                            {tabFades.left && <div aria-hidden="true" data-connection-tabs-fade="left" className="pointer-events-none absolute inset-y-0 left-0 hidden w-7 bg-gradient-to-r from-card to-transparent max-sm:block rounded-l-xl" />}
-                            {tabFades.right && <div aria-hidden="true" data-connection-tabs-fade="right" className="pointer-events-none absolute inset-y-0 right-0 hidden w-7 bg-gradient-to-l from-card to-transparent max-sm:block rounded-r-xl" />}
                         </div>
-                        <div className="ml-auto flex shrink-0 items-center gap-2 max-sm:self-end">{subTab === 'connections' && sheetConnectionActions}</div>
+                        <div className="flex shrink-0 items-center justify-end gap-2">{subTab === 'connections' && sheetConnectionActions}</div>
                     </div>
                     <div className="mt-3 [&>[data-theme-part=tab-panel]]:mt-0">{connectionPanels}</div>
                 </Tabs>
@@ -894,7 +866,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
                                 </button>
                             ))}
 
-                        <div data-theme-part="panel" className="rounded-2xl border border-border/30 bg-muted/20 p-4 text-xs text-muted-foreground sm:col-span-2">
+                        <div data-theme-part="panel" className="rounded-2xl border border-border/30 surface-well p-4 text-xs text-muted-foreground sm:col-span-2">
                             <p className="font-medium text-foreground">Apps connect to you automatically</p>
                             <p className="mt-1 leading-relaxed">Apps such as Odin pull your addons using your AIOManager URL and account API key through the Hydra API. They appear in your <span className="font-medium text-foreground">connections list</span> after they sync. Find your API key on the API Key tab.</p>
                         </div>

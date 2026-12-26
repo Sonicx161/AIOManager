@@ -262,7 +262,7 @@ export function BulkSaveDialog({
     return (
         <Dialog open={open} onOpenChange={(_val) => !saving && handleClose()}>
             <DialogContent className="max-h-[92vh] sm:max-w-3xl gap-0 overflow-hidden p-0 flex flex-col">
-                <DialogHeader className="p-5 pb-2 pr-14 sm:pr-5 shrink-0">
+                <DialogHeader className="border-b border-border/30 p-5 pb-3 pr-12 sm:pr-12 shrink-0">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div className="min-w-0 space-y-1">
                             <DialogTitle className="text-2xl tracking-tight">{title || 'Save Addons to Library'}</DialogTitle>
@@ -271,11 +271,11 @@ export function BulkSaveDialog({
                             </DialogDescription>
                         </div>
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <span data-theme-part="badge" className="rounded-full border border-border/40 bg-background/70 px-2.5 py-1 font-semibold tabular-nums">
+                            <span data-theme-part="badge" className="surface-pill rounded-full px-2.5 py-1 font-semibold tabular-nums">
                                 {filteredAddons.length} saving
                             </span>
                             {internalAddonsCount > 0 && (
-                                <span data-theme-part="badge" className="rounded-full border border-border/40 bg-background/70 px-2.5 py-1 font-semibold tabular-nums">
+                                <span data-theme-part="badge" className="surface-pill rounded-full px-2.5 py-1 font-semibold tabular-nums">
                                     {internalAddonsCount} internal
                                 </span>
                             )}
@@ -283,12 +283,12 @@ export function BulkSaveDialog({
                     </div>
                 </DialogHeader>
 
-                <div className="grid min-h-0 gap-4 overflow-y-auto p-5 lg:grid-cols-[minmax(0,1fr)_15rem]">
+                <div className="surface-well mx-3 mt-3 grid min-h-0 gap-4 overflow-y-auto rounded-[1.35rem] p-4 sm:mx-4 sm:mt-4 lg:grid-cols-[minmax(0,1fr)_15rem]">
                     <div className="space-y-4">
                         <section data-theme-part="panel" className="rounded-[1.35rem] border border-border/40 bg-card/70 p-4">
                             <div className="mb-3 flex items-center justify-between gap-3">
                                 <div className="flex items-center gap-2">
-                                    <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-primary/20 bg-primary/12 text-primary">
+                                    <span className="text-primary">
                                         <Library className="h-4 w-4" />
                                     </span>
                                     <div>
@@ -324,11 +324,10 @@ export function BulkSaveDialog({
                                     onChange={(e) => setNewProfileName(e.target.value)}
                                     placeholder="New profile name"
                                     autoFocus
-                                    className="bg-background/70"
                                 />
                             ) : (
                                 <Select value={saveProfileId} onValueChange={setSaveProfileId}>
-                                    <SelectTrigger className="bg-background/70">
+                                    <SelectTrigger>
                                         <SelectValue placeholder="Select a profile" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -345,7 +344,7 @@ export function BulkSaveDialog({
 
                         <section data-theme-part="panel" className="rounded-[1.35rem] border border-border/40 bg-card/70 p-4">
                             <div className="mb-3 flex items-center gap-2">
-                                <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-border/40 bg-muted/35 text-muted-foreground">
+                                <span className="text-muted-foreground">
                                     <Tags className="h-4 w-4" />
                                 </span>
                                 <div>
@@ -380,10 +379,10 @@ export function BulkSaveDialog({
                                         onClick={() => setSaveMode(option.value)}
                                         onKeyDown={(e) => handleSaveModeKeyDown(e, index)}
                                         className={cn(
-                                            "rounded-2xl border p-3 text-left transition-[background,border-color,box-shadow]",
+                                            "rounded-2xl p-3 text-left",
                                             saveMode === option.value
-                                                ? "border-primary/30 bg-primary/12 shadow-sm"
-                                                : "border-border/35 bg-background/55 hover:border-primary/25 hover:bg-muted/30",
+                                                ? "[--rx-fill:hsl(var(--primary)/0.12)] ring-1 ring-primary/30"
+                                                : "surface-card",
                                         )}
                                     >
                                         <span className="flex items-center gap-2 text-sm font-semibold">
@@ -400,7 +399,7 @@ export function BulkSaveDialog({
                     </div>
 
                     <aside className="space-y-3">
-                        <div data-theme-part="panel" className="rounded-[1.35rem] border border-border/40 bg-background/55 p-4">
+                        <div data-theme-part="panel" className="rounded-[1.35rem] border border-border/40 bg-card/70 p-4">
                             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Save Summary</p>
                             <div className="mt-3 space-y-2 text-sm">
                                 <div className="flex justify-between gap-2">
@@ -418,7 +417,7 @@ export function BulkSaveDialog({
                             </div>
                         </div>
 
-                        <div className="rounded-[1.35rem] border border-dashed border-border/45 bg-muted/20 p-4">
+                        <div data-theme-part="panel" className="surface-well rounded-[1.35rem] p-4">
                             <div className="flex items-start gap-3">
                                 <Checkbox
                                     id="exclude-internal"
@@ -443,7 +442,7 @@ export function BulkSaveDialog({
                     </aside>
                 </div>
 
-                <DialogFooter className="grid grid-cols-2 gap-3 px-5 pb-5 pt-2 shrink-0">
+                <DialogFooter className="gap-2.5 border-t border-border/30 px-5 pb-5 pt-3 shrink-0">
                     <Button variant="subtle" onClick={handleClose} disabled={saving}>
                         Cancel
                     </Button>

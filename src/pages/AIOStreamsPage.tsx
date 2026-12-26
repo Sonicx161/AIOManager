@@ -49,13 +49,11 @@ import { PopoverFacts, VaultLockedNotice, WorkspaceAction, WorkspaceError, Works
 import { aiostreamsInstallUrl } from '@/components/providers/workspace/workspace-model'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
 import {
-    ArrowLeft, Loader2, ExternalLink,
-    Eye, ArrowRightLeft,
-    RefreshCw, Pencil,
-    Tv, Users,
-    Link2, Server, Layers,
+    ArrowLeft, Loader2, ExternalLink, Eye, ArrowRightLeft,
+    Pencil, Tv, Users, Link2, Server, Layers,
     GitCompare,
 } from 'lucide-react'
+import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 
 type Section = 'overview' | 'addons-services' | 'users' | 'sync' | 'diff'
 
@@ -377,7 +375,7 @@ export function AIOStreamsPage() {
                                         ...(refreshError ? [{ label: 'Last error', value: refreshError, tone: 'destructive' as const }] : []),
                                     ]} />
                                     <Button size="sm" variant="outline" className="h-9 w-full text-xs" data-close-popover onClick={handleRefresh} disabled={loading}>
-                                        <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                                        <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                                         Refresh
                                     </Button>
                                 </WorkspaceStatusPill>
@@ -385,7 +383,7 @@ export function AIOStreamsPage() {
                             identity={[maskedBase, version, maskedAccount].filter(Boolean).join(' · ')}
                             actions={<>
                                 <WorkspaceAction onClick={handleRefresh} disabled={loading}>
-                                    <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+                                    <AnimatedRefreshIcon isRefreshing={loading} className="h-3.5 w-3.5" />
                                     Refresh
                                 </WorkspaceAction>
                                 {configureUrl && (

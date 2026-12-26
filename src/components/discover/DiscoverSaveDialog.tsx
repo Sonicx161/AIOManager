@@ -70,7 +70,7 @@ export function DiscoverSaveDialog({ addon, open, onOpenChange, saving, onSave }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader>
+        <DialogHeader className="pr-12">
           <DialogTitle>Save to Library</DialogTitle>
           <DialogDescription>Save this addon and choose where it lives in your library.</DialogDescription>
         </DialogHeader>

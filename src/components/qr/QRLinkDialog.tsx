@@ -161,7 +161,7 @@ export function QRLinkDialog({
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent hideClose className="max-w-md gap-0 overflow-hidden p-0">
-                <DialogHeader className="items-center px-6 pb-2 pt-7 text-center">
+                <DialogHeader className="pr-12 items-center px-6 pb-2 pt-7 text-center">
                     <DialogTitle className="text-xl tracking-tight">{title}</DialogTitle>
                     {description && (
                         <DialogDescription className="max-w-sm text-pretty text-sm leading-6">
@@ -212,7 +212,7 @@ export function QRLinkDialog({
                                 <img src={session.qrImage} alt="Login QR code" className="h-48 w-48" />
                             </div>
                             <p className="max-w-full break-all px-2 text-center font-mono text-lg font-bold tracking-[0.2em]">{session.code}</p>
-                            <div data-theme-part="field" className="flex w-full items-start gap-2 rounded-xl border border-border/40 bg-muted/30 px-3 py-2">
+                            <div data-theme-part="field" className="flex w-full items-start gap-2 rounded-xl border border-border/40 surface-well px-3 py-2">
                                 <span className="min-w-0 flex-1 break-all font-mono text-xs leading-relaxed text-muted-foreground">
                                     {session.link}
                                 </span>
@@ -233,7 +233,7 @@ export function QRLinkDialog({
                     type="button"
                     onClick={requestClose}
                     aria-label="Close dialog"
-                    className="absolute right-4 top-4 flex items-center justify-center rounded-full bg-muted/30 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    className="absolute right-4 top-4 flex items-center justify-center rounded-full surface-well text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 >
                     <X className="h-3.5 w-3.5" />
                     <span className="sr-only">Close</span>
