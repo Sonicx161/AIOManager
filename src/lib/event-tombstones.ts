@@ -1,8 +1,23 @@
 // Per-identity tombstones. A tombstone hides events at or before its deletion; a newer
 // event_ts supersedes it (genuine re-watch). Timestamp-less events count as stale.
 
+// Only a safe positive integer stamp is a tombstone; poison values are dropped, never coerced.
+export function validTombstoneTs(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+// Drops every poison entry so a corrupted persisted map self-heals on load.
+export function sanitizeTombstoneMap(map: Record<string, unknown> | null | undefined): Record<string, number> {
+    const out: Record<string, number> = {}
+    for (const [k, raw] of Object.entries(map || {})) {
+        const ts = validTombstoneTs(raw)
+        if (ts !== undefined) out[k] = ts
+    }
+    return out
+}
+
 export function isIdentityDeleted(identityKey: string, tombstones: Record<string, number>, eventTs?: number): boolean {
-    const deletedAt = tombstones[identityKey]
+    const deletedAt = validTombstoneTs(tombstones[identityKey])
     if (deletedAt === undefined) return false
     // Undated events can't prove a newer re-watch, so their tombstone is absolute.
     return eventTs === undefined || !Number.isFinite(eventTs) || eventTs <= deletedAt
@@ -12,9 +27,12 @@ export function isIdentityDeleted(identityKey: string, tombstones: Record<string
 // local state, and the push path folds local tombstones into the last-pulled cloud map so
 // serialising the local map wholesale can never overwrite fresher cloud deletes.
 export function mergeDeletedEventMaps(local: Record<string, number>, remote: Record<string, number>): Record<string, number> {
-    const merged: Record<string, number> = { ...remote }
-    for (const [key, ts] of Object.entries(local)) {
-        if (!(key in merged) || ts > merged[key]) merged[key] = ts
+    const merged: Record<string, number> = {}
+    for (const src of [remote, local]) {
+        for (const [key, raw] of Object.entries(src || {})) {
+            const ts = validTombstoneTs(raw)
+            if (ts !== undefined && (!(key in merged) || ts > merged[key])) merged[key] = ts
+        }
     }
     return merged
 }
@@ -99,6 +117,32 @@ export function mergeWatchEventsById<T extends object>(events: readonly T[]): T[
     }
     // Stable id order: the merge result must not depend on arrival order.
     return Array.from(merged.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, event]) => event)
+}
+
+export interface WatchPullMerge<T extends object> {
+    events: T[]
+    deletedEventKeys: Record<string, number>
+    snapshot: Record<string, unknown>
+}
+
+// Await the local IndexedDB load before reading local events, so a pull that
+// lands first can never merge (and then persist) without local-only events.
+export async function mergeRemoteWatchPull<T extends object>(input: {
+    loadLocal: () => Promise<void>
+    getLocal: () => { events: readonly T[]; deletedEventKeys: Record<string, number>; snapshot: Record<string, unknown> }
+    remoteEvents: readonly T[]
+    remoteDeleted: Record<string, number>
+    remoteSnapshot?: Record<string, unknown>
+}): Promise<WatchPullMerge<T>> {
+    await input.loadLocal()
+    const local = input.getLocal()
+    const events = mergeWatchEventsById([...input.remoteEvents, ...local.events])
+        .sort((a, b) => (Number((b as { event_ts?: unknown }).event_ts) || 0) - (Number((a as { event_ts?: unknown }).event_ts) || 0))
+    return {
+        events,
+        deletedEventKeys: mergeDeletedEventMaps(local.deletedEventKeys, input.remoteDeleted),
+        snapshot: { ...(input.remoteSnapshot ?? {}), ...local.snapshot },
+    }
 }
 
 export function mergeBackfillDuplicates<T extends { id: string }>(events: T[]): T[] {

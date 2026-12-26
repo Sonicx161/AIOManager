@@ -190,7 +190,7 @@ function BackupSectionRow({ section, isSelected, onToggle }: {
 }
 
 function applySectionFilter(data: Record<string, unknown>, sections: Set<string>): void {
-    if (!sections.has('accounts')) { delete data.accounts; delete data.deletedAccounts; delete data.restoredAccounts; delete data.manifests; delete data.apiKeys; delete data.watchEvents; delete data.watchSnapshot }
+    if (!sections.has('accounts')) { delete data.accounts; delete data.deletedAccounts; delete data.restoredAccounts; delete data.manifests; delete data.apiKeys; delete data.watchEvents; delete data.watchSnapshot; delete data.deletedWatchEvents; delete data.portableConnectionCredentials; delete data.portableSecrets }
     if (!sections.has('library')) { delete data.addons; delete data.accountStates; delete data.profiles }
     if (!sections.has('vault')) { delete data.vault; delete data.vaultTombstones }
     if (!sections.has('failover')) { delete data.failover }

@@ -11,7 +11,7 @@ import { mapConcurrent } from '@/lib/concurrency'
 import { getCachedResolvedSeriesVideos, resolveSeriesVideos } from '@/lib/stremio-series-resolver'
 import { evictLegacyExternalEvents } from '@/lib/external-watch-events'
 import { EventRollups, emptyRollups, capWatchEventsWithRollups, mergeRollups } from '@/lib/watch-event-rollups'
-import { isIdentityDeleted, isSyntheticBackfillEvent, mergeBackfillDuplicates, mergeBackfillEvent, mergeWatchEventsById } from '@/lib/event-tombstones'
+import { isIdentityDeleted, isSyntheticBackfillEvent, mergeBackfillDuplicates, mergeBackfillEvent, mergeWatchEventsById, sanitizeTombstoneMap, validTombstoneTs } from '@/lib/event-tombstones'
 import { aliasIdentityKeys, aliasDeletedAt, canonicalEpisodeIdentity } from '@/lib/activity-id-alias'
 import { createBackfillProcessed } from './backfill-processed.ts'
 import { getActiveWorkspaceId, getWorkspacePersistence, workspaceDbName } from '@/lib/workspace-persistence'
@@ -78,6 +78,7 @@ function rememberBackfillRetry(key: string, watched: string, at: number, conflic
 }
 const backfillRevisions = new Map<string, number>()
 let backfillRevision = 0
+let watchLoadPromise: Promise<void> | null = null
 
 // Snapshot: { [accountId]: { [itemId]: SnapshotItem } }
 type Snapshot = Record<string, Record<string, SnapshotItem>>
@@ -126,6 +127,27 @@ function isSameEpisodeWatch(item: LibraryItem, prior: SnapshotItem, watchedDelta
     const priorUsable = prior.ownBit === false || (prior.ownBit === undefined && prior.ownBitPending === true)
     if (!ownTimeGained || !priorUsable) return false
     return ownBit === true || ownBit === undefined
+}
+
+// Progress written back after a scan. A not-a-play write against a server-rebuilt
+// baseline keeps the prior progress, so the next scan still diffs real movement.
+export function snapshotProgressAfterScan(
+    prior: SnapshotItem,
+    state: LibraryItem['state'],
+    preservePrior: boolean,
+): { overallTimeWatched: number; timeWatched: number; timeOffset: number } {
+    if (preservePrior) {
+        return {
+            overallTimeWatched: prior.overallTimeWatched || 0,
+            timeWatched: prior.timeWatched || 0,
+            timeOffset: prior.timeOffset || 0,
+        }
+    }
+    return {
+        overallTimeWatched: state?.overallTimeWatched || 0,
+        timeWatched: state?.timeWatched || 0,
+        timeOffset: state?.timeOffset || 0,
+    }
 }
 
 function sanitizeSeason(s: number | undefined | null): number | undefined {
@@ -480,7 +502,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (isSeries && e.season != null && e.season > 100) return false
             return hasSeriesEventIdentity(e)
         }).map(e => isSyntheticBackfillEvent(e) && e.event_ts > 0 ? { ...e, event_ts: 0 } : e)
-        const deleted = deletedEventKeys ?? get().deletedEventKeys
+        const deleted = sanitizeTombstoneMap(deletedEventKeys ?? get().deletedEventKeys)
         const alive = collapseDayDuplicates(filterTombstonedEvents(mergeBackfillDuplicates(cleaned), deleted))
         const { kept: capped, rollups: folded } = capWatchEventsWithRollups(alive, get().rollups)
         const rollups = incomingRollups ? mergeRollups(folded, incomingRollups) : folded
@@ -490,8 +512,9 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
     },
 
     load: async () => {
-        const state = get()
-        if (state.initialized) return
+        if (get().initialized) return
+        if (watchLoadPromise) return watchLoadPromise
+        const run = (async () => {
         const workspace = getActiveWorkspaceId()
         try {
             // Beta candidates briefly persisted {deleted, pinned}; reads tolerate that
@@ -501,9 +524,9 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             let deleted: Record<string, number> = {}
             if (storedDeleted && typeof storedDeleted === 'object' && !Array.isArray(storedDeleted)) {
                 const inner = (storedDeleted as { deleted?: unknown }).deleted
-                deleted = (inner && typeof inner === 'object' && !Array.isArray(inner)
+                deleted = sanitizeTombstoneMap((inner && typeof inner === 'object' && !Array.isArray(inner)
                     ? inner
-                    : storedDeleted) as Record<string, number>
+                    : storedDeleted) as Record<string, unknown>)
             }
             const loaded = await storageForWorkspace(workspace).load()
             if (getActiveWorkspaceId() !== workspace) return
@@ -548,6 +571,9 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (import.meta.env.DEV) console.error('[watchEventStore] load failed:', e)
             set({ initialized: true })
         }
+        })()
+        watchLoadPromise = run
+        try { await run } finally { if (watchLoadPromise === run) watchLoadPromise = null }
     },
 
     removeEvents: (items) => {
@@ -984,9 +1010,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
             if (!dismissed && (mtimeChanged || episodeAdvanced)) {
                 setSnapshotItem(item._id, {
                     mtime: deletedAnchor ? Math.min(prior.mtime, anchorDeletedAt as number) : notAPlay ? prior.mtime : mtime, video_id,
-                    overallTimeWatched: item.state?.overallTimeWatched || 0,
-                    timeWatched: item.state?.timeWatched || 0,
-                    timeOffset: item.state?.timeOffset || 0,
+                    ...snapshotProgressAfterScan(prior, item.state, notAPlay && !!prior.fromServer),
                     duration: item.state?.duration || 0,
                     season: currentSeason,
                     episode: currentEpisode,
@@ -1158,7 +1182,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                 return { videoId: video.id, season: video.season, episode: video.episode }
             })
             const pendingConfirmation = result.writeGrade && episodes.some(ep => {
-                const marker = get().deletedEventKeys[`bfid:bf:${ctx}:${ep.videoId}`]
+                const marker = validTombstoneTs(get().deletedEventKeys[`bfid:bf:${ctx}:${ep.videoId}`])
                 return !realBackfillIds.has(`bf:${ctx}:${ep.videoId}`) && marker !== undefined && marker >= Date.now()
             })
             if (pendingConfirmation) backfillProcessed.delete(guardKey)
@@ -1181,7 +1205,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
                 }
                 // The bitfield carries no per-episode date, so it can never prove a re-watch after a delete.
                 if (identityDeletedAt(ctx, seriesId, ep.videoId, season, episode, item.type || 'series', get().deletedEventKeys) !== undefined) continue
-                if (existingIds.has(id) || (!trusted && (get().deletedEventKeys[`bfid:${id}`] !== undefined || (trustedByShow.has(seriesId) && !trustedByShow.get(seriesId)!.ids.has(ep.videoId))))) continue
+                if (existingIds.has(id) || (!trusted && (validTombstoneTs(get().deletedEventKeys[`bfid:${id}`]) !== undefined || (trustedByShow.has(seriesId) && !trustedByShow.get(seriesId)!.ids.has(ep.videoId))))) continue
 
                 newEvents.push({
                     id,
@@ -1265,6 +1289,7 @@ export const useWatchEventStore = create<WatchEventState>((set, get) => ({
 
     reset: (options) => {
         const workspace = getActiveWorkspaceId()
+        watchLoadPromise = null
         cancelPendingPersist()
         // Fence this workspace's not-yet-started saves, then chain the clear
         // behind any in-flight save for the same workspace: the clear runs

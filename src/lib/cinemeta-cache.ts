@@ -575,7 +575,7 @@ export function clearCinemetaTransientBackoff(imdbId: string, type?: string): vo
 }
 
 async function lookupCinemetaDetail(imdbId: string, type?: string, options?: CinemetaDetailOptions): Promise<CinemetaDetailResult> {
-    if (!imdbId || !imdbId.startsWith('tt')) return { meta: null, transient: false, retryAfterMs: 0 }
+    if (!imdbId || !CINEMETA_META_ID_RE.test(imdbId)) return { meta: null, transient: false, retryAfterMs: 0 }
     const interactive = options?.interactive === true
     const cached = cinemetaCache.get(imdbId)
     if (cached && Date.now() - cached.fetchedAt < CINEMETA_TTL) {
@@ -619,7 +619,8 @@ async function lookupCinemetaDetail(imdbId: string, type?: string, options?: Cin
             if (failedAt !== undefined) retryAfterMs = Math.max(retryAfterMs, CINEMETA_TRANSIENT_BACKOFF_MS - (Date.now() - failedAt))
         }
     }
-    if (skipped) retryAfterMs = Math.max(retryAfterMs, cinemetaFallbackPausedUntil - Date.now())
+    // An interactive tap bypasses the background fallback pause; never report it as its wait.
+    if (skipped && !interactive) retryAfterMs = Math.max(retryAfterMs, cinemetaFallbackPausedUntil - Date.now())
     return { meta: null, transient, skipped: skipped && !transient, retryAfterMs: Math.max(0, retryAfterMs) }
 }
 
@@ -630,7 +631,7 @@ export async function fetchCinemetaSlim(imdbId: string, type?: string): Promise<
 
 /** Like fetchCinemetaSlim, but says whether a null came from a failure worth retrying. */
 export async function fetchCinemetaSlimResult(imdbId: string, type?: string): Promise<{ slim: SlimCinemeta | null; transient: boolean; skipped?: boolean }> {
-    if (!imdbId || !imdbId.startsWith('tt')) return { slim: null, transient: false }
+    if (!imdbId || !CINEMETA_META_ID_RE.test(imdbId)) return { slim: null, transient: false }
     const cached = cinemetaCache.get(imdbId)
     if (cached && Date.now() - cached.fetchedAt < CINEMETA_TTL) {
         setBounded(cinemetaCache, imdbId, cached, CINEMETA_CACHE_MAX)
@@ -662,13 +663,13 @@ const liteEntry = (imdbId: string): CinemetaLiteEntry | null => {
 }
 
 export function getCachedCinemetaName(imdbId: string): string | null {
-    if (!imdbId || !imdbId.startsWith('tt')) return null
+    if (!imdbId || !CINEMETA_META_ID_RE.test(imdbId)) return null
     return liteEntry(imdbId)?.name?.trim() || null
 }
 
 /** TMDB id from the in-memory lookup index only; never fetches. */
 export function getCachedCinemetaTmdbId(imdbId: string): number | undefined {
-    if (!imdbId || !imdbId.startsWith('tt')) return undefined
+    if (!imdbId || !CINEMETA_META_ID_RE.test(imdbId)) return undefined
     return liteEntry(imdbId)?.tmdbId
 }
 

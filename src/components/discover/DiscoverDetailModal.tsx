@@ -12,6 +12,7 @@ import {
   getConfigureUrl,
   lastUpdatedLabel,
   requiresConfiguration,
+  sanitizeDiscoverUrl,
   RESOURCE_LABELS,
   type DiscoverAddon,
   type DiscoverAddonDetail,
@@ -178,6 +179,7 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
   const resources = getAddonResources(view)
   const needsConfig = requiresConfiguration(view)
   const configureUrl = getConfigureUrl(view)
+  const safeUrl = sanitizeDiscoverUrl(view.url)
   const documentation = detail?.documentation?.trim() || ''
   const updated = lastUpdatedLabel(view)
 
@@ -454,15 +456,17 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
             </div>
           )}
 
-          <a
-            href={view.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline pt-2"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            View on stremio-addons.net
-          </a>
+          {safeUrl && (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline pt-2"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              View on stremio-addons.net
+            </a>
+          )}
         </div>
 
         {/* Footer Actions */}
@@ -490,7 +494,7 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
               Configure
             </Button>
           )}
-          <Button variant="outline" className="gap-2 rounded-xl font-bold" onClick={() => { navigator.clipboard.writeText(view.url).catch(() => { }); toast({ title: 'Link Copied', description: 'Addon URL copied to clipboard' }) }}>
+          <Button variant="outline" className="gap-2 rounded-xl font-bold" onClick={() => { if (safeUrl) { navigator.clipboard.writeText(safeUrl).catch(() => { }); toast({ title: 'Link Copied', description: 'Addon URL copied to clipboard' }) } }}>
             <Link2 className="h-4 w-4" />
             Copy Link
           </Button>

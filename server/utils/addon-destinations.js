@@ -14,9 +14,11 @@ import { normalizeAddonUrl } from './addon-url.js'
 export function isExcludedFromDestinations(destinations, target) {
     if (!destinations || typeof destinations !== 'object') return false
     const platform = String(target?.platform || '').toLowerCase()
-    if (platform && (destinations.excludedPlatforms || []).some((p) => String(p || '').trim().toLowerCase() === platform)) return true
+    const platforms = Array.isArray(destinations.excludedPlatforms) ? destinations.excludedPlatforms : []
+    if (platform && platforms.some((p) => String(p || '').trim().toLowerCase() === platform)) return true
     const connId = target?.connectionId
-    if (connId && (destinations.excludedConnections || []).includes(connId)) return true
+    const connections = Array.isArray(destinations.excludedConnections) ? destinations.excludedConnections : []
+    if (connId && connections.includes(connId)) return true
     return false
 }
 

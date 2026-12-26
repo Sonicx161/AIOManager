@@ -20,7 +20,7 @@ const DEFAULT_TTL_FIND_MS = 60 * 60 * 1000
 const RATE_LIMIT_PROXY = { max: 300, timeWindow: '1 minute' }
 // A bad id or a title TMDB has no season/episode for keeps 404ing on every open. Cache that
 // answer briefly (never for find, whose empty buckets are already handled by findTtlFromValue).
-const NEGATIVE_CACHE_TTL_MS = 60 * 1000
+const NEGATIVE_CACHE_TTL_MS = 10 * 1000
 const NEGATIVE_CACHE_MARK = '__metadataProxyNotFound'
 const NEGATIVE_CACHE_KINDS = new Set(['details', 'season', 'episode'])
 
@@ -107,6 +107,20 @@ export function findHasHit(value) {
 }
 function findTtlFromValue(text) {
     return findHasHit(text) ? PERMANENT_TTL : DEFAULT_TTL_FIND_MS
+}
+export function isMetadataProxyNotFound(value) {
+    let data = value
+    if (typeof value === 'string') {
+        try { data = JSON.parse(value) } catch { return false }
+    }
+    return !!data && typeof data === 'object' && data[NEGATIVE_CACHE_MARK] === true
+}
+// A fresh request bypasses an empty find or a details/season/episode not-found marker.
+export function metadataProxyFreshBypass(fresh, kind, value) {
+    if (!fresh) return false
+    if (kind === 'find') return !findHasHit(value)
+    if (NEGATIVE_CACHE_KINDS.has(kind)) return isMetadataProxyNotFound(value)
+    return false
 }
 // `fresh=1` is a client hint for an explicit retry: it must never reach TMDB or
 // fork the cache key, so it is stripped before the query is sorted or sent.
@@ -572,14 +586,14 @@ export function registerMetadataProxyRoutes(fastify) {
         const cacheKey = buildCacheKey(provider, pathParts, sortedQuery, keyRecord.key)
 
         const peeked = await metadataCache.peek(cacheKey)
-        const freshFind = fresh && classification.kind === 'find'
-        if (peeked && !(freshFind && !findHasHit(peeked.value))) return (peeked.value !== undefined) ? peeked.value : null
+        if (peeked && !metadataProxyFreshBypass(fresh, classification.kind, peeked.value)) return (peeked.value !== undefined) ? peeked.value : null
 
         const requestDescriptor = buildTmdbRequest(pathParts, sortedQuery, keyRecord.key, keyRecord.format)
 
+        const bypass = fresh ? value => metadataProxyFreshBypass(fresh, classification.kind, value) : null
         const options = classification.kind === 'find'
-            ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue, ...(freshFind ? { bypass: value => !findHasHit(value) } : {}) }
-            : { ttl: classification.ttl }
+            ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue, ...(bypass ? { bypass } : {}) }
+            : { ttl: classification.ttl, ...(bypass ? { bypass } : {}) }
 
         let result
         try {

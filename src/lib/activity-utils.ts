@@ -213,7 +213,10 @@ export function getEpisodeIdentity(
 ): string {
     const isSeries = type === 'series' || type === 'anime' || type === 'episode'
     if (!isSeries) return itemId
-    if (episode !== undefined) return `${itemId}:s${season ?? 1}:e${episode}`
+    // NaN and non-finite season/episode read as absent, never as their own identity.
+    const safeSeason = typeof season === 'number' && Number.isFinite(season) ? season : 1
+    const safeEpisode = typeof episode === 'number' && Number.isFinite(episode) ? episode : undefined
+    if (safeEpisode !== undefined) return `${itemId}:s${safeSeason}:e${safeEpisode}`
     if (videoId && videoId !== itemId) {
         const parts = videoId.split(':')
         if (parts.length >= 3) {

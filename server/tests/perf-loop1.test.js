@@ -156,7 +156,7 @@ test('configsDiffer: parity with JSON.stringify on same-key-order values', () =>
     assert.equal(configsDiffer(ca, { self: {} }), true)
 })
 
-test('configsDiffer: identical large configs are faster than double stringify', (t) => {
+test('configsDiffer: identical large configs match (timing is diagnostic only)', (t) => {
     const big = {}
     for (let i = 0; i < 400; i++) big[`key-${i}`] = { arr: [i, `v-${i}`, { nested: [1, 2, 3], flag: i % 2 === 0 }], name: `addon-${i}` }
     const clone = JSON.parse(JSON.stringify(big))
@@ -171,8 +171,8 @@ test('configsDiffer: identical large configs are faster than double stringify', 
     }
     const deepMs = best(() => workspaceMod.configsDiffer(big, clone))
     const strMs = best(() => stableMod.stableStringify(big) !== stableMod.stableStringify(clone))
+    // Wall-clock ratios flip on loaded runners; print them, never assert on them.
     t.diagnostic(`configsDiffer ${deepMs.toFixed(2)}ms vs stableStringify pair ${strMs.toFixed(2)}ms`)
-    assert.ok(deepMs < strMs, `deep-equal ${deepMs}ms should beat stringify ${strMs}ms`)
     assert.equal(workspaceMod.configsDiffer(big, clone), false)
     clone['key-7'].arr[1] = 'changed'
     assert.equal(workspaceMod.configsDiffer(big, clone), true)

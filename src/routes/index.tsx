@@ -100,6 +100,7 @@ export function AppRoutes() {
       <Route path="/kronorium/*" element={<ErrorBoundary><Suspense fallback={fallback}><KronoriumDocsLayout><KronoriumPage /></KronoriumDocsLayout></Suspense></ErrorBoundary>} />
       <Route path="/faq" element={<Navigate to="/kronorium" replace />} />
 
+      <Route path="/login" element={<Navigate to="/" replace />} />
       <Route path="/404" element={<NotFoundPage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

@@ -848,12 +848,12 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     }, [note.id, title, content, updateNote])
 
     const handleUndo = useCallback(() => {
-        if (historyIndex > 0) { const ni = historyIndex - 1; setHistoryIndex(ni); setContent(history[ni]) }
-    }, [historyIndex, history])
+        if (historyIndex > 0) { const ni = historyIndex - 1; setHistoryIndex(ni); setContent(history[ni]); autosave(title, history[ni]) }
+    }, [historyIndex, history, autosave, title])
 
     const handleRedo = useCallback(() => {
-        if (historyIndex < history.length - 1) { const ni = historyIndex + 1; setHistoryIndex(ni); setContent(history[ni]) }
-    }, [historyIndex, history])
+        if (historyIndex < history.length - 1) { const ni = historyIndex + 1; setHistoryIndex(ni); setContent(history[ni]); autosave(title, history[ni]) }
+    }, [historyIndex, history, autosave, title])
 
     const insertAt = useCallback((prefix: string) => {
         const ta = textareaRef.current; if (!ta) return
@@ -1864,11 +1864,25 @@ export function NotesPage() {
 
     const handleBulkDelete = useCallback(async () => {
         const deleteNote = useNotesStore.getState().deleteNote
-        for (const id of selectedIds) {
-            await deleteNote(id)
+        const ids = [...selectedIds]
+        const failedIds: string[] = []
+        let deleted = 0
+        for (const id of ids) {
+            try {
+                await deleteNote(id)
+                deleted++
+            } catch {
+                failedIds.push(id)
+            }
         }
-        setSelectedIds(new Set())
-        setSelectionMode(false)
+        if (failedIds.length === 0) {
+            setSelectedIds(new Set())
+            setSelectionMode(false)
+            if (deleted > 0) toast({ title: 'Notes Deleted', description: `Deleted ${deleted} note${deleted !== 1 ? 's' : ''}.` })
+        } else {
+            setSelectedIds(new Set(failedIds))
+            toast({ variant: 'destructive', title: 'Some notes could not be deleted', description: `Deleted ${deleted} of ${ids.length}; ${failedIds.length} remain selected. Try again.` })
+        }
     }, [selectedIds])
 
     return (

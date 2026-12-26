@@ -16,6 +16,7 @@ const AccountForm = lazyChunk(() => import('@/components/accounts/AccountForm').
 const AddonInstaller = lazyChunk(() => import('@/components/addons/AddonInstaller').then(m => ({ default: m.AddonInstaller })))
 const KeybindingsHelp = lazyChunk(() => import('@/components/KeybindingsHelp').then(m => ({ default: m.KeybindingsHelp })))
 const WhatsNewModal = lazyChunk(() => import('@/components/WhatsNewModal').then(m => ({ default: m.WhatsNewModal })))
+const RegisterSuccessDialog = lazyChunk(() => import('@/components/login/RegisterSuccessDialog').then(m => ({ default: m.RegisterSuccessDialog })))
 
 interface AuthenticatedShellProps {
     shortcutsOpen: boolean
@@ -35,6 +36,23 @@ export default function AuthenticatedShell({ shortcutsOpen, onShortcutsClose }: 
     const [addonInstallerSeen, setAddonInstallerSeen] = useState(false)
     const [keybindingsSeen, setKeybindingsSeen] = useState(false)
 
+    // A brand-new registration flips the authed tree inside register(), which
+    // unmounts the login page and its success dialog. Host that dialog here,
+    // keyed by the reminder flag register() leaves behind, until it is dismissed.
+    const [registeredId, setRegisteredId] = useState('')
+    const [regCopied, setRegCopied] = useState(false)
+    useEffect(() => {
+        try {
+            const flag = localStorage.getItem('aiom_show_sync_id_reminder')
+            if (flag && flag !== 'true') { setRegisteredId(flag); setRegCopied(false) }
+        } catch { /* the banner fallback still offers the UUID */ }
+    }, [])
+    const dismissRegistration = () => {
+        setRegisteredId('')
+        try { localStorage.removeItem('aiom_show_sync_id_reminder') } catch { /* best-effort */ }
+        window.dispatchEvent(new Event('aiom:reg-success-dismissed'))
+    }
+
     useEffect(() => { if (isAddAccountDialogOpen) setAccountFormSeen(true) }, [isAddAccountDialogOpen])
     useEffect(() => { if (isAddAddonDialogOpen) setAddonInstallerSeen(true) }, [isAddAddonDialogOpen])
     useEffect(() => { if (shortcutsOpen) setKeybindingsSeen(true) }, [shortcutsOpen])
@@ -48,6 +66,17 @@ export default function AuthenticatedShell({ shortcutsOpen, onShortcutsClose }: 
                 {accountFormSeen && <Suspense fallback={null}><AccountForm /></Suspense>}
                 {addonInstallerSeen && <Suspense fallback={null}><AddonInstaller /></Suspense>}
 
+                {registeredId && (
+                    <Suspense fallback={null}>
+                        <RegisterSuccessDialog
+                            registeredId={registeredId}
+                            hasCopied={regCopied}
+                            onCopied={() => setRegCopied(true)}
+                            onEnter={dismissRegistration}
+                            onClose={dismissRegistration}
+                        />
+                    </Suspense>
+                )}
                 {deferredModalsMounted && <Suspense fallback={null}><WhatsNewModal /></Suspense>}
                 {keybindingsSeen && <Suspense fallback={null}><KeybindingsHelp isOpen={shortcutsOpen} onClose={onShortcutsClose} /></Suspense>}
             </Layout>

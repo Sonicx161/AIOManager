@@ -15,6 +15,7 @@ import { createWorkspaceResetSubscription } from '@/lib/workspace-reset-subscrip
 import type { DerivedWatchHistory } from '@/lib/watch-history-derive'
 import { createIncrementalWatchHistoryDeriver } from '@/lib/watch-history-incremental'
 import { sortByDescendingKey } from '@/lib/sort-keys'
+import { validTombstoneTs } from '@/lib/event-tombstones'
 
 const GENRE_CACHE_STORAGE_KEY = 'aio-genre-map-v1'
 let _genreCache: Map<string, string[]> | null = null
@@ -467,7 +468,7 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
         }
         const byId = new Map(history.map(entry => [entry.id, entry]))
         const notDeleted = (item: ActivityItem) => {
-            const deletedAt = deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`]
+            const deletedAt = validTombstoneTs(deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`])
             return deletedAt === undefined || item.timestamp.getTime() > deletedAt
         }
         const merged = resolveUnrecordedEpisodes(collapseImportedCopies(mergeMediaHistory(history.map(historyEntryToActivityItem), mediaHistory.filter(notDeleted))))
@@ -485,7 +486,7 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
     }, [enabled, history, mediaHistory, deletedEventKeys, ctxOf, genreMap])
     const combinedInProgress = useMemo(() => {
         const notDeleted = (item: ActivityItem) => {
-            const deletedAt = deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`]
+            const deletedAt = validTombstoneTs(deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`])
             return deletedAt === undefined || item.timestamp.getTime() > deletedAt
         }
         return orderContinueWatching(mergeMediaItems(inProgress, media.inProgress.filter(notDeleted)))

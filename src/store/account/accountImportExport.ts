@@ -1,4 +1,4 @@
-import { mergeBackfillEvent } from '@/lib/event-tombstones'
+import { mergeBackfillEvent, mergeDeletedEventMaps, validTombstoneTs } from '@/lib/event-tombstones'
 import { mergeAddons } from '@/lib/utils'
 import { mergeAddonDeletionState, filterResurrected } from '@/lib/addon-tombstones'
 import { normalizeDestinations } from '@/lib/addon-destinations'
@@ -719,7 +719,8 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         // unconditional importLibrary/importRules calls keep unconditional snapshots);
         // null means the slice can't have been mutated, so restore skips it too.
         const willImportAccounts = data.accounts !== undefined || Array.isArray(data.changelog)
-        const willImportWatch = Array.isArray(data.watchEvents) && (data.watchEvents as unknown[]).length > 0
+        const willImportWatch = (Array.isArray(data.watchEvents) && (data.watchEvents as unknown[]).length > 0)
+            || (!!data.deletedWatchEvents && typeof data.deletedWatchEvents === 'object' && Object.keys(data.deletedWatchEvents).length > 0)
         const willImportVault = Array.isArray(data.vault) || Array.isArray(data.vaultTombstones)
         const willImportNotes = Array.isArray(data.notes) && (data.notes as unknown[]).length > 0
         const preImport = {
@@ -852,10 +853,12 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             : null
         const localDeleted = useWatchEventStore.getState().deletedEventKeys
         let tombstonesChanged = false
-        const mergedDeletedMap: Record<string, number> = { ...localDeleted }
+        // Invalid stamps are dropped on both sides, never coerced to epoch zero.
+        const mergedDeletedMap: Record<string, number> = mergeDeletedEventMaps(localDeleted, {})
         if (incomingDeleted) {
-            for (const [k, ts] of Object.entries(incomingDeleted)) {
-                const numTs = Number(ts) || 0
+            for (const [k, raw] of Object.entries(incomingDeleted)) {
+                const numTs = validTombstoneTs(raw)
+                if (numTs === undefined) continue
                 if (!(k in mergedDeletedMap) || numTs > mergedDeletedMap[k]) {
                     mergedDeletedMap[k] = numTs
                     tombstonesChanged = true
@@ -961,6 +964,11 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                 status: 'active' as const,
             }
         })
+
+        // Merge loses earlier rows under Map last-wins if ids repeat; fail (and roll back) instead.
+        if (new Set(normalizedAccounts.map(a => a.id)).size !== normalizedAccounts.length) {
+            throw new Error('Backup contains duplicate account IDs')
+        }
 
         const getReadEncryptionKey = () => localDecryptionKey ?? getEncryptionKey()
         const getWriteEncryptionKey = () => getEncryptionKey()

@@ -10,7 +10,7 @@ import { Poster, fetchTmdbArtworkByTitle } from '@/components/common/Poster'
 import { detailArtwork } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
 import { fetchCinemetaDetailResult, clearCinemetaTransientBackoff } from '@/lib/cinemeta-cache'
-import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata } from '@/lib/activity-detail-metadata'
+import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata, resolveImdbTmdbDetail } from '@/lib/activity-detail-metadata'
 import { buildActivityDetailKey, getActivityDetailCached, getDetailFromCache, putDetailToCache } from '@/lib/activity-detail-cache'
 import { bundleToCinemetaMeta, fetchServerActivityDetail, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 import { buildActivityDetailBase, buildActivityDetailIndex } from '@/lib/activity-detail-index'
@@ -1479,8 +1479,8 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             // Shared with the trailer fallback so a missing Cinemeta trailer reuses this request
             // instead of issuing a second TMDB details call for the same title.
             let tmdbDetailsPromise: Promise<{ trailerYouTubeId?: string | null } | null> | null = null
-            const enrichFromTmdb = async (tmdbNumericId: number, type: 'movie' | 'tv'): Promise<boolean> => {
-                const request = fetchTmdbDetailsAsMeta(tmdbNumericId, type, cleanupAbort.signal)
+            const enrichFromTmdb = async (tmdbNumericId: number, type: 'movie' | 'tv', fresh = false): Promise<boolean> => {
+                const request = fetchTmdbDetailsAsMeta(tmdbNumericId, type, cleanupAbort.signal, fresh ? { fresh: true } : undefined)
                 tmdbDetailsPromise = request
                 const result = await traceAsync('tmdb-enrich', () => request)
                 if (!active) return false
@@ -1488,26 +1488,24 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 if (applied) cinemetaAbort.abort()
                 return applied
             }
-            // `retry` is only set by a non-null but empty find: a 401 or network
-            // failure must never send the same request twice.
-            const enrichFromFindOnce = async (fresh: boolean): Promise<{ applied: boolean; retry: boolean }> => {
-                const data = await findTmdbByImdb(imdbId, cleanupAbort.signal, fresh ? { fresh: true } : undefined)
-                if (!active || data === null) return { applied: false, retry: false }
-                const picked = pickTmdbIdFromFind(data, preferTv)
-                if (!picked) return { applied: false, retry: true }
-                if (picked.via !== 'movie') setSeriesTmdbId(picked.tmdbId)
-                return { applied: await enrichFromTmdb(picked.tmdbId, picked.mediaType), retry: false }
-            }
-            void (rowTmdbId
-                ? (async () => {
-                    if (mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
-                    return enrichFromTmdb(rowTmdbId, mediaType)
-                })()
-                // A cached negative find must not strand a keyed user: one explicit
-                // open retries fresh before giving up.
-                : enrichFromFindOnce(false).then(first => first.applied || !first.retry
-                    ? first.applied
-                    : enrichFromFindOnce(true).then(second => second.applied)))
+            if (rowTmdbId && mediaType === 'tv') setSeriesTmdbId(rowTmdbId)
+            // A null find is transient: the helper retries it fresh, and an empty
+            // row details result falls through to find, then title lookup.
+            void resolveImdbTmdbDetail({
+                rowTmdbId,
+                rowMediaType: mediaType,
+                isActive: () => active,
+                find: async (fresh) => {
+                    const data = await findTmdbByImdb(imdbId, cleanupAbort.signal, fresh ? { fresh: true } : undefined)
+                    if (!active || data === null) return null
+                    const picked = pickTmdbIdFromFind(data, preferTv)
+                    if (!picked) return null
+                    if (picked.via !== 'movie') setSeriesTmdbId(picked.tmdbId)
+                    return { tmdbId: picked.tmdbId, mediaType: picked.mediaType }
+                },
+                fetchDetails: (tmdbNumericId, type, fresh) => enrichFromTmdb(tmdbNumericId, type, fresh),
+                recoverByTitle: () => recoverByTitle(),
+            })
                 .catch(() => false)
                 .then(applied => {
                     if (applied) markDelivered()

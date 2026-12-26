@@ -1,4 +1,5 @@
 import { getEpisodeIdentity } from '@/lib/activity-utils'
+import { validTombstoneTs } from '@/lib/event-tombstones'
 import { getCachedCinemetaTmdbId } from '@/lib/cinemeta-cache'
 import { loadImdbTmdbCache } from '@/lib/utils'
 
@@ -116,7 +117,7 @@ export function aliasIdentityKeys(scope: string, itemId: string, videoId: string
 export function aliasDeletedAt(deleted: Record<string, number>, scope: string, itemId: string, videoId: string | undefined, season: number | undefined, episode: number | undefined, type: string): number | undefined {
     let at: number | undefined
     for (const key of aliasIdentityKeys(scope, itemId, videoId, season, episode, type)) {
-        const ts = deleted[key]
+        const ts = validTombstoneTs(deleted[key])
         if (ts !== undefined && (at === undefined || ts > at)) at = ts
     }
     return at

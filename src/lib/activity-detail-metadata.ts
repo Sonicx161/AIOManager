@@ -2,10 +2,14 @@
 import type { CinemetaDetailResult, CinemetaMeta } from './cinemeta-cache.ts'
 import { waitFor } from './abortable-wait.ts'
 
-/** Longest backoff this caller waits out; a longer outage falls back to basic info. */
-export const DETAIL_METADATA_RETRY_MAX_WAIT_MS = 16_000
+/** Total retry budget for an interactive detail lookup before basic info shows. */
+export const DETAIL_METADATA_RETRY_MAX_WAIT_MS = 45_000
 /** Short wait before an interactive detail modal retries a transient failure. */
 export const DETAIL_METADATA_INTERACTIVE_RETRY_DELAY_MS = 1_500
+/** Bounded fresh retries after the first attempt for a transient detail failure. */
+export const DETAIL_METADATA_RETRY_MAX_ATTEMPTS = 3
+const DETAIL_METADATA_RETRY_MIN_DELAY_MS = 1_500
+const DETAIL_METADATA_RETRY_MAX_STEP_MS = 10_000
 
 interface DetailMetadataRetryOptions {
     maxWaitMs?: number
@@ -13,7 +17,7 @@ interface DetailMetadataRetryOptions {
     wait?: (ms: number) => Promise<void>
     /** Stops the retry wait when another source delivered or the modal closed. */
     signal?: AbortSignal
-    /** Clears this item's transient backoff right before the one interactive retry. */
+    /** Clears this item's transient backoff right before each interactive retry. */
     onBeforeRetry?: () => void
 }
 
@@ -135,32 +139,83 @@ export function mergeDetailMetaFromTmdb(prev: CinemetaMeta | null, tmdb: DetailM
     return merged as CinemetaMeta
 }
 
-/** Delay before the one allowed retry, or null when the result is final. */
+/** Clamped delay before a retry, or null when the result is final. */
 export function retryableDetailMetadataDelay(
     result: CinemetaDetailResult,
     maxWaitMs = DETAIL_METADATA_RETRY_MAX_WAIT_MS,
 ): number | null {
     if (result.meta || !(result.transient || result.skipped)) return null
     if (result.skipped && result.retryAfterMs <= 0) return null
-    if (result.retryAfterMs > maxWaitMs) return null
-    return result.retryAfterMs
+    const cap = Number.isFinite(maxWaitMs) && maxWaitMs > 0
+        ? Math.min(maxWaitMs, DETAIL_METADATA_RETRY_MAX_STEP_MS)
+        : DETAIL_METADATA_RETRY_MAX_STEP_MS
+    const wanted = Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0
+        ? result.retryAfterMs
+        : DETAIL_METADATA_RETRY_MIN_DELAY_MS
+    return Math.min(Math.max(wanted, Math.min(DETAIL_METADATA_RETRY_MIN_DELAY_MS, cap)), cap)
 }
 
-/** Runs the detail lookup, retrying once after the shared backoff when it was retryable. */
+/** Runs the detail lookup, retrying transient results in bounded clamped steps. */
 export async function resolveDetailMetadata(
     lookup: () => Promise<CinemetaDetailResult>,
     options?: DetailMetadataRetryOptions,
 ): Promise<CinemetaMeta | null> {
     if (options?.signal?.aborted) return null
-    const first = await lookup()
-    if (first.meta) return first.meta
-    const delay = retryableDetailMetadataDelay(first, options?.maxWaitMs)
-    if (delay === null) return null
-    const waitMs = options?.onBeforeRetry && first.transient
-        ? Math.min(delay, DETAIL_METADATA_INTERACTIVE_RETRY_DELAY_MS)
-        : delay
-    await (options?.wait ?? ((ms: number) => waitFor(ms, options?.signal)))(waitMs)
-    if (options?.signal?.aborted) return null
-    if (first.transient) options?.onBeforeRetry?.()
-    return (await lookup()).meta
+    const budgetMs = Number.isFinite(options?.maxWaitMs) && (options?.maxWaitMs ?? 0) > 0
+        ? options?.maxWaitMs as number
+        : DETAIL_METADATA_RETRY_MAX_WAIT_MS
+    let result = await lookup()
+    let waitedMs = 0
+    for (let retry = 0; retry < DETAIL_METADATA_RETRY_MAX_ATTEMPTS; retry++) {
+        if (result.meta) return result.meta
+        const delay = retryableDetailMetadataDelay(result, budgetMs)
+        if (delay === null) return null
+        const stepMs = options?.onBeforeRetry && result.transient
+            ? Math.min(delay, DETAIL_METADATA_INTERACTIVE_RETRY_DELAY_MS)
+            : delay
+        if (waitedMs + stepMs > budgetMs) return null
+        await (options?.wait ?? ((ms: number) => waitFor(ms, options?.signal)))(stepMs)
+        if (options?.signal?.aborted) return null
+        if (result.transient) options?.onBeforeRetry?.()
+        waitedMs += stepMs
+        result = await lookup()
+    }
+    return result.meta
+}
+
+/** Picked TMDB identity from a find-by-external-id result. */
+export interface DetailTmdbPick {
+    tmdbId: number
+    mediaType: 'movie' | 'tv'
+}
+
+/** Callbacks for the IMDb item TMDB chain: row details, find, then title. */
+export interface ImdbTmdbDetailDeps {
+    rowTmdbId?: number
+    rowMediaType: 'movie' | 'tv'
+    find: (fresh: boolean) => Promise<DetailTmdbPick | null>
+    fetchDetails: (tmdbId: number, mediaType: 'movie' | 'tv', fresh: boolean) => Promise<boolean>
+    recoverByTitle?: () => Promise<boolean>
+    isActive?: () => boolean
+}
+
+/** Row TMDB first, then find (fresh on a null or empty first find), then title. */
+export async function resolveImdbTmdbDetail(deps: ImdbTmdbDetailDeps): Promise<boolean> {
+    const active = (): boolean => deps.isActive?.() !== false
+    const tryDetails = async (pick: DetailTmdbPick): Promise<boolean> => {
+        if (await deps.fetchDetails(pick.tmdbId, pick.mediaType, false)) return true
+        if (!active()) return false
+        return deps.fetchDetails(pick.tmdbId, pick.mediaType, true)
+    }
+    if (deps.rowTmdbId) {
+        if (await tryDetails({ tmdbId: deps.rowTmdbId, mediaType: deps.rowMediaType })) return true
+        if (!active()) return false
+    }
+    let pick = await deps.find(false)
+    if (!active()) return false
+    if (!pick) pick = await deps.find(true)
+    if (!active()) return false
+    if (pick && await tryDetails(pick)) return true
+    if (!active()) return false
+    return deps.recoverByTitle ? deps.recoverByTitle() : false
 }

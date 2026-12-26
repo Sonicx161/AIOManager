@@ -266,10 +266,16 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }
     }
 
-    const validateRulePayload = async ({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls }) => {
+    const validateRulePayload = async ({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls, name, webhookUrl, messageTemplate }) => {
         if (typeof id !== 'string' || !id || typeof accountId !== 'string' || !accountId || (!authKey && !connectionId) || !Array.isArray(priorityChain) || priorityChain.length === 0) {
             return 'Missing required Autopilot data'
         }
+        // Bound the sealed chain before its per-entry DNS fan-out (UI chains stay far below this).
+        if (priorityChain.length > 500) return 'Priority chain exceeds maximum size (500)'
+        if (priorityChain.some(entry => typeof entry !== 'string' || entry.length > 2048)) return 'Priority chain entries must be URLs of at most 2048 characters'
+        if (typeof name === 'string' && name.length > 500) return 'Rule name exceeds maximum length (500)'
+        if (typeof webhookUrl === 'string' && webhookUrl.length > 2048) return 'Webhook URL exceeds maximum length (2048)'
+        if (typeof messageTemplate === 'string' && messageTemplate.length > 10000) return 'Message template exceeds maximum length (10000)'
         const chainResults = await Promise.all(priorityChain.map(isSafeAutopilotUrl))
         if (!chainResults.every(Boolean)) return 'Priority chain contains an unsafe URL'
         if (activeUrl && !(await isSafeAutopilotUrl(activeUrl))) return 'Active URL is unsafe'
@@ -797,7 +803,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         const limited = ownerBudgetError(authUser)
         if (limited) return sendOwnerBudget429(reply, limited)
 
-        const validationError = await validateRulePayload({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls })
+        const validationError = await validateRulePayload({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls, name, webhookUrl, messageTemplate })
         if (validationError) {
             reply.status(400);
             return { error: validationError }
@@ -892,7 +898,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     })
 
 
-    fastify.post('/api/autopilot/sync-batch', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.post('/api/autopilot/sync-batch', { bodyLimit: AUTOPILOT_BODY_LIMIT, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const rules = request.body
         const start = Date.now()
         if (!Array.isArray(rules)) return reply.code(400).send({ error: 'Expected array' })
@@ -919,7 +925,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             let { id, accountId, name, authKey, connectionId, platform, credentialType, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = ruleData
             const connectionGenerationToken = readConnectionGeneration(connectionGeneration)
 
-            const validationError = await validateRulePayload({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls })
+            const validationError = await validateRulePayload({ id, accountId, authKey, connectionId, priorityChain, activeUrl, addonList, customCheckUrls, name, webhookUrl, messageTemplate })
             if (validationError) {
                 results.push({ id: id || null, ok: false, error: validationError })
                 continue

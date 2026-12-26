@@ -604,6 +604,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
                     if (!isSafeUrl(currentUrl)) {
                         return { error: 'Access Denied: Unsafe URL', status: 403 }
                     }
+                    if (!isAvatar) {
+                        let hopHost = ''
+                        try { hopHost = new URL(currentUrl).hostname } catch { hopHost = '' }
+                        if (!isAllowedImageHost(hopHost)) return { error: 'Domain not allowed', status: 403 }
+                    }
                     if (chain.remaining <= 0) return { error: 'Payload Too Large', status: 413 }
                     try {
                         response = await enqueueProxyRequest(currentUrl, async () => {

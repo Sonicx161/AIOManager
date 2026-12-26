@@ -25,7 +25,7 @@ import { getCanonicalBaseEntry } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal, healMissingCredentials, credentialHealSignature } from '@/lib/credential-heal'
 import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
-import { mergeDeletedEventMaps, mergeWatchEventsById } from '@/lib/event-tombstones'
+import { mergeDeletedEventMaps, mergeRemoteWatchPull } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
 import { shouldSendPullEtag, readServerSyncTimestamp, shouldMirrorAccountPull } from '@/lib/pull-restore'
 import { setActiveWorkspace, getActiveWorkspaceId, getWorkspacePersistence, ANON_WORKSPACE_ID } from '@/lib/workspace-persistence'
@@ -815,6 +815,7 @@ export const useSyncStore = create<SyncState>()(
                     try { localStorage.setItem('aiom_show_sync_id_reminder', newId) } catch { /* the reminder is best-effort */ }
                     set({
                         auth: { id: newId, password, name, avatar: null, isAuthenticated: true },
+                        lastSeenVersion: __BUILD_VERSION__,
                         lastSyncedAt: readServerSyncTimestamp(registration.syncedAt),
                         lastSyncedCloudEtag: typeof registration.contentHash === 'string' ? registration.contentHash : null,
                         pendingConflictAccountId: null,
@@ -1712,19 +1713,22 @@ export const useSyncStore = create<SyncState>()(
                     {
                         const { useWatchEventStore } = await import('@/store/watchEventStore')
                         fence()
-                        const local = useWatchEventStore.getState()
                         const remoteEvents: Record<string, unknown>[] = Array.isArray(secondary.watchEvents) ? secondary.watchEvents as Record<string, unknown>[] : []
                         const remoteDeleted = (secondary.deletedWatchEvents && typeof secondary.deletedWatchEvents === 'object') ? secondary.deletedWatchEvents as Record<string, number> : {}
+                        const merged = await mergeRemoteWatchPull({
+                            loadLocal: () => useWatchEventStore.getState().load(),
+                            getLocal: () => { const s = useWatchEventStore.getState(); return { events: s.events as unknown as Record<string, unknown>[], deletedEventKeys: s.deletedEventKeys, snapshot: s.snapshot as unknown as Record<string, unknown> } },
+                            remoteEvents,
+                            remoteDeleted,
+                            remoteSnapshot: (secondary.watchSnapshot || {}) as Record<string, unknown>,
+                        })
+                        fence()
                         // Preserve cloud deletion markers when the deferred watch blob is unreadable.
                         if (!watchBlobBroken) syncRuntime.lastPulledDeletedWatchEvents = remoteDeleted
-                        const mergedDeleted = mergeDeletedEventMaps(local.deletedEventKeys, remoteDeleted)
-                        const mergedEvents = mergeWatchEventsById([...remoteEvents, ...local.events as unknown as Record<string, unknown>[]])
-                            .sort((a, b) => (b.event_ts as number) - (a.event_ts as number))
-                        const mergedSnapshot = { ...(secondary.watchSnapshot || {} as Record<string, unknown>), ...local.snapshot }
                         const remoteRollups = (secondary.watchEventRollups && typeof secondary.watchEventRollups === 'object')
                             ? secondary.watchEventRollups as import('@/lib/watch-event-rollups').EventRollups
                             : undefined
-                        useWatchEventStore.getState().initialize(mergedEvents as unknown as import('@/types/activity').WatchEvent[], mergedSnapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, mergedDeleted, remoteRollups)
+                        useWatchEventStore.getState().initialize(merged.events as unknown as import('@/types/activity').WatchEvent[], merged.snapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, merged.deletedEventKeys, remoteRollups)
                         // A pull rewrites the watch inputs: any confirmed digest is stale.
                         retainedWatch = null
                     }
@@ -3402,17 +3406,21 @@ export const useSyncStore = create<SyncState>()(
                     if (Array.isArray(secondary.watchEvents)) {
                         const { useWatchEventStore } = await import('@/store/watchEventStore')
                         fence()
-                        const local = useWatchEventStore.getState()
                         const remoteDeleted = (secondary.deletedWatchEvents && typeof secondary.deletedWatchEvents === 'object') ? secondary.deletedWatchEvents as Record<string, number> : {}
+                        const merged = await mergeRemoteWatchPull({
+                            loadLocal: () => useWatchEventStore.getState().load(),
+                            getLocal: () => { const s = useWatchEventStore.getState(); return { events: s.events as unknown as Record<string, unknown>[], deletedEventKeys: s.deletedEventKeys, snapshot: s.snapshot as unknown as Record<string, unknown> } },
+                            remoteEvents: secondary.watchEvents as Record<string, unknown>[],
+                            remoteDeleted,
+                            remoteSnapshot: (secondary.watchSnapshot || {}) as Record<string, unknown>,
+                        })
+                        fence()
                         // Preserve previous deletion markers if the watch blob is unreadable.
                         if (!watchBlobBroken) syncRuntime.lastPulledDeletedWatchEvents = remoteDeleted
-                        const mergedDeleted = mergeDeletedEventMaps(local.deletedEventKeys, remoteDeleted)
-                        const mergedEvents = mergeWatchEventsById([...(secondary.watchEvents as Record<string, unknown>[]), ...local.events as unknown as Record<string, unknown>[]]).sort((a, b) => (b.event_ts as number) - (a.event_ts as number))
-                        const mergedSnapshot = { ...((secondary.watchSnapshot || {}) as Record<string, unknown>), ...local.snapshot }
                         const remoteRollups = (secondary.watchEventRollups && typeof secondary.watchEventRollups === 'object')
                             ? secondary.watchEventRollups as import('@/lib/watch-event-rollups').EventRollups
                             : undefined
-                        useWatchEventStore.getState().initialize(mergedEvents as unknown as import('@/types/activity').WatchEvent[], mergedSnapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, mergedDeleted, remoteRollups)
+                        useWatchEventStore.getState().initialize(merged.events as unknown as import('@/types/activity').WatchEvent[], merged.snapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, merged.deletedEventKeys, remoteRollups)
                         // A mirror rewrites the watch inputs: any confirmed digest is stale.
                         retainedWatch = null
                     }

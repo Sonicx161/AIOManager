@@ -50,11 +50,23 @@ const newer = (a: CollapsibleEvent, b: CollapsibleEvent) =>
  * Stored events are never touched. Plays recorded under a tmdb: id and its IMDb id compare
  * as the same title.
  */
+const isSeriesTypeOf = (event: CollapsibleEvent) =>
+    event.type === 'series' || event.type === 'anime' || event.type === 'episode'
+
+// A series row with no episode evidence has no identity to collapse by; keep each row.
+const hasEpisodeIdentity = (event: CollapsibleEvent) =>
+    (typeof event.episode === 'number' && Number.isFinite(event.episode))
+    || (!!event.video_id && event.video_id !== event.itemId)
+
 export function collapseHistoryEvents<T extends CollapsibleEvent>(events: T[], ctxOf: (accountId: string, sourceConnectionId?: string) => string): T[] {
     const sessions = new Map<string, T>()
+    let bareIndex = 0
     for (const event of events) {
         const episodeKey = canonicalEpisodeIdentity(event.itemId, event.video_id, event.season, event.episode, event.type)
-        const key = `${ctxOf(event.accountId, event.sourceConnectionId)}:${episodeKey}:${getLocalDayKey(event.event_ts)}`
+        const bare = isSeriesTypeOf(event) && !hasEpisodeIdentity(event)
+        const key = bare
+            ? `${ctxOf(event.accountId, event.sourceConnectionId)}:bare:${event.id ?? bareIndex++}`
+            : `${ctxOf(event.accountId, event.sourceConnectionId)}:${episodeKey}:${getLocalDayKey(event.event_ts)}`
         const existing = sessions.get(key)
         if (!existing || (existing.marked && !event.marked)
             || (Boolean(event.marked) === Boolean(existing.marked) && newer(event, existing))) sessions.set(key, event)
@@ -63,8 +75,7 @@ export function collapseHistoryEvents<T extends CollapsibleEvent>(events: T[], c
     const seriesGroups = new Map<string, T[]>()
     const nonSeriesEvents: T[] = []
     for (const event of sessions.values()) {
-        const isSeries = event.type === 'series' || event.type === 'anime' || event.type === 'episode'
-        if (!isSeries) {
+        if (!isSeriesTypeOf(event) || !hasEpisodeIdentity(event)) {
             nonSeriesEvents.push(event)
             continue
         }

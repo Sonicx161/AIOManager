@@ -4,7 +4,7 @@ import { Card } from '@/components/ui/card'
 import { StatusChip } from '@/components/ui/status-chip'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Check, ExternalLink, Heart, Info, Loader2, Plus, Send, Settings2, Star, Layers } from 'lucide-react'
-import { getAddonResources, getConfigureUrl, lastUpdatedLabel, requiresConfiguration, RESOURCE_LABELS, type DiscoverAddon } from '@/api/discover'
+import { getAddonResources, getConfigureUrl, lastUpdatedLabel, requiresConfiguration, sanitizeDiscoverUrl, RESOURCE_LABELS, type DiscoverAddon } from '@/api/discover'
 import { AddonLogo } from './AddonLogo'
 
 interface DiscoverCardProps {
@@ -34,6 +34,7 @@ function DiscoverCardInner({ addon, saved, saving, favorite, compact, onSave, on
   const catalogCount = Array.isArray(manifest.catalogs) ? manifest.catalogs.length : 0
   const needsConfig = requiresConfiguration(addon)
   const canConfigure = !!getConfigureUrl(addon)
+  const safeUrl = sanitizeDiscoverUrl(addon.url)
   const updated = lastUpdatedLabel(addon)
   const recentDays = (() => {
     if (!addon.updatedAt) return null
@@ -85,16 +86,18 @@ function DiscoverCardInner({ addon, saved, saving, favorite, compact, onSave, on
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 min-w-0">
             <h3 className="truncate text-sm font-semibold tracking-tight">{name}</h3>
-            <a
-              href={addon.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="View on stremio-addons.net"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            {safeUrl && (
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label="View on stremio-addons.net"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
           </div>
           <div className="mt-0.5 flex items-center gap-x-2 overflow-hidden text-xs font-medium text-muted-foreground">
             <span className="flex shrink-0 items-center gap-1">

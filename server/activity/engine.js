@@ -112,18 +112,6 @@ export function breakerSummaryForOwner(syncUser) {
     return { entries: owned.length, inBackoff, longestBackoffMs: longestMs }
 }
 
-// Local (gitignored) integration tests drive one account at a time and need the
-// in-memory caches to start empty between cases.
-export const _scanAccountForTests = scanAccount
-export const _batchUpsertSnapshotsForTests = batchUpsertSnapshots
-export const _getRegisteredAccountsPageForTests = getRegisteredAccountsPage
-export const _accountMetaStateForTests = accountMetaState
-export function _resetActivityCachesForTests() {
-    accountStateHashes.clear()
-    accountMetaState.clear()
-    credentialCursor = null
-}
-
 function deterministicEventId(syncUser, accountId, itemId, eventType, eventTs, season, episode) {
     const bucket = Math.floor(Number(eventTs || Date.now()) / 60000)
     const raw = `${syncUser}:${accountId}:${itemId}:${season ?? ''}:${episode ?? ''}:${eventType}:${bucket}`

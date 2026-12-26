@@ -10,6 +10,7 @@ import { jellyfinCanonicalId, jellyfinImdbId, jellyfinTmdbId } from './metadata.
 import { createWorkspaceResetSubscription } from '../workspace-reset-subscription.ts'
 import { reuseActivityItems } from '../activity-structural-sharing.ts'
 import { normalizeGuid } from './remote-play.ts'
+import { validTombstoneTs } from '../event-tombstones.ts'
 import { useAuthStore } from '@/store/authStore'
 
 export interface MediaAccount { id: string; name: string }
@@ -139,8 +140,8 @@ export function legacyEpisodeIdentity(item: Pick<JellyfinActivityItem, 'legacyIt
 /** Latest deletion tombstone for an item under its current or pre-resolution identity. */
 export function mediaDeletedAt(deleted: Record<string, number>, scope: string, current: string, item: Pick<JellyfinActivityItem, 'legacyItemId' | 'season' | 'episode'>): number | undefined {
     const legacy = legacyEpisodeIdentity(item)
-    const a = deleted[`${scope}:${current}`]
-    const b = legacy ? deleted[`${scope}:${legacy}`] : undefined
+    const a = validTombstoneTs(deleted[`${scope}:${current}`])
+    const b = legacy ? validTombstoneTs(deleted[`${scope}:${legacy}`]) : undefined
     return a === undefined ? b : b === undefined ? a : Math.max(a, b)
 }
 

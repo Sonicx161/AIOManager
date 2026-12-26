@@ -29,7 +29,7 @@ const cleanList = (values: unknown): string[] | undefined => {
 const cleanRevision = (value: unknown): number | undefined => {
     const n = typeof value === 'number' ? value : Number(value)
     if (!Number.isFinite(n) || n <= 0) return undefined
-    return Math.floor(n)
+    return Math.min(Math.floor(n), Number.MAX_SAFE_INTEGER)
 }
 
 /**
@@ -60,7 +60,8 @@ export function normalizeDestinations(destinations?: AddonDescriptor['destinatio
  * the write wins the LWW merge instead of silently losing to the value it replaced.
  */
 export function nextPolicyRevision(currentRevision?: number): number {
-    return Math.max(Date.now(), Math.floor(currentRevision || 0) + 1)
+    const next = Math.max(Date.now(), Math.floor(currentRevision || 0) + 1)
+    return Number.isFinite(next) ? Math.min(next, Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER
 }
 
 /** Canonical string of the exclusion lists only (revision excluded) — the LWW tie-break key. */
@@ -135,9 +136,11 @@ export function isExcludedFromDestinations(
 ): boolean {
     if (!destinations || typeof destinations !== 'object') return false
     const platform = (target.platform || '').toLowerCase()
-    if (platform && (destinations.excludedPlatforms || []).some(p => (p || '').trim().toLowerCase() === platform)) return true
+    const platforms = Array.isArray(destinations.excludedPlatforms) ? destinations.excludedPlatforms : []
+    if (platform && platforms.some(p => (p || '').trim().toLowerCase() === platform)) return true
     const connId = target.connectionId
-    if (connId && (destinations.excludedConnections || []).includes(connId)) return true
+    const connections = Array.isArray(destinations.excludedConnections) ? destinations.excludedConnections : []
+    if (connId && connections.includes(connId)) return true
     return false
 }
 

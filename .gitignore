@@ -58,6 +58,9 @@ server/tests/*
 !server/tests/perf-loop1.test.js
 !server/tests/hardening-loop45.test.js
 !server/tests/whats-new-parser.test.js
+!server/tests/watch-history-derive.test.js
+!server/tests/invariants-property.test.js
+!server/tests/issue-119-metadata.test.js
 src/**/*.test.ts
 
 # Temporary files

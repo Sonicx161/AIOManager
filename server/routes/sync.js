@@ -70,6 +70,29 @@ function watchBlobDigest(workspace, revision, blob) {
 // mergeDestinationsPolicy). A URL absent from the push is preserved: an addon read
 // that carried no policy must never erase an explicit destination choice. An
 // explicit clear travels as a revision-only row and still wins when it is newer.
+// Mirror the client normalizer: non-arrays and junk entries drop, revision floors and clamps.
+function cleanDestinationList(values) {
+    if (!Array.isArray(values)) return undefined
+    const cleaned = [...new Set(values.filter(v => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()))].sort()
+    return cleaned.length > 0 ? cleaned : undefined
+}
+function cleanDestinationRevision(value) {
+    const n = typeof value === 'number' ? value : Number(value)
+    if (!Number.isFinite(n) || n <= 0) return undefined
+    return Math.min(Math.floor(n), Number.MAX_SAFE_INTEGER)
+}
+function normalizeDestinationPolicy(destinations) {
+    if (!destinations || typeof destinations !== 'object' || Array.isArray(destinations)) return undefined
+    const excludedPlatforms = cleanDestinationList(destinations.excludedPlatforms)
+    const excludedConnections = cleanDestinationList(destinations.excludedConnections)
+    const revision = cleanDestinationRevision(destinations.revision)
+    if (!excludedPlatforms && !excludedConnections && revision === undefined) return undefined
+    return {
+        ...(excludedPlatforms ? { excludedPlatforms } : {}),
+        ...(excludedConnections ? { excludedConnections } : {}),
+        ...(revision !== undefined ? { revision } : {}),
+    }
+}
 const destinationContentKey = d => JSON.stringify({
     excludedPlatforms: (d?.excludedPlatforms || []).map(p => String(p).toLowerCase()),
     excludedConnections: d?.excludedConnections || [],
@@ -80,20 +103,32 @@ const rawDestinationContentKey = d => JSON.stringify({
 })
 // Same winner on every device: revision, then content key, then raw spelling.
 function pickDestination(previous, next) {
-    const previousRevision = Number(previous?.revision) || 0
-    const nextRevision = Number(next?.revision) || 0
-    if (previousRevision !== nextRevision) return previousRevision > nextRevision ? previous : next
-    const previousKey = destinationContentKey(previous)
-    const nextKey = destinationContentKey(next)
-    if (previousKey !== nextKey) return previousKey > nextKey ? previous : next
-    return rawDestinationContentKey(previous) >= rawDestinationContentKey(next) ? previous : next
+    const prev = normalizeDestinationPolicy(previous)
+    const curr = normalizeDestinationPolicy(next)
+    if (!prev) return curr
+    if (!curr) return prev
+    const previousRevision = prev.revision || 0
+    const nextRevision = curr.revision || 0
+    if (previousRevision !== nextRevision) return previousRevision > nextRevision ? prev : curr
+    const previousKey = destinationContentKey(prev)
+    const nextKey = destinationContentKey(curr)
+    if (previousKey !== nextKey) return previousKey > nextKey ? prev : curr
+    return rawDestinationContentKey(prev) >= rawDestinationContentKey(curr) ? prev : curr
 }
 
 function mergeDestinationPolicy(stored, incoming) {
-    const merged = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored } : {}
+    const merged = {}
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+        for (const [url, destinations] of Object.entries(stored)) {
+            const clean = normalizeDestinationPolicy(destinations)
+            if (clean) merged[url] = clean
+        }
+    }
     for (const [url, destinations] of Object.entries(incoming || {})) {
         if (!destinations || typeof destinations !== 'object' || Array.isArray(destinations)) continue
-        merged[url] = merged[url] ? pickDestination(merged[url], destinations) : destinations
+        const winner = pickDestination(merged[url], destinations)
+        if (winner) merged[url] = winner
+        else delete merged[url]
     }
     return merged
 }
@@ -106,7 +141,8 @@ async function writeDestinationPolicies(tx, syncUser, destinationPolicies) {
         const compact = {}
         for (const [url, destinations] of Object.entries(policy)) {
             const key = normalizeAddonUrl(url).toLowerCase()
-            if (key && destinations && typeof destinations === 'object') compact[key] = destinations
+            const clean = normalizeDestinationPolicy(destinations)
+            if (key && clean) compact[key] = clean
         }
         rows.push([accountId, syncUser, JSON.stringify(compact)])
     }

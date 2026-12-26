@@ -153,6 +153,30 @@ async function fetchDiscover(path: string, signal?: AbortSignal): Promise<Respon
   return fetch(`${BASE_URL}${path}`, { signal })
 }
 
+// Remote catalog URLs are untrusted: only http(s) may reach an href or window.open.
+// A stremio:// manifest link is rewritten to https:// so installs keep working.
+export function sanitizeDiscoverUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!raw) return null
+  const candidate = /^stremio:\/\//i.test(raw) ? `https://${raw.slice('stremio://'.length)}` : raw
+  try {
+    const url = new URL(candidate)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+function sanitizeDiscoverAddon<T extends DiscoverAddon>(addon: T): T {
+  return {
+    ...addon,
+    url: sanitizeDiscoverUrl(addon.url) ?? '',
+    manifestUrl: sanitizeDiscoverUrl(addon.manifestUrl) ?? '',
+    configureUrl: sanitizeDiscoverUrl(addon.configureUrl),
+  }
+}
+
 export async function fetchDiscoverAddons(query: DiscoverQuery = {}, signal?: AbortSignal): Promise<DiscoverAddonsResponse> {
   const params = new URLSearchParams()
   if (query.search?.trim()) params.set('search', query.search.trim())
@@ -177,7 +201,7 @@ export async function fetchDiscoverAddons(query: DiscoverQuery = {}, signal?: Ab
   if (!res.ok) throw new Error(`Discover request failed (${res.status})`)
   const data = (await res.json()) as DiscoverAddonsResponse
   const result = {
-    addons: Array.isArray(data.addons) ? data.addons : [],
+    addons: Array.isArray(data.addons) ? data.addons.map((addon) => sanitizeDiscoverAddon(addon)) : [],
     pagination: data.pagination,
     nextCursor: typeof data.pagination?.nextCursor === 'string' && data.pagination.nextCursor ? data.pagination.nextCursor : null,
   }
@@ -205,7 +229,11 @@ export async function fetchDiscoverAddon(slugOrUuid: string, signal?: AbortSigna
 
   const res = await fetchDiscover(`/addons/${encodeURIComponent(slugOrUuid)}`, signal)
   if (!res.ok) throw new Error(`Discover detail request failed (${res.status})`)
-  const result = (await res.json()) as DiscoverAddonDetail
+  const rawDetail = (await res.json()) as DiscoverAddonDetail
+  const result: DiscoverAddonDetail = {
+    ...sanitizeDiscoverAddon(rawDetail),
+    instances: Array.isArray(rawDetail.instances) ? rawDetail.instances.map((inst) => sanitizeDiscoverAddon(inst)) : rawDetail.instances,
+  }
   if (!signal?.aborted) storeCached(key, result, freshUntil(res))
   return result
 }
@@ -245,10 +273,13 @@ export function lastUpdatedLabel(addon: { updatedAt?: string }): string | null {
 }
 
 export function getConfigureUrl(addon: DiscoverAddon): string | null {
-  if (addon.configureUrl) return addon.configureUrl
+  const configured = sanitizeDiscoverUrl(addon.configureUrl)
+  if (configured) return configured
   if (addon.manifest?.behaviorHints?.configurable !== true) return null
+  const manifestUrl = sanitizeDiscoverUrl(addon.manifestUrl)
+  if (!manifestUrl) return null
   try {
-    const base = new URL(addon.manifestUrl)
+    const base = new URL(manifestUrl)
     base.pathname = base.pathname.replace(/\/manifest\.json$/i, '') + '/configure'
     return base.toString()
   } catch {

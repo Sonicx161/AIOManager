@@ -103,9 +103,4 @@ export const ADMIN_TABLES = [
     },
 ]
 
-export async function ensureAdminSchema(db) {
-    for (const table of ADMIN_TABLES) {
-        await db.exec(table.ddl)
-        for (const idx of table.indexes) await db.run(idx)
-    }
-}
+

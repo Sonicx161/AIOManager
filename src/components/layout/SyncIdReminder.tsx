@@ -13,6 +13,12 @@ export function SyncIdReminder() {
         setShow((flag === 'true' || flag === auth.id) && auth.isAuthenticated && !!auth.id)
     }, [auth.isAuthenticated, auth.id])
 
+    useEffect(() => {
+        const hide = () => setShow(false)
+        window.addEventListener('aiom:reg-success-dismissed', hide)
+        return () => window.removeEventListener('aiom:reg-success-dismissed', hide)
+    }, [])
+
     const handleDismiss = () => {
         setShow(false)
         localStorage.removeItem('aiom_show_sync_id_reminder')

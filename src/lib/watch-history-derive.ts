@@ -128,6 +128,42 @@ function normalizeNameOf(s: string): string {
     return s.normalize('NFC').toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+// Live-only suppression keys come from real dated plays only: an undated backfill
+// recovery must never hide a live row that is still in progress today.
+export function liveSuppressionKeys(
+    events: WatchEvent[],
+    ctxOf: ScopeOf,
+    canonicalOf: (itemId: string, videoId: string | undefined, season: number | undefined, episode: number | undefined, type: string) => string,
+): { eventItemIds: Set<string>; eventIdentityKeys: Set<string> } {
+    const eventItemIds = new Set<string>()
+    const eventIdentityKeys = new Set<string>()
+    for (let i = 0; i < events.length; i++) {
+        const entry = events[i]
+        if (entry.backfill || !(entry.event_ts > 0)) continue
+        const ctx = ctxOf(entry.accountId, entry.sourceConnectionId)
+        eventItemIds.add(`${ctx}:${canonicalOf(entry.itemId, entry.video_id, entry.season, entry.episode, entry.type)}`)
+        const episode = entry.episode
+        if (episode != null && entry.name) {
+            const name = normalizeNameOf(entry.name)
+            if (name) eventIdentityKeys.add(`${ctx}:${name}:${episode}`)
+        }
+    }
+    return { eventItemIds, eventIdentityKeys }
+}
+
+// A live overlay still in progress re-dates its event row to now, so the episode
+// stays in Today instead of being stranded on the stale event day.
+export function eventRowTimestamp(
+    eventTs: number,
+    backfill: boolean | undefined,
+    liveOverlay: { isInProgress?: boolean; timestamp: Date } | undefined,
+): number {
+    if (!backfill && liveOverlay?.isInProgress && liveOverlay.timestamp.getTime() > eventTs) {
+        return liveOverlay.timestamp.getTime()
+    }
+    return eventTs
+}
+
 export interface HistoricalWatchPlan {
     eventsByAccount: Map<string, WatchEvents>
     eventConnectionsByAccount: Map<string, Set<string | undefined>>
@@ -506,7 +542,7 @@ export function deriveWatchScope(
             poster: live?.poster || event.poster,
             season: event.season,
             episode: event.episode,
-            timestamp: new Date(event.event_ts),
+            timestamp: new Date(eventRowTimestamp(event.event_ts, event.backfill, liveOverlay)),
             firstWatched: live?.firstWatched,
             detectedAt: new Date(event.detected_ts),
             duration,
@@ -533,18 +569,7 @@ export function deriveWatchScope(
     const undated: Array<{ item: ActivityItem; entry: HistoryEntry }> = []
     let liveOnlyItems: ActivityItem[] = EMPTY_LIVE
     if (liveItems.length > 0) {
-        const eventItemIds = new Set<string>()
-        const eventIdentityKeys = new Set<string>()
-        for (let i = 0; i < seriesDedupedEvents.length; i++) {
-            const entry = seriesDedupedEvents[i]
-            const ctx = ctxOf(entry.accountId, entry.sourceConnectionId)
-            eventItemIds.add(`${ctx}:${canonicalEpisodeIdentity(entry.itemId, entry.video_id, entry.season, entry.episode, entry.type)}`)
-            const episode = entry.episode
-            if (episode != null && entry.name) {
-                const name = normalizeName(entry.name)
-                if (name) eventIdentityKeys.add(`${ctx}:${name}:${episode}`)
-            }
-        }
+        const { eventItemIds, eventIdentityKeys } = liveSuppressionKeys(seriesDedupedEvents, ctxOf, canonicalEpisodeIdentity)
 
         const deletedKeys = Object.keys(deletedEventKeys)
         const hasTombstones = deletedKeys.length > 0

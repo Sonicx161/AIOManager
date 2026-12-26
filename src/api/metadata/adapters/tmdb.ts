@@ -130,6 +130,7 @@ export function tmdbCacheKey(...parts: Array<string | number | null | undefined>
 }
 
 const tmdbInflight = new Map<string, Promise<unknown>>()
+const tmdbInflightGens = new Map<string, number>()
 let tmdbCacheGen = 0
 
 function tmdbAbortError(): DOMException {
@@ -190,25 +191,34 @@ export async function cachedTmdbCall<T>(
     loader: (signal?: AbortSignal) => Promise<T>,
     isCacheable: (value: T) => boolean,
     signal?: AbortSignal,
-    opts?: { persistToIdb?: boolean },
+    opts?: { persistToIdb?: boolean; fresh?: boolean },
 ): Promise<T> {
     await checkTmdbAuthUser()
+    // A fresh interactive call evicts any stale flight so it never joins it.
+    if (opts?.fresh) {
+        cache.delete(key)
+        tmdbInflight.delete(key)
+        tmdbInflightGens.set(key, (tmdbInflightGens.get(key) ?? 0) + 1)
+        if (tmdbInflightGens.size > 10_000) tmdbInflightGens.delete(tmdbInflightGens.keys().next().value as string)
+    }
     const hit = cache.get(key)
     if (hit !== undefined) return withCallerAbort(Promise.resolve(hit), signal)
     const pending = tmdbInflight.get(key) as Promise<T> | undefined
     if (pending) return withCallerAbort(pending, signal)
     const gen = tmdbCacheGen
+    const keyGen = tmdbInflightGens.get(key) ?? 0
+    const canCache = (): boolean => gen === tmdbCacheGen && keyGen === (tmdbInflightGens.get(key) ?? 0)
     const promise = (async (): Promise<T> => {
         // Lazy IDB hydration on a memory miss: a prior session's public metadata avoids the network.
         if (opts?.persistToIdb) {
             const stored = await getTmdbIdb<T>(key)
             if (stored !== null && stored !== undefined && isCacheable(stored)) {
-                if (gen === tmdbCacheGen) cache.set(key, stored)
+                if (canCache()) cache.set(key, stored)
                 return stored
             }
         }
         const value = await loader(undefined)
-        if (gen === tmdbCacheGen && isCacheable(value)) {
+        if (canCache() && isCacheable(value)) {
             cache.set(key, value)
             if (opts?.persistToIdb) void putTmdbIdb(key, value)
         }
@@ -451,6 +461,7 @@ export function clearTmdbCaches(): void {
     tmdbHeroBackdropCache.clear()
     tmdbFindCache.clear()
     tmdbInflight.clear()
+    tmdbInflightGens.clear()
 }
 
 /** Warms the details LRU (and coalesces with an in-flight open) for hover/focus intent. */
@@ -595,12 +606,11 @@ export async function findTmdbByExternalId(
 ): Promise<TmdbFindPayload | null> {
     if (!externalId || signal?.aborted) return null
     const key = source === 'tvdb_id' ? tmdbCacheKey('find-tvdb', externalId) : tmdbCacheKey('find', externalId)
-    if (options?.fresh) tmdbFindCache.delete(key)
     const query = `external_source=${source}${options?.fresh ? '&fresh=1' : ''}`
     return withAbortSentinel(cachedTmdbCall(tmdbFindCache, key, async sharedSignal => {
         const path = `find/${encodeURIComponent(externalId)}?${query}`
         return compactFind(await proxyFetch<TmdbFindPayload>(path, sharedSignal))
-    }, value => value !== null, signal), () => null)
+    }, value => value !== null, signal, { fresh: options?.fresh }), () => null)
 }
 
 export async function findTmdbByImdb(imdbId: string, signal?: AbortSignal, options?: TmdbFindOptions): Promise<TmdbFindPayload | null> {
@@ -1046,20 +1056,26 @@ export async function fetchTmdbImdbId(
     }, value => value !== null, signal), () => null)
 }
 
+/** Options for a details lookup; `fresh` re-checks instead of joining a stale flight. */
+export interface TmdbDetailsOptions {
+    fresh?: boolean
+}
+
 export async function fetchTmdbDetailsAsMeta(
     tmdbId: number,
     mediaType: TmdbMediaType,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: TmdbDetailsOptions
 ): Promise<TmdbDetailsAsMetaResult> {
     if (signal?.aborted) return { meta: {}, imdbId: null, trailerYouTubeId: null }
     const key = tmdbCacheKey('meta', mediaType, tmdbId)
     return withAbortSentinel(cachedTmdbCall(
         tmdbMetaCache,
         key,
-        sharedSignal => loadTmdbDetailsAsMeta(tmdbId, mediaType, sharedSignal),
+        sharedSignal => loadTmdbDetailsAsMeta(tmdbId, mediaType, sharedSignal, options?.fresh),
         value => value.meta?.name !== undefined || value.meta?.poster !== undefined || value.meta?.background !== undefined,
         signal,
-        { persistToIdb: true },
+        { persistToIdb: true, fresh: options?.fresh },
     ), () => ({ meta: {}, imdbId: null, trailerYouTubeId: null }))
 }
 
@@ -1107,7 +1123,8 @@ export async function resolveHeroBackdrop(
 async function loadTmdbDetailsAsMeta(
     tmdbId: number,
     mediaType: TmdbMediaType,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    fresh?: boolean
 ): Promise<TmdbDetailsAsMetaResult> {
     const appendParams = mediaType === 'movie'
         ? 'videos,credits,aggregate_credits,recommendations,reviews,release_dates,images,keywords,translations,similar,external_ids,watch/providers'
@@ -1132,7 +1149,7 @@ async function loadTmdbDetailsAsMeta(
         content_ratings?: { results?: Array<{ iso_3166_1: string; rating?: string }> }
         'watch/providers'?: { results?: Record<string, { flatrate?: Array<{ provider_name?: string; logo_path?: string | null; provider_id?: number }>; free?: Array<{ provider_name?: string; logo_path?: string | null; provider_id?: number }> }> }
     }>(
-        `${mediaType}/${tmdbId}?append_to_response=${appendParams}`,
+        `${mediaType}/${tmdbId}?append_to_response=${appendParams}${fresh ? '&fresh=1' : ''}`,
         signal
     )
     if (!data) return { meta: {}, imdbId: null, trailerYouTubeId: null }

@@ -125,26 +125,6 @@ export function cleanupTestEnv() {
 }
 
 
-export function mockFetch(handler) {
-    const originalFetch = globalThis.fetch
-    const calls = []
-    globalThis.fetch = async (url, options = {}) => {
-        const body = options.body ? JSON.parse(options.body) : null
-        const call = { url: String(url), options, body }
-        calls.push(call)
-        const result = await handler(call, calls.length)
-        if (result instanceof Response) return result
-        return new Response(JSON.stringify(result.body ?? result), {
-            status: result.status ?? 200,
-            headers: { 'content-type': 'application/json', ...(result.headers || {}) },
-        })
-    }
-    return {
-        calls,
-        restore: () => { globalThis.fetch = originalFetch }
-    }
-}
-
 export function encryptForTest(text) {
     return encrypt(text, FALLBACK_KEYS[0])
 }

@@ -449,9 +449,10 @@ export function mergeAddons(localAddons: AddonDescriptor[], remoteAddons: AddonD
     const alreadyProcessed = processedRemoteNormUrls.has(normRemote)
 
     if (!alreadyProcessed) {
+      const remoteFlags = (remoteAddon.flags && typeof remoteAddon.flags === 'object' && !Array.isArray(remoteAddon.flags)) ? remoteAddon.flags : {}
       finalAddons.push({
         ...remoteAddon,
-        flags: { ...(remoteAddon.flags || {}), enabled: true },
+        flags: { ...remoteFlags, enabled: typeof remoteFlags.enabled === 'boolean' ? remoteFlags.enabled : true },
       })
       netNew++
     }

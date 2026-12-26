@@ -25,6 +25,7 @@
 
 import { mergeDestinationsPolicy } from './addon-destinations.ts'
 import { tombstoneActive } from './addon-tombstones.ts'
+import { stripManifestSuffix } from './addon-url.ts'
 
 export interface CanonicalAddon {
     transportUrl: string
@@ -66,10 +67,51 @@ interface ThreeWayMergeResult {
     changed: boolean
 }
 
+// Full query is identity: secret params distinguish addons, so only path spelling normalizes.
+function canonicalAddonKey(url: string): string {
+    if (!url) return ''
+    let normalized = url.trim()
+    if (!normalized) return ''
+    if (!/^(?:https?|stremio):\/\//i.test(normalized)) normalized = `https://${normalized}`
+    normalized = normalized.replace(/^stremio:\/\//i, 'https://').replace(/^http:\/\//i, 'https://')
+    const qIndex = normalized.indexOf('?')
+    const hashIndex = normalized.indexOf('#')
+    const tailAt = qIndex >= 0 && hashIndex >= 0 ? Math.min(qIndex, hashIndex) : Math.max(qIndex, hashIndex)
+    const head = tailAt >= 0 ? normalized.slice(0, tailAt) : normalized
+    const tail = tailAt >= 0 ? normalized.slice(tailAt) : ''
+    const authorityEnd = head.indexOf('/', 'https://'.length)
+    const origin = authorityEnd >= 0 ? head.slice(0, authorityEnd) : head
+    const rest = authorityEnd >= 0 ? head.slice(authorityEnd) : ''
+    let cleanedRest = rest
+    for (;;) {
+        const next = stripManifestSuffix(cleanedRest.trimEnd())
+        if (next === cleanedRest) break
+        cleanedRest = next
+    }
+    return `${origin}${cleanedRest}${tail}`.toLowerCase()
+}
+
 function keyOf(a: CanonicalAddon | undefined): string {
     if (!a || typeof a !== 'object') return ''
     const url = (a.transportUrl ?? (a as Record<string, unknown>).url) as unknown
-    return typeof url === 'string' ? url : ''
+    return typeof url === 'string' ? canonicalAddonKey(url) : ''
+}
+
+// Fields the remote row actually carries win; absent flags keep the local intent.
+function keepAbsentLocalFlags(row: CanonicalAddon, other: CanonicalAddon | undefined): CanonicalAddon {
+    if (!other) return row
+    const plainFlags = (f: unknown): Record<string, unknown> =>
+        (typeof f === 'object' && f !== null && !Array.isArray(f)) ? f as Record<string, unknown> : {}
+    const rowFlags = plainFlags(row.flags)
+    const otherFlags = plainFlags(other.flags)
+    const flags: Record<string, unknown> = { ...otherFlags }
+    for (const [k, v] of Object.entries(rowFlags)) if (v !== undefined) flags[k] = v
+    if (Object.keys(flags).length === 0) {
+        if (!('flags' in row)) return row
+        const { flags: _empty, ...rest } = row
+        return rest
+    }
+    return { ...row, flags }
 }
 
 /**
@@ -161,7 +203,9 @@ export function threeWayMergeCanonical(
 ): ThreeWayMergeResult {
     const inboundDeletesShrink = opts.inboundDeletesShrink ?? false
     const stableOf = memoStable()
-    const tombstones = opts.tombstones
+    // Tombstone keys are plain-normalized at write time; rekey them to match keys.
+    const tombstones: Record<string, number> = {}
+    for (const [k, ts] of Object.entries(opts.tombstones || {})) tombstones[canonicalAddonKey(k)] = ts
     // Same kill switch and TTL rule as filterResurrected: an expired or disabled
     // tombstone must not suppress an inbound add.
     const isTombstoned = (key: string) => tombstoneActive(tombstones, key)
@@ -214,7 +258,7 @@ export function threeWayMergeCanonical(
             const remoteChanged = inB ? R !== B && stableOf(R as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
             const localChanged = inB ? L !== B && stableOf(L as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
             if (!remoteChanged && localChanged) result.push(keepMergedDestinations(L as CanonicalAddon, R))
-            else if (remoteChanged) result.push(keepMergedDestinations(R as CanonicalAddon, L)) // inbound wins ties
+            else if (remoteChanged) result.push(keepMergedDestinations(keepAbsentLocalFlags(R as CanonicalAddon, L), L)) // inbound wins ties
             else result.push(keepMergedDestinations(L as CanonicalAddon, R))
         } else if (inL && !inR) {
             if (inB) {

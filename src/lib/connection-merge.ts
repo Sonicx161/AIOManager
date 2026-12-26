@@ -28,7 +28,9 @@ export function mergeConnections(
     const preserveFresher = options?.preserveFresherCredentials ?? mode === 'merge'
     const keptLocal = (local || []).filter(c => !isRemovedConnection(c.id, removals))
     const localById = new Map(keptLocal.map(c => [c.id, c]))
-    const merged: Connection[] = incoming
+    // Filter invalid rows before dedupe so a bad copy cannot overwrite a valid one.
+    const dedupedIncoming = [...new Map(incoming.filter(inc => inc.id && inc.platform).map(inc => [inc.id as string, inc])).values()]
+    const merged: Connection[] = dedupedIncoming
         .filter(inc => inc.id && inc.platform && !isRemovedConnection(inc.id as string, removals))
         .map(inc => {
             const existing = localById.get(inc.id as string)
@@ -52,6 +54,7 @@ export function mergeConnections(
                 record.lastError = undefined
                 record.lastErrorAt = undefined
             }
+            clampFutureCredentialsStamp(record)
             return inc.platform === 'jellyfin' ? finalizeMediaRecord(record, credentials, existing) : record
         })
     if (mode === 'merge') {
@@ -82,6 +85,19 @@ function replacesMergedLogin(mergedSamePlatform: Connection[] | undefined, local
     return mergedSamePlatform.some(c => mergeLoginKey(c) === localKey)
 }
 
+const CREDENTIAL_CLOCK_SKEW_MS = 5 * 60 * 1000
+
+// Only a finite positive stamp counts; anything else reads as no rotation time.
+function saneCredentialsAt(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+// A future stamp never propagates: it would outrank every honest re-auth for years.
+function clampFutureCredentialsStamp(record: Connection): void {
+    const at = saneCredentialsAt(record.credentialsUpdatedAt)
+    if (at > Date.now()) record.credentialsUpdatedAt = Date.now()
+}
+
 // Credential rotation time, not lastSync, decides which Stremio login is fresher:
 // a device that re-authenticated later wins even if this device synced more recently.
 function keepsFresherStremioLogin(existing: Connection, incoming: Partial<Connection>): boolean {
@@ -91,11 +107,17 @@ function keepsFresherStremioLogin(existing: Connection, incoming: Partial<Connec
     const localKey = existing.credentials?.authKey
     const incomingKey = incoming.credentials?.authKey
     if (!localKey) return false
-    const localAt = existing.credentialsUpdatedAt
-    const incomingAt = incoming.credentialsUpdatedAt
-    if ((incomingAt ?? 0) > (localAt ?? 0)) return false
+    const now = Date.now()
+    const localAt = Math.min(saneCredentialsAt(existing.credentialsUpdatedAt), now)
+    const incomingRaw = saneCredentialsAt(incoming.credentialsUpdatedAt)
+    const incomingAt = Math.min(incomingRaw, now)
+    // An empty/cleared incoming key never wipes a stamped local key, at any stamp.
+    if (!incomingKey && localKey) return true
+    // A stamp beyond now+skew is a skewed clock, not fresher evidence than a stamped local login.
+    if (incomingRaw > now + CREDENTIAL_CLOCK_SKEW_MS && localAt > 0 && incomingKey && localKey !== incomingKey) return true
+    if (incomingAt > localAt) return false
     // A stale cloud record (including an empty/cleared key) must never outrank a stamped local login.
-    if ((localAt ?? 0) > (incomingAt ?? 0)) return true
+    if (localAt > incomingAt) return true
     if (!incomingKey || localKey === incomingKey) return false
     // Legacy records (no rotation time) keep the old active/expired and lastSync rule.
     return (existing.status === 'active' && incoming.status === 'expired')
