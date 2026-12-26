@@ -62,6 +62,7 @@ server/tests/*
 !server/tests/invariants-property.test.js
 !server/tests/issue-119-metadata.test.js
 !server/tests/qol-helpers.test.js
+!server/tests/remote-play-capabilities.test.js
 src/**/*.test.ts
 
 # Temporary files

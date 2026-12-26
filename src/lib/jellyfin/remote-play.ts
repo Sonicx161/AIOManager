@@ -4,11 +4,15 @@
 import type {
     JellyfinItem,
     JellyfinNowPlayingItem,
+    JellyfinRemoteAction,
+    JellyfinRemoteCapability,
     JellyfinRemoteCommand,
     JellyfinRemoteDevice,
     JellyfinRemoteDeviceRead,
     JellyfinRemotePlayItem,
 } from './types.ts'
+
+export type { JellyfinRemoteAction, JellyfinRemoteCapability } from './types.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -80,10 +84,12 @@ function remoteSessionOnline({ now, lastSeenMs, isPlaying, isPaused, isActive, a
     // An explicit false is authoritative, even for a just-checked-in row.
     if (isActive === false) return false
     const age = remoteSessionAge(now, lastSeenMs)
+    if (age !== undefined && age > REMOTE_HARD_STALE_MS) return false
+    // Explicit IsActive wins over addressability: an online device whose
+    // actions are all unsupported stays visible (with an explanation).
+    if (isActive === true) return true
     // Facades may omit timestamps: a controllable, non-inactive row is live.
     if (age === undefined) return addressable
-    if (age > REMOTE_HARD_STALE_MS) return false
-    if (isActive === true) return true
     if (isPlaying || isPaused || addressable) return age <= REMOTE_IDLE_WINDOW_MS
     return age <= REMOTE_LIVE_WINDOW_MS
 }
@@ -131,6 +137,112 @@ function ownsSession(row: Record<string, unknown>, userId: string, scoped: boole
     return scoped && row.SupportsRemoteControl === true
 }
 
+type TriStateFlag = boolean | undefined
+
+function triStateFlag(value: unknown): TriStateFlag {
+    return value === true ? true : value === false ? false : undefined
+}
+
+interface RemoteCapabilitySignals {
+    supportsRemoteControl: TriStateFlag
+    supportsMediaControl: TriStateFlag
+    /** Lower-cased SupportedCommands union (top level plus Capabilities). */
+    commandSet: ReadonlySet<string>
+    canVideo: boolean
+}
+
+/**
+ * The single source for per-action remote eligibility. Every surface (parser,
+ * ranking, dedupe, play menu) reads capability through here rather than
+ * re-deriving booleans, so no surface can send what another hides.
+ *
+ * Order matters:
+ * 1. Remote control not explicitly on wins over everything, including a
+ *    command list that still names Play/DisplayContent.
+ * 2. Media control explicitly off wins for Play; it also blocks the
+ *    empty-list inference for Open. An explicit DisplayContent with remote
+ *    control on still supports Open, because DisplayContent is a remote
+ *    (general) command rather than media control.
+ * 3. Literal Play / DisplayContent entries are supported.
+ * 4. Play only: a non-empty command list with Video playable and media
+ *    control on is supported even without literal Play (Jellyfin Web posts
+ *    thirty-odd navigation commands and no Play entry, yet plays).
+ * 5. A non-empty list without DisplayContent disables Open outright.
+ * 6. An empty list is unknown (attemptable, unverified) only with an
+ *    eligibility signal: Video playable for Play, Video or media control
+ *    for Open. Empty with no signal is unsupported, never broadened.
+ */
+function remoteCapabilities(signals: RemoteCapabilitySignals): Record<JellyfinRemoteAction, JellyfinRemoteCapability> {
+    const { supportsRemoteControl, supportsMediaControl, commandSet, canVideo } = signals
+    const commandsAdvertised = commandSet.size > 0
+    if (supportsRemoteControl !== true) return { play: 'unsupported', open: 'unsupported' }
+    const play: JellyfinRemoteCapability = supportsMediaControl === false
+        ? 'unsupported'
+        : commandSet.has('play')
+            ? 'supported'
+            : commandsAdvertised
+                ? supportsMediaControl === true && canVideo ? 'supported' : 'unsupported'
+                : canVideo ? 'unknown' : 'unsupported'
+    const open: JellyfinRemoteCapability = commandSet.has('displaycontent')
+        ? 'supported'
+        : commandsAdvertised
+            ? 'unsupported'
+            : supportsMediaControl === false
+                ? 'unsupported'
+                : canVideo || supportsMediaControl === true ? 'unknown' : 'unsupported'
+    return { play, open }
+}
+
+/** Capability of one action on one device; legacy rows without the fields fall back to their booleans. */
+export function remoteActionCapability(
+    device: Pick<JellyfinRemoteDevice, 'playCapability' | 'openCapability' | 'canPlay' | 'canOpen'>,
+    action: JellyfinRemoteAction,
+): JellyfinRemoteCapability {
+    if (action === 'play') return device.playCapability ?? (device.canPlay ? 'supported' : 'unsupported')
+    return device.openCapability ?? (device.canOpen ? 'supported' : 'unsupported')
+}
+
+/** True when a send may be attempted: supported, or unknown (unverified). Unsupported is never sent. */
+export function remoteActionAttemptable(
+    device: Pick<JellyfinRemoteDevice, 'playCapability' | 'openCapability' | 'canPlay' | 'canOpen'>,
+    action: JellyfinRemoteAction,
+): boolean {
+    return remoteActionCapability(device, action) !== 'unsupported'
+}
+
+function capabilityWeight(capability: JellyfinRemoteCapability): number {
+    return capability === 'supported' ? 2 : capability === 'unknown' ? 1 : 0
+}
+
+/** Ranking weight of a device's best action capability (supported > unknown > unsupported). */
+function bestCapabilityWeight(device: Pick<JellyfinRemoteDevice, 'playCapability' | 'openCapability' | 'canPlay' | 'canOpen'>): number {
+    return Math.max(
+        capabilityWeight(remoteActionCapability(device, 'play')),
+        capabilityWeight(remoteActionCapability(device, 'open')),
+    )
+}
+
+/**
+ * Human explanation of one action's capability on one device, suitable for
+ * both visible text and an aria-label/description. Supported reads as a
+ * plain confirmation; unknown is explicit that support is unverified.
+ */
+export function remoteActionExplanation(
+    device: Pick<JellyfinRemoteDevice, 'playCapability' | 'openCapability' | 'canPlay' | 'canOpen' | 'supportsRemoteControl' | 'supportsMediaControl'>,
+    action: JellyfinRemoteAction,
+): string {
+    const capability = remoteActionCapability(device, action)
+    if (capability === 'supported') return action === 'play' ? 'Can play remotely' : 'Can open details remotely'
+    if (capability === 'unknown') {
+        return action === 'play' ? 'Remote playback unverified' : 'Opening details unverified'
+    }
+    if (!device.supportsRemoteControl) return 'Remote control is off for this device'
+    if (action === 'play' && device.supportsMediaControl === false) return 'Media control is off for this device'
+    return action === 'play'
+        ? "This device doesn't report remote playback"
+        : "This device doesn't report opening details"
+}
+
 /** Our own session: never a cast target, and never counted as a silent client. */
 function isOwnSession(row: Record<string, unknown>, ownDeviceId?: string): boolean {
     const client = usableClientName(row.Client)
@@ -152,6 +264,7 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
     const targetUser = userId.trim()
     const rowUser = nonEmptyString(row.UserId)
     const supportsRemoteControl = row.SupportsRemoteControl === true
+    const supportsMediaControl = triStateFlag(row.SupportsMediaControl)
     const deviceId = nonEmptyString(row.DeviceId)
     const usableDeviceName = usableClientName(row.DeviceName)
     const usableUserName = usableClientName(row.UserName)
@@ -174,16 +287,16 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
     const commandSet = new Set(commands.map(command => command.toLowerCase()))
     const canVideo = playableTypes.some(type => type.toLowerCase() === 'video')
     // Facades default SupportedCommands to [] for registered devices (AIOMetadata
-    // dto, AIOStreams withRemote), so an empty list with Video playable still plays.
-    const canPlay = supportsRemoteControl && (
-        commandSet.has('play')
-        || (row.SupportsMediaControl === true && canVideo)
-        || (canVideo && commands.length === 0)
-    )
-    const canOpen = supportsRemoteControl && (
-        commandSet.has('displaycontent')
-        || (commands.length === 0 && (row.SupportsMediaControl === true || canVideo))
-    )
+    // dto, AIOStreams withRemote): an empty list with an eligibility signal is
+    // unknown/unverified, not supported. See remoteCapabilities for the rules.
+    const actionCapabilities = remoteCapabilities({
+        supportsRemoteControl: triStateFlag(row.SupportsRemoteControl),
+        supportsMediaControl,
+        commandSet,
+        canVideo,
+    })
+    const canPlay = actionCapabilities.play !== 'unsupported'
+    const canOpen = actionCapabilities.open !== 'unsupported'
     const nowPlaying = isRecord(row.NowPlayingItem) ? row.NowPlayingItem : null
     const isPlaying = nowPlaying !== null && nonEmptyString(nowPlaying.Id) !== undefined
     const lastPlayback = parseSessionTime(row.LastPlaybackCheckIn)
@@ -221,6 +334,9 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
         client,
         userId: rowUser ?? targetUser,
         supportsRemoteControl,
+        ...(supportsMediaControl !== undefined && { supportsMediaControl }),
+        playCapability: actionCapabilities.play,
+        openCapability: actionCapabilities.open,
         canPlay,
         canOpen,
         isPlaying,
@@ -246,9 +362,9 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
     }
     // Prefer the session that is actually playing, then the target user's own, then a playable one.
     const deviceRank = (device: JellyfinRemoteDevice): number =>
-        (device.isPlaying ? 4 : 0)
-        + (normalizeGuid(device.userId) === normalizeGuid(userId) ? 2 : 0)
-        + (device.canPlay ? 1 : 0)
+        (device.isPlaying ? 8 : 0)
+        + (normalizeGuid(device.userId) === normalizeGuid(userId) ? 4 : 0)
+        + bestCapabilityWeight(device)
     const byDevice = new Map<string, JellyfinRemoteDevice>()
     for (const row of rows) {
         if (!isRecord(row)) continue
@@ -323,8 +439,7 @@ function pairRank(pair: RemoteDevicePairCandidate): number {
     return (pair.lastUsed ? 32 : 0)
         + (pair.isOwnProfile ? 16 : 0)
         + (pair.device.isPlaying ? 8 : 0)
-        + (pair.device.canPlay ? 4 : 0)
-        + (pair.device.canOpen ? 2 : 0)
+        + bestCapabilityWeight(pair.device) * 2
 }
 
 /** Collapse the same physical player reported by several household connections, keeping the best view. */
@@ -380,22 +495,15 @@ export function sortRemoteDevices<T extends JellyfinRemoteDevice>(
             if (lastUsed.deviceId === undefined && lastUsed.deviceName === device.deviceName) return 0
         }
         if (device.isPlaying) return 1
-        if (device.canPlay) return 2
-        return 3
+        const weight = bestCapabilityWeight(device)
+        if (weight === 2) return 2
+        if (weight === 1) return 3
+        return 4
     }
     return [...devices].sort((a, b) =>
         rank(a) - rank(b)
         || a.deviceName.localeCompare(b.deviceName)
         || a.sessionId.localeCompare(b.sessionId))
-}
-
-/** A device likely suspended in the background: phone-class client, or no activity for the live window. */
-export function remoteMayBeBackgrounded(
-    device: Pick<JellyfinRemoteDevice, 'client' | 'deviceName' | 'lastActivityAt'>,
-    now = Date.now(),
-): boolean {
-    if (remoteDeviceIconKind(device) === 'phone') return true
-    return device.lastActivityAt !== undefined && now - device.lastActivityAt > REMOTE_LIVE_WINDOW_MS
 }
 
 /** Item id equality that tolerates GUID shape differences but keeps arbitrary ids exact. */

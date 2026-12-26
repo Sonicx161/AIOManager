@@ -19,7 +19,7 @@ import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avat
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
 import { PlayMenuError, describeNoAvailablePlayersDetail, describeNoAvailablePlayersToggle, describePlayError } from '@/lib/jellyfin/play-errors'
 import { acquireSessionPanel } from '@/lib/jellyfin/session-hub'
-import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteItemType, remoteMayBeBackgrounded, remoteProviderValues, sortRemoteDevices, sourceNativeItemId, waitForRemoteStart } from '@/lib/jellyfin/remote-play'
+import { dedupeRemoteDevicePairs, effectivePlayType, normalizeGuid, parsePlayItemId, remoteActionAttemptable, remoteActionCapability, remoteActionExplanation, remoteItemType, remoteProviderValues, sortRemoteDevices, sourceNativeItemId, waitForRemoteStart, type JellyfinRemoteAction } from '@/lib/jellyfin/remote-play'
 import { identifyClient } from '@/lib/jellyfin/client-identity'
 import {
     collectPlayPlatforms,
@@ -95,6 +95,11 @@ const RESOLVED_CACHE_MS = 60_000
 const PREWARM_DEBOUNCE_MS = 100
 const REMOTE_TIMEOUT_MS = 4000
 const PANEL_OPEN_EVENT = 'aiomanager:play-panel-open'
+
+/** Feedback identity ties a result to one action on one device, never to the row alone. */
+function remoteFeedbackKey(action: JellyfinRemoteAction, connectionId: string, sessionId: string): string {
+    return `${action}:${connectionId}:${sessionId}`
+}
 
 interface DeviceCacheEntry {
     devices: PlayDevice[]
@@ -282,8 +287,12 @@ export function UniversalPlayButton({
     const [mode, setMode] = useState<'play' | 'open'>('play')
     const [deviceState, setDeviceState] = useState<Record<string, ConnectionDevices>>({})
     const [pending, setPending] = useState<string | null>(null)
-    const [sent, setSent] = useState<{ key: string; label: string } | null>(null)
-    const [rowError, setRowError] = useState<{ key?: string; message: string } | null>(null)
+    // `label` is the full contextual text for accessible names/live regions;
+    // `badge` is the compact visible pill ('Playing' / 'Sent').
+    const [sent, setSent] = useState<{ key: string; action: JellyfinRemoteAction; label: string; badge: 'Playing' | 'Sent' } | null>(null)
+    // `kind: 'unconfirmed'` is the amber Play-timeout notice only; every real
+    // failure stays `kind` undefined and renders as a destructive error.
+    const [rowError, setRowError] = useState<{ key?: string; message: string; kind?: 'unconfirmed' } | null>(null)
     const [panel, setPanel] = useState<PanelPosition | null>(null)
     const [showOfflineServers, setShowOfflineServers] = useState(false)
 
@@ -293,6 +302,9 @@ export function UniversalPlayButton({
     // Monotonic generation for the send lock: closing bumps it so a late
     // finally from an aborted send cannot re-lock or unlock the next panel.
     const sendGenRef = useRef(0)
+    // Mirror of mode for async send completions: a result landing after the
+    // user switched Play/Open must not surface as feedback for the new mode.
+    const modeRef = useRef<JellyfinRemoteAction>('play')
     const refreshControllers = useRef<Map<string, AbortController>>(new Map())
     const sendControllers = useRef<Map<string, AbortController>>(new Map())
     const webController = useRef<AbortController | null>(null)
@@ -342,6 +354,17 @@ export function UniversalPlayButton({
         setRowError(null)
     }, [cancelSentTimer, abortWork])
 
+    // Switching Play/Open drops the previous action's feedback outright:
+    // a success or error for one action must never read as the other's.
+    const changeMode = useCallback((next: JellyfinRemoteAction) => {
+        if (modeRef.current === next) return
+        modeRef.current = next
+        cancelSentTimer()
+        setSent(null)
+        setRowError(null)
+        setMode(next)
+    }, [cancelSentTimer])
+
     useEffect(() => subscribeRememberedTarget(target => setRemembered(target)), [])
 
     useEffect(() => {
@@ -365,6 +388,7 @@ export function UniversalPlayButton({
         cancelSentTimer()
         abortWork()
         setOpen(false)
+        modeRef.current = 'play'
         setMode('play')
         setPending(null)
         setSent(null)
@@ -535,6 +559,7 @@ export function UniversalPlayButton({
         setSent(null)
         setRowError(null)
         // Never stick on "Open details" from a previous target.
+        modeRef.current = 'play'
         setMode('play')
         setShowOfflineServers(false)
         // Seed from the module cache so the panel paints with devices at 0 ms.
@@ -683,8 +708,14 @@ export function UniversalPlayButton({
         }, PREWARM_DEBOUNCE_MS)
     }
 
-    const sendTo = async (connection: Connection, device: JellyfinRemoteDevice, sendMode: 'play' | 'open' = mode) => {
-        const key = `${connection.id}:${device.sessionId}`
+    const sendTo = async (connection: Connection, device: JellyfinRemoteDevice, sendMode: JellyfinRemoteAction = mode) => {
+        const key = remoteFeedbackKey(sendMode, connection.id, device.sessionId)
+        // Defense in depth behind the row's aria-disabled state: an unsupported
+        // action is never sent, whatever the click path.
+        if (!remoteActionAttemptable(device, sendMode)) {
+            setRowError({ key, message: remoteActionExplanation(device, sendMode) })
+            return
+        }
         // pending state only updates after a re-render; the ref blocks a second click in the same tick.
         if (pendingRef.current) return
         pendingRef.current = true
@@ -729,14 +760,24 @@ export function UniversalPlayButton({
             }
             if (controller.signal.aborted || generation !== playCacheGeneration) return
             if (!started) {
-                const message = remoteMayBeBackgrounded(device)
-                    ? `${device.deviceName} didn't start playing. Bring ${device.client} to the foreground, then try again.`
-                    : `Sent to ${device.deviceName}, but playback hasn't confirmed yet. Wait a moment or try again.`
-                setRowError({ key, message })
+                // Unconfirmed includes a failed/timed-out poll: neutral amber
+                // copy (the command was accepted), never a red failure, and
+                // nothing shown under a different mode.
+                if (modeRef.current === sendMode) {
+                    setRowError({ key, kind: 'unconfirmed', message: "Sent, but playback isn't confirmed yet." })
+                }
                 return
             }
             remember({ kind: 'jellyfin', connectionId: connection.id, deviceId: device.deviceId, deviceName: device.deviceName, client: device.client, mode: sendMode })
-            setSent({ key, label: `Sent to ${device.deviceName}` })
+            if (modeRef.current !== sendMode) return
+            // Play is confirmed by NowPlaying above; Open has no confirmation
+            // poll, so its label says only that the command was sent.
+            setSent({
+                key,
+                action: sendMode,
+                badge: sendMode === 'open' ? 'Sent' : 'Playing',
+                label: sendMode === 'open' ? `Open sent to ${device.deviceName}` : `Playing on ${device.deviceName}`,
+            })
             cancelSentTimer()
             sentTimer.current = window.setTimeout(() => {
                 sentTimer.current = null
@@ -744,7 +785,7 @@ export function UniversalPlayButton({
                 setOpen(false)
             }, SENT_HOLD_MS)
         } catch (error) {
-            if (!controller.signal.aborted && generation === playCacheGeneration) {
+            if (!controller.signal.aborted && generation === playCacheGeneration && modeRef.current === sendMode) {
                 setRowError({ key, message: describePlayError(error, 'send') })
                 if (error instanceof JellyfinError && error.status === 404) void refreshDevices(true, connection.id)
             }
@@ -850,14 +891,27 @@ export function UniversalPlayButton({
     const deviceStatus = (device: JellyfinRemoteDevice): string =>
         device.isPaused ? 'Paused' : device.isPlaying ? 'Playing now' : 'Online'
 
+    // One eligibility read for both row shapes: capability, attemptability
+    // and the explanation all come from remote-play's single source.
+    const deviceActionState = (device: JellyfinRemoteDevice) => {
+        const capability = remoteActionCapability(device, mode)
+        return {
+            capability,
+            able: capability !== 'unsupported',
+            unverified: capability === 'unknown',
+            explanation: remoteActionExplanation(device, mode),
+        }
+    }
+
     const deviceRow = ({ target, device, lastUsed }: DevicePair) => {
         const connection = target.connection
-        const key = `${connection.id}:${device.sessionId}`
-        const able = mode === 'play' ? device.canPlay : device.canOpen
+        const key = remoteFeedbackKey(mode, connection.id, device.sessionId)
+        const { capability, able, explanation } = deviceActionState(device)
         const isSending = pending === key
         const isSent = sent?.key === key
         const error = rowError?.key === key ? rowError.message : null
-        const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
+        const errorUnconfirmed = error !== null && rowError?.kind === 'unconfirmed'
+        const reasonId = `${instanceId}-reason-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
         const label = accountServerLabel(target, device)
         const clientLine = device.client === device.deviceName
             ? deviceStatus(device)
@@ -866,12 +920,14 @@ export function UniversalPlayButton({
             <button
                 key={key}
                 type="button"
-                disabled={!able || pending !== null}
-                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}, ${clientLine}, via ${label}`}
-                onClick={() => void sendTo(connection, device)}
+                disabled={pending !== null}
+                aria-disabled={!able || undefined}
+                aria-describedby={capability === 'supported' ? undefined : reasonId}
+                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}, ${clientLine}, via ${label}${capability === 'supported' ? '' : `, ${explanation}`}${isSent && sent ? `, ${sent.label}` : ''}`}
+                onClick={() => { if (able) void sendTo(connection, device, mode) }}
                 className={cn(
                     'group flex min-h-11 w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors',
-                    able ? 'hover:bg-muted' : 'cursor-default opacity-40',
+                    able ? 'hover:bg-muted' : 'cursor-not-allowed',
                     isSent && 'bg-success/10',
                 )}
             >
@@ -896,16 +952,28 @@ export function UniversalPlayButton({
                     <span className="mt-0.5 inline-flex max-w-full items-center gap-1.5 self-start font-semibold text-muted-foreground" style={FINE_PRINT}>
                         {profilePicture(target, device)}<span className="truncate">{label}</span>
                     </span>
-                    {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
+                    {error && (
+                        <span
+                            data-feedback={errorUnconfirmed ? 'unconfirmed' : 'error'}
+                            className={cn('mt-0.5 leading-snug', errorUnconfirmed ? 'font-semibold text-warning' : 'text-destructive')}
+                            style={META_TEXT}
+                            aria-live="polite"
+                        >{error}</span>
+                    )}
+                    {capability !== 'supported' && !error && (
+                        <span id={reasonId} className="mt-0.5 leading-snug text-muted-foreground" style={META_TEXT}>
+                            {explanation}
+                        </span>
+                    )}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                    {isSent
-                        ? <span className="font-bold text-success" style={META_TEXT} aria-live="polite">{sent.label}</span>
+                    {isSent && sent
+                        ? <span data-feedback="sent" aria-label={sent.label} className="shrink-0 rounded-full bg-success px-2 py-0.5 font-bold text-success-foreground" style={META_TEXT} aria-live="polite">{sent.badge}</span>
                         : isSending
                             ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                             : able
                                 ? <Play className="h-4 w-4 fill-current text-foreground" />
-                                : <span className="text-right leading-tight text-muted-foreground" style={{ ...FINE_PRINT, maxWidth: 92 }}>{reason}</span>}
+                                : null}
                 </span>
             </button>
         )
@@ -913,12 +981,13 @@ export function UniversalPlayButton({
 
     const heroCard = ({ target, device, lastUsed }: DevicePair) => {
         const connection = target.connection
-        const key = `${connection.id}:${device.sessionId}`
-        const able = mode === 'play' ? device.canPlay : device.canOpen
+        const key = remoteFeedbackKey(mode, connection.id, device.sessionId)
+        const { capability, able, explanation } = deviceActionState(device)
         const isSending = pending === key
         const isSent = sent?.key === key
         const error = rowError?.key === key ? rowError.message : null
-        const reason = mode === 'play' ? "Can't play remotely" : "Can't open remotely"
+        const errorUnconfirmed = error !== null && rowError?.kind === 'unconfirmed'
+        const reasonId = `${instanceId}-hero-reason-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
         const label = accountServerLabel(target, device)
         const status = deviceStatus(device)
         const clientLine = device.client === device.deviceName ? status : `${device.client} · ${status}`
@@ -926,12 +995,14 @@ export function UniversalPlayButton({
             <button
                 key={`hero:${key}`}
                 type="button"
-                disabled={!able || pending !== null}
-                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}${lastUsed ? ', last used target' : ''}, ${clientLine}, via ${label}`}
-                onClick={() => void sendTo(connection, device)}
+                disabled={pending !== null}
+                aria-disabled={!able || undefined}
+                aria-describedby={capability === 'supported' ? undefined : reasonId}
+                aria-label={`${mode === 'play' ? 'Play' : 'Open details'} on ${device.deviceName}${lastUsed ? ', last used target' : ''}, ${clientLine}, via ${label}${capability === 'supported' ? '' : `, ${explanation}`}${isSent && sent ? `, ${sent.label}` : ''}`}
+                onClick={() => { if (able) void sendTo(connection, device, mode) }}
                 className={cn(
                     'mx-1.5 mb-1 flex min-h-11 w-[calc(100%-12px)] items-center gap-3 rounded-2xl border border-border bg-card px-3 py-3 text-left text-card-foreground transition-colors',
-                    able ? 'hover:bg-muted' : 'cursor-default opacity-60',
+                    able ? 'hover:bg-muted' : 'cursor-not-allowed',
                     isSent && 'bg-success/10',
                 )}
             >
@@ -953,12 +1024,21 @@ export function UniversalPlayButton({
                     <span className="mt-0.5 flex items-center gap-1.5 text-muted-foreground" style={META_TEXT}>
                         {profilePicture(target, device)}<span className="truncate">{label}</span>
                     </span>
-                    {error && <span className="mt-0.5 leading-snug text-destructive" style={META_TEXT} aria-live="polite">{error}</span>}
-                    {!able && !error && <span className="mt-0.5 text-muted-foreground" style={META_TEXT}>{reason}</span>}
+                    {error && (
+                        <span
+                            data-feedback={errorUnconfirmed ? 'unconfirmed' : 'error'}
+                            className={cn('mt-0.5 leading-snug', errorUnconfirmed ? 'font-semibold text-warning' : 'text-destructive')}
+                            style={META_TEXT}
+                            aria-live="polite"
+                        >{error}</span>
+                    )}
+                    {capability !== 'supported' && !error && (
+                        <span id={reasonId} className="mt-0.5 leading-snug text-muted-foreground" style={META_TEXT}>{explanation}</span>
+                    )}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                    {isSent
-                        ? <span className="rounded-full bg-success px-3 py-1.5 font-bold text-success-foreground" style={META_TEXT} aria-live="polite">{sent.label}</span>
+                    {isSent && sent
+                        ? <span data-feedback="sent" aria-label={sent.label} className="shrink-0 rounded-full bg-success px-2 py-1 font-bold text-success-foreground" style={META_TEXT} aria-live="polite">{sent.badge}</span>
                         : isSending
                             ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                             : able
@@ -1011,7 +1091,7 @@ export function UniversalPlayButton({
         if (!keys.includes(event.key)) return
         event.preventDefault()
         const next = event.key === 'Home' ? 'play' : event.key === 'End' ? 'open' : mode === 'play' ? 'open' : 'play'
-        setMode(next)
+        changeMode(next)
         requestAnimationFrame(() => panelRef.current?.querySelector<HTMLElement>(`[data-mode="${next}"]`)?.focus())
     }
 
@@ -1042,9 +1122,14 @@ export function UniversalPlayButton({
             serverKey: view.target.connection.id,
         }))
     }))
+    const capabilityScore = (capability: ReturnType<typeof remoteActionCapability>): number =>
+        capability === 'supported' ? 2 : capability === 'unknown' ? 1 : 0
+    const otherMode: JellyfinRemoteAction = mode === 'play' ? 'open' : 'play'
     const heroScore = (pair: DevicePair): number =>
-        (pair.device.isPlaying ? 4 : 0) + (pair.device.canPlay ? 2 : 0) + (pair.device.canOpen ? 1 : 0)
-    const heroPair: DevicePair | null = flatOnline.find(pair => pair.lastUsed)
+        (pair.device.isPlaying ? 4 : 0)
+        + capabilityScore(remoteActionCapability(pair.device, mode)) * 2
+        + capabilityScore(remoteActionCapability(pair.device, otherMode))
+    const heroPair: DevicePair | null = flatOnline.find(pair => pair.lastUsed && remoteActionAttemptable(pair.device, mode))
         ?? [...flatOnline].sort((a, b) => heroScore(b) - heroScore(a))[0]
         ?? null
     const restPairs = heroPair === null
@@ -1115,7 +1200,7 @@ export function UniversalPlayButton({
                             data-mode={value}
                             aria-checked={mode === value}
                             tabIndex={mode === value ? 0 : -1}
-                            onClick={() => setMode(value)}
+                            onClick={() => changeMode(value)}
                             className={cn(
                                 'min-h-11 flex-1 rounded-full px-3 py-1.5 text-xs font-bold transition-colors sm:min-h-8',
                                 mode === value ? 'bg-primary text-primary-foreground shadow' : 'text-muted-foreground hover:text-foreground',
@@ -1144,7 +1229,7 @@ export function UniversalPlayButton({
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
                 {rowError?.key === undefined && rowError?.message && (
-                    <div className="mx-1 mb-1 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning" aria-live="polite">
+                    <div data-feedback="error" className="mx-1 mb-1 rounded-xl bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive" aria-live="polite">
                         {rowError.message}
                     </div>
                 )}
@@ -1248,6 +1333,7 @@ export function UniversalPlayButton({
                 type="button"
                 data-theme-part="button"
                 aria-hidden={ariaHidden}
+                aria-label={sent ? sent.label : undefined}
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 aria-controls={open ? panelId : undefined}
@@ -1261,7 +1347,7 @@ export function UniversalPlayButton({
                 {sent ? (
                     <>
                         <Check className={cn(iconClass, 'shrink-0')} />
-                        <span className="truncate">{sent.label}</span>
+                        <span className="truncate">{sent.badge}</span>
                     </>
                 ) : (
                     <>

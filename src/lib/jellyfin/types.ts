@@ -230,6 +230,22 @@ export interface JellyfinSession {
     [key: string]: unknown
 }
 
+/** Remote-control command kind a device row can be asked to perform. */
+export type JellyfinRemoteAction = 'play' | 'open'
+
+/**
+ * Per-action remote capability, derived in exactly one place (remote-play.ts):
+ * - `supported`: the session explicitly advertises the command, or the
+ *   documented Jellyfin Web shape (non-empty commands, Video playable and
+ *   media control on) proves Play for a client with no literal Play entry.
+ * - `unknown`: the session advertises no commands at all (facades such as
+ *   AIOMetadata/AIOStreams default to an empty list) but otherwise looks
+ *   eligible, so a send is an unverified attempt, never a promise.
+ * - `unsupported`: an explicit off flag, a non-empty command list missing
+ *   the command, or no other eligibility signal. Unsupported is never sent.
+ */
+export type JellyfinRemoteCapability = 'supported' | 'unknown' | 'unsupported'
+
 /** A connected Jellyfin client session that may accept remote-control commands. */
 export interface JellyfinRemoteDevice {
     sessionId: string
@@ -240,9 +256,15 @@ export interface JellyfinRemoteDevice {
     client: string
     userId: string
     supportsRemoteControl: boolean
-    /** The session accepts PlayNow for a library item. */
+    /** Media-control flag as reported, when the session reports one at all. */
+    supportsMediaControl?: boolean
+    /** PlayNow capability for this session; see JellyfinRemoteCapability. */
+    playCapability: JellyfinRemoteCapability
+    /** Viewing (DisplayContent) capability for this session. */
+    openCapability: JellyfinRemoteCapability
+    /** Attemptable for PlayNow: capability is supported or unknown (never unsupported). */
     canPlay: boolean
-    /** The session accepts a page/detail navigation command. */
+    /** Attemptable for a page/detail navigation command: supported or unknown. */
     canOpen: boolean
     isPlaying: boolean
     /** True only while a playing session reports PlayState.IsPaused. */
