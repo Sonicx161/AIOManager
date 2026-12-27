@@ -53,7 +53,7 @@ const OUTLINE_BTN = "surface-raised hover:brightness-110 transition-[filter,back
 
 // Lifted keys sit inside the sunken capsule; the pager stays quiet and flush.
 const FLUSH_BTN = "surface-raised phone-target inline-flex h-7 min-w-0 max-sm:flex-1 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-foreground transition-[filter,background-color] hover:brightness-110 aria-expanded:border-transparent aria-[expanded=true]:surface-raised max-sm:px-2 max-sm:gap-1"
-const FLUSH_ICON_BTN = "phone-target inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground max-sm:w-6"
+const FLUSH_ICON_BTN = "phone-target phone-target-square inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
 
 export function AccountAvatar({ account, size = 'sm' }: { account: Account; size?: 'sm' | 'md' }) {
     const dim = size === 'sm' ? 'w-5 h-5' : 'w-6 h-6'
@@ -273,7 +273,7 @@ function SearchableDropdown({
                     <>
                         <AccountAvatar account={selectedAccount} size="sm" />
                         {flushTrigger ? (
-                            <span className="min-w-4 max-w-[140px] truncate text-xs font-medium text-foreground max-sm:max-w-none max-sm:flex-1 max-sm:text-left">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
+                            <span className="min-w-0 max-w-[140px] truncate text-xs font-medium text-foreground max-sm:max-w-none max-sm:flex-1 max-sm:text-left">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
                         ) : (
                             <span className="flex-1 text-left truncate">{maskedDisplayName(selectedAccount.name, selectedAccount.email, privacyLevel, emailPrivacy)}</span>
                         )}
@@ -329,8 +329,8 @@ export function AccountSwitcher(props: AccountSwitcherProps) {
                 />
                 {middle && <div className="contents">{middle}</div>}
                 {accounts.length > 1 && (
-                    <>
-                        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border/50" aria-hidden="true" />
+                    <div className="flex items-center gap-1 max-sm:order-last max-sm:w-full max-sm:basis-full max-sm:justify-center max-sm:border-t max-sm:border-border/40 max-sm:pt-1">
+                        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border/50 max-sm:hidden" aria-hidden="true" />
                         <Tooltip content={prevLabel || 'Previous account'} side="bottom">
                             <button type="button" data-theme-part="button" className={FLUSH_ICON_BTN} onClick={onPrev} aria-label="Previous account">
                                 <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
@@ -344,7 +344,7 @@ export function AccountSwitcher(props: AccountSwitcherProps) {
                                 <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                             </button>
                         </Tooltip>
-                    </>
+                    </div>
                 )}
             </>
         )
@@ -361,7 +361,7 @@ export function AccountSwitcher(props: AccountSwitcherProps) {
                 />
             </div>
             <Tooltip content={prevLabel || 'Previous account'} side="bottom">
-                <button type="button" data-theme-part="button" className={OUTLINE_BTN + " px-2"} onClick={onPrev} aria-label="Previous account">
+                <button type="button" data-theme-part="button" className={OUTLINE_BTN + " phone-target-square px-2"} onClick={onPrev} aria-label="Previous account">
                     <ChevronLeft className="h-4 w-4" />
                 </button>
             </Tooltip>
@@ -369,7 +369,7 @@ export function AccountSwitcher(props: AccountSwitcherProps) {
                 {currentIndex >= 0 ? currentIndex + 1 : '-'}/{accounts.length}
             </span>
             <Tooltip content={nextLabel || 'Next account'} side="bottom">
-                <button type="button" data-theme-part="button" className={OUTLINE_BTN + " px-2"} onClick={onNext} aria-label="Next account">
+                <button type="button" data-theme-part="button" className={OUTLINE_BTN + " phone-target-square px-2"} onClick={onNext} aria-label="Next account">
                     <ChevronRight className="h-4 w-4" />
                 </button>
             </Tooltip>

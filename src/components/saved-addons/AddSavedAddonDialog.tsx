@@ -46,15 +46,15 @@ export function AddSavedAddonDialog({
 }: AddSavedAddonDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
+      <DialogContent className="flex max-h-[92dvh] flex-col overflow-hidden sm:max-h-[95vh]">
+        <DialogHeader className="shrink-0">
           <DialogTitle>Add Addon by URL</DialogTitle>
           <DialogDescription>
             Enter an addon URL to add it to your library. It will be added to the currently selected profile.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-4">
           <div className="space-y-2">
             <Label htmlFor="addon-url">Addon URL(s) *</Label>
             <Textarea
@@ -99,7 +99,7 @@ export function AddSavedAddonDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button variant="subtle" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={onAdd} disabled={adding}>
             {adding && <Loader2 className="h-4 w-4 animate-spin" />}

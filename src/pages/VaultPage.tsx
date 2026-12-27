@@ -912,7 +912,7 @@ export function VaultPage() {
                     setMobileFilterOpen(false)
                 }}
                 className={cn(
-                    "flex h-10 w-full items-center gap-2 rounded-xl border px-2.5 text-sm transition-colors",
+                    "flex min-h-11 w-full items-center gap-2 rounded-xl border px-2.5 text-sm transition-colors",
                     isActive
                         ? "border-border/45 bg-background text-foreground shadow-sm"
                         : "border-transparent text-foreground/85 hover:border-border/35 hover:bg-muted/45",
@@ -1229,7 +1229,7 @@ export function VaultPage() {
                                     size="sm"
                                     onClick={() => useProviderStore.getState().forceRefreshAll()}
                                     disabled={isRefreshing}
-                                    className="h-9 w-full justify-start gap-2 text-xs text-muted-foreground"
+                                    className="min-h-11 w-full justify-start gap-2 text-xs text-muted-foreground"
                                 >
                                     <AnimatedRefreshIcon isRefreshing={isRefreshing} className="h-3.5 w-3.5" />
                                     Refresh All
@@ -1241,7 +1241,7 @@ export function VaultPage() {
                                     size="sm"
                                     onClick={() => setEraseAllOpen(true)}
                                     disabled={keys.length === 0}
-                                    className="h-9 w-full justify-start gap-2 text-xs text-muted-foreground hover:text-destructive"
+                                    className="min-h-11 w-full justify-start gap-2 text-xs text-muted-foreground hover:text-destructive"
                                 >
                                     <Trash2 className="h-3.5 w-3.5" />
                                     Erase All

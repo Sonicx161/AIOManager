@@ -556,7 +556,7 @@ function GridPicker({ onSelect, onClose }: { onSelect: (rows: number, cols: numb
     }, [onClose])
 
     return (
-        <div ref={ref} data-theme-part="popover" className="absolute right-0 top-full mt-1 p-3 bg-popover border border-border/40 rounded-lg shadow-xl z-50 min-w-[200px]">
+        <div ref={ref} data-theme-part="popover" className="fixed bottom-[calc(84px+env(safe-area-inset-bottom))] left-1/2 z-50 max-h-[calc(100dvh-100px)] w-[262px] max-w-[calc(100vw-16px)] -translate-x-1/2 overflow-y-auto p-3 bg-popover border border-border/40 rounded-lg shadow-xl sm:absolute sm:bottom-auto sm:left-auto sm:right-0 sm:top-full sm:mt-1 sm:max-h-[calc(100dvh-16px)] sm:w-auto sm:min-w-[200px] sm:translate-x-0">
             <div className="grid grid-cols-5 gap-1">
                 {Array.from({ length: 25 }, (_, idx) => {
                     const row = Math.floor(idx / 5)
@@ -567,7 +567,7 @@ function GridPicker({ onSelect, onClose }: { onSelect: (rows: number, cols: numb
                             type="button"
                             aria-label={`Insert table with ${row + 1} rows and ${col + 1} columns`}
                             className={cn(
-                                'w-7 h-7 rounded-sm border cursor-pointer transition-colors',
+                                'phone-target phone-target-square w-7 h-7 rounded-sm border cursor-pointer transition-colors',
                                 row <= hover[0] && col <= hover[1]
                                     ? 'bg-primary/20 border-primary/40'
                                     : 'border-border/40 hover:border-primary/30'
@@ -604,16 +604,16 @@ function TableContextMenu({
     return (
         <div ref={ref} data-theme-part="menu" data-theme-overlay="" className="fixed z-[100] min-w-[160px] bg-popover border border-border/40 rounded-lg shadow-xl overflow-hidden py-1" style={{ left: x, top: y }}>
             {!isHeader && (
-                <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-row-above')}>Add row above</button>
+                <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-row-above')}>Add row above</button>
             )}
-            <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-row-below')}>Add row below</button>
+            <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-row-below')}>Add row below</button>
             {!isHeader && (
-                <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left text-destructive" onClick={() => onAction('delete-row')}>Delete row</button>
+                <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left text-destructive" onClick={() => onAction('delete-row')}>Delete row</button>
             )}
             <div className="my-1 border-t border-border/40" />
-            <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-col-left')}>Add column left</button>
-            <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-col-right')}>Add column right</button>
-            <button data-theme-part="menu-item" className="w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left text-destructive" onClick={() => onAction('delete-col')}>Delete column</button>
+            <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-col-left')}>Add column left</button>
+            <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-col-right')}>Add column right</button>
+            <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left text-destructive" onClick={() => onAction('delete-col')}>Delete column</button>
         </div>
     )
 }
@@ -1247,11 +1247,11 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     return (
         <div className="flex flex-col h-full bg-card">
             {/* Top Header - Airy and minimal */}
-            <div data-theme-part="toolbar" data-theme-inset className="flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border/40 shrink-0">
+            <div data-theme-part="toolbar" data-theme-inset className="flex flex-wrap items-center gap-2 px-4 sm:px-6 py-3 border-b border-border/40 shrink-0">
                 <Button
                     variant="outline"
                     onClick={onClose}
-                    className="h-8 gap-1.5 rounded-lg bg-background/80 px-3 text-xs font-medium shadow-sm md:hidden"
+                    className="phone-target h-8 gap-1.5 rounded-lg bg-background/80 px-3 text-xs font-medium shadow-sm md:hidden"
                 >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     Notes
@@ -1284,7 +1284,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                     </div>
                 )}
 
-                <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                     {viewMode === 'edit' && (
                         <Button variant="ghost" size="sm" onClick={handleSave} className="phone-target h-7 px-2 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary min-[560px]:hidden">
                             Save
@@ -1293,11 +1293,11 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                     <Tooltip content={viewLabel} side="top">
                         <div data-theme-part="tabs-list" data-theme-inset className="surface-well inline-flex items-center gap-0.5 p-0.5 rounded-full mr-2">
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'preview' ? 'active' : 'inactive'} onClick={() => setViewMode('preview')}
-                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11', viewMode === 'preview' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Preview</button>
+                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11 max-md:min-w-11', viewMode === 'preview' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Preview</button>
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'edit' ? 'active' : 'inactive'} onClick={() => setViewMode('edit')}
-                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11', viewMode === 'edit' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Edit</button>
+                                    className={cn('phone-target inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors max-md:min-h-11 max-md:min-w-11', viewMode === 'edit' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Edit</button>
                             <button data-theme-part="tab" data-theme-inset data-state={viewMode === 'split' ? 'active' : 'inactive'} onClick={() => setViewMode('split')}
-                                    className={cn('inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors hidden md:inline-flex max-md:min-h-11', viewMode === 'split' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Split</button>
+                                    className={cn('inline-flex items-center justify-center leading-none h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors hidden md:inline-flex max-md:min-h-11 max-md:min-w-11', viewMode === 'split' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Split</button>
                         </div>
                     </Tooltip>
 
@@ -1317,7 +1317,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
             </div>
 
             {/* Toolbar - No background, simplified */}
-            <div data-theme-part="toolbar" data-theme-inset className="flex items-center gap-0.5 px-5 py-1 border-b border-border/40 shrink-0 flex-wrap">
+            <div data-theme-part="toolbar" data-theme-inset className="relative flex items-center gap-0.5 px-5 py-1 border-b border-border/40 shrink-0 flex-wrap">
                 <TB label="Undo (Ctrl+Z)" icon={Undo2} onClick={handleUndo} disabled={historyIndex === 0} />
                 <TB label="Redo (Ctrl+Y)" icon={Redo2} onClick={handleRedo} disabled={historyIndex >= history.length - 1} />
                 <div className="w-px h-4 bg-border mx-1 shrink-0" />
@@ -1337,7 +1337,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 <TB label="Bullet list" icon={List} onClick={() => insertAt('- ')} />
                 <TB label="Numbered list" icon={ListOrdered} onClick={() => insertAt('1. ')} />
                 <TB label="Task list" icon={Check} onClick={() => insertAt('- [ ] ')} />
-                <div className="relative">
+                <div className="sm:relative">
                     <TB label="Insert table" icon={Table} onClick={() => setShowGridPicker(v => !v)} className={showGridPicker ? 'bg-muted/60' : ''} />
                     {showGridPicker && <GridPicker onSelect={handleGridSelect} onClose={() => setShowGridPicker(false)} />}
                 </div>
@@ -1351,20 +1351,20 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                     <TB label="Export" icon={Download} onClick={() => setShowExport(v => !v)} className={showExport ? 'bg-muted/60' : ''} />
                     {showExport && (
                         <div data-theme-part="menu" className="absolute right-0 top-full mt-1 w-44 bg-popover border border-border/40 rounded-lg shadow-xl z-50 overflow-hidden">
-                            <button data-theme-part="menu-item" onClick={handleCopyMd} className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
+                            <button data-theme-part="menu-item" onClick={handleCopyMd} className="phone-target w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
                                 <Copy className="h-3 w-3" /> Copy as Markdown
                             </button>
-                            <button data-theme-part="menu-item" onClick={handleCopyHtml} className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
+                            <button data-theme-part="menu-item" onClick={handleCopyHtml} className="phone-target w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
                                 <Copy className="h-3 w-3" /> Copy as HTML
                             </button>
                             <div className="border-t border-border/40" />
-                            <button data-theme-part="menu-item" onClick={handleDownloadMd} className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
+                            <button data-theme-part="menu-item" onClick={handleDownloadMd} className="phone-target w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
                                 <Download className="h-3 w-3" /> Download .md
                             </button>
-                            <button data-theme-part="menu-item" onClick={handleDownloadHtml} className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
+                            <button data-theme-part="menu-item" onClick={handleDownloadHtml} className="phone-target w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
                                 <Download className="h-3 w-3" /> Download .html
                             </button>
-                            <button data-theme-part="menu-item" onClick={handleDownloadTxt} className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
+                            <button data-theme-part="menu-item" onClick={handleDownloadTxt} className="phone-target w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors">
                                 <Download className="h-3 w-3" /> Download .txt
                             </button>
                         </div>
@@ -1481,7 +1481,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                         aria-label="Find in note"
                         onChange={e => setFindText(e.target.value)}
                         placeholder="Find..."
-                        className="flex-1 bg-background/60 border border-border/40 rounded px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-ring"
+                        className="phone-target flex-1 bg-background/60 border border-border/40 rounded px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-ring"
                         autoFocus
                     />
                     <input
@@ -1490,11 +1490,11 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                         aria-label="Replace with"
                         onChange={e => setReplaceText(e.target.value)}
                         placeholder="Replace..."
-                        className="flex-1 bg-background/60 border border-border/40 rounded px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-ring"
+                        className="phone-target flex-1 bg-background/60 border border-border/40 rounded px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-ring"
                     />
-                    <Button variant="ghost" size="sm" onClick={handleReplaceNext} disabled={!findText} className="h-6 px-2 text-xs">Replace</Button>
-                    <Button variant="ghost" size="sm" onClick={handleReplaceAll} disabled={!findText} className="h-6 px-2 text-xs">All</Button>
-                    <Button variant="ghost" size="icon" onClick={() => setShowFind(false)} className="h-6 w-6 flex items-center justify-center shrink-0" aria-label="Close find bar">
+                    <Button variant="ghost" size="sm" onClick={handleReplaceNext} disabled={!findText} className="phone-target h-6 px-2 text-xs">Replace</Button>
+                    <Button variant="ghost" size="sm" onClick={handleReplaceAll} disabled={!findText} className="phone-target h-6 px-2 text-xs">All</Button>
+                    <Button variant="ghost" size="icon" onClick={() => setShowFind(false)} className="phone-target phone-target-square h-6 w-6 flex items-center justify-center shrink-0" aria-label="Close find bar">
                         <X className="h-3 w-3" />
                     </Button>
                 </div>
@@ -1508,7 +1508,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                     onChange={handleTitleChange}
                     onBlur={handleTitleBlur}
                     placeholder="Untitled"
-                    className="w-full bg-transparent text-2xl sm:text-[36px] font-bold outline-none tracking-apple-tight placeholder:text-muted-foreground/20"
+                    className="phone-target w-full bg-transparent text-2xl sm:text-[36px] font-bold outline-none tracking-apple-tight placeholder:text-muted-foreground/20"
                 />
             </div>
 
@@ -1529,7 +1529,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                                 key={bl.id}
                                 data-theme-part="button"
                                 onClick={() => onNavigateToNote?.(bl.id)}
-                                className="px-2 py-0.5 rounded-md bg-primary/8 text-primary text-xs font-medium hover:bg-primary/15 transition-colors border border-primary/10 whitespace-nowrap"
+                                className="phone-target inline-flex items-center px-2 py-0.5 rounded-md bg-primary/8 text-primary text-xs font-medium hover:bg-primary/15 transition-colors border border-primary/10 whitespace-nowrap"
                             >
                                 {bl.title}
                             </button>
@@ -1917,21 +1917,21 @@ export function NotesPage() {
                             <Tooltip content={selectionMode ? "Exit Selection" : "Select Notes"} side="left">
                                 <Button variant={selectionMode ? 'default' : 'ghost'} onClick={() => { setSelectionMode(!selectionMode); setSelectedIds(new Set()) }}
                                     aria-label={selectionMode ? 'Exit note selection' : 'Select notes'}
-                                    className={cn("h-7 w-7 flex items-center justify-center p-0 shrink-0 shadow-none", selectionMode ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground hover:text-foreground")}>
+                                    className={cn("phone-target phone-target-square h-7 w-7 flex items-center justify-center p-0 shrink-0 shadow-none", selectionMode ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground hover:text-foreground")}>
                                     <ListChecks className="h-4 w-4" />
                                 </Button>
                             </Tooltip>
                             <Tooltip content={view === 'graph' ? "Close Graph" : "Graph View"} side="left">
                                 <Button variant={view === 'graph' ? 'secondary' : 'ghost'} onClick={() => setView(view === 'graph' ? 'notes' : 'graph')}
                                     aria-label={view === 'graph' ? 'Close graph view' : 'Open graph view'}
-                                    className="h-7 w-7 flex items-center justify-center p-0 shrink-0 text-muted-foreground hover:text-foreground">
+                                    className="phone-target phone-target-square h-7 w-7 flex items-center justify-center p-0 shrink-0 text-muted-foreground hover:text-foreground">
                                     <Network className="h-4 w-4" />
                                 </Button>
                             </Tooltip>
                             <Tooltip content="New note" side="right">
                                 <Button variant="default" onClick={handleCreate}
                                     aria-label="New note"
-                                    className="relative h-7 w-7 flex items-center justify-center p-0 shrink-0 shadow-sm rounded-lg">
+                                    className="phone-target phone-target-square relative h-7 w-7 flex items-center justify-center p-0 shrink-0 shadow-sm rounded-lg">
                                     <Plus className="h-4 w-4" />
                                 </Button>
                             </Tooltip>
@@ -1941,7 +1941,7 @@ export function NotesPage() {
                             <Tooltip content="Empty trash" side="right">
                                 <Button variant="ghost" onClick={() => setEmptyTrashOpen(true)}
                                     aria-label="Empty trash"
-                                    className="h-7 px-2 shrink-0 text-xs font-semibold text-destructive hover:bg-destructive/10">
+                                    className="phone-target h-7 px-2 shrink-0 text-xs font-semibold text-destructive hover:bg-destructive/10">
                                     <Trash className="h-3 w-3" /> Empty
                                 </Button>
                             </Tooltip>
@@ -1955,19 +1955,19 @@ export function NotesPage() {
                             data-theme-part="tab"
                             data-theme-inset
                             data-state={view !== 'trash' ? 'active' : 'inactive'}
-                            className={cn('h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view !== 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
-                            <StickyNote className="h-3.5 w-3.5" />
-                            Notes
-                            <span data-theme-part="badge" className="ml-auto rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{notes.length}</span>
+                            className={cn('phone-target min-w-0 h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view !== 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
+                            <StickyNote className="h-3.5 w-3.5 shrink-0" />
+                            <span className="min-w-0 truncate">Notes</span>
+                            <span data-theme-part="badge" className="ml-auto shrink-0 rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{notes.length}</span>
                         </Button>
                         <Button variant="ghost" onClick={() => setView('trash')}
                             data-theme-part="tab"
                             data-theme-inset
                             data-state={view === 'trash' ? 'active' : 'inactive'}
-                            className={cn('h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view === 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
-                            <Trash className="h-3.5 w-3.5" />
-                            Deleted
-                            {trash.length > 0 && <span data-theme-part="badge" className="ml-auto rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{trash.length}</span>}
+                            className={cn('phone-target min-w-0 h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view === 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
+                            <Trash className="h-3.5 w-3.5 shrink-0" />
+                            <span className="min-w-0 truncate">Deleted</span>
+                            {trash.length > 0 && <span data-theme-part="badge" className="ml-auto shrink-0 rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{trash.length}</span>}
                         </Button>
                     </div>
                 </div>
@@ -1981,7 +1981,7 @@ export function NotesPage() {
                                 data-theme-inset
                                 data-state={!activeTag ? 'active' : 'inactive'}
                                 className={cn(
-                                    'px-2 py-0.5 rounded-full text-xs font-medium transition-[transform,opacity,box-shadow] border whitespace-nowrap',
+                                    'phone-target inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium transition-[transform,opacity,box-shadow] border whitespace-nowrap',
                                     !activeTag ? 'bg-primary/12 text-primary border-primary/25' : 'text-muted-foreground border-transparent hover:text-foreground'
                                 )}
                             >
@@ -1995,7 +1995,7 @@ export function NotesPage() {
                                     data-theme-inset
                                     data-state={activeTag === tag ? 'active' : 'inactive'}
                                     className={cn(
-                                        'px-2 py-0.5 rounded-full text-xs font-medium transition-[transform,opacity,box-shadow] border whitespace-nowrap',
+                                        'phone-target inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium transition-[transform,opacity,box-shadow] border whitespace-nowrap',
                                         activeTag === tag ? 'bg-primary/12 text-primary border-primary/25' : 'text-muted-foreground border-transparent hover:text-foreground'
                                     )}
                                 >
@@ -2016,10 +2016,10 @@ export function NotesPage() {
                             value={search}
                             onChange={e => setSearch(e.target.value)}
                             placeholder="Search…"
-                            className="w-full bg-muted/30 border border-border/40 rounded-lg pl-8 pr-7 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring focus:border-primary/50"
+                            className="phone-target w-full bg-muted/30 border border-border/40 rounded-lg pl-8 pr-11 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring focus:border-primary/50"
                         />
                         {search && (
-                            <button data-theme-part="button" aria-label="Clear note search" onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-muted-foreground">
+                            <button data-theme-part="button" aria-label="Clear note search" onClick={() => setSearch('')} className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center text-muted-foreground/60 hover:text-muted-foreground">
                                 <X className="h-3 w-3" />
                             </button>
                         )}
@@ -2071,7 +2071,7 @@ export function NotesPage() {
                                                 <Tooltip content="Restore note" side="left">
                                                     <button data-theme-part="button" onClick={() => restoreNote(item.note.id)}
                                                         aria-label={`Restore ${item.note.title}`}
-                                                        className="shrink-0 flex items-center justify-center rounded hover:bg-muted/60 text-muted-foreground/60 hover:text-primary transition-colors">
+                                                        className="phone-target phone-target-square shrink-0 flex h-11 w-11 items-center justify-center rounded hover:bg-muted/60 text-muted-foreground/60 hover:text-primary transition-colors">
                                                         <RotateCcw className="h-3.5 w-3.5" />
                                                     </button>
                                                 </Tooltip>
@@ -2094,13 +2094,13 @@ export function NotesPage() {
                 </div>
                 {selectionMode && selectedIds.size > 0 && (
                     <div data-theme-part="toolbar" data-theme-inset className="p-3 border-t bg-card shrink-0 flex items-center justify-between gap-2 animate-in slide-in-from-bottom-2 duration-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)]">
-                        <span className="text-[13px] font-medium text-foreground/60">{selectedIds.size} selected</span>
-                        <div className="flex items-center gap-1.5">
-                            <Button variant="outline" size="sm" onClick={() => handleExportZip(Array.from(selectedIds))} className="h-7 text-xs gap-1.5 px-2.5 border-border/40">
-                                <Download className="h-3 w-3" /> Backup
+                        <span className="min-w-0 truncate text-[13px] font-medium text-foreground/60">{selectedIds.size} selected</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                            <Button variant="outline" size="sm" onClick={() => handleExportZip(Array.from(selectedIds))} className="phone-target h-7 text-xs gap-1.5 px-2.5 border-border/40">
+                                <Download className="h-3 w-3 shrink-0" /> <span className="truncate">Backup</span>
                             </Button>
-                            <Button variant="destructive" size="sm" onClick={handleBulkDelete} className="h-7 text-xs gap-1.5 px-2.5">
-                                <Trash2 className="h-3 w-3" /> Trash
+                            <Button variant="destructive" size="sm" onClick={handleBulkDelete} className="phone-target h-7 text-xs gap-1.5 px-2.5">
+                                <Trash2 className="h-3 w-3 shrink-0" /> <span className="truncate">Trash</span>
                             </Button>
                         </div>
                     </div>
@@ -2121,17 +2121,17 @@ export function NotesPage() {
                         />
                         <div className="flex items-center gap-1 min-w-0">
                             <Tooltip content="Import .md files or a notes backup ZIP" side="top">
-                                <Button variant="ghost" onClick={() => importInputRef.current?.click()} className="shrink-0 justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                                <Button variant="ghost" onClick={() => importInputRef.current?.click()} className="phone-target shrink-0 justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground">
                                     <Upload className="h-3.5 w-3.5" /> Import
                                 </Button>
                             </Tooltip>
                             <Tooltip content="Download a ZIP backup of all notes" side="top">
-                                <Button variant="ghost" onClick={() => handleExportZip()} className="shrink-0 justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                                <Button variant="ghost" onClick={() => handleExportZip()} className="phone-target shrink-0 justify-start gap-1.5 text-xs text-muted-foreground hover:text-foreground">
                                     <Download className="h-3.5 w-3.5" /> Backup
                                 </Button>
                             </Tooltip>
                             <Tooltip content="Erase all notes" side="top">
-                                <Button variant="ghost" aria-label="Erase all notes" onClick={() => setEraseAllOpen(true)} disabled={notes.length === 0} className="h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-destructive">
+                                <Button variant="ghost" aria-label="Erase all notes" onClick={() => setEraseAllOpen(true)} disabled={notes.length === 0} className="phone-target phone-target-square h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-destructive">
                                     <Trash2 className="h-3.5 w-3.5" />
                                 </Button>
                             </Tooltip>
@@ -2234,7 +2234,7 @@ export function NotesPage() {
                                 <StickyNote className="h-12 w-12 text-muted-foreground/15" />
                                 <p className="text-sm font-semibold text-muted-foreground/60">Select a note to open it</p>
                                 <Button variant="default" onClick={handleCreate}
-                                    className="gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold shadow-sm">
+                                    className="phone-target gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold shadow-sm">
                                     <Plus className="h-3.5 w-3.5" /> New Note
                                 </Button>
                             </>

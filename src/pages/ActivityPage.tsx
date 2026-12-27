@@ -1069,14 +1069,14 @@ export function ActivityPage() {
                         placeholder="Search history..."
                         value={searchInput}
                         onChange={(e) => handleSearchChange(e.target.value)}
-                        className="pl-9 pr-9 h-8 py-0 text-xs w-full"
+                        className="phone-target pl-9 pr-11 h-8 py-0 text-xs w-full"
                         data-search-focus
                     />
                     {searchInput && (
                         <button
                             data-theme-part="button"
                             onClick={() => handleSearchChange('')}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 hover:bg-accent rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center hover:bg-accent rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             aria-label="Clear search"
                         >
                             <X className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1133,16 +1133,16 @@ export function ActivityPage() {
                 </div>
 
                 {/* Actions - pushed to right */}
-                <div className="grid w-full grid-cols-[1fr_1fr_auto] items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:justify-end shrink-0">
+                <div className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:justify-end shrink-0">
                     <Button
                     variant="outline"
                     size="sm"
                     onClick={() => fetchActivity()}
                         disabled={isLoading}
-                        className="phone-target w-full text-xs font-medium gap-1.5 sm:w-auto"
+                        className="phone-target w-full min-w-0 gap-1.5 text-xs font-medium max-sm:px-2 sm:w-auto"
                     >
-                        <AnimatedRefreshIcon className="h-3.5 w-3.5" isAnimating={isLoading} />
-                        Refresh
+                        <AnimatedRefreshIcon className="h-3.5 w-3.5 shrink-0 max-sm:hidden" isAnimating={isLoading} />
+                        <span className="min-w-0 truncate">Refresh</span>
                     </Button>
 
                     <Button
@@ -1152,10 +1152,10 @@ export function ActivityPage() {
                         if (isBulkMode || selectedItems.size > 0) handleDeselectAll()
                         else setIsBulkMode(true)
                         }}
-                        className="phone-target w-full text-xs font-medium gap-1.5 sm:w-auto"
+                        className="phone-target w-full min-w-0 gap-1.5 text-xs font-medium max-sm:px-2 sm:w-auto"
                     >
-                        {isSelecting ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
-                        {isSelecting ? 'Cancel' : 'Select'}
+                        {isSelecting ? <X className="h-3.5 w-3.5 shrink-0 max-sm:hidden" /> : <Check className="h-3.5 w-3.5 shrink-0 max-sm:hidden" />}
+                        <span className="min-w-0 truncate">{isSelecting ? 'Cancel' : 'Select'}</span>
                     </Button>
 
                     {/* Grid / List toggle */}

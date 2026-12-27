@@ -691,7 +691,7 @@ export function AddonList({ accountId }: AddonListProps) {
   return (
     <div className="space-y-4">
       <Tabs value={activeAccountTab} onValueChange={handleTabChange} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 max-sm:items-start">
           {/* Back docks with the tabs in one pill on desktop; on phone the
               shell melts away so back joins the capsule row above the tabs. */}
           <div className="surface-well order-1 inline-flex items-center gap-0.5 rounded-[14px] p-[3px] max-sm:contents">
@@ -728,7 +728,7 @@ export function AddonList({ accountId }: AddonListProps) {
             </TabsList>
           </div>
 
-          <div data-account-switcher-pill className="surface-well order-2 inline-flex min-w-0 max-w-full items-center gap-1 rounded-full p-1 max-sm:flex-1 max-sm:p-0.5 max-sm:gap-0.5">
+          <div data-account-switcher-pill className="surface-well order-2 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-full p-1 max-sm:flex-1 max-sm:rounded-3xl max-sm:p-0.5 max-sm:gap-0.5">
             <AccountSwitcher
               mode="pagination"
               flush
@@ -831,7 +831,7 @@ export function AddonList({ accountId }: AddonListProps) {
           <ServerAddonReview accountId={accountId} />
           <ToolbarShell contentClassName="gap-2 sm:gap-3">
             {/* Search + view toggle - grouped so they never wrap apart */}
-            <div className="grid w-full grid-cols-[1fr_auto] items-center gap-2 sm:flex sm:w-auto sm:flex-none">
+            <div className="flex w-full items-center gap-2 sm:w-auto sm:flex-none">
               <div className="relative flex-1 min-w-0 sm:min-w-[180px] sm:max-w-sm">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
@@ -864,7 +864,7 @@ export function AddonList({ accountId }: AddonListProps) {
               </div>
             </div>
 
-            <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end [&>*:last-child:nth-child(odd)]:col-span-2">
+            <div className="flex w-full flex-wrap items-center gap-2 max-sm:paired-actions sm:ml-auto sm:w-auto sm:justify-end">
 
               {!isSelectionMode && (
                 <>
@@ -1060,7 +1060,7 @@ export function AddonList({ accountId }: AddonListProps) {
               icon={<Library className="h-6 w-6" />}
               title="No addons installed"
               description="Install your first addon to start streaming. Add it from a manifest URL, or pick from your saved Library."
-              action={<Button onClick={() => openAddAddonDialog(accountId)}>Install First Addon</Button>}
+              action={<Button className="phone-target" onClick={() => openAddAddonDialog(accountId)}>Install First Addon</Button>}
             />
           ) : filteredAddons.length === 0 ? (
             <EmptyState

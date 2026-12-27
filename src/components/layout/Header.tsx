@@ -183,7 +183,7 @@ export function MobileBottomNav() {
   }, [])
 
   return (
-    <div ref={barRef} data-theme-part="mobile-nav" className="md:hidden flex-shrink-0 relative z-50 bg-card/95 backdrop-blur-lg border-t border-border/40 flex items-center justify-around min-h-[80px] pb-[calc(env(safe-area-inset-bottom,0px)+10px)] shadow-[0_-10px_40px_hsl(var(--background)/0.8)]">
+    <div ref={barRef} data-theme-part="mobile-nav" className={`md:hidden flex-shrink-0 relative ${moreOpen ? 'z-[70]' : 'z-50'} bg-card/95 backdrop-blur-lg border-t border-border/40 flex items-center justify-around min-h-[80px] pb-[calc(env(safe-area-inset-bottom,0px)+10px)] shadow-[0_-10px_40px_hsl(var(--background)/0.8)]`}>
       {PRIMARY_NAV.map((item) => {
         const isActive = item.match(location.pathname)
         const Icon = item.icon
@@ -210,11 +210,12 @@ export function MobileBottomNav() {
 
       {createPortal(
         <>
+          {/* Above the sticky header stacking context (z-50); the tab bar raises above both only while open. */}
           <div
             data-theme-part="dialog-overlay"
             data-theme-overlay=""
             aria-hidden={!moreOpen}
-            className={`fixed inset-0 z-40 bg-black/20 backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${moreOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+            className={`fixed inset-0 z-[60] bg-black/20 backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${moreOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
             onClick={() => setMoreOpen(false)}
           />
           <div
@@ -228,7 +229,7 @@ export function MobileBottomNav() {
             onKeyDown={handleSheetKeyDown}
             data-theme-part="menu"
             data-theme-overlay=""
-            className={`fixed left-0 right-0 z-40 overflow-y-auto overscroll-contain bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] outline-none transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
+            className={`fixed left-0 right-0 z-[65] overflow-y-auto overscroll-contain bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] outline-none transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
             style={{
               bottom: 'var(--aioman-tabbar-height, 80px)',
               maxHeight: 'calc(100dvh - var(--aioman-tabbar-height, 80px) - env(safe-area-inset-top, 0px))',

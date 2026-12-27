@@ -51,16 +51,16 @@ export function SyncIdReminder() {
                         </div>
 
                         <div className="flex items-center gap-2 w-full md:w-auto">
-                            <div data-theme-part="field" className="flex-1 md:flex-none flex items-center gap-2 bg-background/50 border rounded-lg px-3 py-1.5 font-mono text-xs select-all">
-                                <span className="truncate max-w-[150px] md:max-w-[200px]">{auth.id}</span>
+                            <div data-theme-part="field" className="flex-1 md:flex-none min-w-0 flex items-center gap-2 bg-background/50 border rounded-lg px-3 py-1.5 font-mono text-xs select-all">
+                                <span className="min-w-0 truncate max-w-[150px] md:max-w-[200px]">{auth.id}</span>
                                 <CopyButton
                                     value={auth.id || ''}
-                                    className="h-7 w-7 flex items-center justify-center shrink-0"
+                                    className="phone-target phone-target-square h-7 w-7 flex items-center justify-center shrink-0"
                                     iconSize={12}
                                 />
                             </div>
 
-                            <Button size="sm" onClick={handleDismiss} className="shrink-0">
+                            <Button size="sm" onClick={handleDismiss} className="phone-target shrink-0">
                                 I've Saved It
                             </Button>
                         </div>

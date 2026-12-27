@@ -154,7 +154,7 @@ export function LibraryToolbar({
         </div>
       </div>
 
-      <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:justify-end lg:flex-nowrap [&>*:last-child:nth-child(odd)]:col-span-2">
+      <div className="flex w-full flex-wrap items-center gap-2 max-sm:paired-actions sm:ml-auto sm:w-auto sm:justify-end lg:flex-nowrap">
         {savedAddonsCount > 0 && (
           <div
             data-theme-part="badge"

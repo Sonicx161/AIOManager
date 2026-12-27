@@ -285,7 +285,7 @@ export function DiscoverToolbar({
                 aria-pressed={active}
                 onClick={() => onToggleCategory(c.slug)}
                 className={cn(
-                  'shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                  'inline-flex max-md:min-h-11 shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                   active
                     ? 'border-primary bg-primary/15 text-primary'
                     : 'border-border/40 bg-muted/30 text-muted-foreground hover:text-foreground hover:bg-muted/50'

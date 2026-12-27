@@ -377,6 +377,14 @@ html.theme-light {
   }
 }
 
+/* Flex lines ignore hidden desktop controls and let a lone action fill its row. */
+@utility paired-actions {
+  & > * {
+    min-width: 0;
+    flex: 1 0 calc((100% - var(--spacing) * 2) / 2);
+  }
+}
+
 @utility phone-target {
   @media (max-width: 767px) {
     min-height: 44px;

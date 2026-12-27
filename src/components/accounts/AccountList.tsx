@@ -458,12 +458,6 @@ export function AccountList() {
 
   const checkRules = useFailoverStore((state) => state.checkRules)
   const isSelectionActive = isSelectionMode || selectedAccountIds.size > 0
-  // The 2-per-row pairing rule for the narrow toolbar grid - see accountsToolbarButtonCount.
-  // Update All renders col-span-full above the grid, so it never joins the pairing pool.
-  const accountsToolbarButtonCount = 3
-    + (totalChangelogCount > 0 ? 1 : 0)
-    + (accounts.length >= 2 ? 1 : 0)
-  const addAccountSpansFull = accountsToolbarButtonCount % 2 === 1
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -634,7 +628,7 @@ export function AccountList() {
         </div>
 
 
-        <div className="grid w-full grid-cols-2 items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap shrink-0 [&>*:last-child:nth-child(odd)]:col-span-2">
+        <div className="flex w-full flex-wrap items-center gap-2 max-sm:paired-actions sm:ml-auto sm:w-auto shrink-0">
           {!isSelectionActive && (
             <>
               <DropdownMenu open={refreshMenuOpen || checkingUpdates || syncingAll} onOpenChange={(o) => { if (!checkingUpdates && !syncingAll) setRefreshMenuOpen(o) }}>
@@ -692,7 +686,7 @@ export function AccountList() {
                   variant="outline"
                   onClick={handleUpdateAll}
                   disabled={updatingAll}
-                  className="phone-target order-first col-span-full w-full gap-1.5 h-8 text-xs font-medium tabular-nums sm:order-none sm:col-span-auto sm:w-auto sm:flex-none"
+                  className="phone-target order-first w-full gap-1.5 h-8 text-xs font-medium tabular-nums max-sm:basis-full! sm:order-none sm:w-auto sm:flex-none"
                 >
                   {updatingAll
                     ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -730,9 +724,10 @@ export function AccountList() {
                   variant="outline"
                   className="phone-target w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
                   onClick={() => setDiffDialogOpen(true)}
+                  aria-label="Compare accounts"
                 >
                   <ArrowLeftRight className="h-3.5 w-3.5" />
-                  <span>Compare accounts</span>
+                  <span>Compare<span className="max-[375px]:hidden"> accounts</span></span>
                 </Button>
               )}
             </>
@@ -742,13 +737,13 @@ export function AccountList() {
             size="sm"
             variant="outline"
             onClick={toggleSelectionMode}
-            className={`phone-target ml-0 w-full gap-1.5 h-8 text-xs font-medium ${isSelectionActive ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`}
+            className="phone-target ml-0 w-full gap-1.5 h-8 text-xs font-medium sm:w-auto"
           >
             {isSelectionActive ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
             <span>{isSelectionActive ? 'Cancel' : 'Select'}</span>
           </Button>
           {!isSelectionActive && (
-            <Button size="sm" className={`phone-target w-full gap-1.5 h-8 text-xs font-medium ${addAccountSpansFull ? 'col-span-full' : ''} sm:w-auto sm:col-span-auto`} onClick={() => openAddAccountDialog()}>
+            <Button size="sm" className="phone-target w-full gap-1.5 h-8 text-xs font-medium sm:w-auto" onClick={() => openAddAccountDialog()}>
               <Plus className="h-3.5 w-3.5" />
               <span className="sm:hidden">Add</span>
               <span className="hidden sm:inline">Add Account</span>

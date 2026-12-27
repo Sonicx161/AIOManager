@@ -178,7 +178,7 @@ export function PriorityPillNav<T extends PriorityNavItem>({
             data-priority-nav-ghost=""
             aria-hidden="true"
             inert
-            className="pointer-events-none invisible absolute inset-y-0 left-0 flex flex-nowrap items-center"
+            className="pointer-events-none invisible absolute inset-y-0 left-0 right-0 overflow-hidden flex flex-nowrap items-center [&>*]:shrink-0"
           >
             {items.map(item => (
               <Fragment key={item.id}>{renderItem(item, item.match(activePath), 'ghost')}</Fragment>

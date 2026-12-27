@@ -115,7 +115,9 @@ function AccentColorSwatches({ accentColor, onChange, focusRing = '' }: {
         <button
           type="button"
           onClick={() => onChange('none')}
-          className={`w-8 h-8 rounded-xl flex items-center justify-center transition-[transform,opacity,box-shadow] hover:scale-110 ${focusRing} relative overflow-hidden group ${accentColor === 'none' ? 'ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'border border-foreground/20'}`}
+          aria-label="No accent color"
+          aria-pressed={accentColor === 'none'}
+          className={`phone-target phone-target-square w-8 h-8 rounded-xl flex items-center justify-center transition-[transform,opacity,box-shadow] hover:scale-110 ${focusRing} relative overflow-hidden group ${accentColor === 'none' ? 'ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'border border-foreground/20'}`}
         >
           <div className="absolute inset-x-0 h-0.5 bg-destructive/50 rotate-45" />
           <div className="text-xs font-bold opacity-40 group-hover:opacity-100 transition-opacity">Off</div>
@@ -127,7 +129,9 @@ function AccentColorSwatches({ accentColor, onChange, focusRing = '' }: {
           key={hex}
           type="button"
           onClick={() => onChange(hex)}
-          className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} ${accentColor === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
+          aria-label={`Accent color ${hex}`}
+          aria-pressed={accentColor === hex}
+          className={`phone-target phone-target-square w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} ${accentColor === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
           style={{ backgroundColor: hex }}
         />
       ))}
@@ -137,7 +141,9 @@ function AccentColorSwatches({ accentColor, onChange, focusRing = '' }: {
           <PopoverTrigger asChild>
             <button
               type="button"
-              className={`w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ${(accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)) ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
+              aria-label="Custom color"
+              aria-pressed={!!accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)}
+              className={`phone-target phone-target-square w-8 h-8 rounded-xl transition-[transform,opacity,box-shadow] hover:scale-115 ${focusRing} bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ${(accentColor && accentColor !== 'none' && !ACCOUNT_COLORS.includes(accentColor)) ? 'ring-2 ring-white ring-offset-2 ring-offset-background shadow-lg' : ''}`}
             />
           </PopoverTrigger>
         </Tooltip>
@@ -167,7 +173,8 @@ function EmojiPickerContent({ emojiSearch, onEmojiSearchChange, emoji, isLight, 
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="Search emojis..."
-            className="pl-9 h-9 text-xs rounded-lg"
+            aria-label="Search emojis"
+            className="phone-target pl-9 h-9 text-xs rounded-lg"
             value={emojiSearch}
             onChange={(e) => onEmojiSearchChange(e.target.value)}
             autoFocus
@@ -186,13 +193,14 @@ function EmojiPickerContent({ emojiSearch, onEmojiSearchChange, emoji, isLight, 
           return (
             <div key={group} className="mb-6 last:mb-0">
               <h4 className="text-xs font-semibold text-primary/60 mb-3 px-1">{group}</h4>
-              <div className="grid grid-cols-6 gap-2">
+              <div className="grid grid-cols-5 gap-1 min-[340px]:grid-cols-6">
                 {filtered.map((e) => (
                   <Tooltip key={e.char} content={e.keywords[0]}>
                     <button
                       type="button"
                       onClick={() => onPick(e.char)}
-                      className={`h-10 w-10 flex items-center justify-center text-xl rounded-xl transition-[transform,opacity,box-shadow] duration-200 hover:scale-115 hover:bg-primary/20 ${emoji === e.char ? `bg-primary/25 ring-2 ${isLight ? 'ring-primary' : 'ring-primary/50'} shadow-lg scale-110` : 'hover:bg-accent/40'}`}
+                      aria-label={`Emoji ${e.keywords[0] ?? e.char}`}
+                      className={`phone-target phone-target-square h-11 w-11 flex items-center justify-center text-xl rounded-xl transition-[transform,opacity,box-shadow] duration-200 hover:scale-115 hover:bg-primary/20 ${emoji === e.char ? `bg-primary/25 ring-2 ${isLight ? 'ring-primary' : 'ring-primary/50'} shadow-lg scale-110` : 'hover:bg-accent/40'}`}
                     >
                       {e.char}
                     </button>
@@ -218,7 +226,7 @@ function AvatarUrlInput({ id, avatar, setAvatar }: { id?: string; avatar: string
         onChange={(e) => setAvatar(e.target.value)}
         readOnly={avatar.startsWith('data:')}
         placeholder="https://example.com/avatar.png"
-        className="surface-well flex h-10 w-full rounded-md px-3 py-2 text-sm text-ellipsis file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        className="phone-target surface-well flex h-10 w-full rounded-md px-3 py-2 text-sm text-ellipsis file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         autoComplete="off"
         spellCheck={false}
       />
@@ -227,7 +235,7 @@ function AvatarUrlInput({ id, avatar, setAvatar }: { id?: string; avatar: string
           type="button"
           variant="ghost"
           size="icon"
-          className="h-10 w-10 shrink-0 text-muted-foreground hover:text-destructive"
+          className="phone-target phone-target-square h-10 w-10 shrink-0 text-muted-foreground hover:text-destructive"
           onClick={() => setAvatar('')}
           aria-label="Clear avatar URL"
         >
@@ -831,7 +839,7 @@ export function AccountForm() {
 
       <div className="space-y-3">
         <Label className="text-xs font-medium text-muted-foreground uppercase">Theme Color</Label>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <AccentColorSwatches accentColor={accentColor} onChange={setAccentColor} />
         </div>
       </div>
@@ -854,7 +862,7 @@ export function AccountForm() {
                 <Smile className="h-6 w-6 opacity-60" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-[320px] p-0 overflow-hidden rounded-xl" align="start">
+            <PopoverContent className="w-[min(320px,calc(100vw-16px))] p-0 overflow-hidden rounded-xl" align="start">
               <EmojiPickerContent
                 emojiSearch={emojiSearch}
                 onEmojiSearchChange={setEmojiSearch}
@@ -890,7 +898,7 @@ export function AccountForm() {
           <ImageUploadButton
             onUploaded={(dataUrl) => setAvatar(dataUrl)}
             options={{ maxDimension: 256, square: true, quality: 0.85 }}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border/50 text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
+            className="phone-target phone-target-square flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border/50 text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
             label="Upload avatar"
           />
         </div>
@@ -1022,8 +1030,8 @@ export function AccountForm() {
       {!isEditing && mode === 'credentials' && (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-1 rounded-full surface-well p-1">
-            <button type="button" data-theme-part="tab" data-state={authIntent === 'login' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('login'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'login' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Sign In</button>
-            <button type="button" data-theme-part="tab" data-state={authIntent === 'signup' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('signup'); setError('') }} className={cn('h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'signup' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Create Account</button>
+            <button type="button" data-theme-part="tab" data-state={authIntent === 'login' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('login'); setError('') }} className={cn('phone-target h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'login' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Sign In</button>
+            <button type="button" data-theme-part="tab" data-state={authIntent === 'signup' ? 'active' : 'inactive'} onClick={() => { setAuthIntent('signup'); setError('') }} className={cn('phone-target h-9 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', authIntent === 'signup' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>Create Account</button>
           </div>
           <p className="text-xs text-muted-foreground px-1">
             {authIntent === 'login'
@@ -1155,7 +1163,7 @@ export function AccountForm() {
               type="button"
               variant="link"
               onClick={() => setShowHelp(!showHelp)}
-              className="h-auto gap-1 p-0 text-xs font-medium"
+              className="phone-target h-auto gap-1 px-2 py-0 text-xs font-medium"
             >
               <HelpCircle className="h-3.5 w-3.5" />
               {showHelp ? 'Hide instructions' : 'Where to find?'}
@@ -1163,7 +1171,7 @@ export function AccountForm() {
             <Link
               to="/kronorium/getting-started/first-account#method-2-authkey-advanced"
               onClick={handleClose}
-              className="text-xs text-muted-foreground hover:text-primary flex items-center gap-1"
+              className="phone-target text-xs text-muted-foreground hover:text-primary flex items-center gap-1 px-2"
             >
               Full Guide <ExternalLink className="h-2.5 w-2.5" />
             </Link>
@@ -1327,7 +1335,7 @@ export function AccountForm() {
                   type="button"
                   size="sm"
                   onClick={handleConnect}
-                  className="rounded-xl font-bold text-xs"
+                  className="phone-target rounded-xl font-bold text-xs"
                 >
                   Connect
                 </Button>
@@ -1446,7 +1454,7 @@ export function AccountForm() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-9 shrink-0 border-warning/35 bg-background/60 text-warning hover:bg-warning/10"
+                  className="phone-target h-9 shrink-0 border-warning/35 bg-background/60 text-warning hover:bg-warning/10"
                   onClick={() => {
                     preloadConnectionManager()
                     setEditPage('connections')
@@ -1478,7 +1486,7 @@ export function AccountForm() {
                 <PopoverTrigger asChild>
                   <span aria-hidden="true" tabIndex={-1} className="pointer-events-none absolute left-1/2 top-1/2 h-px w-px" />
                 </PopoverTrigger>
-                <PopoverContent className="w-[320px] p-0 overflow-hidden rounded-xl" align="center">
+                <PopoverContent className="w-[min(320px,calc(100vw-16px))] p-0 overflow-hidden rounded-xl" align="center">
                   {emojiPickerContent}
                 </PopoverContent>
               </Popover>
@@ -1490,13 +1498,13 @@ export function AccountForm() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="center" className="w-60">
-                <DropdownMenuItem onClick={() => avatarFileInputRef.current?.click()}>
+                <DropdownMenuItem className="phone-target" onClick={() => avatarFileInputRef.current?.click()}>
                   Upload photo
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setEmojiOpen(true)}>
+                <DropdownMenuItem className="phone-target" onClick={() => setEmojiOpen(true)}>
                   Choose emoji
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => {
+                <DropdownMenuItem className="phone-target" onClick={() => {
                   setShowAvatarUrl(true)
                   window.setTimeout(() => {
                     const input = document.getElementById('edit-avatar-url') as HTMLInputElement | null
@@ -1506,7 +1514,7 @@ export function AccountForm() {
                 }}>
                   Paste image link
                 </DropdownMenuItem>
-                <DropdownMenuItem destructive onClick={() => { setAvatar(''); setEmoji('') }}>
+                <DropdownMenuItem destructive className="phone-target" onClick={() => { setAvatar(''); setEmoji('') }}>
                   Remove photo
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -1569,7 +1577,7 @@ export function AccountForm() {
               </button>
               {colorOpen && (
                 <div className="space-y-4 px-4 pb-4">
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                     <AccentColorSwatches
                       accentColor={accentColor}
                       onChange={setAccentColor}
@@ -1591,7 +1599,7 @@ export function AccountForm() {
                           if (/^#[0-9a-fA-F]{0,6}$/.test(val)) setAccentColor(val)
                         }}
                         placeholder={accentColor === 'none' ? 'None' : "#hexcode"}
-                        className="font-mono text-xs h-10 rounded-xl"
+                        className="phone-target font-mono text-xs h-10 rounded-xl"
                         disabled={accentColor === 'none'}
                       />
                     </div>
