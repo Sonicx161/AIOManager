@@ -26,12 +26,13 @@ import {
 import { cn } from '@/lib/utils'
 import {
     Plus, Trash2, Loader2, Check, AlertTriangle,
-    UserPlus, Eye, EyeOff, Users,
+    Eye, EyeOff, Users,
 } from 'lucide-react'
 import { mapConcurrent } from '@/lib/concurrency'
 import { KNOWN_AIOSTREAMS_INSTANCES, mergeInstanceOptions } from '@/lib/known-instances'
 import { useNavigate } from 'react-router-dom'
 import { useCredentialSaveQueue } from '@/components/addons/credential-save'
+import { AddToAccountPicker } from '@/components/addons/shared/AddToAccountPicker'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 
 interface AIOStreamsActionsTabProps {
@@ -144,6 +145,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
 
     const [addingToAccount, setAddingToAccount] = useState<string | null>(null)
     const [addedAccountIds, setAddedAccountIds] = useState<Set<string>>(new Set())
+    const [addAccountId, setAddAccountId] = useState('')
     const sourceLocationRef = useRef(`${window.location.pathname}${window.location.search}${window.location.hash}`)
 
     const [batchMode, setBatchMode] = useState(false)
@@ -188,12 +190,14 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
     }, [retryCredentialSave, retryCleanup, toast])
 
     const handleCreate = useCallback(async () => {
-        if (creating || !activeBaseUrl || !createPassword.trim()) return
+        if (creating || addingToAccount || !activeBaseUrl || !createPassword.trim()) return
         setCreating(true)
         setCreateError('')
         setCreateResult(null)
         setCreateVault(null)
         setAddedAccountIds(new Set())
+        setAddAccountId('')
+        setAddingToAccount(null)
         clearCredentialSaves()
         try {
             const password = createPassword.trim()
@@ -216,7 +220,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
         } finally {
             setCreating(false)
         }
-    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, attemptCredentialSave, clearCredentialSaves, toast])
+    }, [creating, addingToAccount, activeBaseUrl, createPassword, prefillConfig, sourceConfig, attemptCredentialSave, clearCredentialSaves, toast])
 
     const handleDelete = useCallback(async () => {
         if (deleting || deleteCleanup || !deletePassword.trim()) return
@@ -279,7 +283,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
     }, [deleting, baseUrl, uuid, deletePassword, accountId, transportUrl, deleteCleanup, deleteScope, profileId, attemptCleanup, toast, onClose])
 
     const handleAddToAccount = useCallback(async (accountId: string) => {
-        if (!createResult) return
+        if (!createResult || creating || addingToAccount) return
         setAddingToAccount(accountId)
         const sourceLocation = sourceLocationRef.current
         try {
@@ -289,8 +293,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                 navigate(sourceLocation, { replace: true })
             }
             setAddedAccountIds(prev => new Set(prev).add(accountId))
-            const acc = accountById.get(accountId)
-            toast({ title: 'Addon installed', description: `Added to ${acc?.name || acc?.email || accountId}` })
+            toast({ title: 'Addon installed', description: 'The addon was added to the selected account.' })
         } catch (e: unknown) {
             toast({
                 title: 'Install failed',
@@ -300,7 +303,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
         } finally {
             setAddingToAccount(null)
         }
-    }, [createResult, installAddonToAccount, accountById, toast, navigate])
+    }, [createResult, creating, addingToAccount, installAddonToAccount, toast, navigate])
 
     const handleBatchCreate = useCallback(async () => {
         if (batchCreating || !activeBaseUrl || !batchPassword.trim() || batchSelectedAccounts.size === 0) return
@@ -475,7 +478,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
 
                     <Button
                         onClick={handleCreate}
-                        disabled={creating || !activeBaseUrl || !createPassword.trim()}
+                        disabled={creating || !!addingToAccount || !activeBaseUrl || !createPassword.trim()}
                         className="w-full gap-2 rounded-xl font-semibold text-xs"
                     >
                         {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
@@ -483,10 +486,10 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                     </Button>
 
                     {createResult && (
-                        <div data-theme-tone="status" data-theme-part="panel" className="bg-success/5 border border-success/20 rounded-2xl p-4 space-y-3">
+                        <div data-theme-tone="status" data-theme-part="panel" className="bg-muted/20 border border-border/40 rounded-2xl p-4 space-y-3">
                             <div className="flex items-center gap-2">
-                                <Check className="w-4 h-4 text-success" />
-                                <p className="text-xs font-bold text-success">User created</p>
+                                <Check className="w-4 h-4 text-foreground" strokeWidth={3} />
+                                <p className="text-xs font-bold text-foreground">User created</p>
                             </div>
                             <div className="space-y-2">
                                 <div className="space-y-0.5">
@@ -506,7 +509,7 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                             </div>
                             {createVault?.saved === true ? (
                                 <p className="text-xs text-muted-foreground flex items-center gap-1">
-                                    <Check className="w-3 h-3 text-success" /> Password saved to vault. Treat install URLs as sensitive.
+                                    <Check className="w-3 h-3 text-foreground" strokeWidth={3} /> Password saved to vault. Treat install URLs as sensitive.
                                 </p>
                             ) : (
                                 <div role="status" className="flex items-center gap-2 text-xs text-destructive">
@@ -520,32 +523,15 @@ export function AIOStreamsActionsTab({ sourceConfig, baseUrl, uuid, targetOption
                                     )}
                                 </div>
                             )}
-                            <div className="pt-3 border-t border-success/10 space-y-1.5">
-                                <p className="text-xs font-medium text-muted-foreground uppercase">Add to Account</p>
-                                {accounts.map(acc => {
-                                    const isAdded = addedAccountIds.has(acc.id)
-                                    const isAdding = addingToAccount === acc.id
-                                    return (
-                                        <button
-                                            key={acc.id}
-                                            type="button"
-                                            data-theme-part="button"
-                                            onClick={() => !isAdded && !isAdding && handleAddToAccount(acc.id)}
-                                            disabled={isAdding || isAdded}
-                                            className={cn(
-                                                'w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left text-xs transition-colors',
-                                                isAdded
-                                                    ? 'bg-success/10 border-success/20 text-success'
-                                                    : 'border-border/30 hover:bg-muted/20'
-                                            )}
-                                        >
-                                            {isAdded ? <Check className="w-3.5 h-3.5" /> : isAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5 text-muted-foreground" />}
-                                            <span className="font-semibold truncate">{acc.name || acc.email || acc.id}</span>
-                                            {isAdded && <span className="text-xs ml-auto">Added</span>}
-                                        </button>
-                                    )
-                                })}
-                            </div>
+                            <AddToAccountPicker
+                                id="aiostreams-add-account"
+                                accounts={accounts}
+                                selectedAccountId={addAccountId}
+                                onSelectedAccountChange={setAddAccountId}
+                                addedAccountIds={addedAccountIds}
+                                addingAccountId={addingToAccount}
+                                onAdd={accountId => void handleAddToAccount(accountId)}
+                            />
                         </div>
                     )}
                 </div>

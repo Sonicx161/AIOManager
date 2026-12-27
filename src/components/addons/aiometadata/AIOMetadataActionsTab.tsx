@@ -18,9 +18,10 @@ import {
 import { cn } from '@/lib/utils'
 import { mapConcurrent } from '@/lib/concurrency'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Loader2, Check, AlertTriangle, UserPlus, Eye, EyeOff, Users, Info } from 'lucide-react'
+import { Plus, Loader2, Check, AlertTriangle, Eye, EyeOff, Users, Info } from 'lucide-react'
 import { maskSecretUrl } from '@/lib/mask-secret-url'
 import { useCredentialSaveQueue } from '@/components/addons/credential-save'
+import { AddToAccountPicker } from '@/components/addons/shared/AddToAccountPicker'
 
 interface AIOMetadataActionsTabProps {
     sourceConfig: Record<string, unknown>
@@ -77,6 +78,7 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
     const [createError, setCreateError] = useState('')
     const [addingToAccount, setAddingToAccount] = useState<string | null>(null)
     const [addedAccountIds, setAddedAccountIds] = useState<Set<string>>(new Set())
+    const [addAccountId, setAddAccountId] = useState('')
 
     const [batchMode, setBatchMode] = useState(false)
     const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set())
@@ -108,12 +110,14 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
     }, [retryCredentialSave, toast])
 
     const handleCreate = useCallback(async () => {
-        if (creating || !activeBaseUrl || !createPassword.trim()) return
+        if (creating || addingToAccount || !activeBaseUrl || !createPassword.trim()) return
         setCreating(true)
         setCreateError('')
         setCreateResult(null)
         setCreateVault(null)
         setAddedAccountIds(new Set())
+        setAddAccountId('')
+        setAddingToAccount(null)
         clearCredentialSaves()
         try {
             const password = createPassword.trim()
@@ -136,24 +140,23 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
         } finally {
             setCreating(false)
         }
-    }, [creating, activeBaseUrl, createPassword, prefillConfig, sourceConfig, addonPwd, attemptCredentialSave, clearCredentialSaves, toast])
+    }, [creating, addingToAccount, activeBaseUrl, createPassword, prefillConfig, sourceConfig, addonPwd, attemptCredentialSave, clearCredentialSaves, toast])
 
     const handleAddToAccount = useCallback(async (accountId: string) => {
-        if (!createResult) return
+        if (!createResult || creating || addingToAccount) return
         setAddingToAccount(accountId)
         const sourceLocation = sourceLocationRef.current
         try {
             await installAddonToAccount(accountId, createResult.installUrl)
             if (`${window.location.pathname}${window.location.search}` !== sourceLocation) navigate(sourceLocation, { replace: true })
             setAddedAccountIds(prev => new Set(prev).add(accountId))
-            const acc = accountById.get(accountId)
-            toast({ title: 'Addon installed', description: `Added to ${acc?.name || acc?.email || accountId}` })
+            toast({ title: 'Addon installed', description: 'The addon was added to the selected account.' })
         } catch (e: unknown) {
             toast({ title: 'Install failed', description: e instanceof Error ? e.message : 'Unknown error', variant: 'destructive' })
         } finally {
             setAddingToAccount(null)
         }
-    }, [createResult, installAddonToAccount, accountById, navigate, toast])
+    }, [createResult, creating, addingToAccount, installAddonToAccount, navigate, toast])
 
     const toggleBatchAccount = (accountId: string) => setBatchSelected(prev => {
         const next = new Set(prev)
@@ -292,14 +295,14 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
                         </div>
                     )}
 
-                    <Button onClick={handleCreate} disabled={creating || !activeBaseUrl || !createPassword.trim()} className="w-full gap-2 rounded-xl font-semibold text-xs">
+                    <Button onClick={handleCreate} disabled={creating || !!addingToAccount || !activeBaseUrl || !createPassword.trim()} className="w-full gap-2 rounded-xl font-semibold text-xs">
                         {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                         {creating ? 'Creating…' : 'Create User'}
                     </Button>
 
                     {createResult && (
-                        <div data-theme-tone="status" data-theme-part="panel" className="bg-success/5 border border-success/20 rounded-2xl p-4 space-y-3">
-                            <div className="flex items-center gap-2"><Check className="w-4 h-4 text-success" /><p className="text-xs font-bold text-success">User created</p></div>
+                        <div data-theme-tone="status" data-theme-part="panel" className="bg-muted/20 border border-border/40 rounded-2xl p-4 space-y-3">
+                            <div className="flex items-center gap-2"><Check className="w-4 h-4 text-foreground" strokeWidth={3} /><p className="text-xs font-bold text-foreground">User created</p></div>
                             <div className="space-y-2">
                                 <div className="space-y-0.5">
                                     <p className="text-xs font-medium text-muted-foreground uppercase">UUID</p>
@@ -311,7 +314,7 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
                                 </div>
                             </div>
                             {createVault?.saved === true ? (
-                                <p className="text-xs text-muted-foreground flex items-center gap-1"><Check className="w-3 h-3 text-success" /> Password saved to vault.</p>
+                                <p className="text-xs text-muted-foreground flex items-center gap-1"><Check className="w-3 h-3 text-foreground" strokeWidth={3} /> Password saved to vault.</p>
                             ) : (
                                 <div role="status" className="flex items-center gap-2 text-xs text-destructive">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -324,22 +327,15 @@ export function AIOMetadataActionsTab({ sourceConfig, baseUrl, targetOptions, re
                                     )}
                                 </div>
                             )}
-                            <div className="pt-3 border-t border-success/10 space-y-1.5">
-                                <p className="text-xs font-medium text-muted-foreground uppercase">Add to Account</p>
-                                {accounts.map(acc => {
-                                    const isAdded = addedAccountIds.has(acc.id)
-                                    const isAdding = addingToAccount === acc.id
-                                    return (
-                                        <button key={acc.id} type="button" data-theme-part="button" onClick={() => !isAdded && !isAdding && handleAddToAccount(acc.id)} disabled={isAdding || isAdded}
-                                            className={cn('w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left text-xs transition-colors',
-                                                isAdded ? 'bg-success/10 border-success/20 text-success' : 'border-border/30 hover:bg-muted/20')}>
-                                            {isAdded ? <Check className="w-3.5 h-3.5" /> : isAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5 text-muted-foreground" />}
-                                            <span className="font-semibold truncate">{acc.name || acc.email || acc.id}</span>
-                                            {isAdded && <span className="text-xs ml-auto">Added</span>}
-                                        </button>
-                                    )
-                                })}
-                            </div>
+                            <AddToAccountPicker
+                                id="aiometadata-add-account"
+                                accounts={accounts}
+                                selectedAccountId={addAccountId}
+                                onSelectedAccountChange={setAddAccountId}
+                                addedAccountIds={addedAccountIds}
+                                addingAccountId={addingToAccount}
+                                onAdd={accountId => void handleAddToAccount(accountId)}
+                            />
                         </div>
                     )}
                 </div>
