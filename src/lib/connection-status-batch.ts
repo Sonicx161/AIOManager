@@ -1,6 +1,6 @@
 import type { ConnectionStatus } from '@/types/connection'
 
-interface ConnectionStatusEntry {
+export interface ConnectionStatusEntry {
     consecutiveFailures: number
     lastError: string | null
     lastErrorAt: number | null
@@ -21,6 +21,56 @@ interface ConnectionStatusPlan {
     entries: Record<string, ConnectionStatusEntry>
     activated: string[]
     changed: boolean
+}
+
+const liveEvidenceAt = (e: ConnectionStatusEntry) => Math.max(e.lastSync || 0, e.lastErrorAt || 0)
+const liveFailing = (e: ConnectionStatusEntry) => !!e.lastError || e.status === 'error' || e.status === 'expired'
+
+/**
+ * Merge incoming (server) live states into the current ones without losing
+ * either side's newer evidence. Guarded in BOTH directions:
+ * - an older server failure never masks newer local health, and an older
+ *   server clear never masks a newer local failure;
+ * - an active/null (clear-looking) incoming state retires a local failure only
+ *   for a login confirmed this pass (`confirmedIds`) — skipped, backoff and
+ *   key-rotation states keep the local error — or, on the refresh path (no
+ *   confirmed set), only when its evidence is at least as new as the failure's;
+ * - a clear never overwrites a local error recorded after `clearEvidenceAt`.
+ * Local entries the incoming map does not mention are kept as-is.
+ */
+export function mergeConnectionLiveStates(
+    current: Record<string, ConnectionStatusEntry> | undefined,
+    incoming: Record<string, ConnectionStatusEntry>,
+    opts: { confirmedIds?: ReadonlySet<string>; clearEvidenceAt?: number } = {},
+): Record<string, ConnectionStatusEntry> {
+    const merged: Record<string, ConnectionStatusEntry> = { ...(current ?? {}) }
+    for (const [connId, inc] of Object.entries(incoming)) {
+        const cur = merged[connId]
+        if (!cur) { merged[connId] = inc; continue }
+        const incFailing = liveFailing(inc)
+        const curFailing = liveFailing(cur)
+        if (incFailing && !curFailing) {
+            // Newer local health outranks older failure evidence.
+            if (liveEvidenceAt(cur) > liveEvidenceAt(inc)) continue
+            merged[connId] = inc
+            continue
+        }
+        if (!incFailing && curFailing) {
+            // Streak-only active noise (skipped/below-backoff) never clears.
+            if (inc.status === 'active' && (inc.consecutiveFailures ?? 0) > 0) continue
+            if (opts.confirmedIds) {
+                if (!opts.confirmedIds.has(connId)) continue
+                if (opts.clearEvidenceAt !== undefined && (cur.lastErrorAt || 0) > opts.clearEvidenceAt) continue
+            } else if (liveEvidenceAt(inc) < liveEvidenceAt(cur)) {
+                continue
+            }
+            merged[connId] = inc
+            continue
+        }
+        // Same health class: the newer evidence wins, ties go to incoming.
+        merged[connId] = liveEvidenceAt(inc) >= liveEvidenceAt(cur) ? inc : cur
+    }
+    return merged
 }
 
 /** Fold push outcomes into changed entries only; a real remote push always advances its timestamps. */

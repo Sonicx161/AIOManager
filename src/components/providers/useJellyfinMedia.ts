@@ -60,7 +60,7 @@ import { applyArchiveRefresh, coalesceArchiveWalk, planArchiveRefresh, resetArch
 import { applyAiometadataParents, applyKnownParents, createParentSeriesLookup, resolveJellyfinSeries, SERIES_LOOKUPS_PER_PASS, type SeriesBatchReader } from '@/lib/jellyfin/metadata'
 import { createAiometadataSeriesReader } from '@/lib/jellyfin/aiometadata-series'
 import { clearMediaEnrichment, mediaEnrichmentKey, pendingMediaEnrichment, subscribeMediaEnrichment, trackMediaEnrichment } from '@/lib/jellyfin/enrichment-pending'
-import { canApplyMediaReadFailure, jellyfinConnectionReadFailure } from '@/lib/jellyfin/connection-health'
+import { canApplyMediaReadFailure, canApplyMediaReadRecovery, jellyfinConnectionReadFailure, jellyfinConnectionReadRecovery } from '@/lib/jellyfin/connection-health'
 import { applyTargetedWatchPatch, createJellyfinLiveSocket, enrichTargetedWatchItems, isNativeJellyfinConnection, liveSocketIdentityKey, liveSocketUrl } from '@/lib/jellyfin/live-socket'
 import { navigatorSaveData, navigatorSlowNetwork, sessionHub, sessionPanelActive } from '@/lib/jellyfin/session-hub'
 import type { JellyfinItem, JellyfinItemResult, JellyfinNowPlayingItem, JellyfinSession, JellyfinPagedReadOptions } from '@/lib/jellyfin/types'
@@ -1452,14 +1452,32 @@ export function useJellyfinMediaConnections(scopes: JellyfinMediaScope[], option
         for (const result of results) {
             const failure = jellyfinConnectionReadFailure(result.reads)
             const connection = result.connection
-            if (!failure || connection.status === failure.status && connection.lastError === failure.message) continue
-            const session = {
-                credentials: connection.credentials.jellyfin, userId: connection.mediaServer!.userId,
-                serverId: connection.mediaServer?.serverId, checkedAt: failure.checkedAt, startedAt: failure.startedAt,
+            if (failure) {
+                if (connection.status === failure.status && connection.lastError === failure.message) continue
+                const session = {
+                    credentials: connection.credentials.jellyfin, userId: connection.mediaServer!.userId,
+                    serverId: connection.mediaServer?.serverId, checkedAt: failure.checkedAt, startedAt: failure.startedAt,
+                }
+                if (!canApplyMediaReadFailure(connection, session)) continue
+                void useConnectionStore.getState().updateConnection(result.accountId, connection.id, {
+                    status: failure.status, lastError: failure.message, lastErrorAt: failure.checkedAt,
+                }, session).catch(() => {})
+                continue
             }
-            if (!canApplyMediaReadFailure(connection, session)) continue
+            // Confirmed recovery: both head reads succeeded live, so a recorded
+            // failure/error streak is stale. Partial, waiting or restored-only
+            // reads yield no recovery evidence and leave the error untouched.
+            const recovery = jellyfinConnectionReadRecovery(result.reads)
+            if (!recovery) continue
+            if (connection.status === 'active' && !connection.lastError && !connection.consecutiveFailures) continue
+            if (!connection.mediaServer) continue
+            const session = {
+                credentials: connection.credentials.jellyfin, userId: connection.mediaServer.userId,
+                serverId: connection.mediaServer?.serverId, checkedAt: recovery.checkedAt, startedAt: recovery.startedAt,
+            }
+            if (!canApplyMediaReadRecovery(connection, session)) continue
             void useConnectionStore.getState().updateConnection(result.accountId, connection.id, {
-                status: failure.status, lastError: failure.message, lastErrorAt: failure.checkedAt,
+                status: 'active', lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0, lastSync: recovery.checkedAt,
             }, session).catch(() => {})
         }
     }, [results])

@@ -314,7 +314,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
         const credentials = await sealJellyfinSecret(session.secret, value => encrypt(value, key))
         if (useAuthStore.getState().encryptionKey !== key) throw new Error('Your vault changed while saving. Unlock it and try again.')
         const data = { credentials, mediaServer: { ...session.identity, serverId: session.identity.serverId || existing?.mediaServer?.serverId }, status: 'active' as const,
-            displayName: session.identity.productName, lastError: undefined, lastErrorAt: undefined }
+            displayName: session.identity.productName, lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 }
         if (existing) await useConnectionStore.getState().updateConnection(accountId, existing.id, data)
         else await addConnection(accountId, { ...data, platform: 'jellyfin', connectionType: 'native', enabled: true, capabilities: [] })
     }
@@ -386,7 +386,7 @@ function AccountConnectionManager({ accountId, account, connections = [], onShow
         credentials: Record<string, string>,
         platform: 'nuvio',
     ) => {
-        await useConnectionStore.getState().updateConnection(accountId, resign.id, { credentials, status: 'active' })
+        await useConnectionStore.getState().updateConnection(accountId, resign.id, { credentials, status: 'active', lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 })
         const { storeConnectionCredential } = await import('@/api/hydra-providers')
         try {
             await storeConnectionCredential(accountId, resign.id, credentials, platform, resign.generation)

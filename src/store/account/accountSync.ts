@@ -24,6 +24,7 @@ import { isCinemetaAddon, detectAllPatches, applyCinemetaConfiguration } from '@
 import { syncManager } from '@/lib/sync/syncManager'
 import { setPendingPush, setPendingResurrectedCount, type PendingPushReason } from '@/lib/sync/pending-push'
 import { classifyConnectionPush, normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
+import { mergeConnectionLiveStates, type ConnectionStatusEntry } from '@/lib/connection-status-batch'
 import { platformLabel, skippedReason } from '@/lib/sync/pending-summary'
 import type { ConnectionRead } from '@/lib/connection-discovery'
 import { getEffectiveManifest } from '@/lib/addon-utils'
@@ -326,6 +327,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     const accountAuthKey = getStremioAuthKey(account)
     const useStremio = !!accountAuthKey && stremioEnabled
 
+    const readStartedAt = Date.now()
     let currentAccount = account
     let authKeyRefreshed = false
     let stremioAuthKey: string | undefined
@@ -468,6 +470,15 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         statusById: new Map(readNative.map(c => [c.id, c.status])),
     })
     const firstReadFailure = [...failedReads.values()][0]?.message || stremioFailure || 'Connection read failed'
+    const syncNow = Date.now()
+    // Only a connection this cycle actually read is stamped healthy here; writes confirm theirs after the push.
+    // A recovered read is not a confirmed live read, so it never stamps the connection as synced.
+    const readConfirmedIds = new Set<string>([...nativeReads.map(r => r.connectionId), ...(stremioRead && stremioConn && !recoveredRead ? [stremioConn.id] : [])])
+    // Confirmed recovery means every source this pass attempted actually served a
+    // live read. A partial failure, a recovered (unverified) read, or a pass that
+    // attempted nothing must never clear the recorded error.
+    const allAttemptedConfirmed = readSources.length > 0 && readSources.every(s => readConfirmedIds.has(s.id))
+    const attemptedFailed = readSources.filter(s => failedReadConnIds.has(s.id))
     let updatedAccount: Account = {
         ...currentAccount,
         // A fingerprint-equal read keeps the stored addon identities so memoized
@@ -479,31 +490,105 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
             ? {
                 status: 'error' as const,
                 lastError: firstReadFailure,
-                lastErrorAt: Date.now(),
+                lastErrorAt: syncNow,
             }
-            : { lastSync: new Date(), status: 'active' as const }),
+            : allAttemptedConfirmed
+                ? { lastSync: new Date(), status: 'active' as const, lastError: undefined, lastErrorAt: undefined }
+                : attemptedFailed.length > 0
+                    ? { lastSync: new Date(), status: 'active' as const, lastError: firstReadFailure, lastErrorAt: syncNow }
+                    : { lastSync: new Date(), status: 'active' as const }),
     }
-    const syncNow = Date.now()
-    // Only a connection this cycle actually read is stamped healthy here; writes confirm theirs after the push.
-    // A recovered read is not a confirmed live read, so it never stamps the connection as synced.
-    const readConfirmedIds = new Set<string>([...nativeReads.map(r => r.connectionId), ...(stremioRead && stremioConn && !recoveredRead ? [stremioConn.id] : [])])
+    // A newer error recorded for this connection while our reads were in flight
+    // outranks this pass's snapshot: keep the live record, never clear over it.
+    const latestAccount = store.getState().accounts.find(a => a.id === id)
+    if (latestAccount?.lastError && (latestAccount.lastErrorAt ?? 0) > (currentAccount.lastErrorAt ?? 0)) {
+        updatedAccount = { ...updatedAccount, status: latestAccount.status, lastError: latestAccount.lastError, lastErrorAt: latestAccount.lastErrorAt }
+    }
+    const latestConnById = new Map((latestAccount?.connections || []).map(c => [c.id, c]))
+    // Timestamp-based (never message-text): a newer recorded error wins even when
+    // it repeats the same message. Use the confirmation time for the write and correction stages.
+    const newerErrorWins = (latest: NonNullable<Account['connections']>[number] | undefined, snapshot: NonNullable<Account['connections']>[number] | undefined, evidenceAt: number): boolean =>
+        !!latest?.lastError && (latest.lastErrorAt ?? 0) > (snapshot?.lastErrorAt ?? 0) && (latest.lastErrorAt ?? 0) > evidenceAt
+    // One live-state patcher for every stage: the UI prefers the live entry, so
+    // persisted-only corrections would be masked. An entry carrying an error
+    // newer than the patch's evidence is never overwritten, in either direction.
+    const patchConnectionLiveStates = async (patches: Array<{ connectionId: string; evidenceAt: number; build: (existing: ConnectionStatusEntry | undefined) => ConnectionStatusEntry }>) => {
+        if (patches.length === 0) return
+        try {
+            const { useConnectionStore } = await import('@/store/connectionStore')
+            if (!useAuthStore.getState().encryptionKey) return
+            useConnectionStore.setState(s => {
+                const current = s.connectionStates[id] || {}
+                const next = { ...current }
+                let changed = false
+                for (const { connectionId, evidenceAt, build } of patches) {
+                    const existing = next[connectionId]
+                    if (existing && (existing.lastErrorAt ?? 0) > evidenceAt) continue
+                    next[connectionId] = build(existing)
+                    changed = true
+                }
+                return changed ? { connectionStates: { ...s.connectionStates, [id]: next } } : s
+            })
+        } catch { /* the persisted record still carries the outcome */ }
+    }
     if (updatedAccount.connections?.length) {
         updatedAccount = {
             ...updatedAccount,
             connections: updatedAccount.connections.map(c => {
                 if (!c.enabled) return c
-                if (!failedReadConnIds.has(c.id)) return readConfirmedIds.has(c.id) ? { ...c, lastSync: syncNow, status: 'active' as const } : c
+                if (!failedReadConnIds.has(c.id)) {
+                    if (!readConfirmedIds.has(c.id)) return c
+                    const latest = latestConnById.get(c.id)
+                    if (latest?.lastError && (latest.lastErrorAt ?? 0) > (c.lastErrorAt ?? 0)) {
+                        readConfirmedIds.delete(c.id)
+                        return latest
+                    }
+                    return { ...c, lastSync: syncNow, status: 'active' as const, lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 }
+                }
                 const failure = failedReads.get(c.id)
                 return { ...c, status: failure?.isAuthError ? 'expired' as const : 'error' as const, lastError: failure?.message || 'Read failed', lastErrorAt: syncNow }
             }),
         }
     }
+    // Field-compared, not reference-compared: a confirmed read always mints a new
+    // connection object (fresh lastSync), and that alone must not persist every pass.
+    const connHealthDiffers = (a: NonNullable<Account['connections']>[number] | undefined, b: NonNullable<Account['connections']>[number] | undefined): boolean =>
+        a?.status !== b?.status || a?.lastError !== b?.lastError || a?.lastErrorAt !== b?.lastErrorAt || (a?.consecutiveFailures ?? 0) !== (b?.consecutiveFailures ?? 0)
+    const healthChanged = updatedAccount.lastError !== currentAccount.lastError
+        || updatedAccount.lastErrorAt !== currentAccount.lastErrorAt
+        || updatedAccount.status !== currentAccount.status
+        || (updatedAccount.connections || []).some((c, i) => connHealthDiffers(c, currentAccount.connections?.[i]))
 
     const accounts = store.getState().accounts.map((acc) => (acc.id === id ? updatedAccount : acc))
     store.setState({ accounts })
-    if (addonsChanged || authKeyRefreshed || discoveryChanged) {
+    if (addonsChanged || authKeyRefreshed || discoveryChanged || healthChanged) {
         persistAccounts(accounts)
     }
+    // The UI prefers a live connection-state entry over the persisted record, so a
+    // recovery (or failure) confirmed by this pass must retire/replace any stale
+    // live entry too — but never one carrying a newer error than this evidence.
+    await patchConnectionLiveStates([
+        ...[...readConfirmedIds].map(connId => ({
+            connectionId: connId,
+            evidenceAt: readStartedAt,
+            build: (existing: ConnectionStatusEntry | undefined): ConnectionStatusEntry => ({ consecutiveFailures: 0, lastError: null, lastErrorAt: null, lastSync: syncNow, status: 'active' as const, skipCyclesRemaining: existing?.skipCyclesRemaining ?? 0 }),
+        })),
+        ...[...failedReadConnIds].map(connId => ({
+            connectionId: connId,
+            evidenceAt: syncNow,
+            build: (existing: ConnectionStatusEntry | undefined): ConnectionStatusEntry => {
+                const failure = failedReads.get(connId)
+                return {
+                    consecutiveFailures: (existing?.consecutiveFailures ?? 0) + 1,
+                    lastError: failure?.message || 'Read failed',
+                    lastErrorAt: syncNow,
+                    lastSync: existing?.lastSync || 0,
+                    status: failure?.isAuthError ? 'expired' as const : 'error' as const,
+                    skipCyclesRemaining: existing?.skipCyclesRemaining ?? 0,
+                }
+            },
+        })),
+    ])
 
     const { useAddonStore } = await import('@/store/addonStore')
     await useAddonStore.getState().syncAccountState(id, finalAddons, undefined, generation).catch(e => { if (import.meta.env.DEV) console.error(e) })
@@ -523,13 +608,16 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     const stremioWriteErrors = new Map<string, unknown>()
     let stremioPushed = false
     const stremioWrittenIds = new Set<string>()
+    // Per-login confirmed-write evidence time: a clear may only retire an error
+    // recorded at or before the moment that login's own write was confirmed.
+    const confirmedAtById = new Map<string, number>()
     if (willPushStremio) {
         pushPromises.push(
             (async () => {
                 const { pushAddonsToStremioConnections } = await import('@/lib/account-compat')
                 const result = await pushAddonsToStremioConnections(currentAccount, finalAddons, { previousCollection: stremioPrevious })
                 stremioPushed = result.failed.length === 0
-                for (const w of result.written) stremioWrittenIds.add(w)
+                for (const w of result.written) { stremioWrittenIds.add(w); confirmedAtById.set(w, Date.now()) }
                 for (const failure of result.failed) {
                     const err = failure.error
                     if (failure.isPrimary) {
@@ -543,7 +631,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
         )
     }
 
-    let reconcileStates: Record<string, { status?: ConnectionStatus; lastError?: string }> | null = null
+    let reconcileStates: Record<string, { status?: ConnectionStatus; lastError?: string | null; lastErrorAt?: number | null; consecutiveFailures?: number; lastSync?: number }> | null = null
     const confirmedConnIds = new Set<string>()
     const blockedPlatforms = new Set<string>()
     const skippedPlatforms = new Map<string, string | undefined>()
@@ -584,7 +672,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
                     const failures: string[] = []
                     for (const c of pushConnections) {
                         const outcome = classifyConnectionPush(id, c.id, states, Date.now(), reconcileResult?.connectionOutcomes, changedPlatforms, c.platform)
-                        if (outcome.kind === 'confirmed') confirmedConnIds.add(c.id)
+                        if (outcome.kind === 'confirmed') { confirmedConnIds.add(c.id); confirmedAtById.set(c.id, Date.now()) }
                         else if (outcome.kind === 'failed') blockedPlatforms.add(c.platform)
                         else if (outcome.kind === 'skipped') skippedPlatforms.set(c.platform, outcome.reason)
                         // The same shared normalization as serverReconcile: an explicit
@@ -606,12 +694,15 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
                         })
                     }
                     if (Object.keys(states).length > 0) {
-                        reconcileStates = { ...(reconcileStates ?? {}), ...(states as Record<string, { status?: ConnectionStatus; lastError?: string }>) }
+                        reconcileStates = { ...(reconcileStates ?? {}), ...(states as Record<string, { status?: ConnectionStatus; lastError?: string | null; lastErrorAt?: number | null; consecutiveFailures?: number; lastSync?: number }>) }
+                        // Guarded merge, never an unconditional spread: a skipped
+                        // active/null state must not retire a live error, and an
+                        // older failure must not mask newer local health.
                         import('@/store/connectionStore').then(({ useConnectionStore }) => {
                             useConnectionStore.setState(s => ({
                                 connectionStates: {
                                     ...s.connectionStates,
-                                    [id]: { ...(s.connectionStates[id] || {}), ...states },
+                                    [id]: mergeConnectionLiveStates(s.connectionStates[id], states, { confirmedIds: confirmedConnIds, clearEvidenceAt: Date.now() }),
                                 },
                             }))
                         }).catch(() => { })
@@ -625,6 +716,7 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     }
 
     await Promise.all(pushPromises)
+    const pushCompletedAt = Date.now()
 
     if (stremioPushed) for (const r of ['resurrected', 'manifest'] as const) pendingReasons.delete(r)
     for (const c of updatedAccount.connections ?? []) {
@@ -653,19 +745,35 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     setPendingPush(id, pendingReasons)
     setPendingResurrectedCount(id, resurrectedCount)
 
+    const superseded = (c: NonNullable<Account['connections']>[number], snapshotById: Map<string, NonNullable<Account['connections']>[number]>, evidenceAt: number): boolean =>
+        newerErrorWins(c, snapshotById.get(c.id) ?? c, evidenceAt)
+
     const writeConfirmedIds = new Set<string>([...confirmedConnIds, ...stremioWrittenIds])
     if (writeConfirmedIds.size > 0 && updatedAccount.connections?.length) {
         const confirmedAt = Date.now()
+        const snapshotById = new Map((updatedAccount.connections || []).map(c => [c.id, c]))
+        const baseAccount = store.getState().accounts.find(a => a.id === id) ?? updatedAccount
+        const clearedIds: string[] = []
         updatedAccount = {
-            ...updatedAccount,
-            connections: updatedAccount.connections.map(c =>
-                c.enabled && writeConfirmedIds.has(c.id) && !failedReadConnIds.has(c.id) && !stremioWriteErrors.has(c.id)
-                    ? { ...c, lastSync: confirmedAt, status: 'active' as const }
-                    : c),
+            ...baseAccount,
+            connections: (baseAccount.connections || []).map(c => {
+                if (!c.enabled || !writeConfirmedIds.has(c.id) || failedReadConnIds.has(c.id) || stremioWriteErrors.has(c.id)) return c
+                const rs = reconcileStates?.[c.id]
+                if (rs && (rs.lastError || (rs.status && rs.status !== 'active'))) return c
+                const evidenceAt = confirmedAtById.get(c.id) ?? confirmedAt
+                if (superseded(c, snapshotById, evidenceAt)) return c
+                clearedIds.push(c.id)
+                return { ...c, lastSync: Math.max(c.lastSync || 0, evidenceAt), status: 'active' as const, lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 }
+            }),
         }
         const confirmedAccounts = store.getState().accounts.map((acc) => (acc.id === id ? updatedAccount : acc))
         store.setState({ accounts: confirmedAccounts })
         persistAccounts(confirmedAccounts)
+        await patchConnectionLiveStates(clearedIds.map(connId => ({
+            connectionId: connId,
+            evidenceAt: confirmedAtById.get(connId) ?? confirmedAt,
+            build: (existing: ConnectionStatusEntry | undefined): ConnectionStatusEntry => ({ consecutiveFailures: 0, lastError: null, lastErrorAt: null, lastSync: Math.max(existing?.lastSync || 0, confirmedAtById.get(connId) ?? confirmedAt), status: 'active' as const, skipCyclesRemaining: 0 }),
+        })))
     }
 
     // Correct the per-connection stamps with the real write outcomes, so a
@@ -674,27 +782,77 @@ async function syncAccountCore(id: string, forceRefresh: boolean, intent: SyncIn
     // marked, never every Stremio login on the account.
     if (stremioWriteErrors.size > 0 || reconcileStates) {
         const statusFor = (err: unknown): ConnectionStatus => (isAuthError(err) ? 'expired' : 'error')
-        const correctedConnections = (updatedAccount.connections ?? []).map(c => {
+        const snapshotById = new Map((updatedAccount.connections || []).map(c => [c.id, c]))
+        const baseAccount = store.getState().accounts.find(a => a.id === id) ?? updatedAccount
+        const appliedStremioErrors: Array<{ connectionId: string; status: ConnectionStatus; message: string; consecutiveFailures: number; lastSync: number }> = []
+        const correctedConnections = (baseAccount.connections ?? []).map(c => {
             if (!c.enabled || failedReadConnIds.has(c.id)) return c
             const stremioError = c.platform === 'stremio' ? stremioWriteErrors.get(c.id) : undefined
             if (stremioError) {
+                if (superseded(c, snapshotById, pushCompletedAt)) return c
+                const message = stremioError instanceof Error ? stremioError.message : String(stremioError)
+                appliedStremioErrors.push({ connectionId: c.id, status: statusFor(stremioError), message, consecutiveFailures: (c.consecutiveFailures ?? 0) + 1, lastSync: c.lastSync || 0 })
                 return {
                     ...c,
                     status: statusFor(stremioError),
-                    lastError: stremioError instanceof Error ? stremioError.message : String(stremioError),
-                    lastErrorAt: Date.now(),
+                    lastError: message,
+                    lastErrorAt: pushCompletedAt,
+                    consecutiveFailures: (c.consecutiveFailures ?? 0) + 1,
                 }
             }
             const st = reconcileStates?.[c.id]
-            if (st?.status) {
-                return { ...c, status: st.status, lastError: st.lastError ?? c.lastError, lastErrorAt: Date.now() }
+            if (!st?.status) return c
+            // A streak alone on an otherwise active/null state is below-backoff
+            // or skipped noise, not a failure to apply over the local record.
+            const failureState = !!st.lastError || st.status === 'error' || st.status === 'expired'
+            if (!failureState) {
+                // An active/null server state is only a recovery for a login this
+                // pass actually confirmed (per-login outcome). A default entry or
+                // a key-rotation reset is not a confirmed success and must not
+                // clear the persisted error or streak.
+                if (!confirmedConnIds.has(c.id)) return c
+                const evidenceAt = confirmedAtById.get(c.id) ?? pushCompletedAt
+                if (superseded(c, snapshotById, evidenceAt)) return c
+                if (st.lastError !== null && st.lastError !== undefined) return c
+                return {
+                    ...c,
+                    status: 'active' as const,
+                    lastSync: st.lastSync ? Math.max(c.lastSync || 0, st.lastSync) : Math.max(c.lastSync || 0, evidenceAt),
+                    lastError: undefined,
+                    lastErrorAt: undefined,
+                    consecutiveFailures: 0,
+                }
             }
-            return c
+            const evidenceAt = st.lastErrorAt ?? pushCompletedAt
+            if (superseded(c, snapshotById, evidenceAt)) return c
+            return {
+                ...c,
+                status: st.status,
+                // An explicit null is a cleared error; only an absent field keeps the prior one.
+                lastError: st.lastError !== undefined ? (st.lastError ?? undefined) : c.lastError,
+                lastErrorAt: st.lastError ? (st.lastErrorAt ?? pushCompletedAt) : (st.lastError !== undefined ? undefined : c.lastErrorAt),
+                consecutiveFailures: st.consecutiveFailures !== undefined ? st.consecutiveFailures : c.consecutiveFailures,
+                lastSync: st.lastSync ? Math.max(c.lastSync || 0, st.lastSync) : c.lastSync,
+            }
         })
-        updatedAccount = { ...updatedAccount, connections: correctedConnections }
+        updatedAccount = { ...baseAccount, connections: correctedConnections }
         const correctedAccounts = store.getState().accounts.map((acc) => (acc.id === id ? updatedAccount : acc))
         store.setState({ accounts: correctedAccounts })
         persistAccounts(correctedAccounts)
+        // A failed Stremio write must reach the live entry too: the read stage may
+        // have just stamped this login healthy there, and the UI prefers live.
+        await patchConnectionLiveStates(appliedStremioErrors.map(err => ({
+            connectionId: err.connectionId,
+            evidenceAt: pushCompletedAt,
+            build: (existing: ConnectionStatusEntry | undefined): ConnectionStatusEntry => ({
+                consecutiveFailures: err.consecutiveFailures,
+                lastError: err.message,
+                lastErrorAt: pushCompletedAt,
+                lastSync: existing?.lastSync || err.lastSync,
+                status: err.status,
+                skipCyclesRemaining: existing?.skipCyclesRemaining ?? 0,
+            }),
+        })))
     }
 
     return { changed: addonsChanged || discoveryChanged || authKeyRefreshed, authKeyRefreshed }

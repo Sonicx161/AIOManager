@@ -13,8 +13,8 @@ import { dedupeAddonsByUrl, createInstallSlotFinder } from '@/lib/addon-dedupe'
 import { resolveRemovalIndex, type RemoveAddonByIndexResult } from '@/lib/addon-removal'
 import { mapConcurrent } from '@/lib/concurrency'
 import { accountStateGeneration } from '@/lib/account-state-batch'
-import { planConnectionStatusBatch, type ConnectionStatusOutcome } from '@/lib/connection-status-batch'
-import { normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
+import { mergeConnectionLiveStates, planConnectionStatusBatch, type ConnectionStatusOutcome } from '@/lib/connection-status-batch'
+import { classifyConnectionPush, normalizeFailedConnectionState } from '@/lib/sync/push-outcome'
 import { syncManager } from '@/lib/sync/syncManager'
 import { autopilotManager } from '@/lib/autopilot/autopilotManager'
 import { getEffectiveManifest } from '@/lib/addon-utils'
@@ -159,7 +159,11 @@ async function serverReconcile(accountId: string, account: Account, connections:
         // "active": one shared normalization (also used by user Sync) keeps those
         // connections visibly errored with the platform's message.
         const failures: string[] = []
+        const changedPlatforms = new Set((result.changes ?? []).map(ch => ch.platform))
+        const confirmedIds = new Set<string>()
         for (const conn of connections) {
+            const outcome = classifyConnectionPush(accountId, conn.id, states, Date.now(), result.connectionOutcomes, changedPlatforms, conn.platform)
+            if (outcome.kind === 'confirmed') confirmedIds.add(conn.id)
             const failed = normalizeFailedConnectionState(result.connectionOutcomes?.[conn.id], states[conn.id])
             if (!failed) continue
             failures.push(failed.message)
@@ -171,9 +175,53 @@ async function serverReconcile(accountId: string, account: Account, connections:
             useConnectionStore.setState(s => ({
                 connectionStates: {
                     ...s.connectionStates,
-                    [accountId]: { ...(s.connectionStates[accountId] || {}), ...states },
+                    // Guarded merge: skipped active/null states never retire a
+                    // live error, and older failures never mask newer health.
+                    [accountId]: mergeConnectionLiveStates(s.connectionStates[accountId], states, { confirmedIds, clearEvidenceAt: Date.now() }),
                 },
             }))
+            // The live entry is only the session view: mirror confirmed outcomes
+            // into the persisted connection records too, or a stale error/streak
+            // resurfaces as soon as no live entry exists. An active server state
+            // clears only for a login confirmed this pass (per-login outcome);
+            // a default or key-rotation state is not a confirmed success.
+            options.ownership?.assert()
+            const store = await getStore()
+            const latestAccounts = store.getState().accounts
+            let persistedChanged = false
+            const nextAccounts = latestAccounts.map(acc => {
+                if (acc.id !== accountId) return acc
+                const nextConnections = (acc.connections || []).map(c => {
+                    const st = states[c.id]
+                    if (!st?.status) return c
+                    const failureState = !!st.lastError || st.status === 'error' || st.status === 'expired'
+                    if (!failureState) {
+                        if (!confirmedIds.has(c.id)) return c
+                        const evidenceAt = Math.max(st.lastSync || 0, st.lastErrorAt || 0)
+                        if (evidenceAt > 0 && (c.lastErrorAt ?? 0) > evidenceAt && c.lastError) return c
+                        persistedChanged = true
+                        return { ...c, status: 'active' as const, lastSync: Math.max(c.lastSync || 0, st.lastSync || 0), lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 }
+                    }
+                    const evidenceAt = st.lastErrorAt || 0
+                    if (evidenceAt > 0 && (c.lastErrorAt ?? 0) > evidenceAt && c.lastError && c.lastError !== st.lastError) return c
+                    persistedChanged = true
+                    return {
+                        ...c,
+                        status: st.status,
+                        lastError: st.lastError !== undefined ? (st.lastError ?? undefined) : c.lastError,
+                        lastErrorAt: st.lastError ? (st.lastErrorAt ?? Date.now()) : (st.lastError !== undefined ? undefined : c.lastErrorAt),
+                        consecutiveFailures: st.consecutiveFailures !== undefined ? st.consecutiveFailures : c.consecutiveFailures,
+                        lastSync: st.lastSync ? Math.max(c.lastSync || 0, st.lastSync) : c.lastSync,
+                    }
+                })
+                return persistedChanged ? { ...acc, connections: nextConnections } : acc
+            })
+            if (persistedChanged && ((options.ownership && !options.ownership.current()) || options.signal?.aborted)) { /* ownership lost: skip the persist */ }
+            else if (persistedChanged) {
+                options.ownership?.assert()
+                store.setState({ accounts: nextAccounts })
+                persistAccounts(nextAccounts, options.ownership)
+            }
         }
         if (failures.length > 0) {
             const shown = failures.slice(0, 2).join(' | ')
@@ -390,6 +438,48 @@ async function backgroundSync(
                     },
                 })
                 if (recovery.primaryAuthFailure) result.primaryAuthFailure = recovery.primaryAuthFailure
+                // A login this fan-out actually wrote is a confirmed recovery for
+                // THAT login: retire its persisted/live error and streak. A newer
+                // error recorded after the write completed is never cleared.
+                const writtenCompletedAt = Date.now()
+                const writtenIds = recovery.pushed.written.filter(connId => owner() && !recovery.pushed.failed.some(f => f.connectionId === connId))
+                if (writtenIds.length > 0) {
+                    try {
+                        const store = await getStore()
+                        if (owner()) {
+                            let changed = false
+                            const accounts = store.getState().accounts.map(acc => {
+                                if (acc.id !== accountId) return acc
+                                const connections = (acc.connections || []).map(c => {
+                                    if (!writtenIds.includes(c.id)) return c
+                                    if ((c.lastErrorAt ?? 0) > writtenCompletedAt && c.lastError) return c
+                                    changed = true
+                                    return { ...c, status: 'active' as const, lastSync: Math.max(c.lastSync || 0, writtenCompletedAt), lastError: undefined, lastErrorAt: undefined, consecutiveFailures: 0 }
+                                })
+                                return changed ? { ...acc, connections } : acc
+                            })
+                            if (changed && owner()) {
+                                store.setState({ accounts })
+                                persistAccounts(accounts)
+                                const { useConnectionStore } = await import('@/store/connectionStore')
+                                if (owner()) {
+                                    useConnectionStore.setState(s => {
+                                        const currentStates = s.connectionStates[accountId] || {}
+                                        const next = { ...currentStates }
+                                        let liveChanged = false
+                                        for (const connId of writtenIds) {
+                                            const existing = next[connId]
+                                            if (existing && (existing.lastErrorAt ?? 0) > writtenCompletedAt) continue
+                                            next[connId] = { consecutiveFailures: 0, lastError: null, lastErrorAt: null, lastSync: Math.max(existing?.lastSync || 0, writtenCompletedAt), status: 'active' as const, skipCyclesRemaining: 0 }
+                                            liveChanged = true
+                                        }
+                                        return liveChanged ? { connectionStates: { ...s.connectionStates, [accountId]: next } } : s
+                                    })
+                                }
+                            }
+                        }
+                    } catch { /* toasts below still report the failures */ }
+                }
                 for (const failure of recovery.pushed.failed) {
                     if (failure.isPrimary && isAuthError(failure.error) && behavior.deferPrimaryAuthError) continue
                     if (isAuthError(failure.error)) {

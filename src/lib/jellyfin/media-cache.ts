@@ -653,16 +653,16 @@ function mergePlayedReads(
     if (!archive) {
         // Full walk pending or unavailable: show the fresh head without the
         // product cap; complete only when the head itself covered everything.
-        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: head.data.complete, limit: head.data.limit }, checkedAt: head.checkedAt }
+        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: head.data.complete, limit: head.data.limit }, checkedAt: head.checkedAt, ...(head.startedAt !== undefined ? { startedAt: head.startedAt } : {}) }
     }
     if (archive.status !== 'success') {
         // The full walk failed: the head is all that is verifiable right now.
-        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: false, limit: head.data.limit }, checkedAt: head.checkedAt }
+        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: false, limit: head.data.limit }, checkedAt: head.checkedAt, ...(head.startedAt !== undefined ? { startedAt: head.startedAt } : {}) }
     }
     if (head.data.complete) {
         // The fresh head alone proved the whole listing (small libraries):
         // a retained archive tail would only be stale rows.
-        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: true, limit: head.data.limit }, checkedAt: head.checkedAt }
+        return { status: 'success', data: { items: head.data.items, total: head.data.total, complete: true, limit: head.data.limit }, checkedAt: head.checkedAt, ...(head.startedAt !== undefined ? { startedAt: head.startedAt } : {}) }
     }
     const headIds = new Set(head.data.items.map(item => item.Id))
     const reconciles = playedReadsReconcile(head.data, archive.data)
@@ -677,6 +677,7 @@ function mergePlayedReads(
             limit: archive.data.limit,
         },
         checkedAt: head.checkedAt,
+        ...(head.startedAt !== undefined ? { startedAt: head.startedAt } : {}),
     }
 }
 

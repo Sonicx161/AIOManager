@@ -16,7 +16,7 @@ interface MediaFailureContext {
 }
 
 export type MediaRead<T> =
-    | { status: 'success'; data: T; checkedAt: number }
+    | { status: 'success'; data: T; checkedAt: number; startedAt?: number }
     | { status: 'unsupported' | 'denied' | 'error'; message: string; checkedAt: number; startedAt?: number; httpStatus?: number; cause?: MediaReadCause }
     | { status: 'waiting'; message: string }
 
@@ -73,7 +73,7 @@ export async function captureMediaRead<T>(read: () => Promise<T>, signal: AbortS
     try {
         const data = await read()
         signal.throwIfAborted()
-        return { status: 'success', data, checkedAt: Date.now() }
+        return { status: 'success', data, checkedAt: Date.now(), startedAt }
     } catch (error) {
         if (signal.aborted) throw error
         const status = error instanceof JellyfinError

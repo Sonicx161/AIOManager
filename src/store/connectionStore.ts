@@ -562,6 +562,11 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     },
 
     updateConnection: async (accountId, connectionId, updates, mediaReadSession, options) => {
+        // A verified sign-in may reuse the same key. Discard only the cached
+        // state it supersedes, keeping any later sync result for this login.
+        const cachedBefore = get().connectionStates[accountId]?.[connectionId]
+        const verifiedSignIn = !!updates.credentials && updates.status === 'active'
+            && 'lastError' in updates && updates.lastError == null
         const nextAuthKey = updates.credentials?.authKey
         // Only refresh an existing stored password; re-check vault identity after encrypt.
         let storedPassword: string | undefined
@@ -624,6 +629,15 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
         if (!matched && (updates.mediaServer || updates.credentials?.jellyfin)) {
             throw new Error('This media connection no longer exists. Add a new connection instead.')
         }
+        if (cachedBefore && (rotatedAuthKey || ((matched || legacySyntheticRotation) && verifiedSignIn))) {
+            set(state => {
+                const states = state.connectionStates[accountId]
+                if (states?.[connectionId] !== cachedBefore) return state
+                const next = { ...states }
+                delete next[connectionId]
+                return { connectionStates: { ...state.connectionStates, [accountId]: next } }
+            })
+        }
         if (legacySyntheticRotation && nextAuthKey) {
             invalidateAuthKeyCache(previousAuthKey)
             await rememberAuthKey(accountId, nextAuthKey, options?.authKeyPlaintext, { registerCanonicalHash: true })
@@ -634,13 +648,6 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
             invalidateAuthKeyCache(previousAuthKey)
             if (previousAccountAuthKey && previousAccountAuthKey !== previousAuthKey) invalidateAuthKeyCache(previousAccountAuthKey)
             await rememberAuthKey(accountId, nextAuthKey, options?.authKeyPlaintext, { registerCanonicalHash: canonical })
-            set(state => {
-                const states = state.connectionStates[accountId]
-                if (!states?.[connectionId]) return state
-                const next = { ...states }
-                delete next[connectionId]
-                return { connectionStates: { ...state.connectionStates, [accountId]: next } }
-            })
             import('@/lib/activity-server').then(m => m.syncCredentialsToServer()).catch(() => {})
         }
         if (matched && touchesEnvelope(updates)) triggerSync()
@@ -703,12 +710,19 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     refreshConnectionStates: async (accountId) => {
         try {
             const states = await getConnectionStates(accountId)
-            set(state => ({
-                connectionStates: {
-                    ...state.connectionStates,
-                    [accountId]: states,
-                },
-            }))
+            const { mergeConnectionLiveStates } = await import('@/lib/connection-status-batch')
+            set(state => {
+                // Guarded both ways (see mergeConnectionLiveStates): an older
+                // server failure must not mask newer local health, just as an
+                // older server clear must not mask a newer local failure.
+                const merged = mergeConnectionLiveStates(state.connectionStates[accountId], states)
+                return {
+                    connectionStates: {
+                        ...state.connectionStates,
+                        [accountId]: merged,
+                    },
+                }
+            })
         } catch {}
     },
 
