@@ -21,7 +21,7 @@ const AlertDialogOverlay = React.forwardRef<
     data-theme-part="dialog-overlay"
     data-theme-overlay=""
     className={cn(
-        "fixed inset-0 z-50 bg-black/40 backdrop-blur-sm transition-opacity duration-150 data-[state=open]:opacity-100 data-[state=closed]:opacity-0",
+        "fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-[state=open]:opacity-100 data-[state=closed]:opacity-0",
         className
     )}
     {...props}

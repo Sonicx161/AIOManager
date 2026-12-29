@@ -34,6 +34,18 @@ const subDays = (d: Date, n: number) => new Date(d.getTime() - n * 864e5)
 const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
 const SESSION_GAP_MS = 90 * 60_000
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+// A streak day string is trusted only when it is a real YYYY-MM-DD
+// calendar date (round-trip check). Garbage keys ('unknown', '2025-13-40',
+// '2024-02-30') are ignored instead of feeding NaN/rolled-over day-math
+// that reset the current streak.
+function isValidDayKey(day: unknown): day is string {
+    if (typeof day !== 'string' || !DAY_KEY_RE.test(day)) return false
+    const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7)), d = Number(day.slice(8, 10))
+    const date = new Date(y, m - 1, d)
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d
+}
 
 function watchSessions(items: ActivityItem[]) {
     const byAccount = new Map<string, ActivityItem[]>()
@@ -505,22 +517,53 @@ export function computeMetrics(
     // Evicted events exist only in rollups, so adding them to event-derived stats never double counts.
     const rollupCountByItem = new Map<string, number>()
     let rollupMinutesTotal = 0
+    let rollupMsTotal = 0
     let rollupEarliestMs = Infinity
-    if (rollups) {
+    if (rollups?.byMonth && typeof rollups.byMonth === 'object') {
         for (const [key, entry] of Object.entries(rollups.byMonth)) {
-            if (!entry || typeof entry.count !== 'number' || typeof entry.minutes !== 'number') continue
+            if (!entry || typeof entry !== 'object') continue
+            // The rollup payload crosses postMessage untrusted (persisted
+            // loads set it unsanitized). Mirror saneAmount per field: NaN,
+            // ±Infinity and negatives contribute 0, so totalHours stays
+            // finite and >= 0 for finite inputs.
+            const count = typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0 ? entry.count : 0
+            const minutes = typeof entry.minutes === 'number' && Number.isFinite(entry.minutes) && entry.minutes >= 0 ? entry.minutes : 0
             const lastColon = key.lastIndexOf(':')
             const month = key.slice(lastColon + 1)
             const firstColon = key.indexOf(':')
             if (lastColon <= 0 || firstColon === lastColon || !MONTH_KEY_RE.test(month)) continue
             const itemId = key.slice(firstColon + 1, lastColon)
-            rollupCountByItem.set(itemId, (rollupCountByItem.get(itemId) || 0) + entry.count)
-            rollupMinutesTotal += entry.minutes
-            const monthStart = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getTime()
-            if (monthStart < rollupEarliestMs) rollupEarliestMs = monthStart
+            // Validate each accumulated step BEFORE committing it: an
+            // overflowing contribution (e.g. 1e308 + 1e308) is rejected on
+            // its own, preserving valid prior counts/minutes instead of
+            // letting the totals become Infinity (or discarding prior
+            // minutes via the totalMs fallback below).
+            let contributed = false
+            const nextCount = (rollupCountByItem.get(itemId) || 0) + count
+            if (count > 0 && Number.isFinite(nextCount)) {
+                rollupCountByItem.set(itemId, nextCount)
+                contributed = true
+            }
+            const nextMinutes = rollupMinutesTotal + minutes
+            const nextMs = rollupMsTotal + minutes * 60000
+            if (minutes > 0 && Number.isFinite(nextMinutes) && Number.isFinite(nextMs)) {
+                rollupMinutesTotal = nextMinutes
+                rollupMsTotal = nextMs
+                contributed = true
+            }
+            // Only a rollup that actually contributed watches or duration
+            // may fabricate (move earlier) the first-watch date. A fully
+            // overflow-rejected entry contributed nothing.
+            const entryStartMs = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getTime()
+            if (contributed && entryStartMs < rollupEarliestMs) {
+                rollupEarliestMs = entryStartMs
+            }
         }
     }
-    const totalMs = periodTotalMs + rollupMinutesTotal * 60000
+    const totalMsRaw = periodTotalMs + rollupMsTotal
+    const totalMs = Number.isFinite(totalMsRaw) && totalMsRaw >= 0
+        ? totalMsRaw
+        : (Number.isFinite(periodTotalMs) && periodTotalMs > 0 ? periodTotalMs : 0)
 
     const sessions = watchSessions(normalizedItems)
 
@@ -576,7 +619,7 @@ export function computeMetrics(
         const localDays = [...new Set<string>([
             ...u.allDays,
             ...(Array.isArray(rollupDays) ? rollupDays : []),
-        ])]
+        ])].filter(isValidDayKey)
         localDays.sort()
         let currentStreak = 0, bestStreak = 0, tempStreak = 0
         if (localDays.length > 0) {

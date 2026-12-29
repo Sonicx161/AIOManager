@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react'
 import { useLocation } from 'react-router-dom'
+import { readPageScrollTop, scrollPageTo } from '@/lib/route-scroll'
 
 export function useScrollRestoration(key: string) {
   const location = useLocation()
@@ -11,14 +12,14 @@ export function useScrollRestoration(key: string) {
       const saved = sessionStorage.getItem(`scroll:${key}`)
       if (saved) {
         const top = parseInt(saved, 10)
-        requestAnimationFrame(() => window.scrollTo(0, top))
+        requestAnimationFrame(() => scrollPageTo(top, 'auto'))
       }
     } catch {
     }
 
     return () => {
       try {
-        sessionStorage.setItem(`scroll:${key}`, String(window.scrollY))
+        sessionStorage.setItem(`scroll:${key}`, String(readPageScrollTop()))
       } catch {
       }
     }

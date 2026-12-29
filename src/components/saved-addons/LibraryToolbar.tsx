@@ -69,6 +69,10 @@ export function LibraryToolbar({
 }: LibraryToolbarProps) {
   const busy = checkingUpdates || checkingHealth
   const filterCount = getActiveFilterCount(selectedProfileId, selectedTag)
+  const clearSearch = () => {
+    onSearchChange('')
+    searchRef?.current?.focus()
+  }
 
   return (
     <ToolbarShell data-ctrl="toolbar" contentClassName="gap-2 sm:gap-3 lg:gap-2 lg:flex-nowrap">
@@ -87,12 +91,19 @@ export function LibraryToolbar({
             )}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && searchQuery) {
+                e.preventDefault()
+                e.stopPropagation()
+                clearSearch()
+              }
+            }}
             data-ctrl="search"
           />
           {searchQuery && (
             <button
               data-theme-part="button"
-              onClick={() => onSearchChange('')}
+              onClick={clearSearch}
               aria-label="Clear search"
               className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 hover:bg-accent rounded-full transition-colors"
             >

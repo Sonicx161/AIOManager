@@ -82,12 +82,16 @@ export function DiscoverToolbar({
 }: DiscoverToolbarProps) {
   const activeFilterCount = selectedResources.length + selectedTypes.length
   const searchRef = useRef<HTMLInputElement>(null)
+  const clearSearch = () => {
+    onSearchChange('')
+    searchRef.current?.focus()
+  }
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement
-      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
-      if (e.key === '/' && !isInput) {
+      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+      if (e.key === '/' && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !document.querySelector('[role="dialog"][data-state="open"]')) {
         e.preventDefault()
         searchRef.current?.focus()
       }
@@ -106,6 +110,13 @@ export function DiscoverToolbar({
             placeholder="Search community addons..."
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && search) {
+                e.preventDefault()
+                e.stopPropagation()
+                clearSearch()
+              }
+            }}
             className="phone-target pl-9 pr-9 h-8 text-xs bg-muted/30 border border-border/40 focus:bg-muted/40 transition-colors"
           />
           {search && (
@@ -113,7 +124,7 @@ export function DiscoverToolbar({
               variant="ghost"
               size="icon"
               ripple={false}
-              onClick={() => onSearchChange('')}
+              onClick={clearSearch}
               className="absolute right-2 top-1/2 h-7 w-7 flex items-center justify-center -translate-y-1/2 p-0 hover:bg-accent rounded-full transition-colors"
               aria-label="Clear search"
             >

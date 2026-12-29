@@ -36,7 +36,7 @@ import {
   X,
   type LucideIcon
 } from 'lucide-react'
-import { Fragment, Suspense, lazy, useEffect, useMemo, useState, useRef } from 'react'
+import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react'
 import { AddonPreviewTile } from './AddonPreviewTile'
 import { Link } from 'react-router-dom'
 import {
@@ -226,7 +226,7 @@ function AvatarUrlInput({ id, avatar, setAvatar }: { id?: string; avatar: string
         onChange={(e) => setAvatar(e.target.value)}
         readOnly={avatar.startsWith('data:')}
         placeholder="https://example.com/avatar.png"
-        className="phone-target surface-well flex h-10 w-full rounded-md px-3 py-2 text-sm text-ellipsis file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        className="phone-target surface-well flex h-10 w-full rounded-md px-3 py-2 text-sm text-ellipsis file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
         autoComplete="off"
         spellCheck={false}
       />
@@ -331,6 +331,16 @@ export function AccountForm() {
   // transitions pull focus back to the sheet through the hook's containerRef.
   const editSheetRef = useRef<HTMLDivElement>(null)
   const { page: editPage, canBack: editCanBack, canForward: editCanForward, go: setEditPage, back: editPageBack, goForward: editPageForward, reset: resetEditPage } = useDrillHistory<'profile' | 'connections'>('profile', { containerRef: editSheetRef })
+  // Step/page swaps reuse the same scroller DOM node, so its scrollTop would
+  // leak across wizard steps and edit pages: reset it before paint on change.
+  const editScrollRef = useRef<HTMLDivElement>(null)
+  const wizardScrollRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (editScrollRef.current) editScrollRef.current.scrollTop = 0
+  }, [editPage])
+  useLayoutEffect(() => {
+    if (wizardScrollRef.current) wizardScrollRef.current.scrollTop = 0
+  }, [wizardStep, platformStep])
   const isEditing = !!editTarget
   const [colorOpen, setColorOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(false)
@@ -1783,7 +1793,7 @@ export function AccountForm() {
             onBack={editPageBack}
             onForward={editPageForward}
           />
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{renderEditingView()}</div>
+          <div ref={editScrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">{renderEditingView()}</div>
         </DialogContent>
       </Dialog>
       <DiscardChangesDialog
@@ -1821,7 +1831,7 @@ export function AccountForm() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
+        <div ref={wizardScrollRef} className="mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {wizardStep === 'identity'
             ? renderIdentityStep()
             : wizardStep === 'connect-more'

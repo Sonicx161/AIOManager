@@ -11,7 +11,7 @@ import { AddonLogo } from './AddonLogo'
 const SWIPE_THRESHOLD = 110
 const FLICK_VELOCITY = 500
 const VELOCITY_DECAY_MS = 120
-const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"], [data-no-swipe]'
+const INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, [role="button"], [role="link"], summary, [tabindex]:not([tabindex="-1"]), [data-no-swipe]'
 export const DECK_CARD_CLASS = 'relative aspect-[7/10] h-[clamp(15rem,calc(100dvh_-_26rem_-_env(safe-area-inset-bottom,0px)),32rem)] sm:h-[clamp(18rem,calc(100dvh_-_29rem),44rem)] max-w-full'
 
 interface DeckDrag {
@@ -321,8 +321,16 @@ export function DiscoverDeck({ pool, loading, onReshuffle, isSaved, savingKey, o
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
+      // Modifier chords (Ctrl/Cmd+F find, Cmd+Space, ...) and IME
+      // composition never drive the deck.
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
       const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (t?.closest?.('input,textarea,select,[contenteditable="true"]')) return
+      // Native activation keys pressed on an interactive control belong to
+      // that control (Space on "Next card" advances, Enter on "Save" saves)
+      // — never reinterpret them as deck flip/detail shortcuts.
+      if ((e.key === ' ' || e.key === 'Enter') && t?.closest?.(INTERACTIVE_SELECTOR)) return
       if (document.querySelector('[role="dialog"][data-state="open"]')) return
       if (e.key === 'Backspace') { e.preventDefault(); undo(); return }
       const addon = pool[index]

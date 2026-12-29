@@ -253,8 +253,11 @@ export function RepairTools() {
             }
             L.push(`Browser: ${describeBrowser(navigator.userAgent)}`)
 
-            await navigator.clipboard.writeText(redactCopyText(L.join('\n')))
-            toast({ title: 'Diagnostics Copied', description: 'A debug summary is on your clipboard. It uses report-local aliases (Account 1, Profile A, Addon 3, URL 1); no names, ids, hosts, emails or raw agents.' })
+            if (await copyTextToClipboard(redactCopyText(L.join('\n')))) {
+                toast({ title: 'Diagnostics Copied', description: 'A debug summary is on your clipboard. It uses report-local aliases (Account 1, Profile A, Addon 3, URL 1); no names, ids, hosts, emails or raw agents.' })
+            } else {
+                toast({ variant: 'destructive', title: 'Copy Failed', description: 'Could not copy diagnostics to the clipboard on this connection.' })
+            }
         } catch {
             toast({ variant: 'destructive', title: 'Copy Failed', description: 'Could not access the clipboard.' })
         } finally {

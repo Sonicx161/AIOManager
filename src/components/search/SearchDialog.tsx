@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, useMemo, type KeyboardEvent } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { m } from 'framer-motion'
 import { Search, X, Film, Tv, Star, User, ArrowLeft, ChevronRight } from 'lucide-react'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -22,6 +22,29 @@ interface PersonMatch {
 }
 
 const DEBOUNCE_MS = 300
+
+// Mirrors dialog.tsx: a dismissible layer other than this dialog owns Escape.
+const DISMISSIBLE_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [data-radix-popper-content-wrapper], [data-radix-menu-content]'
+
+/**
+ * True when a dialog/layer opened above SearchDialog owns the Escape key.
+ * SearchDialog closes itself before any detail modal opens (handleResultClick),
+ * so this is a guard for any future stacked layer, mirroring dialog.tsx's
+ * topmost-host machinery: a later-mounted sibling dialog, or an Escape target
+ * inside a distinct dismissible layer.
+ */
+function hasLayerAbove(content: HTMLElement, target: EventTarget | null): boolean {
+    const ownDialog = content.closest('[role="dialog"]') ?? content
+    for (const layer of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
+        if (layer === ownDialog || !layer.isConnected) continue
+        if (ownDialog.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) return true
+    }
+    if (target instanceof Element) {
+        const layer = target.closest(DISMISSIBLE_LAYER)
+        if (layer && layer !== ownDialog && !layer.contains(ownDialog)) return true
+    }
+    return false
+}
 
 function mapTmdbResults(raw: Array<Record<string, unknown>>): SearchResult[] {
     return raw
@@ -58,8 +81,13 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
     const [personCredits, setPersonCredits] = useState<SearchResult[]>([])
     const [personLoading, setPersonLoading] = useState(false)
     const inputRef = useRef<HTMLInputElement>(null)
+    const contentRef = useRef<HTMLDivElement>(null)
     const abortRef = useRef<AbortController | null>(null)
     const sentinelRef = useRef<HTMLDivElement>(null)
+    const paneRef = useRef<HTMLDivElement>(null)
+    const resetPaneScroll = useCallback(() => {
+        if (paneRef.current) paneRef.current.scrollTop = 0
+    }, [])
 
     const categorized = useMemo(() => ({
         all: results,
@@ -83,10 +111,16 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
             setPersonCredits([])
             setLoading(false)
             setLoadingMore(false)
+            resetPaneScroll()
             setTimeout(() => inputRef.current?.focus(), 100)
         }
         return () => { abortRef.current?.abort() }
-    }, [open])
+    }, [open, resetPaneScroll])
+
+    // New query/category/person views open at the top of the results pane.
+    useEffect(() => {
+        resetPaneScroll()
+    }, [query, activeCategory, selectedPerson, resetPaneScroll])
 
     useEffect(() => {
         if (!query.trim()) {
@@ -231,12 +265,39 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
         onOpenChange(false)
     }, [onResultClick, onOpenChange])
 
-    const handleEscape = useCallback((event: KeyboardEvent) => {
-        if (event.key !== 'Escape') return
-        event.preventDefault()
-        event.stopPropagation()
-        onOpenChange(false)
-    }, [onOpenChange])
+    // Document-level Escape layering (B1): focus routinely falls to <body> in
+    // the person drill/back and pane-click flows, outside DialogContent, so a
+    // content-only capture handler never fires. A window capture listener runs
+    // before dialog.tsx's bubble/document handlers regardless of focus; it
+    // only intercepts when a layer exists (person open or non-empty query)
+    // and no layer above owns Escape, otherwise dialog.tsx closes normally.
+    useEffect(() => {
+        if (!open) return
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return
+            const content = contentRef.current
+            if (content && hasLayerAbove(content, event.target)) return
+            if (selectedPerson) {
+                event.preventDefault()
+                event.stopPropagation()
+                event.stopImmediatePropagation()
+                setSelectedPerson(null)
+                resetPaneScroll()
+                inputRef.current?.focus()
+                return
+            }
+            if (query) {
+                event.preventDefault()
+                event.stopPropagation()
+                event.stopImmediatePropagation()
+                setQuery('')
+                setActiveCategory('all')
+                inputRef.current?.focus()
+            }
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return () => window.removeEventListener('keydown', onKeyDown, true)
+    }, [open, query, selectedPerson, resetPaneScroll])
 
     const showInitial = !loading && !error && results.length === 0 && !query.trim() && !selectedPerson
     const showPersonView = !!selectedPerson
@@ -285,8 +346,8 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent hideClose className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0" onKeyDownCapture={handleEscape}>
-                <div className="relative flex items-center gap-3 border-b border-border/40 px-3 py-2 pr-14 sm:px-4 sm:py-3 sm:pr-14">
+            <DialogContent ref={contentRef} hideClose className="max-w-full sm:max-w-3xl max-h-[85vh] flex flex-col overflow-hidden p-0 gap-0">
+                <div className="relative flex items-center gap-3 border-b border-border/40 px-3 py-2 pr-14 transition-colors focus-within:border-primary/50 sm:px-4 sm:py-3 sm:pr-14">
                     <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <input
                         data-theme-part="input"
@@ -295,12 +356,13 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                         value={query}
                         onChange={(e) => { setQuery(e.target.value); setActiveCategory('all') }}
                         placeholder="Search movies, series, anime, people…"
-                        className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground placeholder:text-muted-foreground/50 focus:outline-none"
+                        className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus-visible:outline-none focus-visible:ring-0"
                     />
                     {query && (
                         <button data-theme-part="button"
                             type="button"
-                            onClick={() => { setQuery(''); setActiveCategory('all') }}
+                            aria-label="Clear search"
+                            onClick={() => { setQuery(''); setActiveCategory('all'); inputRef.current?.focus() }}
                             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
                         >
                             <X className="h-4 w-4" />
@@ -308,7 +370,7 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                     )}
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+                <div ref={paneRef} className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
                     {showPersonView && (
                         <>
                             <div className="mb-3 flex items-center gap-3">

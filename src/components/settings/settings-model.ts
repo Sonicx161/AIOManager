@@ -155,6 +155,28 @@ export function stripWheelTarget(scrollLeft: number, deltaY: number, maxScroll: 
     return Math.max(0, Math.min(maxScroll, scrollLeft + deltaY))
 }
 
+/**
+ * Smallest scrollLeft that makes the active tab fully visible in the strip:
+ * unchanged when already fully visible, otherwise the minimal movement that
+ * reveals it, clamped to [0, scrollWidth - clientWidth].
+ */
+export function stripScrollLeftForActiveTab(
+    scrollLeft: number,
+    clientWidth: number,
+    tabOffsetLeft: number,
+    tabWidth: number,
+    scrollWidth: number,
+): number {
+    const maxScroll = Math.max(0, scrollWidth - clientWidth)
+    const clamp = (value: number) => Math.max(0, Math.min(maxScroll, value))
+    if (clientWidth <= 0) return clamp(scrollLeft)
+    if (tabOffsetLeft >= scrollLeft && tabOffsetLeft + tabWidth <= scrollLeft + clientWidth) {
+        return clamp(scrollLeft)
+    }
+    if (tabOffsetLeft < scrollLeft) return clamp(tabOffsetLeft)
+    return clamp(tabOffsetLeft + tabWidth - clientWidth)
+}
+
 /** Which strip edges hide content and need a fade plus scroll chevron. */
 export function stripFadeState(scrollLeft: number, clientWidth: number, scrollWidth: number): { left: boolean; right: boolean } {
     return {

@@ -131,8 +131,12 @@ export function DiscoverPanel({ replayKey = 0 }: { replayKey?: number }) {
   const [deckKey, setDeckKey] = useState(0)
 
   const initialLastVisit = useMemo(() => {
-    const raw = Number(localStorage.getItem(LAST_VISIT_KEY))
-    return Number.isFinite(raw) && raw > 0 ? raw : null
+    try {
+      const raw = Number(localStorage.getItem(LAST_VISIT_KEY))
+      return Number.isFinite(raw) && raw > 0 ? raw : null
+    } catch {
+      return null
+    }
   }, [])
 
   const [trending, setTrending] = useState<DiscoverAddon[]>([])

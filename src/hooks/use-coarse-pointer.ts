@@ -13,8 +13,17 @@ function coarsePointerMedia(): MediaQueryList | null {
 function subscribeCoarsePointer(onChange: () => void): () => void {
     const media = coarsePointerMedia()
     if (!media) return () => {}
-    media.addEventListener('change', onChange)
-    return () => media.removeEventListener('change', onChange)
+    // Legacy MediaQueryList (Safari < 14 / old WKWebView) only exposes
+    // addListener/removeListener; subscribing must never throw there.
+    if (typeof media.addEventListener === 'function') {
+        media.addEventListener('change', onChange)
+        return () => media.removeEventListener?.('change', onChange)
+    }
+    if (typeof media.addListener === 'function') {
+        media.addListener(onChange)
+        return () => media.removeListener?.(onChange)
+    }
+    return () => {}
 }
 
 function coarsePointerSnapshot(): boolean {

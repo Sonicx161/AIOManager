@@ -685,7 +685,7 @@ export function FailoverManager({
                                 items={accountRules.map(r => r.id)}
                                 strategy={verticalListSortingStrategy}
                             >
-                                <div className="grid gap-4">
+                                <div data-no-sheet-drag="" className="grid gap-4">
                                     {accountRules.map(rule => {
                                         if (!rule || !rule.priorityChain) return null;
                                         const activeUrl = rule.activeUrl || rule.priorityChain[0]
@@ -798,7 +798,7 @@ export function FailoverManager({
                                                 items={rule.priorityChain}
                                                 strategy={verticalListSortingStrategy}
                                             >
-                                                <div className="flex flex-col gap-2 relative w-full px-2">
+                                                <div data-no-sheet-drag="" className="flex flex-col gap-2 relative w-full px-2">
                                                     {rule.priorityChain.map((url, idx) => {
                                                         const addon = getAddonForUrl(url)
                                                         const isActiveInRule = normalizeAddonUrl(url) === normalizeAddonUrl(activeUrl || '')

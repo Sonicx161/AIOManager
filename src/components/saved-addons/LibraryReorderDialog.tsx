@@ -49,7 +49,7 @@ const SavedAddonReorderRow = memo(function SavedAddonReorderRow({
       <div
         {...dragHandleProps}
         className={[
-          'shrink-0 rounded-lg p-2 text-muted-foreground transition-colors',
+          'shrink-0 touch-none rounded-lg p-2 text-muted-foreground transition-colors',
           isOverlay ? 'cursor-grabbing' : 'cursor-grab hover:bg-muted/50 hover:text-foreground active:cursor-grabbing',
         ].join(' ')}
         style={{ touchAction: 'none' }}

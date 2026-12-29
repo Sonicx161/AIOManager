@@ -489,9 +489,9 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                         <div data-theme-part="panel" className="space-y-3 rounded-2xl border border-border/40 bg-card p-4 shadow-sm">
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">What to copy</p>
                         <div className="flex flex-wrap gap-x-5 gap-y-2">
-                            <div className="flex items-center gap-2"><Checkbox id="migration-watched" checked={watched} onCheckedChange={value => setWatched(value === true)} disabled={!!busy} /><Label htmlFor="migration-watched">Watched titles</Label></div>
-                            <div className="flex items-center gap-2"><Checkbox id="migration-resume" checked={resume} onCheckedChange={value => setResume(value === true)} disabled={!!busy} /><Label htmlFor="migration-resume">Continue watching</Label></div>
-                            <div className="flex items-center gap-2"><Checkbox id="migration-preserve-dates" checked={preserveDatesOnly} onCheckedChange={value => setPreserveDatesOnly(value === true)} disabled={!!busy} /><Label htmlFor="migration-preserve-dates">Only titles with exact dates</Label></div>
+                            <div className="flex items-center gap-2"><Checkbox id="migration-watched" aria-label="Watched titles" checked={watched} onCheckedChange={value => setWatched(value === true)} disabled={!!busy} /><Label htmlFor="migration-watched">Watched titles</Label></div>
+                            <div className="flex items-center gap-2"><Checkbox id="migration-resume" aria-label="Continue watching" checked={resume} onCheckedChange={value => setResume(value === true)} disabled={!!busy} /><Label htmlFor="migration-resume">Continue watching</Label></div>
+                            <div className="flex items-center gap-2"><Checkbox id="migration-preserve-dates" aria-label="Only titles with exact dates" checked={preserveDatesOnly} onCheckedChange={value => setPreserveDatesOnly(value === true)} disabled={!!busy} /><Label htmlFor="migration-preserve-dates">Only titles with exact dates</Label></div>
                         </div>
                         <p className="text-xs leading-relaxed text-muted-foreground">Select this to skip watch history when the original date is missing or the destination can’t preserve it.</p>
                         </div>

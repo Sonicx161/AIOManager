@@ -27,6 +27,7 @@ import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { VAULT_GROUPS, getKeyAbbr, PROVIDERS, resolveVaultGroup } from '@/lib/constants'
 import { cn, getTimeAgo } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
+import { copyToClipboard } from '@/lib/clipboard'
 import { scheduleUndoable, usePendingUndoIds } from '@/lib/undo-action'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { getActiveWorkspaceId, subscribeWorkspaceChanges } from '@/lib/workspace-persistence'
@@ -81,13 +82,13 @@ function VaultSearchSort({ search, setSearch, entrySort, setEntrySort, className
     return (
         <div className={className}>
             <div className="flex items-center gap-2">
-                <div data-theme-part="input" className={cn('h-8 rounded-lg bg-muted/30 border border-border/40 flex items-center px-2.5 gap-2 flex-1 min-w-0', inputClassName)}>
+                <div data-theme-part="input" className={cn('h-8 rounded-lg bg-muted/30 border border-border/40 flex items-center px-2.5 gap-2 flex-1 min-w-0 transition-[border-color,box-shadow] focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20', inputClassName)}>
                     <Search className="w-3.5 h-3.5 text-muted-foreground" />
                     <input
                         value={search}
                         onChange={e => setSearch(e.target.value)}
                         placeholder="Search vault..."
-                        className="bg-transparent outline-none flex-1 min-w-0 text-xs text-foreground placeholder-muted-foreground"
+                        className="bg-transparent outline-none flex-1 min-w-0 text-xs text-foreground placeholder-muted-foreground focus:outline-none focus-visible:outline-none focus-visible:ring-0"
                     />
                     {search && (
                         <button data-theme-part="button" onClick={() => setSearch('')} className="text-muted-foreground hover:text-foreground" aria-label="Clear search">
@@ -267,10 +268,13 @@ function KeyDetailPanel({
                         </button>
                         <button
                             data-theme-part="button"
-                            onClick={() => {
-                                navigator.clipboard.writeText(keyData.value)
-                                setCopied(true)
-                                setTimeout(() => setCopied(false), 1200)
+                            onClick={async () => {
+                                if (await copyToClipboard(keyData.value)) {
+                                    setCopied(true)
+                                    setTimeout(() => setCopied(false), 1200)
+                                } else {
+                                    toast({ variant: 'destructive', title: 'Copy Failed', description: 'Clipboard access was denied.' })
+                                }
                             }}
                             className="surface-raised flex min-h-11 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary hover:brightness-110 sm:h-7 sm:min-h-0"
                         >

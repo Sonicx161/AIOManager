@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { normalizeCommandText } from '@/lib/command-search'
-import { createCustomThemeId, parseThemePalette } from '@/lib/theme-utils'
+import { createCustomThemeId, parseThemePalette, shouldActivateThemeImport } from '@/lib/theme-utils'
+import { copyToClipboard } from '@/lib/clipboard'
 
 interface ThemeExportPayload {
     aioThemeVersion: 1
@@ -374,15 +375,25 @@ export function ThemeSection({ theme, setTheme }: ThemeSectionProps) {
             }
             const themeData = payloadToThemeData(data)
             addCustomTheme(themeData)
-            setTheme(themeData.id)
+            // A CSS-bearing third-party import is added inactive pending
+            // review — its customCss would otherwise run app-wide sight-unseen.
+            // CSS-less payloads keep the auto-activate behavior.
+            const activate = shouldActivateThemeImport(themeData)
+            if (activate) setTheme(themeData.id)
             resetFilters()
-            toast({ title: 'Theme Imported', description: `"${data.theme.name}" has been added to your custom themes.` })
+            toast({ title: 'Theme Imported', description: activate
+                ? `"${data.theme.name}" has been added to your custom themes.`
+                : `"${data.theme.name}" has been added to your custom themes, inactive because it contains custom CSS — review it before activating.` })
         } catch {
             toast({ variant: 'destructive', title: 'Import Failed', description: 'Could not parse the provided JSON.' })
         }
     }
 
     const handleImportPaste = async () => {
+        if (!navigator.clipboard?.readText) {
+            toast({ variant: 'destructive', title: 'Clipboard Access Denied', description: 'Allow clipboard access or use file import.' })
+            return
+        }
         try {
             const text = await navigator.clipboard.readText()
             if (!text.trim()) {
@@ -408,10 +419,13 @@ export function ThemeSection({ theme, setTheme }: ThemeSectionProps) {
         e.target.value = ''
     }
 
-    const handleExportCopy = (ct: CustomThemeData) => {
+    const handleExportCopy = async (ct: CustomThemeData) => {
         const payload = themeToPayload(ct)
-        navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
-        toast({ title: 'Copied to Clipboard', description: `Theme "${ct.label}" JSON is ready to share.` })
+        if (await copyToClipboard(JSON.stringify(payload, null, 2))) {
+            toast({ title: 'Copied to Clipboard', description: `Theme "${ct.label}" JSON is ready to share.` })
+        } else {
+            toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy to clipboard.' })
+        }
     }
 
     const handleExportFile = (ct: CustomThemeData) => {

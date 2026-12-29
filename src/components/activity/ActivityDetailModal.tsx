@@ -1,5 +1,6 @@
 import { continueWatchingPosterFor } from '@/lib/activity-cw-poster'
-import { useEffect, useState, useRef, useMemo, useCallback, Suspense, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback, Suspense, type CSSProperties } from 'react'
+import { navEntryKey, clampScrollTop, decidePlacement, withScrollTop, cancelDeferredPlacementOnManualScroll, type ScrollPlacement } from '@/lib/modal-nav-scroll'
 import { useSearchParams } from 'react-router-dom'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/hooks/use-toast'
@@ -212,9 +213,11 @@ export type NavEntry =
     | {
         kind: 'item'
         item: DetailItem
+        scrollTop?: number
     }
     | {
         kind: 'person'
+        scrollTop?: number
         name: string
         photo?: string
         role?: string
@@ -232,9 +235,11 @@ export type NavEntry =
     | {
         kind: 'account'
         accountId: string
+        scrollTop?: number
     }
     | {
         kind: 'episode'
+        scrollTop?: number
         seriesName: string
         /** Base show id used to start this episode (never the series' native episode targets). */
         seriesItemId?: string
@@ -547,6 +552,19 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     const trailerSectionRef = useRef<HTMLDivElement>(null)
     // State-backed refs: the observer must attach whenever these mount, not only on open.
     const [detailScrollEl, setDetailScrollEl] = useState<HTMLDivElement | null>(null)
+    // Mirrored ref for use inside nav callbacks (the state value can be stale there);
+    // person/item branches reuse one DOM scroller, so its scrollTop survives branch
+    // switches unless placement below resets/restores it explicitly.
+    const detailScrollElRef = useRef<HTMLDivElement | null>(null)
+    const setDetailScrollRef = useCallback((el: HTMLDivElement | null) => {
+        detailScrollElRef.current = el
+        setDetailScrollEl(el)
+    }, [])
+    // Pending scroll placement for the next entry identity; consumed by the layout
+    // effect declared before the bar-measure effect.
+    const scrollPlacementRef = useRef<ScrollPlacement | null>(null)
+    const lastPlacedScrollRef = useRef<{ key: string; kind: string } | null>(null)
+    const snapshotScrollTop = useCallback(() => detailScrollElRef.current?.scrollTop, [])
     const [watchlistTargets, setWatchlistTargets] = useState<Set<string>>(new Set())
     const [watchlistLoading, setWatchlistLoading] = useState(false)
     const [seriesTmdbId, setSeriesTmdbId] = useState<number | null>(null)
@@ -641,10 +659,13 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         .then(res => applyPersonResult(personName, res))
                         .catch(() => markPersonLoadFailed(personName))
                 }
+                scrollPlacementRef.current = decidePlacement(null, rebuilt[rebuilt.length - 1], 'push')
                 setNavStack(rebuilt)
             } else {
+                scrollPlacementRef.current = decidePlacement(null, { kind: 'item', item }, 'push')
                 setNavStack([{ kind: 'item', item }])
             }
+            lastPlacedScrollRef.current = null
             setForwardStack([])
             setActiveItem(item)
             setSeriesTmdbId(null)
@@ -754,6 +775,28 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             stack.push({ kind: 'person', name: target.person, movies: [], series: [], anime: [], loading: true, activeTab: 'all' })
             personToFetch = target.person
         }
+        // Scroll placement for the URL-driven transition: save the outgoing top's
+        // position onto its surviving copy, restore an existing entry (browser
+        // Back), reset a newly pushed/rebuilt entry (browser Forward/deep link).
+        {
+            const prevTop = prev[prev.length - 1]
+            const newTop = stack[stack.length - 1]
+            if (prevTop && newTop) {
+                const saved = snapshotScrollTop()
+                if (saved !== undefined) {
+                    const at = stack.findIndex(e => navEntryKey(e) === navEntryKey(prevTop))
+                    if (at >= 0 && navEntryKey(stack[at]) !== navEntryKey(newTop)) {
+                        stack[at] = withScrollTop(stack[at], saved) as NavEntry
+                    }
+                }
+                const existedInPrev = prev.some(e => navEntryKey(e) === navEntryKey(newTop))
+                scrollPlacementRef.current = decidePlacement(
+                    navEntryKey(prevTop),
+                    stack[stack.length - 1],
+                    existedInPrev ? 'restore' : 'push',
+                )
+            }
+        }
         setNavStack(stack)
         setForwardStack([])
         if (personToFetch) {
@@ -762,7 +805,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 .then(res => applyPersonResult(personName, res))
                 .catch(() => markPersonLoadFailed(personName))
         }
-    }, [searchParams, open, seriesTmdbId, applyPersonResult, markPersonLoadFailed])
+    }, [searchParams, open, seriesTmdbId, applyPersonResult, markPersonLoadFailed, snapshotScrollTop])
 
     // Deep-linked episodes are rebuilt without a TMDB id (the URL only carries
     // item ids); patch the entry once series meta resolves so EpisodeDetailPage
@@ -861,6 +904,66 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     const detailContentKey = currentEntry?.kind === 'person'
         ? `${currentEntry.name}:${currentEntry.loading}:${currentEntry.biography?.length ?? 0}`
         : renderItem?.itemId
+    // Scroll placement: declared before the bar effect below so the
+    // bar measures post-placement geometry. Pushes land at 0 before paint; Back/
+    // Forward restore the target entry's saved scrollTop (clamped). Person entries
+    // still hydrating defer a restore until loading flips false (detailContentKey
+    // re-runs this effect); a push placement (top 0) applies immediately so the old
+    // position never flashes. Episodes always open at 0 via EpisodeDetailPage.
+    const currentNavKey = currentEntry ? navEntryKey(currentEntry) : null
+    const currentPersonLoading = currentEntry?.kind === 'person' ? currentEntry.loading : false
+    useLayoutEffect(() => {
+        if (!open || !currentNavKey || !currentEntry) return
+        if (currentEntry.kind === 'episode') {
+            if (scrollPlacementRef.current?.key === currentNavKey) scrollPlacementRef.current = null
+            lastPlacedScrollRef.current = { key: currentNavKey, kind: currentEntry.kind }
+            return
+        }
+        const el = detailScrollElRef.current
+        const placement = scrollPlacementRef.current
+        if (placement && placement.key === currentNavKey) {
+            if (currentPersonLoading && placement.top > 0) return
+            if (el) el.scrollTop = clampScrollTop(placement.top, el.scrollHeight, el.clientHeight)
+            scrollPlacementRef.current = null
+            lastPlacedScrollRef.current = { key: currentNavKey, kind: currentEntry.kind }
+            return
+        }
+        if (lastPlacedScrollRef.current?.key === currentNavKey) return
+        // Identity changed without an explicit placement (e.g. a person entry whose
+        // name is corrected on hydration): preserve for same-kind person renames,
+        // otherwise treat as a fresh push to the top.
+        const sameKindPerson = lastPlacedScrollRef.current?.kind === 'person' && currentEntry.kind === 'person'
+        if (el && !sameKindPerson) el.scrollTop = 0
+        lastPlacedScrollRef.current = { key: currentNavKey, kind: currentEntry.kind }
+    }, [open, currentEntry, currentNavKey, currentPersonLoading, detailContentKey, detailScrollEl])
+    // Deferred person-restore cancellation: while a restore (top > 0) waits for
+    // filmography hydration, a manual scroll/wheel/touch on the detail scroller
+    // cancels it (and marks the entry placed) so late hydration never yanks the
+    // user back to the saved offset. ScrollTop unchanged from the baseline
+    // captured here (our own writes) does not cancel.
+    useLayoutEffect(() => {
+        if (!open || !currentPersonLoading || !currentNavKey || !detailScrollEl) return
+        const el = detailScrollEl
+        const baselineScrollTop = el.scrollTop
+        const cancelOnManualScroll = (userInitiated: boolean) => {
+            const placement = scrollPlacementRef.current
+            const next = cancelDeferredPlacementOnManualScroll(placement, currentNavKey, el.scrollTop, baselineScrollTop, userInitiated)
+            if (placement && next === null) {
+                scrollPlacementRef.current = null
+                lastPlacedScrollRef.current = { key: currentNavKey, kind: currentEntry?.kind ?? 'person' }
+            }
+        }
+        const onScroll = () => cancelOnManualScroll(false)
+        const onUserGesture = () => cancelOnManualScroll(true)
+        el.addEventListener('scroll', onScroll, { passive: true })
+        el.addEventListener('wheel', onUserGesture, { passive: true })
+        el.addEventListener('touchstart', onUserGesture, { passive: true })
+        return () => {
+            el.removeEventListener('scroll', onScroll)
+            el.removeEventListener('wheel', onUserGesture)
+            el.removeEventListener('touchstart', onUserGesture)
+        }
+    }, [open, currentPersonLoading, currentNavKey, currentEntry?.kind, detailScrollEl])
     useEffect(() => {
         setBarShown({ title: false, play: false, pinned: false })
         setBarJoined(false)
@@ -1110,24 +1213,43 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
     const handleGoBack = () => {
         if (navStack.length > 1) {
-            setForwardStack(prev => [...prev, navStack[navStack.length - 1]])
-            setNavStack(prev => prev.slice(0, -1))
+            const saved = snapshotScrollTop()
+            const outgoing = withScrollTop(navStack[navStack.length - 1], saved)
+            const target = navStack[navStack.length - 2]
+            scrollPlacementRef.current = decidePlacement(navEntryKey(outgoing), target, 'restore')
+            setForwardStack(prev => [...prev, outgoing])
+            setNavStack(prev => {
+                const next = [...prev]
+                next[next.length - 1] = withScrollTop(next[next.length - 1], saved)
+                return next.slice(0, -1)
+            })
             setBioExpanded(false)
         }
     }
 
     const handleGoForward = () => {
         if (forwardStack.length === 0) return
+        const saved = snapshotScrollTop()
         const entry = forwardStack[forwardStack.length - 1]
+        const currentTop = navStack[navStack.length - 1]
+        scrollPlacementRef.current = decidePlacement(currentTop ? navEntryKey(currentTop) : null, entry, 'restore')
         setForwardStack(prev => prev.slice(0, -1))
-        setNavStack(prev => [...prev, entry])
+        setNavStack(prev => {
+            const next = prev.map((e, i) => (i === prev.length - 1 ? withScrollTop(e, saved) : e))
+            return [...next, entry]
+        })
         setBioExpanded(false)
     }
 
     const pushNavEntry = useCallback((entry: NavEntry) => {
+        const saved = snapshotScrollTop()
+        scrollPlacementRef.current = decidePlacement(null, entry, 'push')
         setForwardStack([])
-        setNavStack(prev => (prev.length >= MAX_NAV_STACK ? [...prev.slice(prev.length - MAX_NAV_STACK + 1), entry] : [...prev, entry]))
-    }, [])
+        setNavStack(prev => {
+            const withSaved = prev.map((e, i) => (i === prev.length - 1 ? withScrollTop(e, saved) : e))
+            return withSaved.length >= MAX_NAV_STACK ? [...withSaved.slice(withSaved.length - MAX_NAV_STACK + 1), entry] : [...withSaved, entry]
+        })
+    }, [snapshotScrollTop])
 
     // Alt+Left/Right inside the sheet runs through the shared DialogAltHistory
     // stack, so the sheet's history participates in the same per-dialog
@@ -1825,8 +1947,8 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     '!grid-cols-none !gap-0 !p-0',
                     // Structure
                     'flex flex-col overflow-hidden',
-                    '!h-[92vh] !max-h-[92vh] rounded-t-3xl',
-                    'sm:!max-w-6xl sm:!max-h-[92vh] sm:!h-auto text-card-foreground',
+                    '!h-[92vh] supports-[height:1dvh]:!h-[92dvh] !max-h-[92vh] supports-[height:1dvh]:!max-h-[92dvh] rounded-t-3xl',
+                    'sm:!max-w-6xl sm:!max-h-[92vh] supports-[height:1dvh]:sm:!max-h-[92dvh] sm:!h-auto text-card-foreground',
                 )}
                 hideClose
             >
@@ -1848,6 +1970,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             ref={barRef}
                             data-slim-bar=""
                             data-person-bar=""
+                            data-sheet-drag-zone=""
                             className="group/bar pointer-events-none absolute inset-x-0 top-0 z-40 flex h-14 items-center gap-2 pl-2 pr-3 sm:pl-3"
                             style={{ '--bar-bg': 0, '--bar-title': 0 } as CSSProperties}
                         >
@@ -1877,10 +2000,10 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             {renderBarCloseButton()}
                         </div>
 
-                        <div ref={setDetailScrollEl} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
+                        <div ref={setDetailScrollRef} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
                             <div className="overflow-x-clip">
                         {/* Person Header scrolls; the bar replaces it once the name fades out */}
-                        <div className={cn('relative px-4 pb-4 pt-14 sm:px-8 sm:pb-5 sm:pt-[60px]', isLight ? 'bg-muted/50 text-foreground' : 'bg-card text-white')}>
+                        <div data-sheet-drag-zone="" className={cn('relative px-4 pb-4 pt-14 sm:px-8 sm:pb-5 sm:pt-[60px]', isLight ? 'bg-muted/50 text-foreground' : 'bg-card text-white')}>
                             <div ref={personHeroRef} className="flex items-start gap-3 sm:gap-6">
                                 {/* Person Avatar */}
                                 <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-full border-2 border-primary/60 bg-muted shadow-2xl sm:h-24 sm:w-24">
@@ -1954,9 +2077,10 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         {!currentEntry.loading && (currentEntry.movies.length > 0 || currentEntry.series.length > 0 || currentEntry.anime.length > 0) && (
                             <div
                                 data-person-pills=""
+                                data-horizontal-scroll=""
                                 data-joined={barJoined ? 'true' : undefined}
                                 className={cn(
-                                    'sticky top-[3.25rem] z-20 -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-3 pt-3 scrollbar-hide sm:-mx-6 sm:px-6',
+                                    'sticky top-[3.25rem] z-20 -mx-4 flex items-center gap-2 overflow-x-auto overscroll-contain px-4 pb-3 pt-3 scrollbar-hide sm:-mx-6 sm:px-6',
                                     barJoined
                                         ? 'border-b border-[color:var(--chrome-line)] bg-card shadow-[0_10px_24px_-12px_rgba(0,0,0,0.45)]'
                                         : 'border-b border-border/50 bg-card',
@@ -2102,7 +2226,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     />
                     </Suspense>
                 ) : currentEntry?.kind === 'account' ? (
-                    <div className="flex h-[92vh] sm:h-[88vh] flex-col overflow-hidden bg-card text-card-foreground">
+                    <div className="flex h-[92vh] supports-[height:1dvh]:h-[92dvh] sm:h-[88vh] supports-[height:1dvh]:sm:h-[88dvh] flex-col overflow-hidden bg-card text-card-foreground">
                         <div className={cn('relative shrink-0 border-b border-border/40 px-4 py-4 sm:px-8 sm:py-5', isLight ? 'bg-muted/50 text-foreground' : 'bg-card text-white')}>
                             <button
                                 type="button"
@@ -2182,7 +2306,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             </div>
                         </div>
 
-                        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 space-y-6 sm:space-y-8">
+                        <div ref={setDetailScrollRef} data-detail-scroll="" className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-6 space-y-6 sm:space-y-8">
                             {!accountFilms || accountFilms.count === 0 ? (
                                 <div className="flex h-64 flex-col items-center justify-center text-center">
                                     <Users className="h-10 w-10 text-muted-foreground/40 mb-2" />
@@ -2244,6 +2368,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         <div
                             ref={barRef}
                             data-slim-bar=""
+                            data-sheet-drag-zone=""
                             className="group/bar pointer-events-none absolute inset-x-0 top-0 z-40 flex h-14 items-center gap-2 pl-2 pr-3 sm:pl-3"
                             style={{ '--bar-bg': 0, '--bar-title': 0 } as CSSProperties}
                         >
@@ -2275,8 +2400,14 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                             {renderBarCloseButton()}
                         </div>
 
-                        <div ref={setDetailScrollEl} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
-                            <div className="overflow-x-clip">
+                        <div ref={setDetailScrollRef} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain" data-detail-scroll="">
+                            {/* Hero header (backdrop/poster/title/ratings + Play/Watchlist/Heart
+                                action bar) is an opted-in drag zone: a swipe down starting here
+                                hands off to sheet-dismiss via the ancestor-scroller handoff in
+                                useSheetDrag ('header' mode), a tap still fires the button. The
+                                wrapper closes before the scrollable body below, so Episodes /
+                                Cast / Gallery / Reviews / Similar stay outside the zone. */}
+                            <div data-sheet-drag-zone="" className="overflow-x-clip">
                                 <div ref={heroMediaRef} className="relative w-full overflow-hidden bg-black text-white -mb-1 h-[clamp(110px,22vh,200px)] sm:h-[clamp(180px,24vh,380px)] lg:h-[clamp(220px,38vh,380px)]" style={{ transform: 'translateZ(0)' }}>
                             <div className="absolute inset-0 bg-black" aria-hidden="true" />
                             {background && (
@@ -2630,7 +2761,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 </button>
                                             </div>
                                         </div>
-                                        <div ref={scrollGalleryRef} className="scrollbar-hide -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 scroll-smooth">
+                                        <div ref={scrollGalleryRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-2 overflow-x-auto overscroll-contain px-1 pb-1 scroll-smooth">
                                             {meta.galleryBackdrops.map((img, i) => (
                                                 <button
                                                     key={i}
@@ -2771,7 +2902,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                             </div>
                                         </div>
 
-                                        <div ref={scrollTrailersRef} className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto px-1 pb-1 scroll-smooth">
+                                        <div ref={scrollTrailersRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto overscroll-contain px-1 pb-1 scroll-smooth">
                                             {meta.videoList.map((vid, idx) => (
                                                 <button
                                                     type="button"
@@ -2837,7 +2968,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                             </div>
                                         </div>
 
-                                        <div ref={scrollRelatedRef} className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto px-1 pb-1 scroll-smooth">
+                                        <div ref={scrollRelatedRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto overscroll-contain px-1 pb-1 scroll-smooth">
                                             {meta.relatedList.map((rel, idx) => (
                                                 <FilmPosterCard
                                                     key={`rel-${rel.id}-${idx}`}

@@ -6,6 +6,7 @@ import { AppRoutes } from '@/routes'
 import { useUIStore } from '@/store/uiStore'
 import { DeviceNameDialog } from '@/components/auth/DeviceNameDialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { Suspense } from 'react'
 
 import { lazyChunk } from '@/lib/lazy-chunk'
@@ -63,26 +64,28 @@ export default function AuthenticatedShell({ shortcutsOpen, onShortcutsClose }: 
             <Layout>
                 <AppRoutes />
 
-                {accountFormSeen && <Suspense fallback={null}><AccountForm /></Suspense>}
-                {addonInstallerSeen && <Suspense fallback={null}><AddonInstaller /></Suspense>}
+                {accountFormSeen && <ErrorBoundary compact><Suspense fallback={null}><AccountForm /></Suspense></ErrorBoundary>}
+                {addonInstallerSeen && <ErrorBoundary compact><Suspense fallback={null}><AddonInstaller /></Suspense></ErrorBoundary>}
 
                 {registeredId && (
-                    <Suspense fallback={null}>
-                        <RegisterSuccessDialog
-                            registeredId={registeredId}
-                            hasCopied={regCopied}
-                            onCopied={() => setRegCopied(true)}
-                            onEnter={dismissRegistration}
-                            onClose={dismissRegistration}
-                        />
-                    </Suspense>
+                    <ErrorBoundary compact>
+                        <Suspense fallback={null}>
+                            <RegisterSuccessDialog
+                                registeredId={registeredId}
+                                hasCopied={regCopied}
+                                onCopied={() => setRegCopied(true)}
+                                onEnter={dismissRegistration}
+                                onClose={dismissRegistration}
+                            />
+                        </Suspense>
+                    </ErrorBoundary>
                 )}
-                {deferredModalsMounted && <Suspense fallback={null}><WhatsNewModal /></Suspense>}
-                {keybindingsSeen && <Suspense fallback={null}><KeybindingsHelp isOpen={shortcutsOpen} onClose={onShortcutsClose} /></Suspense>}
+                {deferredModalsMounted && <ErrorBoundary compact><Suspense fallback={null}><WhatsNewModal /></Suspense></ErrorBoundary>}
+                {keybindingsSeen && <ErrorBoundary compact><Suspense fallback={null}><KeybindingsHelp isOpen={shortcutsOpen} onClose={onShortcutsClose} /></Suspense></ErrorBoundary>}
             </Layout>
             <Toaster />
-            <DeployDecisionHost />
-            <DeviceNameDialog />
+            <ErrorBoundary compact><DeployDecisionHost /></ErrorBoundary>
+            <ErrorBoundary compact><DeviceNameDialog /></ErrorBoundary>
         </TooltipProvider>
     )
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, type CSSProperties } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Calendar, Clock, Clapperboard, Film, ExternalLink, Image as ImageIcon, Eye, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -95,6 +95,13 @@ export function EpisodeDetailPage({
     const joinedRef = useRef(false)
     const [barJoined, setBarJoined] = useState(false)
     const [barTitleShown, setBarTitleShown] = useState(false)
+
+    // Prev/next episode mutates this same instance in place, so the scroller is
+    // reused: reset it to the top before paint on every episode change.
+    // Episodes always open at 0 — the modal does not half-restore episode scroll.
+    useLayoutEffect(() => {
+        if (episodeScrollRef.current) episodeScrollRef.current.scrollTop = 0
+    }, [seasonNumber, episodeNumber, seriesItemId])
 
     useEffect(() => {
         setDetail(null)

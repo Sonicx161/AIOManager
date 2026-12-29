@@ -2,6 +2,31 @@ import { createElement, lazy, useState, type ComponentType, type LazyExoticCompo
 
 const CHUNK_RETRY_KEY = 'aiom:chunk-retry'
 
+interface ChunkRetryStorage {
+    getItem(key: string): string | null
+    setItem(key: string, value: string): void
+    removeItem(key: string): void
+}
+
+// Claim the one-shot reload only if the guard verifiably persists. If storage
+// throws, NEVER reload blindly: the flag is the only cross-reload loop brake,
+// so an unverifiable claim must surface the original error to the boundary.
+export function claimChunkRetry(storage?: ChunkRetryStorage): boolean {
+    try {
+        const s = storage ?? sessionStorage
+        if (s.getItem(CHUNK_RETRY_KEY)) return false
+        s.setItem(CHUNK_RETRY_KEY, '1')
+        return s.getItem(CHUNK_RETRY_KEY) === '1'
+    } catch { return false }
+}
+
+export function clearChunkRetry(storage?: ChunkRetryStorage): void {
+    try {
+        const s = storage ?? sessionStorage
+        s.removeItem(CHUNK_RETRY_KEY)
+    } catch {}
+}
+
 type LazyFactory = Parameters<typeof lazy>[0]
 // React's own inference for this factory shape; props stay as loose as before.
 type LazyExoticOfFactory = LazyExoticComponent<Awaited<ReturnType<LazyFactory>>['default']>
@@ -33,20 +58,17 @@ export function lazyChunk<T extends { default: ComponentType<never> }>(load: () 
     const Lazy = lazy((async (): Promise<T> => {
         try {
             const mod = await start()
-            sessionStorage.removeItem(CHUNK_RETRY_KEY)
+            clearChunkRetry()
             return mod
         } catch (error) {
-            if (!sessionStorage.getItem(CHUNK_RETRY_KEY)) {
-                sessionStorage.setItem(CHUNK_RETRY_KEY, '1')
-                window.location.reload()
-            }
+            if (claimChunkRetry()) window.location.reload()
             throw error
         }
     }) as unknown as LazyFactory)
     const Chunk = (props: Record<string, unknown>) => {
         const [loadedComponent] = useState(() => {
             if (!loaded) return null
-            sessionStorage.removeItem(CHUNK_RETRY_KEY)
+            clearChunkRetry()
             return loaded.default
         })
         return createElement((loadedComponent ?? Lazy) as unknown as ComponentType<Record<string, unknown>>, props)
@@ -63,10 +85,7 @@ export function lazyChunk<T extends { default: ComponentType<never> }>(load: () 
 // bare rejected action. Reload once; a second failure surfaces to the caller.
 export function guardedImport<T>(load: () => Promise<T>): () => Promise<T> {
     return () => load().catch((error: unknown) => {
-        if (!sessionStorage.getItem(CHUNK_RETRY_KEY)) {
-            sessionStorage.setItem(CHUNK_RETRY_KEY, '1')
-            window.location.reload()
-        }
+        if (claimChunkRetry()) window.location.reload()
         throw error
     })
 }

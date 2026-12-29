@@ -1,14 +1,14 @@
 import { Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/hooks/use-toast'
+import { copyToClipboard } from '@/lib/clipboard'
 
 /** One copy-ready value; long values wrap instead of overflowing. */
 export function CopyField({ label, value, display, hint }: { label: string; value: string; display?: string; hint?: string }) {
     const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(value)
+        if (await copyToClipboard(value)) {
             toast({ title: `${label} copied` })
-        } catch {
+        } else {
             toast({ title: `Could not copy ${label.toLowerCase()}`, variant: 'destructive' })
         }
     }

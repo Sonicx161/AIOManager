@@ -1,4 +1,5 @@
 import { getHostnameIdentifier } from '@/lib/addon-identifier'
+import { resetRouteScroll } from '@/lib/route-scroll'
 import { triggerSync } from '@/lib/sync-trigger'
 import { usePageWindow } from '@/lib/use-page-window'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
@@ -225,6 +226,8 @@ export function AddonList({ accountId }: AddonListProps) {
       next.set('tab', val)
       return next
     }, { preventScrollReset: true })
+    // Search-param-only tab switch bypasses RouteScrollReset: open at the top.
+    resetRouteScroll()
   }
 
   const handleFailoverViewChange = (view: FailoverView) => {
@@ -474,7 +477,7 @@ export function AddonList({ accountId }: AddonListProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement
-      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
       if (e.key === 'Escape' && isSelectionMode && !e.defaultPrevented) {
         setIsSelectionMode(false)
         setSelectedAddonUrls(new Set())
@@ -484,12 +487,13 @@ export function AddonList({ accountId }: AddonListProps) {
         setBulkSaveOpen(true)
       }
 
-      if ((e.key === 'a' || e.key === 'A') && (e.ctrlKey || e.metaKey) && isSelectionMode) {
+      // Typing in an input wins — Ctrl/Cmd+A there is text select-all.
+      if ((e.key === 'a' || e.key === 'A') && (e.ctrlKey || e.metaKey) && isSelectionMode && !isInput) {
         e.preventDefault()
         selectAllAddons()
       }
 
-      if (e.key === '/' && !isSelectionMode && !isInput) {
+      if (e.key === '/' && !isSelectionMode && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector('[role="dialog"][data-state="open"]')) {
         e.preventDefault()
         searchInputRef.current?.focus()
       }

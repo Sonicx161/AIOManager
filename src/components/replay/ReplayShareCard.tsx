@@ -7,6 +7,7 @@ import { useState } from 'react'
 import { Link2, Check } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { buildReplayShareUrl } from '@/lib/replay-share-codec'
+import { copyToClipboard } from '@/lib/clipboard'
 
 interface ReplayShareCardProps {
     data: ReplayData
@@ -20,10 +21,13 @@ function ShareButtons({ data }: { data: ReplayData }) {
 
     const handleCopyLink = async () => {
         try {
-            await navigator.clipboard.writeText(buildReplayShareUrl(window.location.origin, data))
-            setCopied(true)
-            toast({ title: 'Link copied', description: 'Share your Replay with anyone' })
-            setTimeout(() => setCopied(false), 2500)
+            if (await copyToClipboard(buildReplayShareUrl(window.location.origin, data))) {
+                setCopied(true)
+                toast({ title: 'Link copied', description: 'Share your Replay with anyone' })
+                setTimeout(() => setCopied(false), 2500)
+            } else {
+                toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy to clipboard' })
+            }
         } catch (e) {
             if (import.meta.env.DEV) console.error('[Share] Compression error:', e)
             toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy to clipboard' })

@@ -4,6 +4,7 @@ import { useToast } from '@/hooks/use-toast'
 import { isNewerVersion, getTimeAgo } from '@/lib/utils'
 import { describeManifestChanges } from '@/lib/addon-manifest-diff'
 import { formatLatencyMs } from '@/components/addons/addon-card-helpers'
+import { copyToClipboard } from '@/lib/clipboard'
 import { scheduleUndoable, useIsUndoPending } from '@/lib/undo-action'
 import type { SavedAddon, SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import type { AddonDescriptor } from '@/types/addon'
@@ -43,13 +44,20 @@ export function useSavedAddonActions({ savedAddon, latestVersion, manifestChange
         })
     }
 
-    const handleCopyUrl = (e: React.MouseEvent) => {
+    const handleCopyUrl = async (e: React.MouseEvent) => {
         e.stopPropagation()
-        navigator.clipboard.writeText(savedAddon.installUrl)
-        toast({
-            title: 'URL Copied',
-            description: 'Addon install URL copied to clipboard',
-        })
+        if (await copyToClipboard(savedAddon.installUrl)) {
+            toast({
+                title: 'URL Copied',
+                description: 'Addon install URL copied to clipboard',
+            })
+        } else {
+            toast({
+                variant: 'destructive',
+                title: 'Could not copy URL',
+                description: 'Copying to the clipboard failed on this connection.',
+            })
+        }
     }
 
     const handleUpdate = async (e?: React.MouseEvent) => {

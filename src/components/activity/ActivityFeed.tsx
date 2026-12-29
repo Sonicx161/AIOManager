@@ -12,6 +12,7 @@ import { activityNowSnapshot } from '@/lib/jellyfin/activity'
 import { msToHours } from '@/lib/watch-hours'
 import { activityHeaderHoursCached, activityRuntimeIndex } from '@/lib/activity-hours'
 import { localDayToken } from '@/lib/local-time-token'
+import { readPageScrollTop, scrollPageToTop } from '@/lib/route-scroll'
 import { MIN_PLAUSIBLE_WATCH_MS } from '@/lib/watch-time'
 import {
     buildFeedRows,
@@ -135,18 +136,20 @@ export const ActivityFeed = memo(function ActivityFeed({
         const handleScroll = () => {
             if (!ticking) {
                 requestAnimationFrame(() => {
-                    setShowScrollTop(window.scrollY > 400)
+                    setShowScrollTop(readPageScrollTop() > 400)
                     ticking = false
                 })
                 ticking = true
             }
         }
-        window.addEventListener('scroll', handleScroll, { passive: true })
-        return () => window.removeEventListener('scroll', handleScroll)
+        // Capture phase so #main-content scrolls on the compact shell are seen.
+        window.addEventListener('scroll', handleScroll, { passive: true, capture: true })
+        handleScroll()
+        return () => window.removeEventListener('scroll', handleScroll, { capture: true })
     }, [])
 
     const scrollToTop = () => {
-        window.scrollTo({ top: 0, behavior: 'smooth' })
+        scrollPageToTop('smooth')
     }
 
     // Undated saved state joins the SAME row model: it sorts after every dated row,
@@ -468,7 +471,7 @@ export const ActivityFeed = memo(function ActivityFeed({
                 {renderFeedContent()}
             </WorkspaceTabs>
 
-            <div className={`fixed bottom-24 right-5 md:bottom-8 md:right-8 z-40 transition-[transform,opacity,box-shadow] duration-300 ${showScrollTop ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}>
+            <div inert={!showScrollTop} className={`fixed bottom-[calc(var(--mobile-nav-height,calc(var(--aioman-tabbar-height,4.5rem)+env(safe-area-inset-bottom,0px)))+0.5rem)] right-5 md:bottom-8 md:right-8 z-40 transition-[transform,opacity,box-shadow] duration-300 ${showScrollTop ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}>
                 <Button
                     size="icon"
                     variant="outline"

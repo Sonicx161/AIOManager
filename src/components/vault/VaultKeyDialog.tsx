@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useVaultStore } from '@/store/vaultStore'
+import { copyToClipboard } from '@/lib/clipboard'
 import { useProviderStore } from '@/store/providerStore'
 import {
     Dialog,
@@ -186,6 +187,10 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
     // Page history with the shared back/forward model: Escape and the visible Back
     // pop one level, forward restores it, and transitions refocus the sheet.
     const { page, canForward, go: goToPage, back, goForward, reset } = useDrillHistory<SheetPage>('root', { containerRef: sheetRef })
+    // Pages swap inside the one sheet scroller: reset its scrollTop before paint.
+    useLayoutEffect(() => {
+        if (sheetRef.current) sheetRef.current.scrollTop = 0
+    }, [page])
     const [providerSearch, setProviderSearch] = useState('')
     const [pickerCategory, setPickerCategory] = useState<string | null>(null)
     const [name, setName] = useState('')
@@ -327,12 +332,12 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
         }
     }
 
-    const copyValue = () => {
+    const copyValue = async () => {
         if (!value) return
-        navigator.clipboard.writeText(value).then(() => {
+        if (await copyToClipboard(value)) {
             setCopied(true)
             setTimeout(() => setCopied(false), 1200)
-        }).catch(() => {})
+        }
     }
 
     const rotateValue = () => {
@@ -362,7 +367,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                     </DialogDescription>
 
                     <div className="space-y-4 py-1">
-                        <div data-theme-part="field" className="flex h-9 items-center gap-2 rounded-lg border border-border/40 surface-well px-2.5 transition-colors focus-within:border-border">
+                        <div data-theme-part="field" className="flex h-9 items-center gap-2 rounded-lg border border-border/40 surface-well px-2.5 transition-[border-color,box-shadow] focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20">
                             <Search className="h-3.5 w-3.5 text-muted-foreground" />
                             <input
                                 data-theme-part="inline-input"
@@ -371,7 +376,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                                 onChange={(e) => setProviderSearch(e.target.value)}
                                 placeholder="Search all providers..."
                                 autoFocus
-                                className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                                className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none focus-visible:ring-0"
                             />
                             {providerSearch && (
                                 <button data-theme-part="button" type="button" onClick={() => setProviderSearch('')} className="text-muted-foreground hover:text-foreground" aria-label="Clear search">
@@ -390,7 +395,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                             </button>
                         )}
 
-                        <div className="max-h-[440px] space-y-5 overflow-y-auto pr-1">
+                        <div className="max-h-[440px] space-y-5 overflow-y-auto overscroll-contain pr-1">
                             {providerSearch ? (
                                 searchResults.length === 0 ? (
                                     <p className="py-10 text-center text-xs text-muted-foreground">No providers match your search.</p>

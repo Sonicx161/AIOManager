@@ -461,9 +461,11 @@ export function AccountList() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === '/' && !isSelectionActive) {
+      if (e.key === '/' && !isSelectionActive && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
         const target = e.target as HTMLElement
-        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
+        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) return
+        if (target.closest?.('input,textarea,select,[contenteditable="true"]')) return
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return
         e.preventDefault()
         searchInputRef.current?.focus()
       }

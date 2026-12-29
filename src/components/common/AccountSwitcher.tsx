@@ -219,7 +219,7 @@ function SearchableDropdown({
                         onChange={e => setSearch(e.target.value)}
                         placeholder={searchPlaceholder || 'Search accounts...'}
                         aria-label={searchPlaceholder || 'Search accounts'}
-                        className="surface-well w-full h-8 pl-8 pr-3 text-xs rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30"
+                        className="surface-well w-full h-8 pl-8 pr-3 text-xs rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30 focus-visible:outline-none"
                     />
                 </div>
             </div>

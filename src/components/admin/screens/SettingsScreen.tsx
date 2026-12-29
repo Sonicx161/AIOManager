@@ -12,6 +12,7 @@ import {
   shownValue, summaryValues, type SettingDraft,
 } from '@/lib/admin-settings'
 import { cn } from '@/lib/utils'
+import { copyToClipboard } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -242,7 +243,7 @@ function SettingRowView({ row, draft, error, readOnly, onDraft, onAdopt, adoptBu
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="min-h-10 gap-2.5"
-                onClick={() => { void navigator.clipboard?.writeText(row.key); toast({ title: 'Copied', description: row.key }) }}
+                onClick={async () => { if (await copyToClipboard(row.key)) { toast({ title: 'Copied', description: row.key }) } else { toast({ variant: 'destructive', title: 'Could not copy', description: 'Copying to the clipboard failed on this connection.' }) } }}
               >
                 <Copy className="h-4 w-4 text-muted-foreground" /> Copy key name
               </DropdownMenuItem>

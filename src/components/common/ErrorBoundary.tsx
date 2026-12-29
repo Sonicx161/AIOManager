@@ -6,6 +6,8 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 
 interface Props {
     children: ReactNode
+    compact?: boolean
+    fallback?: ReactNode
 }
 
 interface State {
@@ -80,6 +82,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
     public render() {
         if (this.state.hasError) {
+            if (this.props.compact) return this.props.fallback ?? null
             return (
                 <div data-theme-part="app-shell" className="min-h-screen bg-background flex items-center justify-center p-4">
                     <section data-theme-part="panel"

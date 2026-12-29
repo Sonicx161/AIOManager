@@ -1,4 +1,5 @@
 import { useEffect, useState, type ComponentType } from 'react'
+import { claimChunkRetry } from '@/lib/lazy-chunk'
 
 // The palette UI is code-split; the shortcut listeners are not. They stay registered until the
 // loaded palette has registered its own, so presses during a slow first load still toggle it.
@@ -26,15 +27,11 @@ function createPaletteChunkLoader(load: () => Promise<PaletteComponent>): () => 
 
 // Same contract as lazyChunk: one reload picks up new hashed chunks after a
 // deploy; a second failure surfaces instead of reload-looping.
-const CHUNK_RETRY_KEY = 'aiom:chunk-retry'
 const loadPaletteComponent = (): Promise<PaletteComponent> =>
     import('@/components/CommandPalette')
         .then(m => m.CommandPalette)
         .catch((error: unknown) => {
-            if (!sessionStorage.getItem(CHUNK_RETRY_KEY)) {
-                sessionStorage.setItem(CHUNK_RETRY_KEY, '1')
-                window.location.reload()
-            }
+            if (claimChunkRetry()) window.location.reload()
             throw error
         })
 

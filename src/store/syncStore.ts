@@ -3679,7 +3679,7 @@ if (typeof window !== 'undefined') {
     }
     // Migration: stop storing the raw password (pre-remembered-device sessions).
     try { sessionStorage.removeItem(LEGACY_SYNC_PASSWORD_KEY) } catch {}
-    localStorage.removeItem('aio-pending-sync')
+    try { localStorage.removeItem('aio-pending-sync') } catch {}
 
     import('@/lib/device-session').then(({ reactivateDeviceSessionIfNeeded }) => reactivateDeviceSessionIfNeeded()).catch(() => {})
 

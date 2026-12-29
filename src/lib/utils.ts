@@ -632,6 +632,7 @@ export function inlineFormat(text: string, options?: { wikilinks?: boolean }): s
 }
 
 export function formatStaleAgo(ts: number): string {
+    if (!Number.isFinite(ts) || ts <= 0) return 'just now'
     const diff = Date.now() - ts
     const mins = Math.floor(diff / 60000)
     if (mins < 1) return 'just now'

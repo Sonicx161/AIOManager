@@ -124,6 +124,7 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
     return createPortal(
         <div
             ref={rootRef}
+            data-no-sheet-drag=""
             role="dialog"
             aria-modal="true"
             aria-label={`Image ${index + 1} of ${images.length}`}

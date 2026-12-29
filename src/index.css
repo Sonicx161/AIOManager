@@ -188,6 +188,52 @@
     background-attachment: fixed;
   }
 
+  /* Mobile app-shell viewport lock: while Layout marks the standard shell,
+     html/body never scroll and the fixed header/nav bars swallow no touch
+     drag, so iOS Safari cannot rubber-band the viewport (black void above
+     the header) when a finger lands on the header, bottom nav or a sheet
+     grabber before the drag lock. Scoped to the shell via the dataset flag
+     and to phones only; standalone pages scroll untouched. The bars hold
+     only buttons/links on <768px, so `touch-action: none` still taps fine. */
+  @media (max-width: 767px) {
+    html[data-mobile-shell="true"],
+    html[data-mobile-shell="true"] body {
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    /* iOS standalone PWA has no collapsible URL bar, so 100vh/100lvh always
+       equals the full display height. WebKit shrinks 100dvh ~34px (the
+       safe-area inset) permanently after a keyboard open/close there, lifting
+       the bottom nav; switch the shell to 100lvh in standalone only. The
+       !important beats Tailwind's h-[100dvh] utility (@layer utilities wins
+       over @layer base for normal declarations, so base alone would lose). */
+    @media (max-width: 767px) and (display-mode: standalone) {
+      html[data-mobile-shell="true"],
+      html[data-mobile-shell="true"] body,
+      html[data-mobile-shell="true"] [data-theme-part="app-shell"] {
+        height: 100vh !important;
+        height: 100lvh !important;
+      }
+    }
+
+    @media (max-width: 767px) {
+      html[data-mobile-shell="true"][data-standalone-pwa="true"],
+      html[data-mobile-shell="true"][data-standalone-pwa="true"] body,
+      html[data-mobile-shell="true"][data-standalone-pwa="true"] [data-theme-part="app-shell"] {
+        height: 100vh !important;
+        height: 100lvh !important;
+      }
+    }
+
+    html[data-mobile-shell="true"] [data-theme-part="app-header"],
+    html[data-mobile-shell="true"] [data-theme-part="mobile-status"],
+    html[data-mobile-shell="true"] [data-theme-part="mobile-nav"] {
+      touch-action: none;
+    }
+  }
+
   /* Radix Select opens react-remove-scroll, which locks page scroll with
      `body[data-scroll-locked] { overflow: hidden !important }`. That turns
      body into a scroll container parked at scrollTop 0, so the sticky app
@@ -760,9 +806,23 @@ svg.animate-spin {
   }
 }
 
-:focus-visible:not([tabindex='-1']) {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: -2px;
-  --tw-ring-shadow: 0 0 #0000;
-  --tw-ring-offset-shadow: 0 0 #0000;
+/* Base layer, on purpose: unlayered CSS beats Tailwind's utilities layer, so
+   this rule used to defeat every `outline-none` / `focus-visible:outline-none`
+   on inner borderless search inputs and draw a sharp rectangle inside their
+   rounded composite boxes. In base, utilities win and those inputs stay
+   outline-free (their wrapper shows the focus ring via focus-within). */
+@layer base {
+  :focus-visible:not([tabindex='-1']) {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: -2px;
+    --tw-ring-shadow: 0 0 #0000;
+    --tw-ring-offset-shadow: 0 0 #0000;
+  }
+
+  /* Borderless inner fields (composite search boxes, tag inputs, editors):
+     their wrapper/surface carries the focus state, so never draw the sharp
+     rectangle on the inner field itself. Same layer, later rule wins. */
+  [data-theme-part='inline-input']:focus-visible {
+    outline: none;
+  }
 }

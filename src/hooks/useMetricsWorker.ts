@@ -878,7 +878,9 @@ export function useMetricsWorker(items: ActivityItem[], rollups?: MetricsRollupI
                     armTimeout()
                 }
             }
-            worker.onerror = (e) => {
+            // messageerror (undecodable reply payload) routes to the same
+            // fail-fast path as onerror instead of stalling to the 30s timeout.
+            const onWorkerError = (e: ErrorEvent | MessageEvent) => {
                 if (workerRef.current !== worker) return
                 if (import.meta.env.DEV) console.error('[useMetricsWorker] Worker error:', e)
                 const failed = pendingRef.current[pendingRef.current.length - 1]
@@ -900,6 +902,8 @@ export function useMetricsWorker(items: ActivityItem[], rollups?: MetricsRollupI
                     if (failed && failed.scope === scopeRef.current) setScoped({ scope: failed.scope, key: failed.key, value: { _error: true, _message: 'Metrics worker crashed.' } as MetricsResult })
                 }
             }
+            worker.onerror = onWorkerError
+            worker.onmessageerror = onWorkerError
         }
 
         ensureWorker()

@@ -1,7 +1,7 @@
 import type { Connection, ConnectionStatus } from '@/types/connection'
 
 export function timeAgo(ts?: number | null): string {
-    if (!ts) return 'never'
+    if (!ts || !Number.isFinite(ts) || ts <= 0) return 'never'
     const diff = Date.now() - ts
     if (diff < 60_000) return 'just now'
     const m = Math.floor(diff / 60_000)

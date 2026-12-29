@@ -3,6 +3,7 @@
 
 <head>
   <meta charset="UTF-8" />
+  <meta name="theme-color" content="#09090b" />
   <script>
     // Paint the last theme background before any CSS or module loads (no white flash).
     (function () {
@@ -12,6 +13,13 @@
         if (/^#[0-9a-f]{3,8}$/i.test(saved || '')) bg = saved
       } catch (e) {}
       document.documentElement.style.backgroundColor = bg
+      var themeColor = document.querySelector('meta[name="theme-color"]')
+      if (!themeColor) {
+        themeColor = document.createElement('meta')
+        themeColor.setAttribute('name', 'theme-color')
+        document.head.appendChild(themeColor)
+      }
+      themeColor.setAttribute('content', bg)
       var style = document.createElement('style')
       style.id = 'aio-boot-paint'
       style.textContent = 'html body{background-color:' + bg + '}'
@@ -27,7 +35,8 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/site.webmanifest" />
-  <meta name="theme-color" content="#09090b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 </head>
 

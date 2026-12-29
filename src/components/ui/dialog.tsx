@@ -7,6 +7,7 @@ import { acquireScrollLock, releaseScrollLock } from './dialog-scroll-lock'
 import { drillBack, drillForward, drillPush, initDrillHistory } from '@/lib/drill-history'
 import { dispatchAltNav, hostOwnsKeyEvent, type DialogNavEntry } from '@/lib/dialog-nav'
 import { topmostOwner } from './dialog-layers'
+import { useSheetDrag } from '@/hooks/use-sheet-drag'
 
 if (typeof document !== 'undefined') trackActivations(document)
 
@@ -75,7 +76,7 @@ function hasOpenDialogLayer(container: HTMLElement) {
     }))
 }
 
-const DialogContext = React.createContext<{ onOpenChange?: (open: boolean) => void; titleId?: string; backStack?: React.MutableRefObject<Array<() => void>>; navStack?: React.MutableRefObject<DialogNavEntry[]>; isTopmost?: () => boolean }>({})
+const DialogContext = React.createContext<{ onOpenChange?: (open: boolean) => void; titleId?: string; backStack?: React.MutableRefObject<Array<() => void>>; navStack?: React.MutableRefObject<DialogNavEntry[]>; isTopmost?: () => boolean; markDragDismissed?: () => void }>({})
 
 /**
  * While active (a sheet showing a sub-page), Escape calls onBack instead of closing the dialog.
@@ -183,6 +184,8 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
   const backStack = React.useRef<Array<() => void>>([])
   const navStack = React.useRef<DialogNavEntry[]>([])
   const navHostRef = React.useRef<{ rootRef: React.RefObject<HTMLDivElement | null>; onEscape?: () => void } | null>(null)
+  const dragDismissedRef = React.useRef(false)
+  const markDragDismissed = React.useCallback(() => { dragDismissedRef.current = true }, [])
 
   // Alt+Left/Right goes to the deepest history owner of the topmost dialog holding the target.
   React.useEffect(() => {
@@ -241,22 +244,34 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
 
   React.useEffect(() => {
     if (open) {
+      dragDismissedRef.current = false
       // Capture before the content mounts: an autoFocus child would otherwise be taken as the trigger.
       returnFocusRef.current = pickReturnFocus(
         [document.activeElement as HTMLElement | null, getLastActivated()],
         el => el !== document.body && !dialogRef.current?.contains(el),
       )
       setMounted(true)
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true))
+      let innerFrame = 0
+      const outerFrame = requestAnimationFrame(() => {
+        innerFrame = requestAnimationFrame(() => setVisible(true))
       })
-      acquireScrollLock({ innerWidth: window.innerWidth, documentElement: document.documentElement })
+      acquireScrollLock({ innerWidth: window.innerWidth, documentElement: document.documentElement, body: document.body })
       return () => {
+        cancelAnimationFrame(outerFrame)
+        if (innerFrame) cancelAnimationFrame(innerFrame)
         releaseScrollLock({ innerWidth: window.innerWidth, documentElement: document.documentElement })
       }
     } else {
       setVisible(false)
-      const timer = setTimeout(() => setMounted(false), 200)
+      if (dragDismissedRef.current) {
+        // Swipe-dismiss already parked the sheet offscreen: unmount now (0ms,
+        // zero flash, zero dead-touch window) instead of waiting out a transition.
+        dragDismissedRef.current = false
+        setMounted(false)
+        return
+      }
+      const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300
+      const timer = setTimeout(() => setMounted(false), delay)
       return () => clearTimeout(timer)
     }
   }, [open])
@@ -265,7 +280,7 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
     if (!open || !mounted) return
     const container = dialogRef.current
     if (!container) return
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       const preferredFocus = container.querySelector<HTMLElement>('[data-autofocus="true"], [autofocus]')
       if (preferredFocus) {
         preferredFocus.focus({ preventScroll: true })
@@ -276,6 +291,9 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
       container.focus({ preventScroll: true })
     })
     return () => {
+      // Cancel before restoring focus: a rapid close must not let the pending
+      // autofocus frame steal focus back into the exiting dialog.
+      cancelAnimationFrame(frame)
       const target = returnFocusRef.current
       if (target?.isConnected) target.focus()
     }
@@ -348,7 +366,7 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
   if (!mounted) return null
 
   return createPortal(
-    <DialogContext.Provider value={{ onOpenChange, titleId, backStack, navStack, isTopmost }}>
+    <DialogContext.Provider value={{ onOpenChange, titleId, backStack, navStack, isTopmost, markDragDismissed }}>
       <div 
         ref={dialogRef}
         className="fixed inset-0 z-50 overflow-hidden"
@@ -363,12 +381,14 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
         onKeyDownCapture={handleTabCapture}
       >
         <div
+          data-sheet-overlay=""
           data-theme-part="dialog-overlay"
           data-theme-overlay=""
           className={cn(
-            'fixed inset-0 bg-black/50 motion-reduce:transition-none',
+            'fixed inset-0 touch-none bg-black/50 motion-reduce:transition-none',
             '[transition:opacity_240ms_cubic-bezier(0.22,1,0.36,1)]',
-            visible ? 'opacity-100' : 'opacity-0'
+            visible ? 'opacity-100' : 'opacity-0',
+            !visible && 'pointer-events-none'
           )}
           onClick={(e) => {
             e.stopPropagation()
@@ -390,76 +410,27 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
   )
 }
 
-const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement> & { 'data-state'?: string; hideClose?: boolean }>(
-  ({ className, children, hideClose = false, ...props }, ref) => {
-    const { onOpenChange, titleId, isTopmost } = React.useContext(DialogContext)
+const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement> & { 'data-state'?: string; hideClose?: boolean; dragDismiss?: boolean; dragZone?: 'header' | 'all' }>(
+  ({ className, children, hideClose = false, dragDismiss = true, dragZone = 'header', onClickCapture: callerOnClickCapture, ...props }, ref) => {
+    const { onOpenChange, titleId, isTopmost, markDragDismissed } = React.useContext(DialogContext)
     const state = props['data-state'] || 'open'
-    const touchStartY = React.useRef<number | null>(null)
-    const dismissEligible = React.useRef(false)
     const sheetRef = React.useRef<HTMLDivElement>(null)
-    const [dragOffset, setDragOffset] = React.useState(0)
-
-    // Dismissal yields while any vertical scroller between the finger and the sheet is
-    // scrolled. Horizontal rails compute overflow-y auto too, so only boxes that can
-    // actually scroll vertically count.
-    const scrolledAbove = (target: EventTarget) => {
-        const sheet = sheetRef.current
-        let node: Element | null = target instanceof Element ? target : null
-        while (node) {
-            if (node instanceof HTMLElement && node.scrollTop > 0) {
-                const overflowY = window.getComputedStyle(node).overflowY
-                if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 1) return true
-            }
-            if (node === sheet) break
-            node = node.parentElement
-        }
-        return false
-    }
-
-    const handleTouchStart = (e: React.TouchEvent) => {
-        touchStartY.current = e.touches[0].clientY
-        const sheet = sheetRef.current
-        if (sheet) {
-            const rect = sheet.getBoundingClientRect()
-            dismissEligible.current = e.touches[0].clientY - rect.top < rect.height / 2
-        }
-    }
-
-    const handleTouchMove = (e: React.TouchEvent) => {
-        if (touchStartY.current === null) return
-        const y = e.touches[0].clientY
-        const delta = y - touchStartY.current
-        if (Math.abs(delta) < 12) return
-        if (!dismissEligible.current) {
-            touchStartY.current = null
-            return
-        }
-        // An upward first move or a scrolled container means the finger is scrolling, not dismissing.
-        if ((dragOffset === 0 && delta < 0) || scrolledAbove(e.target)) {
-            touchStartY.current = null
-            setDragOffset(0)
-            return
-        }
-        setDragOffset(Math.max(0, delta))
-    }
-
-    const handleTouchEnd = () => {
-        const dismiss = dragOffset > 80
-        touchStartY.current = null
-        if (dismiss) {
-            // A layer opened above this dialog owns the dismissal.
-            if (isTopmost && !isTopmost()) {
-                setDragOffset(0)
-                return
-            }
-            onOpenChange?.(false)
-            return
-        }
-        setDragOffset(0)
+    // Native-feel swipe-to-dismiss (mobile bottom sheet only): native non-passive
+    // touch listeners, synchronous direct-DOM writes, zero re-renders per drag frame.
+    const { onClickCapture: sheetOnClickCapture } = useSheetDrag(sheetRef, {
+        enabled: dragDismiss,
+        dragZone,
+        onDismiss: () => { markDragDismissed?.(); onOpenChange?.(false) },
+        isTopmost: isTopmost ?? undefined,
+    })
+    const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+        sheetOnClickCapture(e)
+        if (!e.defaultPrevented) callerOnClickCapture?.(e)
     }
 
     return (
       <div
+        {...props}
         data-theme-part="dialog"
         data-theme-overlay=""
         ref={node => {
@@ -468,35 +439,40 @@ const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTML
             else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node
         }}
         aria-labelledby={titleId}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        style={dragOffset > 0 ? { transform: `translateY(${dragOffset}px)`, transition: 'none' } : undefined}
+        onClickCapture={handleClickCapture}
         className={cn(
-          'fixed z-50 grid w-full gap-4 overflow-y-auto overflow-x-hidden [&>*]:min-w-0',
-          // Mobile: bottom sheet anchored to the bottom of the viewport. Opens on the
-          // Cider spring curve (slight overshoot); the state flip drives the transform
-          // so nothing runs at mount with a stale implicit end state.
-          'left-0 right-0 bottom-0 top-auto max-h-[92vh] p-4',
+          'fixed z-50 grid w-full gap-4 overflow-y-auto overflow-x-hidden overscroll-contain [&>*]:min-w-0',
+          // Mobile: bottom sheet anchored to the bottom of the viewport. Opens/closes
+          // on the crisp native iOS curve (no overshoot gap at the bottom edge); the
+          // state flip drives the transform. dvh (with a vh
+          // fallback) sizes correctly against the mobile browser chrome, and the
+          // safe-area inset keeps content clear of the home indicator.
+          'left-0 right-0 bottom-0 top-auto max-h-[92vh] supports-[height:1dvh]:max-h-[92dvh] p-4 max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))]',
           'surface-dialog rounded-t-3xl rounded-b-none',
-          'max-[639px]:shadow-[0_-8px_32px_hsl(0_0%_0%/0.24)]!',
-          'max-[639px]:transition-transform max-[639px]:duration-[420ms] max-[639px]:ease-[cubic-bezier(0.38,0.8,0.32,1.07)]',
+          'max-sm:shadow-[0_-8px_32px_hsl(0_0%_0%/0.24)]!',
+          'max-sm:transition-transform max-sm:duration-[300ms] max-sm:ease-[cubic-bezier(0.32,0.72,0,1)] max-sm:will-change-transform',
           // Reduced motion removes every transition at both breakpoints; the
           // important marker wins over the responsive transition utilities below.
           'motion-reduce:animate-none motion-reduce:!transition-none',
           // sm and up: centered modal, Cider's entrance curve with a small scale
           'sm:left-[50%] sm:right-auto sm:top-[50%] sm:bottom-auto sm:translate-x-[-50%] sm:translate-y-[-50%]',
-          'sm:max-w-lg sm:max-h-[95vh] sm:rounded-2xl',
+          'sm:max-w-lg sm:max-h-[95vh] supports-[height:1dvh]:sm:max-h-[95dvh] sm:rounded-2xl',
           'sm:p-6',
           'sm:transition-[transform,opacity] sm:duration-[320ms] sm:ease-[cubic-bezier(0.22,1,0.36,1)]',
           state === 'open'
-            ? 'opacity-100 max-[639px]:translate-y-0 sm:scale-100'
-            : 'opacity-0 max-[639px]:translate-y-full sm:scale-[.96]',
+            ? 'max-sm:translate-y-0 sm:opacity-100 sm:scale-100'
+            : 'max-sm:translate-y-full sm:opacity-0 sm:scale-[.96]',
           className
         )}
-        {...props}
       >
-        <div aria-hidden="true" className="mx-auto mb-1 h-1 w-9 shrink-0 rounded-full bg-border/70 sm:hidden" />
+        {/* Grabber hit area (h-5 touch-none) with negative margins cancelling
+            its extra height, so the sheet keeps the old mb-1/h-1 footprint —
+            ActivityDetailModal's !gap-0 !p-0 hero banner is not pushed down. */}
+        {dragDismiss && (
+          <div data-sheet-grabber="" aria-hidden="true" className="mx-auto -mb-1 -mt-2 flex h-5 w-24 shrink-0 touch-none items-center justify-center sm:hidden">
+            <span className="h-1 w-10 rounded-full bg-muted-foreground/35" />
+          </div>
+        )}
         {children}
         {!hideClose && (
           <button
@@ -522,7 +498,7 @@ const DialogContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTML
 DialogContent.displayName = 'DialogContent'
 
 const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('flex flex-col space-y-2 text-center sm:text-left min-w-0 pr-10', className)} {...props} />
+  <div data-sheet-drag-zone="" className={cn('flex flex-col space-y-2 text-center sm:text-left min-w-0 pr-10', className)} {...props} />
 )
 DialogHeader.displayName = 'DialogHeader'
 

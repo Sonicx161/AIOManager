@@ -1,4 +1,5 @@
 import { checkSavedAddonUpdates } from '@/api/addons'
+import { resetRouteScroll } from '@/lib/route-scroll'
 import { ACCOUNT_CONTEXT_LIBRARY_UPDATE } from '@/lib/account-contexts'
 
 import { Button } from '@/components/ui/button'
@@ -249,11 +250,11 @@ export function SavedAddonLibrary() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement
-      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+      const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
       if (e.key === 'Escape' && isSelectionMode && !isInput) {
         clearSelection()
       }
-      if (e.key === '/' && !isSelectionMode && !isInput) {
+      if (e.key === '/' && !isSelectionMode && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !document.querySelector('[role="dialog"][data-state="open"]')) {
         e.preventDefault()
         librarySearchRef.current?.focus()
       }
@@ -495,6 +496,8 @@ export function SavedAddonLibrary() {
     const params = new URLSearchParams(location.search)
     params.delete('tab')
     navigate({ pathname: location.pathname, search: params.toString(), hash: nextTab === 'library' ? '' : `#${nextTab}` }, { preventScrollReset: true })
+    // Hash-only tab switch bypasses RouteScrollReset: open the new tab at its top.
+    resetRouteScroll()
   }
 
   const handleDeleteProfile = async () => {

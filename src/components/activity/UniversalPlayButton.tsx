@@ -14,6 +14,7 @@ import type { Account } from '@/types/account'
 import type { Connection } from '@/types/connection'
 import type { JellyfinRemoteDevice, JellyfinRemoteItemMatch, JellyfinRemotePlayItem } from '@/lib/jellyfin/types'
 import { openJellyfinSecret } from '@/lib/jellyfin/connection-data'
+import { MobileSheet } from '@/components/ui/mobile-sheet'
 import { JellyfinProfilePicture } from '@/components/providers/JellyfinProfilePicture'
 import { jellyfinProfileImageUrl } from '@/lib/connection-pictures/jellyfin-avatar'
 import { createJellyfinClient, JellyfinError } from '@/lib/jellyfin/client'
@@ -353,6 +354,9 @@ export function UniversalPlayButton({
         setOpen(false)
         setRowError(null)
     }, [cancelSentTimer, abortWork])
+
+    // The mobile sheet registers itself as a dialog escape layer (MobileSheet's
+    // registerEscapeLayer), making any parent Dialog non-topmost while Play is open.
 
     // Switching Play/Open drops the previous action's feedback outright:
     // a success or error for one action must never read as the other's.
@@ -1358,41 +1362,24 @@ export function UniversalPlayButton({
                 )}
             </button>
 
+            <MobileSheet
+                open={open && isPhone}
+                onClose={close}
+                sheetRef={attachPanel}
+                id={panelId}
+                tabIndex={-1}
+                ariaLabel="Where to play"
+                ariaModal
+                dataThemePart="dialog"
+                registerEscapeLayer
+                sheetClassName="flex flex-col overflow-hidden text-foreground [--rx-dialog-shadow:0_-8px_32px_hsl(0_0%_0%/0.32)] focus:outline-none"
+                sheetStyle={{ maxHeight: '82dvh', paddingBottom: 'env(safe-area-inset-bottom)' }}
+            >
+                {panelBody}
+            </MobileSheet>
+
             {createPortal(
             <AnimatePresence>
-                {open && isPhone && (
-                    <>
-                        <m.div
-                            key="backdrop"
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            transition={{ duration: reducedMotion ? 0 : 0.18 }}
-                            onClick={close}
-                            className="fixed inset-0 bg-background/70 backdrop-blur-sm"
-                            style={{ zIndex: 60 }}
-                        />
-                        <m.div
-                            key="sheet"
-                            ref={attachPanel}
-                            id={panelId}
-                            tabIndex={-1}
-                            role="dialog"
-                            aria-label="Where to play"
-                            initial={{ y: '100%' }}
-                            animate={{ y: 0 }}
-                            exit={{ y: '100%' }}
-                            transition={reducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 34 }}
-                            style={{ ...glassStyle, zIndex: 61, maxHeight: '82vh', paddingBottom: 'env(safe-area-inset-bottom)' }}
-                            className="fixed inset-x-0 bottom-0 flex flex-col overflow-hidden rounded-t-3xl bg-popover text-foreground ring-1 ring-border backdrop-blur-xl focus:outline-none"
-                        >
-                            <div className="flex justify-center pb-1 pt-2.5">
-                                <span className="h-1 w-9 rounded-full" style={{ background: 'hsl(var(--muted-foreground) / 0.3)' }} />
-                            </div>
-                            {panelBody}
-                        </m.div>
-                    </>
-                )}
                 {open && !isPhone && panel && (
                     <m.div
                         key="panel"

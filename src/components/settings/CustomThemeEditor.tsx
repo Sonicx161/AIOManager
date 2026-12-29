@@ -8,6 +8,7 @@ import { Theme, CompactPalette, ThemePalette, ThemeOption } from '@/data/themes'
 import { expand, hslToHex } from '@/data/themes'
 import { ThemeLivePreview } from './ThemeLivePreview'
 import { createCustomThemeId, parseThemePalette } from '@/lib/theme-utils'
+import { copyToClipboard } from '@/lib/clipboard'
 import { EMOJI_GROUPS } from '@/lib/emoji-data'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { Input } from '@/components/ui/input'
@@ -469,14 +470,14 @@ export function CustomThemeEditor({ editingTheme, onClose }: CustomThemeEditorPr
     }
 
     const [copiedJson, setCopiedJson] = useState(false)
-    const handleCopyJson = useCallback(() => {
+    const handleCopyJson = useCallback(async () => {
         const out: Record<string, string> = {}
         for (const [k, v] of Object.entries(palette)) { if (typeof v === 'string') out[k] = v }
         if (editorState.customCss?.trim()) out.customCss = editorState.customCss
         if (logoUrl.trim()) out.logoUrl = logoUrl.trim()
-        navigator.clipboard.writeText(JSON.stringify(out, null, 2)).then(() => {
+        if (await copyToClipboard(JSON.stringify(out, null, 2))) {
             setCopiedJson(true); setTimeout(() => setCopiedJson(false), 2000)
-        }).catch(() => {})
+        }
     }, [palette, editorState.customCss, logoUrl])
 
     const isValid = name.trim().length > 0

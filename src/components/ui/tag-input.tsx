@@ -14,6 +14,9 @@ interface TagInputProps {
 export function TagInput({ value, onChange, placeholder, suggestions }: TagInputProps) {
     const [inputValue, setInputValue] = useState('')
     const [isFocused, setIsFocused] = useState(false)
+    // Escape dismisses the suggestion list only; typing (inputValue change)
+    // clears the dismissal so suggestions reopen as the user types again.
+    const [suggestionsDismissed, setSuggestionsDismissed] = useState(false)
     const suggestionMenuId = useId()
 
     const visibleSuggestions = useMemo(() => {
@@ -41,8 +44,18 @@ export function TagInput({ value, onChange, placeholder, suggestions }: TagInput
         }
     }
 
+    const dropdownOpen = isFocused && !suggestionsDismissed && visibleSuggestions.length > 0
+
     const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
+        if (e.key === 'Escape' && dropdownOpen) {
+            // Close only the suggestions: keep the input value/focus and stop
+            // the parent Dialog (a React bubble handler guarded by
+            // defaultPrevented) from seeing this Escape. A second Escape,
+            // with the list closed, falls through to the dialog normally.
+            e.preventDefault()
+            e.stopPropagation()
+            setSuggestionsDismissed(true)
+        } else if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
             e.preventDefault()
             addTags(inputValue)
         } else if (e.key === 'Backspace' && !inputValue && value.length > 0) {
@@ -71,6 +84,7 @@ export function TagInput({ value, onChange, placeholder, suggestions }: TagInput
             onChange([...value, tag])
         }
         setInputValue('')
+        setSuggestionsDismissed(false)
         setIsFocused(true)
     }
 
@@ -81,8 +95,6 @@ export function TagInput({ value, onChange, placeholder, suggestions }: TagInput
             handleBlur()
         }
     }
-
-    const dropdownOpen = isFocused && visibleSuggestions.length > 0
 
     return (
         <div data-theme-part="field"
@@ -108,7 +120,10 @@ export function TagInput({ value, onChange, placeholder, suggestions }: TagInput
                     data-theme-part="inline-input"
                     type="text"
                     value={inputValue}
-                    onChange={(e) => setInputValue(e.target.value)}
+                    onChange={(e) => {
+                        setInputValue(e.target.value)
+                        setSuggestionsDismissed(false)
+                    }}
                     onKeyDown={handleKeyDown}
                     onPaste={handlePaste}
                     placeholder={value.length === 0 ? placeholder : ''}

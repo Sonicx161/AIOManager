@@ -261,6 +261,7 @@ export function AddonNoteEditor({
                         className
                     )}
                     onClick={() => setOpen(true)}
+                    aria-label={hasNote ? `Edit note for ${addonName}` : `Add note for ${addonName}`}
                 >
                     <StickyNote className="h-3.5 w-3.5" />
                 </button>
@@ -269,11 +270,11 @@ export function AddonNoteEditor({
 
             <Dialog open={open} onOpenChange={(v) => { if (!v) handleClose(); else setOpen(true) }}>
                 <DialogContent
-                    className="surface-dialog flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] p-0 sm:max-w-xl"
+                    className="surface-dialog flex max-h-[85vh] supports-[height:1dvh]:max-h-[85dvh] flex-col gap-0 overflow-y-auto overflow-x-hidden overscroll-contain rounded-[1.75rem] p-0 sm:max-w-xl"
+                    dragDismiss={false}
                     onMouseDown={e => e.stopPropagation()}
-                    onTouchStart={e => e.stopPropagation()}
                 >
-                    <DialogHeader className="border-b border-border/25 px-5 py-4 pr-16">
+                    <DialogHeader className="shrink-0 border-b border-border/25 px-5 py-4 pr-16">
                         <div className="flex items-center gap-3">
                             <AddonIcon
                                 name={addonName}
@@ -292,7 +293,7 @@ export function AddonNoteEditor({
 
                     {isEditing ? (
                         <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-                            <div data-theme-part="toolbar" className="surface-well flex items-center gap-1 rounded-2xl p-1">
+                            <div data-theme-part="toolbar" className="surface-well flex shrink-0 items-center gap-1 rounded-2xl p-1">
                                 <Tooltip content="Undo (Ctrl+Z)" side="top"><Button variant="ghost" size="icon" className={toolbarButtonClass} onClick={handleUndo} disabled={historyIndex === 0}><Undo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                                 <Tooltip content="Redo (Ctrl+Y)" side="top"><Button variant="ghost" size="icon" className={toolbarButtonClass} onClick={handleRedo} disabled={historyIndex >= history.length - 1}><Redo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                                 <div className="mx-1 h-5 w-px bg-border/60" />
@@ -308,7 +309,7 @@ export function AddonNoteEditor({
                                 )}
                             </div>
 
-                            <div data-theme-part="field" className="surface-well min-h-0 flex-1 overflow-hidden rounded-2xl">
+                            <div data-theme-part="field" className="surface-well flex min-h-[96px] shrink-0 flex-1 flex-col overflow-hidden rounded-2xl focus-within:ring-2 focus-within:ring-ring/35">
                                 <Textarea
                                     data-theme-part="inline-input"
                                     ref={textareaRef}
@@ -317,7 +318,7 @@ export function AddonNoteEditor({
                                     onChange={handleChange}
                                     maxLength={STICKY_NOTE_MAX_LENGTH}
                                     placeholder={"Write anything...\n\n- Use bullet lists\n1. Or numbered lists\n**bold** and *italic*"}
-                                    className="h-full min-h-[220px] resize-none whitespace-pre-wrap break-words overflow-wrap-anywhere border-0 bg-transparent p-4 text-sm leading-relaxed focus-visible:ring-0"
+                                    className="min-h-[96px] flex-1 overflow-y-auto [@media(min-height:500px)]:min-h-[220px] resize-none whitespace-pre-wrap break-words overflow-wrap-anywhere border-0 bg-transparent p-4 text-sm leading-relaxed focus-visible:ring-0"
                                     onKeyDown={(e) => {
                                         if (e.key === 'Escape') { handleSave() }
                                         if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); handleUndo() }
@@ -366,7 +367,7 @@ export function AddonNoteEditor({
                                 />
                             </div>
 
-                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                                 <span className={cn(
                                     'text-xs text-muted-foreground',
                                     noteLimitExceeded ? 'text-destructive' : noteNearLimit && 'text-warning'
@@ -387,7 +388,7 @@ export function AddonNoteEditor({
                             <div data-theme-part="field" className="surface-well min-h-[160px] overflow-auto rounded-2xl p-4 text-sm leading-relaxed space-y-1 prose-sm break-words overflow-wrap-anywhere">
                                 {renderMarkdown(value)}
                             </div>
-                            <div className="flex items-center justify-end">
+                            <div className="flex shrink-0 items-center justify-end">
                                 <Button
                                     variant="subtle"
                                     size="sm"

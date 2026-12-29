@@ -14,6 +14,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/hooks/use-toast'
 import { useDocumentTitle } from '@/hooks/use-document-title'
+import { copyToClipboard } from '@/lib/clipboard'
 import {
     AlertDialog,
     AlertDialogCancel,
@@ -56,7 +57,8 @@ import { SettingsRootList } from '@/components/settings/SettingsRootList'
 import { AccountNoticesList, AccountNoticesRootRow, NoticesReveal, NOTICES_TITLE } from '@/components/settings/AccountNoticesSection'
 import { useNoticesVisible } from '@/hooks/useAccountNotices'
 import { SettingsGroup, SettingsGroupFooter, SettingsRow } from '@/components/settings/SettingsRows'
-import { nextLegacyJump, resolveSelectedPage, resolveSettingsPage, stripFadeState, stripWheelTarget, SETTINGS_TAB_SHORT_LABELS, type SettingsPageId, type SettingsPageSelection } from '@/components/settings/settings-model'
+import { nextLegacyJump, resolveSelectedPage, resolveSettingsPage, stripFadeState, stripScrollLeftForActiveTab, stripWheelTarget, SETTINGS_TAB_SHORT_LABELS, type SettingsPageId, type SettingsPageSelection } from '@/components/settings/settings-model'
+import { resetRouteScroll } from '@/lib/route-scroll'
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { DashboardEntry } from '@/components/common/DashboardEntry'
 
@@ -276,6 +278,13 @@ export function SettingsPage() {
     const handleTabChange = (next: string) => {
         if (next === activeTab) return
         navigateToPage(next as SettingsPageId, true)
+        // Instant top on tab switch; lives here (not in navigateToPage) so the
+        // search-jump pendingDestination effect still wins afterwards.
+        resetRouteScroll()
+    }
+    const handleBackToRoot = () => {
+        navigateToPage('root')
+        resetRouteScroll()
     }
     // The app header is sticky and its nav row can wrap, so section jumps
     // clear the measured header height. The floating nav pill sits inside
@@ -309,6 +318,15 @@ export function SettingsPage() {
     useEffect(() => {
         const el = tabStripRef.current
         if (!el) return
+        // Keep the active tab in view on deep links, search jumps and arrows.
+        const activeTrigger = el.querySelector<HTMLElement>('[role="tab"][data-state="active"], [data-state="active"]')
+        if (activeTrigger) {
+            const stripRect = el.getBoundingClientRect()
+            const tabRect = activeTrigger.getBoundingClientRect()
+            const tabOffsetLeft = tabRect.left - stripRect.left + el.scrollLeft
+            const target = stripScrollLeftForActiveTab(el.scrollLeft, el.clientWidth, tabOffsetLeft, tabRect.width, el.scrollWidth)
+            if (target !== el.scrollLeft) el.scrollLeft = target
+        }
         updateStripScroll()
         const onWheel = (event: WheelEvent) => {
             const target = stripWheelTarget(el.scrollLeft, event.deltaY, el.scrollWidth - el.clientWidth)
@@ -767,10 +785,9 @@ export function SettingsPage() {
                             <button
                                 type="button"
                                 onClick={async () => {
-                                    try {
-                                        await navigator.clipboard.writeText(__BUILD_COMMIT__)
+                                    if (await copyToClipboard(__BUILD_COMMIT__)) {
                                         toast({ title: 'Copied', description: 'Build identifier copied to clipboard.' })
-                                    } catch {
+                                    } else {
                                         toast({ variant: 'destructive', title: 'Could not copy build identifier' })
                                     }
                                 }}
@@ -1050,7 +1067,7 @@ export function SettingsPage() {
                 <div className="flex items-center gap-1.5">
                     <button
                         type="button"
-                        onClick={() => navigateToPage('root')}
+                        onClick={handleBackToRoot}
                         aria-label="Back to settings"
                         className="flex h-11 min-w-[64px] items-center gap-0.5 rounded-full pl-1 pr-1.5 text-sm font-semibold text-primary transition-colors hover:bg-primary/10"
                     >

@@ -777,6 +777,10 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
 
     useEffect(() => {
         if (open) {
+            // The palette renders at z-50, under Header's "More" sheet
+            // (z-[65]/z-[70]): tell the mobile nav to close More so Cmd+K
+            // (or any programmatic open) never lands underneath it.
+            window.dispatchEvent(new CustomEvent('aioman:command-palette-open'))
             setQuery('')
             setSubList(null)
             setSelectedIndex(0)
@@ -918,7 +922,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
             >
                 <DialogTitle className="sr-only">Command palette</DialogTitle>
 
-                <div data-theme-part="field" className="surface-well mx-3 mt-3 flex items-center gap-3 rounded-2xl px-4 py-3">
+                <div data-theme-part="field" className="surface-well mx-3 mt-3 flex items-center gap-3 rounded-2xl px-4 py-3 transition-[border-color,box-shadow] focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20">
                     <Search className="h-4 w-4 text-muted-foreground/80 flex-shrink-0" />
                     <input
                         data-theme-part="inline-input"
@@ -933,7 +937,7 @@ export function CommandPalette({ initiallyOpen = false }: { initiallyOpen?: bool
                         value={query}
                         onChange={(e) => { setQuery(e.target.value); setSelectedIndex(0) }}
                         placeholder={subList === 'accounts' ? 'Choose an account...' : subList === 'copy-auth' ? 'Choose an account to copy its auth key...' : subList === 'addons' ? 'Choose a saved addon to deploy...' : 'Search pages, accounts, addons, actions...'}
-                        className="h-6 w-full min-w-0 flex-1 border-0 bg-transparent p-0 text-base font-medium text-foreground outline-none placeholder:text-muted-foreground/55 focus:ring-0 sm:text-sm"
+                        className="h-6 w-full min-w-0 flex-1 border-0 bg-transparent p-0 text-base font-medium text-foreground outline-none placeholder:text-muted-foreground/55 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 sm:text-sm"
                     />
                     <button data-theme-part="button"
                         type="button"

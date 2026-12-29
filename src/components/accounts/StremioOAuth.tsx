@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { copyToClipboard } from '@/lib/clipboard'
 import { Loader2, ExternalLink, Copy, CheckCircle2, AlertCircle } from 'lucide-react'
 
 interface StremioOAuthProps {
@@ -77,8 +78,10 @@ export function StremioOAuth({ onAuthKey, onError, disabled }: StremioOAuthProps
         if (!isPolling || !stremioCode || disabled) return
 
         let cancelled = false
+        let pollInFlight = false
         const poll = async () => {
-            if (cancelled || isExpired) return
+            if (cancelled || isExpired || document.hidden || pollInFlight) return
+            pollInFlight = true
 
             try {
                 const host = window.location.host
@@ -122,13 +125,18 @@ export function StremioOAuth({ onAuthKey, onError, disabled }: StremioOAuthProps
                 }
             } catch (err) {
                 if (!cancelled && import.meta.env.DEV) console.warn('Stremio OAuth Poll Error:', err)
+            } finally {
+                pollInFlight = false
             }
         }
 
         const interval = setInterval(poll, 3000)
+        const onVisibilityChange = () => { if (!document.hidden) void poll() }
+        document.addEventListener('visibilitychange', onVisibilityChange)
         return () => {
             cancelled = true
             clearInterval(interval)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
         }
     }, [isPolling, stremioCode, isExpired, onAuthKey, disabled])
 
@@ -138,13 +146,12 @@ export function StremioOAuth({ onAuthKey, onError, disabled }: StremioOAuthProps
         return () => clearInterval(interval)
     }, [expiresAt, isExpired])
 
-    const copyCode = () => {
+    const copyCode = async () => {
         if (!stremioCode) return
-        try {
-            navigator.clipboard.writeText(stremioCode)
+        if (await copyToClipboard(stremioCode)) {
             setIsCopied(true)
             setTimeout(() => setIsCopied(false), 2000)
-        } catch {
+        } else {
             setIsCopied(false)
         }
     }
@@ -221,15 +228,14 @@ export function StremioOAuth({ onAuthKey, onError, disabled }: StremioOAuthProps
                                 type="button"
                                 variant="subtle"
                                  className="bg-background gap-2"
-                                onClick={(e) => {
+                                onClick={async (e) => {
                                     e.preventDefault()
                                     e.stopPropagation()
                                     if (stremioLink) {
-                                        try {
-                                            navigator.clipboard.writeText(stremioLink)
+                                        if (await copyToClipboard(stremioLink)) {
                                             setIsLinkCopied(true)
                                             setTimeout(() => setIsLinkCopied(false), 2000)
-                                        } catch (e) { if (import.meta.env.DEV) console.error(e) }
+                                        }
                                     }
                                 }}
                             >

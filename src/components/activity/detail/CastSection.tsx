@@ -125,7 +125,7 @@ export const CastSection = memo(function CastSection({
                         </div>
                     </div>
 
-                    <div ref={scrollCastRef} className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto px-1 pb-1 scroll-smooth [content-visibility:auto] [contain-intrinsic-size:auto_128px]">
+                    <div ref={scrollCastRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto overscroll-contain px-1 pb-1 scroll-smooth [content-visibility:auto] [contain-intrinsic-size:auto_128px]">
                         {resolvedCast.map((person, idx) => (
                             <Tooltip key={`cast-${person.name}-${idx}`} content={`View ${person.name}'s filmography`}>
                                 <button
@@ -182,7 +182,7 @@ export const CastSection = memo(function CastSection({
                         </div>
                     </div>
 
-                    <div ref={scrollCrewRef} className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto px-1 pb-1 scroll-smooth [content-visibility:auto] [contain-intrinsic-size:auto_128px]">
+                    <div ref={scrollCrewRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-4 overflow-x-auto overscroll-contain px-1 pb-1 scroll-smooth [content-visibility:auto] [contain-intrinsic-size:auto_128px]">
                         {resolvedCrew.map((person, idx) => (
                             <Tooltip key={`crew-${person.name}-${idx}`} content={`View ${person.name}'s filmography`}>
                                 <button

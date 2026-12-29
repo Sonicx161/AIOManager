@@ -160,6 +160,7 @@ export function resolveHeaderVisibility(
 
 export function classifyKey(key: HeaderKeyInput, health: HeaderKeyHealth | undefined, now: number) {
   let days: number | null = health?.daysRemaining ?? null
+  if (days !== null && !Number.isFinite(days)) days = null
   let expiresAt: string | null = health?.expiresAt ?? null
   if (days === null && key.customExpiry) {
     const t = new Date(key.customExpiry).getTime()
@@ -200,6 +201,7 @@ export function buildHeaderRows<K extends HeaderKeyInput>(
 }
 
 export function formatDaysLeft(days: number): string {
+  if (!Number.isFinite(days)) return 'unknown'
   if (days <= 0) return 'Expired'
   if (days <= 45) return `${days}d left`
   if (days < 365) return `${Math.round(days / 30)}mo left`

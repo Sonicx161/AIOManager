@@ -16,9 +16,13 @@ export function resolveThemeDisplay(
     customThemes: readonly CustomThemeLike[],
     fullThemeOptions: readonly ThemeOption[] | null
 ): { isLight: boolean; logoUrl?: string } {
-    const custom = customThemes.find((ct) => ct.id === theme)
+    // Defense-in-depth: a corrupt stored list (non-array, null entries)
+    // must degrade to the boot record, never throw during render.
+    const custom = Array.isArray(customThemes)
+        ? customThemes.find((ct) => ct && typeof ct === 'object' && ct.id === theme)
+        : undefined
     if (custom) return { isLight: isLightPalette(custom.palette), logoUrl: custom.logoUrl }
-    const full = fullThemeOptions?.find((option) => option.id === theme)
+    const full = fullThemeOptions?.find((option) => option && typeof option === 'object' && option.id === theme)
     if (full) return { isLight: isLightPalette(full.palette), logoUrl: full.logoUrl }
     const record = readBootTheme(theme)
     if (record) return { isLight: isLightPalette(record.palette), logoUrl: record.logoUrl }

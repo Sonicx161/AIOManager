@@ -29,6 +29,7 @@ export function checkCadenceText(): string {
 }
 
 function spanLabel(ms: number): string {
+    if (!Number.isFinite(ms) || ms <= 0) return 'under a minute'
     const minutes = Math.round(ms / 60000)
     if (minutes < 1) return 'under a minute'
     if (minutes < 60) return `${minutes} min`
@@ -38,7 +39,7 @@ function spanLabel(ms: number): string {
 }
 
 export function agoLabel(ms: number): string {
-    return ms < 45_000 ? 'just now' : `${spanLabel(ms)} ago`
+    return !Number.isFinite(ms) || ms < 45_000 ? 'just now' : `${spanLabel(ms)} ago`
 }
 
 interface SwitchLogLike {
@@ -53,6 +54,7 @@ export function lastSwitchText(logs: SwitchLogLike[], ruleId: string, now: numbe
     const failover = own.filter(log => log.type === 'failover').sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())[0]
     if (!failover) return 'No switches recorded yet.'
     const at = failover.timestamp.getTime()
+    if (!Number.isFinite(at)) return 'No switches recorded yet.'
     const back = own.filter(log => log.type === 'recovery' && log.timestamp.getTime() > at).sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime())[0]
     const ago = `${spanLabel(Math.max(0, now - at))} ago`
     return back

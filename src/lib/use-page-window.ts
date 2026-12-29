@@ -1,21 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
+import { resolveActivePageScroller } from './route-scroll'
 
 // The compact shell scrolls #main-content, wide screens scroll the document:
 // return the element that actually moves, or null for the window.
 function resolvePageScroller(): HTMLElement | null {
-  if (typeof document === 'undefined') return null
-  const main = document.getElementById('main-content')
-  if (!main) return null
-  const overflowY = getComputedStyle(main).overflowY
-  if (overflowY !== 'auto' && overflowY !== 'scroll') return null
-  if (main.scrollHeight > main.clientHeight + 1) return main
-  // A short page inside the clipped shell still scrolls #main-content once it
-  // grows: height alone must not hand the list to a window scroller.
-  const rootClips =
-    getComputedStyle(document.documentElement).overflowY === 'hidden' ||
-    getComputedStyle(document.body).overflowY === 'hidden'
-  return rootClips || main.clientHeight <= window.innerHeight ? main : null
+  return resolveActivePageScroller() as HTMLElement | null
 }
 
 interface PageWindowOptions {

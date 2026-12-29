@@ -18,6 +18,7 @@ import { displayStatus, friendlyConnectionError, timeAgo, tokenExpiry } from '@/
 import { cn, maskNameLevel, maskUrlLevel } from '@/lib/utils'
 import { maskIds } from '@/lib/mask-ids'
 import { toast } from '@/hooks/use-toast'
+import { copyToClipboard } from '@/lib/clipboard'
 import type { Connection } from '@/types/connection'
 import { PlatformLogo, connectionLogoProduct, ConnectionStatusPill, ConnectionTestButton, ConnectionTestResult, connectionLabel, type ConnectionTestOutcome } from './ConnectionPrimitives'
 import { connectionPresentation } from './connection-state'
@@ -47,7 +48,7 @@ const TAB_ICONS: Record<string, ReactNode> = {
 const WatchMigrationDialog = lazy(() => import('./WatchMigrationDialog').then(module => ({ default: module.WatchMigrationDialog })))
 
 function CopyValue({ value, label }: { value: string; label: string }) {
-    const copy = async () => { try { await navigator.clipboard.writeText(value); toast({ title: `${label} copied` }) } catch { toast({ title: `Could not copy ${label.toLowerCase()}`, variant: 'destructive' }) } }
+    const copy = async () => { if (await copyToClipboard(value)) { toast({ title: `${label} copied` }) } else { toast({ title: `Could not copy ${label.toLowerCase()}`, variant: 'destructive' }) } }
     return <Button type="button" variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs" onClick={() => void copy()} aria-label={`Copy ${label.toLowerCase()}`}><Copy className="h-3.5 w-3.5" />Copy</Button>
 }
 

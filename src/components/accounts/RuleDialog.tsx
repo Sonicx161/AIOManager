@@ -439,7 +439,7 @@ export function RuleDialog({
                                     items={chain.map((_, i) => i)}
                                     strategy={verticalListSortingStrategy}
                                 >
-                                    <div className="space-y-3">
+                                    <div data-no-sheet-drag="" className="space-y-3">
                                         {chain.map((url, index) => (
                                             <SortableDialogTier
                                                 key={index}

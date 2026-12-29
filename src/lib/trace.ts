@@ -72,11 +72,11 @@ const hostOf = (url: string): string => {
 // Addon URLs carry config and keys in their path and query: traces keep the host only.
 // Keys are redacted like values; anything deeper than the limit or not plain data
 // becomes a marker rather than passing through unredacted.
-function redactTraceValue(value: unknown, depth = 0): unknown {
+export function redactTraceValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return value.replace(URL_IN_TEXT, hostOf)
   if (value === null || typeof value !== 'object') return typeof value === 'function' || typeof value === 'symbol' ? '[unsupported]' : value
   if (depth > 8) return '[truncated]'
-  if (value instanceof Date) return value.toISOString()
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : 'invalid'
   if (value instanceof Error) return { name: value.name, message: redactTraceValue(value.message) }
   if (Array.isArray(value)) return value.map(v => redactTraceValue(v, depth + 1))
   if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return '[unsupported]'
@@ -85,7 +85,8 @@ function redactTraceValue(value: unknown, depth = 0): unknown {
 
 // Redaction runs only here (dump/flush reads), never on the trace() hot path.
 function redactEntry(entry: TraceEntry): TraceEntry {
-  const t = typeof entry.t === 'number' ? new Date(entry.t).toISOString() : entry.t
+  const _d = typeof entry.t === 'number' ? new Date(entry.t) : null
+  const t = _d && Number.isFinite(_d.getTime()) ? _d.toISOString() : (typeof entry.t === 'number' ? 'invalid' : entry.t)
   return redactTraceValue({ ...entry, t }) as TraceEntry
 }
 

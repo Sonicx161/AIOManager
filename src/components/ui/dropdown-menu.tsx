@@ -1,10 +1,8 @@
 import { cn } from '@/lib/utils'
 import * as React from 'react'
-import { createPortal } from 'react-dom'
-import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
 import { destructiveLast, pickMenuPresentation } from '@/lib/menu-presentation'
-import { shouldDismissSheet } from '@/lib/touch-gestures'
+import { MobileSheet } from '@/components/ui/mobile-sheet'
 
 interface DropdownMenuProps {
   children: React.ReactNode
@@ -19,6 +17,7 @@ interface DropdownMenuContextValue {
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
   triggerRef: React.MutableRefObject<HTMLElement | null>
   contentId: string
+  pendingFocusRef: React.MutableRefObject<'first' | 'last' | null>
 }
 
 const getMenuItems = (menu: HTMLElement | null) =>
@@ -44,25 +43,34 @@ const DropdownMenu = ({ children, open: controlledOpen, onOpenChange, className 
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false)
   const isControlled = controlledOpen !== undefined
   const triggerRef = React.useRef<HTMLElement | null>(null)
+  const pendingFocusRef = React.useRef<'first' | 'last' | null>(null)
   const contentId = React.useId()
   const open = isControlled ? controlledOpen : uncontrolledOpen
+  const openRef = React.useRef(open)
+  // Keep the ref synced to the live value so a stale `setOpen` closure (e.g.
+  // the deferred outside-click close firing after the menu already closed)
+  // compares against the latest state, not the state it captured.
+  openRef.current = open
 
   const setOpen = React.useCallback((value: React.SetStateAction<boolean>) => {
-    const newValue = typeof value === 'function' ? value(open) : value
+    const newValue = typeof value === 'function' ? value(openRef.current) : value
+    // Notify exactly once per actual transition: never on mount, never for a
+    // redundant request (e.g. the deferred outside-click close after the menu
+    // already closed), in either mode. The parent owns state when controlled;
+    // a request equal to the current prop is not a change.
+    if (newValue === openRef.current) return
+    if (!newValue) pendingFocusRef.current = null
     if (!isControlled) {
+      // Update synchronously so a stale closure firing after this transition
+      // is a genuine no-op even before the re-render syncs the ref.
+      openRef.current = newValue
       setUncontrolledOpen(newValue)
     }
     onOpenChange?.(newValue)
-  }, [isControlled, open, onOpenChange])
-
-  React.useEffect(() => {
-    if (!isControlled) {
-      onOpenChange?.(open)
-    }
-  }, [open, isControlled, onOpenChange])
+  }, [isControlled, onOpenChange])
 
   return (
-    <DropdownMenuContext.Provider value={{ open, setOpen, triggerRef, contentId }}>
+    <DropdownMenuContext.Provider value={{ open, setOpen, triggerRef, contentId, pendingFocusRef }}>
       <div className={cn('relative inline-block', className)}>{children}</div>
     </DropdownMenuContext.Provider>
   )
@@ -78,6 +86,7 @@ const DropdownMenuTrigger = React.forwardRef<HTMLButtonElement, DropdownMenuTrig
     if (!context) throw new Error('DropdownMenuTrigger must be used within DropdownMenu')
 
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+      context.pendingFocusRef.current = null
       context.setOpen(!context.open)
       if (props.onClick) {
         props.onClick(e)
@@ -101,8 +110,9 @@ const DropdownMenuTrigger = React.forwardRef<HTMLButtonElement, DropdownMenuTrig
       if (e.defaultPrevented) return
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
-        context.setOpen(true)
         const edge = e.key === 'ArrowUp' ? 'last' : 'first'
+        context.pendingFocusRef.current = edge
+        context.setOpen(true)
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const items = getMenuItems(document.getElementById(context.contentId))
           items[edge === 'last' ? items.length - 1 : 0]?.focus()
@@ -155,10 +165,10 @@ interface DropdownMenuContentProps extends React.HTMLAttributes<HTMLDivElement> 
 }
 
 // Outer gate: lists render one menu per card, so the content stays unmounted
-// (no viewport/motion subscriptions, no children walk, no timers) until the
-// menu opens. On close the body signals when its exit finished (desktop after
-// the 150ms fade, the phone sheet from AnimatePresence onExitComplete), and a
-// safety timer guards against a missed signal.
+// (no viewport subscriptions, no children walk, no timers) until the menu
+// opens. On close the body signals when its exit finished (desktop after the
+// 240ms fade, the phone sheet from MobileSheet's onExited), and a safety
+// timer guards against a missed signal.
 const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContentProps>(
   (props, ref) => {
     const context = React.useContext(DropdownMenuContext)
@@ -189,7 +199,6 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
 
     const menuRef = React.useRef<HTMLDivElement>(null)
     const phone = usePhoneViewport()
-    const reduceMotion = useReducedMotion()
     const sheet = pickMenuPresentation(phone, containsMenuItem(children)) === 'sheet'
     const [visible, setVisible] = React.useState(false)
     const [flipUp, setFlipUp] = React.useState(false)
@@ -207,12 +216,6 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
         const spaceBelow = window.innerHeight - t.bottom
         setFlipUp(spaceBelow < menu.offsetHeight + 8 && t.top > menu.offsetHeight + 8)
     }, [sheet, context.open, context.triggerRef])
-    // Pointer-driven sheet drag: keeps drag-to-dismiss without pulling frame
-    // motion's projection/drag feature bundle into the boot chunk.
-    const [dragY, setDragY] = React.useState(0)
-    const [dragging, setDragging] = React.useState(false)
-    const dragRef = React.useRef<{ startY: number; lastY: number; lastT: number; velocity: number; offset: number } | null>(null)
-
     React.useEffect(() => {
       if (context.open) {
         requestAnimationFrame(() => {
@@ -221,8 +224,8 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
         return
       }
       setVisible(false)
-      // Desktop menus transition out over 240ms; the phone sheet's spring exit is
-      // longer and is released by AnimatePresence's onExitComplete instead.
+      // Desktop menus transition out over 240ms; the phone sheet's iOS-curve exit
+      // is released by MobileSheet's onExited instead.
       if (!sheet) {
         const timer = setTimeout(() => onExited?.(), 260)
         return () => clearTimeout(timer)
@@ -231,9 +234,30 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
 
     React.useEffect(() => {
       if (!sheet || !context.open) return
-      const frame = requestAnimationFrame(() => menuRef.current?.focus({ preventScroll: true }))
-      return () => cancelAnimationFrame(frame)
-    }, [sheet, context.open])
+      // Double-rAF: MobileSheet mounts its content one commit after `open`.
+      let inner = 0
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => {
+          // Keyboard-open intent (ArrowDown='first', ArrowUp='last') wins
+          // over parking focus on the menu container.
+          const pending = context.pendingFocusRef.current
+          if (pending) {
+            context.pendingFocusRef.current = null
+            const items = getMenuItems(menuRef.current)
+            const edgeItem = pending === 'last' ? items[items.length - 1] : items[0]
+            if (edgeItem) {
+              edgeItem.focus({ preventScroll: true })
+              return
+            }
+          }
+          menuRef.current?.focus({ preventScroll: true })
+        })
+      })
+      return () => {
+        cancelAnimationFrame(outer)
+        if (inner) cancelAnimationFrame(inner)
+      }
+    }, [sheet, context.open, context.pendingFocusRef])
 
     const dismissSheet = () => {
       context.setOpen(false)
@@ -241,58 +265,23 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
     }
 
     React.useEffect(() => {
-      if (context.open) setDragY(0)
-    }, [context.open])
-
-    const onDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return
-      e.currentTarget.setPointerCapture(e.pointerId)
-      dragRef.current = { startY: e.clientY, lastY: e.clientY, lastT: performance.now(), velocity: 0, offset: 0 }
-      setDragging(true)
-    }
-
-    const onDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dragRef.current
-      if (!drag) return
-      const offset = Math.max(0, e.clientY - drag.startY)
-      const now = performance.now()
-      const dt = now - drag.lastT
-      if (dt > 0) drag.velocity = ((e.clientY - drag.lastY) / dt) * 1000
-      drag.lastY = e.clientY
-      drag.lastT = now
-      drag.offset = offset
-      setDragY(offset)
-    }
-
-    const onDragEnd = () => {
-      const drag = dragRef.current
-      if (!drag) return
-      dragRef.current = null
-      setDragging(false)
-      // A pointer that paused before release carries no flick velocity.
-      const idle = performance.now() - drag.lastT
-      const velocity = idle > 0 ? drag.velocity * Math.max(0, 1 - idle / 120) : drag.velocity
-      if (shouldDismissSheet(drag.offset, velocity)) dismissSheet()
-      else setDragY(0)
-    }
-
-    // OS interruption (call, gesture takeover) must never dismiss the sheet.
-    const onDragCancel = () => {
-      if (!dragRef.current) return
-      dragRef.current = null
-      setDragging(false)
-      setDragY(0)
-    }
-
-    React.useEffect(() => {
       if (sheet) return
+      let timer: ReturnType<typeof setTimeout> | undefined
       const handleClickOutside = (event: MouseEvent) => {
+        // The trigger owns toggling via its own click handler: excluding it
+        // here stops a held mousedown from closing the menu before click
+        // fires (which would immediately reopen it).
+        if (context.triggerRef.current?.contains(event.target as Node)) return
         if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
           const parent = menuRef.current.parentElement
           if (parent && !parent.contains(event.target as Node)) {
             context.setOpen(false)
           } else {
-            setTimeout(() => context.setOpen(false), 0)
+            if (timer !== undefined) clearTimeout(timer)
+            timer = setTimeout(() => {
+              timer = undefined
+              context.setOpen(false)
+            }, 0)
           }
         }
       }
@@ -300,7 +289,10 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
       if (context.open) {
         document.addEventListener('mousedown', handleClickOutside)
       }
-      return () => document.removeEventListener('mousedown', handleClickOutside)
+      return () => {
+        document.removeEventListener('mousedown', handleClickOutside)
+        if (timer !== undefined) clearTimeout(timer)
+      }
     }, [context.open, context, sheet])
 
     React.useEffect(() => {
@@ -337,81 +329,43 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
     }
 
     if (sheet) {
-      return createPortal(
-        <AnimatePresence onExitComplete={onExited}>
-          {context.open && (
-            <div
-              className="fixed inset-0 z-[70]"
-              onClick={e => e.stopPropagation()}
-              onMouseDown={e => e.stopPropagation()}
-              onTouchStart={e => e.stopPropagation()}
-            >
-              <m.div
-                className="absolute inset-0 touch-none bg-black/50"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: reduceMotion ? 0 : 0.15 }}
-                onClick={dismissSheet}
-              />
-              <m.div
-                className="absolute inset-x-0 bottom-0"
-                initial={{ y: '100%' }}
-                animate={{ y: 0 }}
-                exit={{ y: '100%' }}
-                transition={reduceMotion ? { duration: 0 } : { duration: 0.42, ease: [0.38, 0.8, 0.32, 1.07] }}
-              >
-              <div
-                data-theme-part="menu-sheet"
-                className="surface-dialog rounded-t-3xl pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground [--rx-dialog-shadow:0_-8px_32px_hsl(0_0%_0%/0.32)]"
-                style={{
-                  transform: `translateY(${dragY}px)`,
-                  transition: dragging ? 'none' : 'transform 0.25s cubic-bezier(0.38, 0.8, 0.32, 1)',
-                }}
-              >
-                <div
-                  className="flex h-8 touch-none cursor-grab justify-center pt-2.5"
-                  aria-hidden="true"
-                  onPointerDown={onDragStart}
-                  onPointerMove={onDragMove}
-                  onPointerUp={onDragEnd}
-                  onPointerCancel={onDragCancel}
-                >
-                  <span className="h-1.5 w-10 rounded-full bg-muted-foreground/30" />
-                </div>
-                {sheetHeader && (
-                  <div data-theme-part="menu-sheet-header" className="mx-3 mb-2 flex min-w-0 items-center gap-3 px-1">
-                    {sheetHeader}
-                  </div>
-                )}
-                <div
-                  ref={menuRef}
-                  id={context.contentId}
-                  role="menu"
-                  aria-orientation="vertical"
-                  aria-label="Menu"
-                  tabIndex={-1}
-                  data-theme-part="menu"
-                  data-state="open"
-                  className="surface-card mx-3 max-h-[60dvh] overflow-y-auto overscroll-contain rounded-2xl outline-none"
-                  {...props}
-                  onKeyDown={handleMenuKeyDown}
-                >
-                  <MenuSheetContext.Provider value>{orderSheetChildren(children)}</MenuSheetContext.Provider>
-                </div>
-                <button
-                  type="button"
-                  onClick={dismissSheet}
-                  className="surface-raised mx-3 mt-2 flex min-h-[52px] w-[calc(100%-1.5rem)] items-center justify-center rounded-2xl text-sm font-semibold text-foreground transition-[filter,background-color] hover:brightness-110"
-                >
-                  Cancel
-                </button>
-              </div>
-              </m.div>
+      return (
+        <MobileSheet
+          open={context.open}
+          onClose={dismissSheet}
+          onExited={onExited}
+          dataThemePart="menu-sheet"
+          registerEscapeLayer
+          sheetClassName="pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground [--rx-dialog-shadow:0_-8px_32px_hsl(0_0%_0%/0.32)]"
+        >
+          {sheetHeader && (
+            <div data-theme-part="menu-sheet-header" className="mx-3 mb-2 flex min-w-0 items-center gap-3 px-1">
+              {sheetHeader}
             </div>
           )}
-        </AnimatePresence>,
-        document.body
+          <div
+            ref={menuRef}
+            id={context.contentId}
+            role="menu"
+            aria-orientation="vertical"
+            aria-label="Menu"
+            tabIndex={-1}
+            data-theme-part="menu"
+            data-state="open"
+            className="surface-card mx-3 max-h-[60dvh] overflow-y-auto overscroll-contain rounded-2xl outline-none"
+            {...props}
+            onKeyDown={handleMenuKeyDown}
+          >
+            <MenuSheetContext.Provider value>{orderSheetChildren(children)}</MenuSheetContext.Provider>
+          </div>
+          <button
+            type="button"
+            onClick={dismissSheet}
+            className="surface-raised mx-3 mt-2 flex min-h-[52px] w-[calc(100%-1.5rem)] items-center justify-center rounded-2xl text-sm font-semibold text-foreground transition-[filter,background-color] hover:brightness-110"
+          >
+            Cancel
+          </button>
+        </MobileSheet>
       )
     }
 
@@ -430,7 +384,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
         className={cn(
           'surface-dialog absolute z-50 min-w-[8rem] overflow-hidden rounded-2xl p-1 text-card-foreground',
           // Cider's open spring: transform overshoots slightly, opacity rides the entrance curve.
-          '[transition:transform_240ms_cubic-bezier(0.38,0.8,0.32,1.07),opacity_240ms_cubic-bezier(0.22,1,0.36,1),box-shadow_150ms_ease-out]',
+          '[transition:transform_240ms_cubic-bezier(0.32,0.72,0,1),opacity_240ms_cubic-bezier(0.22,1,0.36,1),box-shadow_150ms_ease-out]',
           'motion-reduce:transition-none',
           flipUp ? 'origin-bottom' : 'origin-top',
           visible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 -translate-y-1',

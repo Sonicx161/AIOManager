@@ -212,11 +212,10 @@ export function ContentRail({
         const update = () => {
             frame = 0
             const max = row.scrollWidth - row.clientWidth
-            if (max <= 2) {
-                setFades({ left: false, right: false })
-                return
-            }
-            setFades({ left: row.scrollLeft > 2, right: row.scrollLeft < max - 2 })
+            const next = max <= 2
+                ? { left: false, right: false }
+                : { left: row.scrollLeft > 2, right: row.scrollLeft < max - 2 }
+            setFades(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
         }
         const onScroll = () => { if (!frame) frame = requestAnimationFrame(update) }
         update()
@@ -228,7 +227,7 @@ export function ContentRail({
             if (frame) cancelAnimationFrame(frame)
             ro.disconnect()
         }
-    }, [gridMode])
+    }, [gridMode, children])
 
     return (
         <section data-theme-part="panel" className={cn(
@@ -261,16 +260,18 @@ export function ContentRail({
                         <>
                             <button data-theme-part="button"
                                 type="button"
+                                disabled={!fades.left}
                                 onClick={() => scroll('left')}
-                                className="flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-background/95 opacity-70 shadow-sm transition-all hover:bg-muted hover:opacity-100"
+                                className="flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-background/95 opacity-70 shadow-sm transition-all hover:bg-muted hover:opacity-100 disabled:pointer-events-none disabled:opacity-40"
                                 aria-label="Scroll left"
                             >
                                 <ChevronLeft className="h-4 w-4" />
                             </button>
                             <button data-theme-part="button"
                                 type="button"
+                                disabled={!fades.right}
                                 onClick={() => scroll('right')}
-                                className="flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-background/95 opacity-70 shadow-sm transition-all hover:bg-muted hover:opacity-100"
+                                className="flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-background/95 opacity-70 shadow-sm transition-all hover:bg-muted hover:opacity-100 disabled:pointer-events-none disabled:opacity-40"
                                 aria-label="Scroll right"
                             >
                                 <ChevronRight className="h-4 w-4" />

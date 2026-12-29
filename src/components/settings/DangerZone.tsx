@@ -452,8 +452,8 @@ export function DangerZone() {
     const purgeSummary = purgePreview ? summarizePurgeSelection(purgePreview, purgeSelected) : null
 
     const wipeLocalData = async () => {
-        await localforage.clear()
-        localStorage.clear()
+        try { await localforage.clear() } catch {}
+        try { localStorage.clear() } catch {}
         setTheme('dark')
         toast({ title: 'Reset Complete', description: 'Application has been reset.' })
         setTimeout(() => { window.location.href = '/' }, 500)

@@ -6,6 +6,7 @@ import { DEFAULT_THEME, REMOVED_BUILTIN_THEMES, derivePreview, resolveStoredThem
 import { BUILTIN_THEME_IDS, DEFAULT_THEME_META, FALLBACK_THEME_META, SKIN_THEME_IDS, bootThemeMeta } from '@/data/theme-boot'
 import { persistBootTheme, readBootTheme } from '@/lib/boot-theme'
 import { resolveThemeDisplay } from '@/lib/theme-display'
+import { sanitizeStoredCustomThemes } from '@/lib/theme-utils'
 import { persistBootBackground, retireBootPaint } from '@/lib/boot-paint'
 
 // Re-export all types so existing imports from '@/contexts/ThemeContext' keep working
@@ -107,7 +108,9 @@ export interface CustomThemeData {
 function loadCustomThemes(): CustomThemeData[] {
     try {
         const raw = localStorage.getItem(CUSTOM_THEMES_KEY)
-        return raw ? JSON.parse(raw) : []
+        // The stored value is runtime-untrusted — sanitize at load so a
+        // corrupt/non-array `[null]` payload can never crash boot.
+        return sanitizeStoredCustomThemes(raw ? JSON.parse(raw) : []) as unknown as CustomThemeData[]
     } catch {
         return []
     }
@@ -231,6 +234,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
                 destructive: '0 84% 60%',
             })
             document.documentElement.setAttribute('data-theme', 'dark')
+            document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#000000')
             document.documentElement.classList.add('kronorium-active')
             // Kronorium is forced dark and not the user's theme: retire the boot
             // paint without persisting anything.
@@ -348,7 +352,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         const handleCustomThemesSync = (e: CustomEvent) => {
             if (!e.detail?.themes) return
-            setCustomThemes(e.detail.themes)
+            // Same sanitization as the boot load before these themes
+            // reach render consumers (.find/.map on ct.id).
+            setCustomThemes(sanitizeStoredCustomThemes(e.detail.themes) as unknown as CustomThemeData[])
         }
         window.addEventListener('aio-custom-themes-change', handleCustomThemesSync as EventListener)
         return () => window.removeEventListener('aio-custom-themes-change', handleCustomThemesSync as EventListener)

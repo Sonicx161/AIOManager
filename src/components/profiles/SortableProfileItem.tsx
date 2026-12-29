@@ -45,7 +45,7 @@ export const SortableProfileItem = React.memo(function SortableProfileItem({ id,
                 {...attributes}
                 {...listeners}
                 className="
-                    -ml-2 p-3 cursor-grab active:cursor-grabbing
+                    -ml-2 p-3 touch-none cursor-grab active:cursor-grabbing
                     text-muted-foreground hover:text-foreground
                     hover:bg-accent rounded-md transition-colors
                     shrink-0

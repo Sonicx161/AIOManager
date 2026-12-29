@@ -59,7 +59,12 @@ export function Toaster() {
   const toasts = useToastList()
 
   return (
-    <div aria-live="polite" aria-atomic="true" className="pointer-events-none fixed inset-x-0 top-0 z-[100] flex flex-col items-center gap-2 px-3 pt-[calc(env(safe-area-inset-top,0px)+12px)] sm:left-auto sm:right-4 sm:w-full sm:max-w-sm sm:items-stretch">
+    <div aria-live="polite" aria-atomic="true" className="pointer-events-none fixed inset-x-0 top-0 z-[100] flex flex-col items-center px-3 pt-[calc(env(safe-area-inset-top,0px)+12px)] sm:left-auto sm:right-4 sm:w-full sm:max-w-sm sm:items-stretch">
+      {/* Bounded scroll column: at short landscape heights 6+ actionable toasts
+          would otherwise overflow off-screen with Undo unreachable. The column
+          takes pointer events only while toasts exist, and only inside its
+          narrow max-w-sm width — clicks elsewhere still pass through. */}
+      <div className={cn('flex w-full max-w-sm flex-col gap-2 sm:max-w-none', toasts.length > 0 && 'pointer-events-auto max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain')}>
       <AnimatePresence initial={false} mode="sync">
         {toasts.map((toast) => {
           const isDestructive = toast.variant === 'destructive'
@@ -78,7 +83,7 @@ export function Toaster() {
               exit={{ opacity: 0, y: -10, scale: 0.96 }}
               transition={{ duration: 0.24, ease: 'easeOut' }}
               className={cn(
-                "surface-dialog pointer-events-auto relative w-full max-w-sm overflow-hidden rounded-[1.35rem] text-card-foreground",
+                "surface-dialog pointer-events-auto relative w-full max-w-sm shrink-0 overflow-hidden rounded-[1.35rem] text-card-foreground",
                 toast.className
               )}
             >
@@ -137,6 +142,7 @@ export function Toaster() {
           )
         })}
       </AnimatePresence>
+      </div>
     </div>
   )
 }

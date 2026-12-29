@@ -19,6 +19,7 @@ import {
 } from '@/api/discover'
 import { AddonLogo } from './AddonLogo'
 import { useToast } from '@/hooks/use-toast'
+import { copyToClipboard } from '@/lib/clipboard'
 
 const DiscoverMarkdown = lazy(() => import('./DiscoverMarkdown'))
 
@@ -379,7 +380,7 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
                           </Button>
                         </Tooltip>
                         <Tooltip content="Copy Link" side="top">
-                          <Button size="sm" variant="subtle" className="h-8 w-8 flex items-center justify-center p-0 rounded-lg" onClick={() => { navigator.clipboard.writeText(inst.manifestUrl).catch(() => { }); toast({ title: 'Link Copied', description: 'Addon install URL copied to clipboard' }) }}>
+                          <Button size="sm" variant="subtle" className="h-8 w-8 flex items-center justify-center p-0 rounded-lg" onClick={async () => { if (await copyToClipboard(inst.manifestUrl)) { toast({ title: 'Link Copied', description: 'Addon install URL copied to clipboard' }) } else { toast({ variant: 'destructive', title: 'Could not copy link', description: 'Copying to the clipboard failed on this connection.' }) } }}>
                             <Link2 className="h-4 w-4" />
                           </Button>
                         </Tooltip>
@@ -494,7 +495,7 @@ export function DiscoverDetailModal({ addon, open, onOpenChange, sessionKey = 0,
               Configure
             </Button>
           )}
-          <Button variant="outline" className="gap-2 rounded-xl font-bold" onClick={() => { if (safeUrl) { navigator.clipboard.writeText(safeUrl).catch(() => { }); toast({ title: 'Link Copied', description: 'Addon URL copied to clipboard' }) } }}>
+          <Button variant="outline" className="gap-2 rounded-xl font-bold" onClick={async () => { if (safeUrl) { if (await copyToClipboard(safeUrl)) { toast({ title: 'Link Copied', description: 'Addon URL copied to clipboard' }) } else { toast({ variant: 'destructive', title: 'Could not copy link', description: 'Copying to the clipboard failed on this connection.' }) } } }}>
             <Link2 className="h-4 w-4" />
             Copy Link
           </Button>

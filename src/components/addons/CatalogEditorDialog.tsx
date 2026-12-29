@@ -96,7 +96,7 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
                 type="button"
                 data-theme-part="button"
                 aria-label={`Drag ${catalog.name || catalog.id} to reorder`}
-                className="flex h-10 w-10 shrink-0 cursor-grab items-center justify-center rounded-lg border border-border/45 surface-well text-muted-foreground transition-colors hover:border-border/70 hover:bg-accent hover:text-foreground active:cursor-grabbing"
+                className="flex h-10 w-10 shrink-0 touch-none cursor-grab items-center justify-center rounded-lg border border-border/45 surface-well text-muted-foreground transition-colors hover:border-border/70 hover:bg-accent hover:text-foreground active:cursor-grabbing"
                 style={{ touchAction: 'none' }}
             >
                 <GripVertical className="h-4 w-4" />
@@ -380,7 +380,7 @@ export function CatalogEditorDialog({
                                 items={catalogs.map((c) => c._tempId)}
                                 strategy={verticalListSortingStrategy}
                             >
-                                <div className="space-y-2">
+                                <div data-no-sheet-drag="" className="space-y-2">
                                     {catalogs.map((catalog) => (
                                         <SortableCatalogItem
                                             key={catalog._tempId}

@@ -47,7 +47,9 @@ export async function loadSessionKey(): Promise<CryptoKey | null> {
 }
 
 export function clearSessionKey(): void {
-  sessionStorage.removeItem(STORAGE_KEYS.SESSION_KEY)
+  try {
+    sessionStorage.removeItem(STORAGE_KEYS.SESSION_KEY)
+  } catch {}
 }
 
 export function loadSalt(): Uint8Array | null {

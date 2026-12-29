@@ -22,6 +22,15 @@ import { toast } from '@/hooks/use-toast'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { toggleSetValue } from '@/lib/set-utils'
 import { formatDistanceToNow, format } from 'date-fns'
+import { MIN_PLAUSIBLE_WATCH_MS } from '@/lib/watch-time'
+import { copyToClipboard } from '@/lib/clipboard'
+
+function noteUpdatedLabel(iso: string): string {
+    const d = new Date(iso)
+    return !Number.isFinite(d.getTime()) || d.getTime() < MIN_PLAUSIBLE_WATCH_MS
+        ? 'Unknown date'
+        : formatDistanceToNow(d, { addSuffix: true })
+}
 import { zipSync, strToU8, unzipSync } from 'fflate'
 const SLASH_COMMANDS = [
     { label: 'Heading 1', icon: Heading1, prefix: '# ' },
@@ -909,17 +918,24 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
         deleteNote(note.id); onClose()
     }, [note.id, deleteNote, onClose])
 
-    const handleCopyMd = useCallback(() => {
-        navigator.clipboard.writeText(content); setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
+    const handleCopyMd = useCallback(async () => {
+        if (await copyToClipboard(content)) {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+        } else {
+            toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy to clipboard.' })
+        }
     }, [content])
 
-    const handleCopyHtml = useCallback(() => {
+    const handleCopyHtml = useCallback(async () => {
         const html = previewRef.current?.innerHTML || ''
-        navigator.clipboard.writeText(html)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
-        setShowExport(false)
+        if (await copyToClipboard(html)) {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+            setShowExport(false)
+        } else {
+            toast({ variant: 'destructive', title: 'Copy failed', description: 'Could not copy to clipboard.' })
+        }
     }, [])
 
     const downloadFile = useCallback((filename: string, data: string, mime: string) => {
@@ -1154,7 +1170,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     const viewLabel = viewMode === 'edit' ? 'Edit' : viewMode === 'preview' ? 'Preview' : 'Split'
 
     const editorPane = (
-        <div className="flex-1 min-h-0 overflow-auto relative">
+        <div className="flex-1 min-h-0 overflow-auto relative focus-within:ring-2 focus-within:ring-ring/35 focus-within:ring-inset">
             <Textarea
                 data-theme-part="inline-input"
                 aria-label="Note content"
@@ -1218,7 +1234,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                             <div className="flex-1 min-w-0">
                                 <p className="font-medium text-xs truncate">{n.title}</p>
                                 <p className="text-xs text-muted-foreground truncate opacity-60">
-                                    {formatDistanceToNow(new Date(n.updatedAt), { addSuffix: true })}
+                                    {noteUpdatedLabel(n.updatedAt)}
                                 </p>
                             </div>
                         </button>
@@ -1258,7 +1274,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 </Button>
 
                 <div className="hidden flex-1 items-center gap-3 text-[11px] text-muted-foreground font-medium min-[560px]:flex">
-                    <span>Updated {formatDistanceToNow(new Date(note.updatedAt), { addSuffix: true })}</span>
+                    <span>Updated {noteUpdatedLabel(note.updatedAt)}</span>
                     <span>·</span>
                     <span>{words} {words === 1 ? 'word' : 'words'}</span>
                     <span aria-live="polite" className="min-w-[3.5rem] text-muted-foreground/60">
@@ -1500,7 +1516,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 </div>
             )}
 
-            <div className="px-4 sm:px-6 pt-5 pb-1 shrink-0">
+            <div className="mx-2 sm:mx-4 px-2 pt-5 pb-1 shrink-0 rounded-xl focus-within:ring-2 focus-within:ring-ring/35">
                 <input
                     data-theme-part="inline-input"
                     value={title}
@@ -1602,7 +1618,7 @@ function NoteCard({
                     </div>
                     <div className="flex items-center gap-2 mt-1">
                         <span className="text-xs text-muted-foreground">
-                            {formatDistanceToNow(new Date(note.updatedAt), { addSuffix: true })}
+                            {noteUpdatedLabel(note.updatedAt)}
                         </span>
                         {note.wikilinks.length > 0 && (
                             <span className="text-xs text-muted-foreground/60">{note.wikilinks.length} link{note.wikilinks.length !== 1 ? 's' : ''}</span>
@@ -1769,9 +1785,14 @@ export function NotesPage() {
 
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'n' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
-                e.preventDefault(); handleCreate()
-            }
+            // Never steal Ctrl/Cmd+N inside an editor, a SELECT, or
+            // behind an open modal; a defaultPrevented event already handled.
+            if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.key !== 'n') return
+            const isEditable = (el: Element | null | undefined) =>
+                !!el && ((el as HTMLElement).tagName === 'INPUT' || (el as HTMLElement).tagName === 'TEXTAREA' || (el as HTMLElement).tagName === 'SELECT' || (el as HTMLElement).isContentEditable || !!el.closest?.('input,textarea,select,[contenteditable="true"]'))
+            if (isEditable(document.activeElement) || isEditable(e.target as Element | null)) return
+            if (document.querySelector('[role="dialog"][data-state="open"]')) return
+            e.preventDefault(); handleCreate()
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
@@ -2016,7 +2037,7 @@ export function NotesPage() {
                             value={search}
                             onChange={e => setSearch(e.target.value)}
                             placeholder="Search…"
-                            className="phone-target w-full bg-muted/30 border border-border/40 rounded-lg pl-8 pr-11 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring focus:border-primary/50"
+                            className="phone-target w-full bg-muted/30 border border-border/40 rounded-lg pl-8 pr-11 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring focus:border-primary/50 focus-visible:outline-none"
                         />
                         {search && (
                             <button data-theme-part="button" aria-label="Clear note search" onClick={() => setSearch('')} className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center text-muted-foreground/60 hover:text-muted-foreground">
@@ -2065,7 +2086,7 @@ export function NotesPage() {
                                                 <div className="flex-1 min-w-0">
                                                     <p className="text-sm font-semibold truncate text-muted-foreground">{item.note.title}</p>
                                                     <p className="text-xs text-muted-foreground/60 mt-0.5">
-                                                        Deleted {formatDistanceToNow(new Date(item.note.updatedAt), { addSuffix: true })}
+                                                        Deleted {noteUpdatedLabel(item.note.updatedAt)}
                                                     </p>
                                                 </div>
                                                 <Tooltip content="Restore note" side="left">

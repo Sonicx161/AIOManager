@@ -16,7 +16,12 @@ interface CopyButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
 const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
   ({ value, onCopied, iconSize = 14, variant = 'ghost', className, children, onClick, ...props }, ref) => {
     const [copied, setCopied] = React.useState(false)
+    const resetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
     const ariaLabel = props['aria-label'] ?? (copied ? 'Copied to clipboard' : 'Copy to clipboard')
+
+    React.useEffect(() => () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+    }, [])
 
     const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation()
@@ -26,9 +31,15 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
       try {
         const ok = await copyToClipboard(value)
         if (ok) {
+          // A repeat click restarts the window: clear the prior reset timer
+          // so copied holds until 2s after the LAST click (and never stacks).
+          if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
           setCopied(true)
           onCopied?.()
-          setTimeout(() => setCopied(false), 2000)
+          resetTimerRef.current = setTimeout(() => {
+            resetTimerRef.current = null
+            setCopied(false)
+          }, 2000)
         } else if (import.meta.env.DEV) {
           console.error('[CopyButton] Failed to copy to clipboard: no clipboard mechanism succeeded')
         }

@@ -1,6 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Suspense, useMemo, useState, useCallback, useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
 import { preloadRouteChunk } from '@/routes'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
@@ -39,6 +38,14 @@ import { useNow } from '@/hooks/use-relative-time'
 import { preloadCommandPalette } from '@/components/LazyCommandPalette'
 import { useServerRuleResidue } from '@/hooks/useServerRuleResidue'
 import { apiFetch } from '@/lib/http-client'
+import { scrollPageToTop } from '@/lib/route-scroll'
+import { MobileSheet } from '@/components/ui/mobile-sheet'
+
+// Tapping the already-active nav item scrolls back to top (native tab-bar
+// feel). Exact pathname only: a section match like /account/:id still navigates.
+function scrollTopIfExactActive(to: string, pathname: string) {
+  if (pathname === to) scrollPageToTop('smooth')
+}
 
 const PRIMARY_NAV = [
   { to: '/', icon: Users, label: 'Accounts', match: (p: string) => p === '/' || p.startsWith('/account/') },
@@ -101,6 +108,9 @@ function MobileMoreTrigger({ moreOpen, setMoreOpen, isMoreActive, controlsId, tr
 export function MobileBottomNav() {
   const location = useLocation()
   const [moreOpen, setMoreOpen] = useState(false)
+  // Tab bar stays above the sheet layer from open until the sheet's exit
+  // finishes (onExited), including the 260ms slide-down.
+  const [moreLayerOpen, setMoreLayerOpen] = useState(false)
   const isMoreActive = MORE_NAV.some(item => item.match(location.pathname))
   const isPrimaryActive = PRIMARY_NAV.some(item => item.match(location.pathname))
   const wasPrimaryActive = useRef(false)
@@ -117,13 +127,31 @@ export function MobileBottomNav() {
   // A route change always dismisses the sheet, including browser back/forward.
   useEffect(() => { setMoreOpen(false) }, [location.pathname])
 
+  // The command palette (z-50) opens underneath this sheet (z-[65]/z-[70]):
+  // close More whenever the palette opens, by Cmd+K or programmatically.
+  useEffect(() => {
+    const closeMore = () => setMoreOpen(false)
+    window.addEventListener('aioman:command-palette-open', closeMore)
+    return () => window.removeEventListener('aioman:command-palette-open', closeMore)
+  }, [])
+
   // Move focus into the sheet while it is open and hand it back to the trigger
   // on close, so keyboard users never land on the offscreen (inert) panel.
+  // Mount/visible/exit lifecycle lives in MobileSheet; this only raises the
+  // tab-bar layer until onExited reports the sheet is gone.
   useEffect(() => {
     if (moreOpen) {
       wasMoreOpen.current = true
-      const frame = requestAnimationFrame(() => sheetRef.current?.focus({ preventScroll: true }))
-      return () => cancelAnimationFrame(frame)
+      setMoreLayerOpen(true)
+      // Double-rAF: MobileSheet mounts its content one commit after `open`.
+      let innerFrame = 0
+      const outerFrame = requestAnimationFrame(() => {
+        innerFrame = requestAnimationFrame(() => sheetRef.current?.focus({ preventScroll: true }))
+      })
+      return () => {
+        cancelAnimationFrame(outerFrame)
+        if (innerFrame) cancelAnimationFrame(innerFrame)
+      }
     }
     if (!wasMoreOpen.current) return
     wasMoreOpen.current = false
@@ -183,7 +211,7 @@ export function MobileBottomNav() {
   }, [])
 
   return (
-    <div ref={barRef} data-theme-part="mobile-nav" className={`md:hidden flex-shrink-0 relative ${moreOpen ? 'z-[70]' : 'z-50'} bg-card/95 backdrop-blur-lg border-t border-border/40 flex items-center justify-around min-h-[80px] pb-[calc(env(safe-area-inset-bottom,0px)+10px)] shadow-[0_-10px_40px_hsl(var(--background)/0.8)]`}>
+    <div ref={barRef} data-theme-part="mobile-nav" className={`md:hidden flex-shrink-0 relative ${moreLayerOpen ? 'z-[70]' : 'z-50'} bg-card/95 backdrop-blur-lg border-t border-border/40 flex items-center justify-around min-h-[80px] pb-[calc(env(safe-area-inset-bottom,0px)+10px)] shadow-[0_-10px_40px_hsl(var(--background)/0.8)]`}>
       {PRIMARY_NAV.map((item) => {
         const isActive = item.match(location.pathname)
         const Icon = item.icon
@@ -194,7 +222,7 @@ export function MobileBottomNav() {
             aria-current={isActive ? 'page' : undefined}
             key={item.to}
             to={item.to}
-            onClick={() => setMoreOpen(false)}
+            onClick={() => { setMoreOpen(false); scrollTopIfExactActive(item.to, location.pathname) }}
             onPointerEnter={() => preloadRouteChunk(item.to)}
             onFocus={() => preloadRouteChunk(item.to)}
             onTouchStart={() => preloadRouteChunk(item.to)}
@@ -208,34 +236,26 @@ export function MobileBottomNav() {
       })}
       <MobileMoreTrigger moreOpen={moreOpen} setMoreOpen={setMoreOpen} isMoreActive={isMoreActive} controlsId={sheetId} triggerRef={triggerRef} />
 
-      {createPortal(
-        <>
-          {/* Above the sticky header stacking context (z-50); the tab bar raises above both only while open. */}
-          <div
-            data-theme-part="dialog-overlay"
-            data-theme-overlay=""
-            aria-hidden={!moreOpen}
-            className={`fixed inset-0 z-[60] bg-black/20 backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${moreOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
-            onClick={() => setMoreOpen(false)}
-          />
-          <div
-            ref={sheetRef}
-            id={sheetId}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={sheetTitleId}
-            inert={!moreOpen}
-            tabIndex={-1}
-            onKeyDown={handleSheetKeyDown}
-            data-theme-part="menu"
-            data-theme-overlay=""
-            className={`fixed left-0 right-0 z-[65] overflow-y-auto overscroll-contain bg-card/95 backdrop-blur-lg rounded-t-3xl border border-b-0 border-border/40 shadow-[0_-10px_40px_hsl(var(--background)/0.8)] outline-none transition-transform duration-300 ease-out motion-reduce:transition-none ${moreOpen ? 'translate-y-0' : 'translate-y-[420px]'}`}
-            style={{
-              bottom: 'var(--aioman-tabbar-height, 80px)',
-              maxHeight: 'calc(100dvh - var(--aioman-tabbar-height, 80px) - env(safe-area-inset-top, 0px))',
-            }}
-          >
-            <div className="flex items-center justify-between px-5 pt-5 pb-3">
+      {/* Above the sticky header stacking context; the tab bar (z-[70] while
+          moreLayerOpen) raises above the z-[65] sheet / z-[60] overlay. */}
+      <MobileSheet
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        onExited={() => setMoreLayerOpen(false)}
+        overlayZIndexClass="z-[60]"
+        zIndexClass="z-[65]"
+        bottomOffset="var(--aioman-tabbar-height, 80px)"
+        sheetRef={sheetRef}
+        id={sheetId}
+        ariaModal
+        ariaLabelledBy={sheetTitleId}
+        tabIndex={-1}
+        onKeyDown={handleSheetKeyDown}
+        dataThemePart="menu"
+        sheetClassName="overflow-y-auto overscroll-contain outline-none max-sm:shadow-[0_-8px_32px_hsl(0_0%_0%/0.24)]!"
+        sheetStyle={{ maxHeight: 'calc(100dvh - var(--aioman-tabbar-height, 80px) - env(safe-area-inset-top, 0px))' }}
+      >
+            <div className="flex items-center justify-between px-5 pt-3 pb-3">
                 <span id={sheetTitleId} className="text-xs font-medium uppercase text-foreground/60">More</span>
                 <Button variant="ghost" onClick={() => setMoreOpen(false)} className="phone-target phone-target-square h-10 w-10 p-1 text-muted-foreground/60 hover:text-foreground" aria-label="Close menu">
                     <X className="h-4 w-4" />
@@ -252,7 +272,7 @@ export function MobileBottomNav() {
                             aria-current={isActive ? 'page' : undefined}
                             key={item.to}
                             to={item.to}
-                            onClick={() => setMoreOpen(false)}
+                            onClick={() => { setMoreOpen(false); scrollTopIfExactActive(item.to, location.pathname) }}
                             onPointerEnter={() => preloadRouteChunk(item.to)}
                             onFocus={() => preloadRouteChunk(item.to)}
                             onTouchStart={() => preloadRouteChunk(item.to)}
@@ -271,10 +291,7 @@ export function MobileBottomNav() {
                 )
               })}
             </nav>
-          </div>
-        </>,
-        document.body
-      )}
+      </MobileSheet>
     </div>
   )
 }
@@ -859,7 +876,7 @@ export function Header() {
 
       <div data-theme-part="app-header" className={`relative z-[60] pointer-events-auto border-b border-border/40 ${isLight ? 'bg-card/92 backdrop-blur-xl' : 'glass-header backdrop-blur-xl'}`}>
         <div className="max-w-[1800px] mx-auto w-full px-4 h-12 flex items-center gap-3">
-          <Link to="/" className="flex items-center gap-2 shrink-0 text-foreground hover:opacity-90 transition-opacity" onPointerEnter={() => preloadRouteChunk('/')} onFocus={() => preloadRouteChunk('/')} onTouchStart={() => preloadRouteChunk('/')}>
+          <Link to="/" className="flex items-center gap-2 shrink-0 text-foreground hover:opacity-90 transition-opacity" onPointerEnter={() => preloadRouteChunk('/')} onFocus={() => preloadRouteChunk('/')} onTouchStart={() => preloadRouteChunk('/')} onClick={() => scrollTopIfExactActive('/', location.pathname)}>
             <BrandLogo logoUrl={logoUrl} label="" className="h-6 w-6" />
             <span className="text-[13px] font-bold tracking-tight text-foreground/90">AIOManager</span>
           </Link>
@@ -1120,7 +1137,7 @@ export function Header() {
                     ? 'border-transparent text-muted-foreground hover:bg-background/45 hover:text-foreground'
                     : 'border-transparent text-muted-foreground hover:bg-white/[0.055] hover:text-foreground')
               )}
-              onNavigate={(item) => { setVaultOpen(false); navigate(item.to) }}
+              onNavigate={(item) => { setVaultOpen(false); scrollTopIfExactActive(item.to, location.pathname); navigate(item.to) }}
               menuItemClassName="gap-2 pr-2"
               menuContentClassName="min-w-[13rem]"
               renderItem={(item, active, slot) => (
@@ -1129,7 +1146,7 @@ export function Header() {
                   data-state={active ? 'active' : 'inactive'}
                   aria-current={active ? 'page' : undefined}
                   to={item.to}
-                  onClick={() => setVaultOpen(false)}
+                  onClick={() => { setVaultOpen(false); scrollTopIfExactActive(item.to, location.pathname) }}
                   onPointerEnter={() => preloadRouteChunk(item.to)}
                   onFocus={() => preloadRouteChunk(item.to)}
                   className={cn(

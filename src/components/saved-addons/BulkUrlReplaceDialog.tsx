@@ -304,8 +304,10 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
                                         </span>
                                     )}
                                 </h4>
-                                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                                <label htmlFor="bulk-url-show-full-urls" className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                                     <Checkbox
+                                        id="bulk-url-show-full-urls"
+                                        aria-label="Show full URLs"
                                         checked={showFullUrls}
                                         onCheckedChange={(checked) => setShowFullUrls(checked === true)}
                                     />

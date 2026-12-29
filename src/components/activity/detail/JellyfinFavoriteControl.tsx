@@ -581,7 +581,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
                         onChange={e => setSearch(e.target.value)}
                         placeholder="Search accounts..."
                         aria-label="Search people"
-                        className="w-full h-8 pl-8 pr-3 text-xs bg-muted/30 border border-border/40 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30"
+                        className="w-full h-8 pl-8 pr-3 text-xs bg-muted/30 border border-border/40 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary/30 focus-visible:outline-none"
                     />
                 </div>
             </div>

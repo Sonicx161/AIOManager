@@ -10,11 +10,44 @@ function notify() {
     for (const l of listeners) l(!!deferredPrompt)
 }
 
+export const SW_UPDATE_THROTTLE_MS = 5 * 60 * 1000
+
+let lastSwUpdateCheck = 0
+let swRegistration: ServiceWorkerRegistration | null = null
+let swUpdateListenersAttached = false
+
+interface SwUpdatable {
+    update: () => Promise<unknown>
+}
+
+/** Throttled, failure-swallowed SW update check. Returns true when a check was attempted. */
+export function checkSwForUpdate(registration: SwUpdatable | null, now = Date.now(), throttleMs = SW_UPDATE_THROTTLE_MS): boolean {
+    if (!registration) return false
+    if (now - lastSwUpdateCheck < throttleMs) return false
+    lastSwUpdateCheck = now
+    try {
+        void Promise.resolve(registration.update()).catch(() => { /* non-fatal */ })
+    } catch { /* non-fatal */ }
+    return true
+}
+
 export function registerServiceWorker() {
     if (!import.meta.env.PROD) return
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    if (!swUpdateListenersAttached) {
+        swUpdateListenersAttached = true
+        // Long-lived suspended tabs only re-check the SW on navigation by
+        // default; re-check (throttled) when the tab becomes visible/focused.
+        // No controllerchange reload: stale-chunk recovery owns that path.
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) checkSwForUpdate(swRegistration)
+        })
+        window.addEventListener('focus', () => { checkSwForUpdate(swRegistration) })
+    }
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch(() => { /* non-fatal */ })
+        navigator.serviceWorker.register('/sw.js')
+            .then((registration) => { swRegistration = registration })
+            .catch(() => { /* non-fatal */ })
     })
 }
 

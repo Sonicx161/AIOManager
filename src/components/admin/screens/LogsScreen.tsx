@@ -21,7 +21,7 @@ import {
 } from '@/lib/admin-logs'
 import { toast } from '@/hooks/use-toast'
 import { copyTextToClipboard } from '@/components/ui/copy-button'
-import { getLastActivated, pickReturnFocus } from '@/components/ui/dialog-focus'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LegendNote, PaneError, PaneLoading, Panel, PanelHead, ScreenHeader, StaleNotice, TABLE_SURFACE } from '../AdminWidgets'
@@ -200,15 +200,34 @@ export function LogsScreen() {
     const [expandedSeq, setExpandedSeq] = useState<number | null>(null)
     const [errorsOpen, setErrorsOpen] = useState(true)
     const [sheetOpen, setSheetOpen] = useState(false)
+    const [isDesktop, setIsDesktop] = useState(false)
+    // Rotating to >=768px hides the md:hidden sheet content but would leave
+    // the Dialog backdrop/scroll-lock blocking the app: close it outright.
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+        const mq = window.matchMedia('(min-width: 768px)')
+        const onChange = (e: MediaQueryListEvent) => {
+            setIsDesktop(e.matches)
+            if (e.matches) setSheetOpen(false)
+        }
+        setIsDesktop(mq.matches)
+        if (mq.matches) setSheetOpen(false)
+        if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', onChange)
+            return () => mq.removeEventListener?.('change', onChange)
+        }
+        if (typeof mq.addListener === 'function') {
+            mq.addListener(onChange)
+            return () => mq.removeListener?.(onChange)
+        }
+        return undefined
+    }, [])
     const [newCount, setNewCount] = useState(0)
     const lastSeqRef = useRef(0)
     const liveRef = useRef(live)
     const atBottomRef = useRef(true)
     const scrollRef = useRef<HTMLDivElement>(null)
     const pendingJump = useRef<number | null>(null)
-    const filtersTriggerRef = useRef<HTMLButtonElement>(null)
-    const sheetRef = useRef<HTMLDivElement>(null)
-    const sheetReturnFocus = useRef<HTMLElement | null>(null)
 
     const searchQ = filters.q.trim()
     const regexError = filters.regex && searchQ ? validateLogPattern(searchQ) : null
@@ -360,53 +379,6 @@ export function LogsScreen() {
         virtualizer.scrollToIndex(index, { align: 'center' })
     }, [lines, virtualizer])
 
-    // Phone filters sheet: a modal that traps Tab, closes on Escape and returns
-    // focus to the Filters trigger on close, mirroring the ui/dialog contract.
-    useEffect(() => {
-        if (!sheetOpen) return
-        const trigger = filtersTriggerRef.current
-        sheetReturnFocus.current = pickReturnFocus(
-            [document.activeElement as HTMLElement | null, getLastActivated(), trigger],
-            el => el !== document.body && !sheetRef.current?.contains(el),
-        )
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault()
-                setSheetOpen(false)
-                return
-            }
-            if (e.key !== 'Tab') return
-            const container = sheetRef.current
-            if (!container) return
-            const focusable = Array.from(container.querySelectorAll<HTMLElement>(
-                'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-            )).filter(el => el.offsetParent !== null || el === document.activeElement)
-            if (!focusable.length) return
-            const first = focusable[0]
-            const last = focusable[focusable.length - 1]
-            // Focus parked on a non-tabbable element would otherwise Tab out of the modal.
-            if (!focusable.includes(document.activeElement as HTMLElement)) {
-                e.preventDefault()
-                ;(e.shiftKey ? last : first).focus()
-                return
-            }
-            if (e.shiftKey && document.activeElement === first) {
-                e.preventDefault()
-                last.focus()
-            } else if (!e.shiftKey && document.activeElement === last) {
-                e.preventDefault()
-                first.focus()
-            }
-        }
-        window.addEventListener('keydown', onKey, true)
-        return () => {
-            window.removeEventListener('keydown', onKey, true)
-            const target = sheetReturnFocus.current
-            if (target?.isConnected) target.focus()
-            else trigger?.focus()
-        }
-    }, [sheetOpen])
-
     const handleScroll = () => {
         const el = scrollRef.current
         if (!el) return
@@ -543,7 +515,6 @@ export function LogsScreen() {
                                 Wrap
                             </Button>
                             <Button
-                                ref={filtersTriggerRef}
                                 variant="secondary"
                                 size="sm"
                                 className="max-md:min-h-10 md:hidden"
@@ -575,7 +546,7 @@ export function LogsScreen() {
                                 aria-label="Search lines"
                                 aria-invalid={Boolean(regexError)}
                                 className={cn(
-                                    'h-10 w-full min-w-0 rounded-xl border bg-muted/30 px-3.5 text-sm text-foreground shadow-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50',
+                                    'h-10 w-full min-w-0 rounded-xl border bg-muted/30 px-3.5 text-sm text-foreground shadow-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                                     regexError ? 'border-destructive/60' : 'border-border/45',
                                 )}
                             />
@@ -720,26 +691,13 @@ export function LogsScreen() {
                             </div>
                         )}
 
-                        {sheetOpen && (
-                            <div className="fixed inset-0 z-[60] md:hidden">
-                                <div
-                                    aria-hidden
-                                    data-theme-part="dialog-overlay"
-                                    className="absolute inset-0 bg-black/50"
-                                    onClick={() => setSheetOpen(false)}
-                                />
-                                <div
-                                    ref={sheetRef}
-                                    role="dialog"
-                                    aria-modal="true"
-                                    aria-label="Filters"
-                                    className="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-3xl border border-border/50 bg-card p-4 pb-[calc(2rem+env(safe-area-inset-bottom))] shadow-2xl"
-                                >
+                        <Dialog open={sheetOpen && !isDesktop} onOpenChange={setSheetOpen}>
+                            <DialogContent hideClose className="max-h-[85vh] supports-[height:1dvh]:max-h-[85dvh] overflow-y-auto p-4 pb-[calc(2rem+env(safe-area-inset-bottom))] md:hidden">
                                     <div className="mb-4 flex items-center justify-between">
-                                        <span className="inline-flex items-center gap-2 text-sm font-semibold">
+                                        <DialogTitle className="inline-flex items-center gap-2 text-sm font-semibold">
                                             <SlidersHorizontal className="h-4 w-4" aria-hidden />
                                             Filters
-                                        </span>
+                                        </DialogTitle>
                                         <Button size="sm" className="max-md:min-h-10" onClick={() => setSheetOpen(false)} autoFocus>
                                             Done
                                         </Button>
@@ -768,9 +726,8 @@ export function LogsScreen() {
                                             <Download className="h-3.5 w-3.5" aria-hidden /> Export .ndjson
                                         </Button>
                                     </div>
-                                </div>
-                            </div>
-                        )}
+                            </DialogContent>
+                        </Dialog>
                     </>
                 )}
 

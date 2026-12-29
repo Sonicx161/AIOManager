@@ -91,6 +91,7 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
             const logMap = new Map<string, HistoryLog>()
             allLogs.forEach(l => logMap.set(l.id, l))
             const sortedLogs = Array.from(logMap.values())
+                .filter(l => Number.isFinite(l.timestamp.getTime()))
                 .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
                 .slice(0, MAX_LOGS)
 

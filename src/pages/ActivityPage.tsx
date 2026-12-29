@@ -1,4 +1,5 @@
 import { triggerSync } from '@/lib/sync-trigger'
+import { resetRouteScroll } from '@/lib/route-scroll'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { ActivityFeed } from '@/components/activity/ActivityFeed'
 import { MediaReadBanner } from '@/components/activity/MediaReadBanner'
@@ -1019,8 +1020,8 @@ export function ActivityPage() {
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
             const el = document.activeElement as HTMLElement
-            const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
-            if (e.key === '/' && !isSelecting && !isInput) {
+            const isInput = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+            if (e.key === '/' && !isSelecting && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !document.querySelector('[role="dialog"][data-state="open"]')) {
                 e.preventDefault()
                 searchInputRef.current?.focus()
             }
@@ -1034,7 +1035,8 @@ export function ActivityPage() {
 
     return (
         <div className="space-y-6 overflow-x-hidden">
-            <Tabs value={activeView} onValueChange={(v) => { setActiveView(v as 'feed' | 'foryou'); setForYouAccountId(null) }}>
+            <Tabs value={activeView} onValueChange={(v) => { setActiveView(v as 'feed' | 'foryou'); setForYouAccountId(null); resetRouteScroll() }}>
+                {!forYouAccountId && <h1 className="sr-only">Activity</h1>}
                 <TabsList>
                     <TabsTrigger value="feed" className="phone-target h-8 max-md:h-11 px-4 text-xs">
                         Activity Feed
@@ -1047,12 +1049,12 @@ export function ActivityPage() {
             {activeView === 'foryou' && (
                 <Suspense fallback={<ForYouFallback />}>
                     <div className={forYouAccountId ? 'hidden' : undefined}>
-                        <ForYouPage onAccountClick={(id: string) => setForYouAccountId(id)} active={!forYouAccountId} />
+                        <ForYouPage onAccountClick={(id: string) => { setForYouAccountId(id); resetRouteScroll() }} active={!forYouAccountId} />
                     </div>
                     {forYouAccountId && (
                         <AccountDetailPage
                             accountId={forYouAccountId}
-                            onBack={() => setForYouAccountId(null)}
+                            onBack={() => { setForYouAccountId(null); resetRouteScroll() }}
                         />
                     )}
                 </Suspense>
@@ -1069,13 +1071,21 @@ export function ActivityPage() {
                         placeholder="Search history..."
                         value={searchInput}
                         onChange={(e) => handleSearchChange(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape' && searchInput) {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                handleSearchChange('')
+                                searchInputRef.current?.focus()
+                            }
+                        }}
                         className="phone-target pl-9 pr-11 h-8 py-0 text-xs w-full"
                         data-search-focus
                     />
                     {searchInput && (
                         <button
                             data-theme-part="button"
-                            onClick={() => handleSearchChange('')}
+                            onClick={() => { handleSearchChange(''); searchInputRef.current?.focus() }}
                             className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center hover:bg-accent rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             aria-label="Clear search"
                         >

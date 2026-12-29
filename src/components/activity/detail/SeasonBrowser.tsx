@@ -327,7 +327,7 @@ export function SeasonBrowser({ seriesTmdbId, activeItem, isLight, loading, watc
                         isLight={isLight}
                     />
                 ) : (
-                    <div ref={pillsRowRef} className="scrollbar-hide -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+                    <div ref={pillsRowRef} data-horizontal-scroll="" className="scrollbar-hide -mx-1 flex gap-1.5 overflow-x-auto overscroll-contain px-1 pb-1">
                         {activeSeasons.map(s => {
                             const isActive = s.seasonNumber === selectedSeason
                             return (

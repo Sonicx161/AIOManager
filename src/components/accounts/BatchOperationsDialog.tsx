@@ -1118,7 +1118,7 @@ export function BatchOperationsDialog({
                     </div>
                   </div>
                 </div>
-                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto bg-background">
+                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto overscroll-contain bg-background">
                   {sortedSavedAddons.length === 0 ? (
                     <p className="text-sm text-muted-foreground p-8 text-center italic">
                       No saved add-ons in your library.
@@ -1507,7 +1507,7 @@ export function BatchOperationsDialog({
                   onSelectAll={() => setSelectedAddonIds(new Set(allAddons.map(i => i.addon.transportUrl)))}
                   onSelectNone={() => setSelectedAddonIds(new Set())}
                 />
-                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto bg-background">
+                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto overscroll-contain bg-background">
                   {allAddons.length === 0 ? (
                     <p className="text-sm text-muted-foreground p-8 text-center italic">No add-ons found on selected accounts.</p>
                   ) : (
@@ -1547,7 +1547,7 @@ export function BatchOperationsDialog({
                 <p className="text-xs text-muted-foreground mb-2">
                   Checks selected add-ons again and uses the newest copy available.
                 </p>
-                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto bg-background">
+                <div data-theme-part="panel" className="border rounded-md max-h-60 overflow-y-auto overscroll-contain bg-background">
                   {allAddons.length === 0 ? (
                     <p className="text-sm text-muted-foreground p-8 text-center italic">No add-ons available.</p>
                   ) : (

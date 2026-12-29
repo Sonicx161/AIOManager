@@ -139,6 +139,7 @@ function derivePbkdf2ViaWorker(
     const cleanup = () => {
       worker.removeEventListener('message', onMessage)
       worker.removeEventListener('error', onError)
+      worker.removeEventListener('messageerror', onError)
     }
     const doResolve = (value: PromiseLike<ArrayBuffer> | ArrayBuffer) => {
       if (!completed) {
@@ -171,6 +172,9 @@ function derivePbkdf2ViaWorker(
     }
     worker.addEventListener('message', onMessage)
     worker.addEventListener('error', onError)
+    // Fail fast to the main-thread fallback on an undecodable reply
+    // instead of stalling to the worker timeout.
+    worker.addEventListener('messageerror', onError)
     const request: Pbkdf2WorkerRequest = { id, password, salt, iterations, length }
     worker.postMessage(request)
     // The fallback only starts after the worker is terminated, so one request never

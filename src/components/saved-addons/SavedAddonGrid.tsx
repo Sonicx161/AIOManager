@@ -13,6 +13,7 @@ import { SavedAddonListRow } from './SavedAddonListRow'
 import type { SavedAddonDeploymentSummary } from './hooks/useSavedAddonLibraryData'
 import { appendFocusedRow, rowCount, rowKey, rowSlice, showUnassignedGroup } from './grid-window'
 import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
+import { readPageScrollTop, scrollPageTo } from '@/lib/route-scroll'
 
 interface SavedAddonGridProps {
   addons: SavedAddon[]
@@ -122,17 +123,19 @@ export function SavedAddonGrid({
   useLayoutEffect(() => {
     if (searchActiveRef.current && !hasSearch) {
       const target = savedScrollRef.current
-      requestAnimationFrame(() => window.scrollTo(0, target))
+      requestAnimationFrame(() => scrollPageTo(target, 'auto'))
     }
     searchActiveRef.current = hasSearch
   }, [hasSearch])
   useEffect(() => {
     const record = () => {
-      if (!searchActiveRef.current) savedScrollRef.current = window.scrollY
+      if (!searchActiveRef.current) savedScrollRef.current = readPageScrollTop()
     }
     record()
-    window.addEventListener('scroll', record, { passive: true })
-    return () => window.removeEventListener('scroll', record)
+    // Capture phase: #main-content scrolls on the compact shell never reach a
+    // bubble-phase window listener, but they pass through capture.
+    window.addEventListener('scroll', record, { passive: true, capture: true })
+    return () => window.removeEventListener('scroll', record, { capture: true })
   }, [])
 
   const [isWide, setIsWide] = useState(() => window.matchMedia('(min-width: 1024px)').matches)

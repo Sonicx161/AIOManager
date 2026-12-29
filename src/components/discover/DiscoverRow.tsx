@@ -1,5 +1,5 @@
 import { m } from 'framer-motion'
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DiscoverCard } from './DiscoverCard'
@@ -43,6 +43,33 @@ export function DiscoverRow({
   hasAIOStreams,
 }: DiscoverRowProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const [edges, setEdges] = useState({ left: false, right: false })
+
+  // Same edge pattern as ContentRail: 2px tolerances, live on scroll/resize
+  // and when the row's addons change; arrows disable at the boundaries.
+  useEffect(() => {
+    const row = scrollRef.current
+    if (!row) return
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const max = row.scrollWidth - row.clientWidth
+      const next = max <= 2
+        ? { left: false, right: false }
+        : { left: row.scrollLeft > 2, right: row.scrollLeft < max - 2 }
+      setEdges(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
+    }
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update) }
+    update()
+    row.addEventListener('scroll', onScroll, { passive: true })
+    const ro = new ResizeObserver(onScroll)
+    ro.observe(row)
+    return () => {
+      row.removeEventListener('scroll', onScroll)
+      if (frame) cancelAnimationFrame(frame)
+      ro.disconnect()
+    }
+  }, [addons])
 
   if (addons.length === 0) return null
 
@@ -73,8 +100,9 @@ export function DiscoverRow({
           type="button"
           data-theme-part="button"
           aria-label="Scroll left"
+          disabled={!edges.left}
           onClick={() => scroll(-1)}
-          className="absolute left-0 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/80 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-muted/60 hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex"
+          className="absolute left-0 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/80 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-muted/60 hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 sm:flex"
         >
           <ChevronLeft className="h-5 w-5" />
         </button>
@@ -82,8 +110,9 @@ export function DiscoverRow({
           type="button"
           data-theme-part="button"
           aria-label="Scroll right"
+          disabled={!edges.right}
           onClick={() => scroll(1)}
-          className="absolute right-0 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/80 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-muted/60 hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex"
+          className="absolute right-0 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/40 bg-card/80 text-foreground/80 shadow-lg backdrop-blur transition-colors hover:bg-muted/60 hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 sm:flex"
         >
           <ChevronRight className="h-5 w-5" />
         </button>

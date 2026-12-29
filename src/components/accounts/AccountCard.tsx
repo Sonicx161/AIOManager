@@ -368,7 +368,7 @@ export const AccountCard = memo(function AccountCard({
               className="
               absolute left-0 top-0 bottom-0 px-4
               flex items-center justify-center
-              cursor-grab active:cursor-grabbing
+              cursor-grab active:cursor-grabbing touch-none
               text-muted-foreground hover:text-foreground
               hover:bg-accent/50 transition-colors
               z-10
@@ -626,11 +626,11 @@ export const AccountCard = memo(function AccountCard({
       {(noteMounted || noteOpen) && (
       <Dialog open={noteOpen} onOpenChange={handleNoteClose}>
         <DialogContent
-          className="surface-dialog flex max-h-[85vh] flex-col gap-0 overflow-hidden rounded-[1.75rem] p-0 sm:max-w-xl"
+          className="surface-dialog flex max-h-[85vh] supports-[height:1dvh]:max-h-[85dvh] flex-col gap-0 overflow-y-auto overflow-x-hidden overscroll-contain rounded-[1.75rem] p-0 sm:max-w-xl"
+          dragDismiss={false}
           onMouseDown={e => e.stopPropagation()}
-          onTouchStart={e => e.stopPropagation()}
         >
-          <DialogHeader className="border-b border-border/25 px-5 py-4 pr-16">
+          <DialogHeader className="shrink-0 border-b border-border/25 px-5 py-4 pr-16">
             <div className="flex items-center gap-3">
               <div className="relative shrink-0">
                 <AccountAvatar account={account} size="md" showStatus={false} accentColor={accentColor} />
@@ -646,7 +646,7 @@ export const AccountCard = memo(function AccountCard({
 
           {noteIsEditing ? (
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-              <div data-theme-part="toolbar" className="surface-well flex items-center gap-1 rounded-2xl p-1">
+              <div data-theme-part="toolbar" className="surface-well flex shrink-0 items-center gap-1 rounded-2xl p-1">
                 <Tooltip content="Undo" side="top"><Button variant="ghost" size="icon" className={noteToolbarButtonClass} onClick={noteUndo} disabled={noteHistoryIdx === 0} aria-label="Undo"><Undo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                 <Tooltip content="Redo" side="top"><Button variant="ghost" size="icon" className={noteToolbarButtonClass} onClick={noteRedo} disabled={noteHistoryIdx >= noteHistory.length - 1} aria-label="Redo"><Redo2 className="h-3.5 w-3.5" /></Button></Tooltip>
                 <div className="mx-1 h-5 w-px bg-border/60" />
@@ -666,7 +666,7 @@ export const AccountCard = memo(function AccountCard({
                 )}
               </div>
 
-              <div data-theme-part="panel" className="surface-well min-h-0 flex-1 overflow-hidden rounded-2xl">
+              <div data-theme-part="panel" className="surface-well flex min-h-[96px] shrink-0 flex-1 flex-col overflow-hidden rounded-2xl focus-within:ring-2 focus-within:ring-ring/35">
                 <Textarea
                   ref={noteTextareaRef}
                   data-autofocus="true"
@@ -674,7 +674,7 @@ export const AccountCard = memo(function AccountCard({
                   onChange={e => handleNoteChange(e.target.value)}
                   maxLength={STICKY_NOTE_MAX_LENGTH}
                   placeholder={"Write anything...\n\n- Use bullet lists\n1. Or numbered lists\n**bold** and *italic*"}
-                  className="h-full min-h-[220px] resize-none whitespace-pre-wrap break-words border-0 bg-transparent p-4 text-sm leading-relaxed focus-visible:ring-0"
+                  className="min-h-[96px] flex-1 overflow-y-auto [@media(min-height:500px)]:min-h-[220px] resize-none whitespace-pre-wrap break-words border-0 bg-transparent p-4 text-sm leading-relaxed focus-visible:ring-0"
                   autoFocus
                   onKeyDown={e => {
                     if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); noteUndo() }
@@ -723,7 +723,7 @@ export const AccountCard = memo(function AccountCard({
                 />
               </div>
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <span className={cn(
                   'text-xs text-muted-foreground',
                   noteLimitExceeded ? 'text-destructive' : noteNearLimit && 'text-warning'

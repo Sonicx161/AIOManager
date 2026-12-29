@@ -45,7 +45,7 @@ import { registerAccountNoticeRoutes } from './admin/account-actions.js'
 
 import { traceClientBatch, traceEnabled } from './utils/trace.js'
 
-const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'sha256-VN34VPJNWWUVbM4xY2D3keH3SKndwOBBSBXDjlfA5nU=' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://www.youtube.com https://youtube.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
+const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'sha256-/IoHFeGfhbJzkkexCMOIOLSBQSF7qaaV2FIVD1GtBhE=' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://www.youtube.com https://youtube.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
 
 const fastify = Fastify({
     logger: { ...loggerConfig, formatters: logFormatters },

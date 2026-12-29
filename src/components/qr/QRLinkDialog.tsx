@@ -102,13 +102,22 @@ export function QRLinkDialog({
         let attempt = 0
         let timer: ReturnType<typeof setTimeout> | undefined
         let cancelled = false
+        let pollInFlight = false
         const intervalMs = session.pollIntervalMs ?? pollIntervalMs ?? 3000
         const pollOnce = async () => {
+            if (cancelled || pollInFlight) return
+            if (document.hidden) {
+                timer = setTimeout(pollOnce, intervalMs)
+                return
+            }
+            pollInFlight = true
             let outcome: QRPollOutcome
             try {
                 outcome = await pollRef.current(session)
             } catch {
                 outcome = 'pending'
+            } finally {
+                pollInFlight = false
             }
             if (cancelled) return
             if (outcome === 'claimed') {
@@ -122,8 +131,15 @@ export function QRLinkDialog({
             timer = setTimeout(pollOnce, nextPollDelay(attempt++, intervalMs))
         }
         timer = setTimeout(pollOnce, intervalMs)
+        const onVisibilityChange = () => {
+            if (document.hidden || cancelled || pollInFlight) return
+            if (timer !== undefined) clearTimeout(timer)
+            void pollOnce()
+        }
+        document.addEventListener('visibilitychange', onVisibilityChange)
         return () => {
             cancelled = true
+            document.removeEventListener('visibilitychange', onVisibilityChange)
             if (timer !== undefined) clearTimeout(timer)
         }
     }, [open, phase, session, pollIntervalMs, completeClaim])

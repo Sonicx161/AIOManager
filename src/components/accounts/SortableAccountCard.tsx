@@ -71,7 +71,7 @@ export const AccountReorderRow = memo(function AccountReorderRow({
             <div
                 {...dragHandleProps}
                 className={cn(
-                    'shrink-0 rounded-xl p-2 text-muted-foreground transition-colors',
+                    'shrink-0 touch-none rounded-xl p-2 text-muted-foreground transition-colors',
                     isOverlay ? 'cursor-grabbing' : 'cursor-grab hover:bg-muted/50 hover:text-foreground active:cursor-grabbing'
                 )}
                 style={{ touchAction: 'none' }}

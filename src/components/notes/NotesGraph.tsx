@@ -555,7 +555,7 @@ export function NotesGraph({ notes, onNodeClick }: NotesGraphProps) {
             </div>
             <div className="absolute bottom-4 left-4 z-10 w-64 group">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground/60" />
-                <input data-theme-part="input" aria-label="Filter graph" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Filter graph..." className="w-full bg-card border border-border/40 rounded-lg pl-8 pr-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary/50" />
+                <input data-theme-part="input" aria-label="Filter graph" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Filter graph..." className="w-full bg-card border border-border/40 rounded-lg pl-8 pr-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary/50 focus-visible:outline-none" />
             </div>
         </div>
     )

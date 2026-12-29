@@ -9,7 +9,8 @@ export function SyncIdReminder() {
     const [show, setShow] = useState(false)
 
     useEffect(() => {
-        const flag = localStorage.getItem('aiom_show_sync_id_reminder')
+        let flag: string | null = null
+        try { flag = localStorage.getItem('aiom_show_sync_id_reminder') } catch {}
         setShow((flag === 'true' || flag === auth.id) && auth.isAuthenticated && !!auth.id)
     }, [auth.isAuthenticated, auth.id])
 
@@ -21,7 +22,7 @@ export function SyncIdReminder() {
 
     const handleDismiss = () => {
         setShow(false)
-        localStorage.removeItem('aiom_show_sync_id_reminder')
+        try { localStorage.removeItem('aiom_show_sync_id_reminder') } catch {}
     }
 
 

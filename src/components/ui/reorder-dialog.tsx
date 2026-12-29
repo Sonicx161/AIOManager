@@ -61,7 +61,7 @@ export function ReorderDialog<T>({
   open,
   onOpenChange,
   contentClassName = 'max-w-2xl',
-  bodyClassName = 'min-h-0 flex-1 overflow-y-auto py-4',
+  bodyClassName = 'min-h-0 flex-1 overflow-y-auto overscroll-y-contain py-4',
   emptyMessage,
   saveErrorMessage = 'Failed to save order',
 }: ReorderDialogProps<T>) {
@@ -142,13 +142,13 @@ export function ReorderDialog<T>({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn("flex max-h-[88vh] flex-col overflow-hidden", contentClassName)}>
+      <DialogContent dragDismiss={activeId === null} className={cn("flex max-h-[88vh] flex-col overflow-hidden", contentClassName)}>
         <DialogHeader className="pr-12">
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
 
-        <div className={bodyClassName}>
+        <div data-no-sheet-drag="" className={cn(bodyClassName, 'overscroll-y-contain')}>
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -161,7 +161,7 @@ export function ReorderDialog<T>({
               items={ordered.map((item) => getId(item))}
               strategy={verticalListSortingStrategy}
             >
-              <div className="space-y-2">
+              <div data-no-sheet-drag="" className="space-y-2">
                 {ordered.length === 0 && emptyMessage && (
                   <p className="text-center text-muted-foreground py-4">{emptyMessage}</p>
                 )}
@@ -172,7 +172,7 @@ export function ReorderDialog<T>({
             </SortableContext>
             {renderOverlay &&
               createPortal(
-                <DragOverlay adjustScale={false} dropAnimation={null}>
+                <DragOverlay adjustScale={false} dropAnimation={null} zIndex={999}>
                   {activeItem ? renderOverlay(activeItem) : null}
                 </DragOverlay>,
                 document.body

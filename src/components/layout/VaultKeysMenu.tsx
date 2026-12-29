@@ -18,6 +18,7 @@ import {
   type VaultHeaderSettings,
 } from '@/lib/vault-header-keys'
 import { copyVaultKeyField, copyableFields, filterHeaderEntries, resolveRenewUrl, type CopyDeps, type VaultKeyFieldId } from '@/lib/vault-key-actions'
+import { copyToClipboard } from '@/lib/clipboard'
 import { toast } from '@/hooks/use-toast'
 import { usePhoneViewport } from '@/hooks/usePhoneViewport'
 import { useHeaderVaultRows, type HeaderEntry, type Row } from './vault-header-rows'
@@ -338,7 +339,7 @@ export function VaultKeysMenu({ onClose }: { onClose: () => void }) {
   const copyDeps = useMemo<CopyDeps>(() => ({
     getKey: id => useVaultStore.getState().keys.find(k => k.id === id),
     isLocked: () => !useAuthStore.getState().encryptionKey,
-    writeText: text => navigator.clipboard.writeText(text),
+    writeText: async text => { if (!(await copyToClipboard(text))) throw new Error('copy failed') },
     notify: toast,
     promptUnlock: unlock,
     openVault,

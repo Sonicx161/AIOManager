@@ -2,6 +2,7 @@
 const ASSETS_CACHE = 'aiomanager-assets-v1'
 const IMAGES_CACHE = 'aiomanager-images-v1'
 const MAX_IMAGE_ENTRIES = 250
+const MAX_ASSET_ENTRIES = 300
 
 async function trimCache(cache, maxEntries) {
   const keys = await cache.keys()
@@ -99,7 +100,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const cacheName = cacheNameForRequest(event.request)
   if (cacheName) {
-    const maxEntries = cacheName === IMAGES_CACHE ? MAX_IMAGE_ENTRIES : null
+    const maxEntries = cacheName === IMAGES_CACHE ? MAX_IMAGE_ENTRIES : MAX_ASSET_ENTRIES
     event.respondWith(cacheFirst(event.request, cacheName, maxEntries))
   }
 })

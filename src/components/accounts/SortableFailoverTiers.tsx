@@ -43,7 +43,8 @@ export const SortableChainTier = memo(function SortableChainTier({
                 <div
                     {...attributes}
                     {...listeners}
-                    className="shrink-0 cursor-grab active:cursor-grabbing text-foreground/60 hover:text-foreground/60 transition-colors"
+                    aria-label={`Reorder priority tier ${idx + 1}`}
+                    className="shrink-0 touch-none cursor-grab active:cursor-grabbing text-foreground/60 hover:text-foreground/60 transition-colors"
                     style={{ touchAction: 'none' }}
                 >
                     <GripVertical className="w-4 h-4" />
@@ -119,7 +120,8 @@ export const SortableDialogTier = memo(function SortableDialogTier({
                     <div
                         {...attributes}
                         {...listeners}
-                        className="shrink-0 cursor-grab active:cursor-grabbing text-foreground/40 hover:text-foreground/60 transition-colors"
+                        aria-label={`Reorder priority tier ${index + 1}`}
+                        className="shrink-0 touch-none cursor-grab active:cursor-grabbing text-foreground/40 hover:text-foreground/60 transition-colors"
                         style={{ touchAction: 'none' }}
                     >
                         <GripVertical className="w-4 h-4" />
@@ -202,7 +204,8 @@ export const SortableRuleWrapper = memo(function SortableRuleWrapper({
             {draggable && <div
                 {...attributes}
                 {...listeners}
-                className="absolute left-0 top-7 cursor-grab active:cursor-grabbing text-foreground/30 hover:text-foreground/60 transition-colors z-20 px-0.5"
+                aria-label="Reorder priority tier"
+                className="absolute left-0 top-7 touch-none cursor-grab active:cursor-grabbing text-foreground/30 hover:text-foreground/60 transition-colors z-20 px-0.5"
                 style={{ touchAction: 'none' }}
             >
                 <GripVertical className="w-4 h-4" />

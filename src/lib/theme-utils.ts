@@ -59,6 +59,47 @@ export function mergeCustomThemes(incoming: unknown[], existing: unknown[]): Cus
     return merged
 }
 
+// Sanitize a stored/synced custom-theme list at load. The boot read of
+// `aio-custom-themes` is runtime-untrusted (legacy writes, backup restores,
+// extensions): a non-array value or a `[null]` entry used to crash
+// ThemeProvider on every boot until the key was manually cleared. Non-object
+// entries and entries without a string id are dropped; survivors must carry
+// a parseThemePalette-valid palette (same bar as mergeCustomThemes on the
+// sync ingress), so corrupt palette strings never reach setProperty verbatim.
+export function sanitizeStoredCustomThemes(value: unknown): CustomTheme[] {
+    if (!Array.isArray(value)) return []
+    const clean: CustomTheme[] = []
+    for (const entry of value) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        const candidate = entry as Record<string, unknown>
+        if (typeof candidate.id !== 'string' || candidate.id === '') continue
+        const palette = parseThemePalette(candidate.palette)
+        if (!palette) continue
+        const theme: CustomTheme = {
+            ...candidate,
+            id: candidate.id,
+            label: typeof candidate.label === 'string' && candidate.label !== '' ? candidate.label : candidate.id,
+            base: VALID_BASES.includes(candidate.base as string) ? (candidate.base as string) : 'dark',
+            hue: typeof candidate.hue === 'number' && Number.isFinite(candidate.hue) ? candidate.hue : 0,
+            saturation: typeof candidate.saturation === 'number' && Number.isFinite(candidate.saturation) ? candidate.saturation : 0,
+            palette,
+        }
+        if (typeof theme.emoji !== 'string') theme.emoji = ''
+        if (typeof theme.customCss !== 'string') delete theme.customCss
+        if (theme.logoUrl !== undefined && typeof theme.logoUrl !== 'string') delete theme.logoUrl
+        if (theme.description !== undefined && typeof theme.description !== 'string') delete theme.description
+        clean.push(theme)
+    }
+    return clean
+}
+
+// A third-party theme import bearing customCss must not auto-activate —
+// its CSS runs app-wide the moment it applies. CSS-less imports keep the
+// auto-activate behavior. (Sync ingress and the editor are unchanged.)
+export function shouldActivateThemeImport(theme: { customCss?: unknown } | null | undefined): boolean {
+    return !(typeof theme?.customCss === 'string' && theme.customCss.trim() !== '')
+}
+
 export function persistCustomThemes(merged: CustomTheme[]) {
     try {
         localStorage.setItem('aio-custom-themes', JSON.stringify(merged))
