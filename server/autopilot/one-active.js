@@ -1,23 +1,5 @@
 // Shared one-active flag derivation, extracted from engine.js for testability.
-
-const _normMemo = new Map()
-function normalizeAddonUrl(url) {
-    if (!url) return ''
-    const key = String(url)
-    const hit = _normMemo.get(key)
-    if (hit !== undefined) return hit
-    let normalized = key.trim()
-    if (!/^(?:https?|stremio):\/\//i.test(normalized)) normalized = `https://${normalized}`
-    normalized = normalized.replace(/^stremio:\/\//i, 'https://')
-    normalized = normalized.replace(/^http:\/\//i, 'https://')
-    normalized = normalized.replace(/\/manifest\.json$/i, '')
-    normalized = normalized.replace(/\/+$/, '')
-    normalized = normalized.replace(/\?.*$/, '')
-    normalized = normalized.toLowerCase()
-    if (_normMemo.size > 5000) _normMemo.clear()
-    _normMemo.set(key, normalized)
-    return normalized
-}
+import { normalizeAddonUrl } from '../utils/addon-url.js'
 
 /**
  * Rewrites the chain members of `list` so exactly the addon at `activeUrl`

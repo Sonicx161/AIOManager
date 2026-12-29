@@ -27,3 +27,5 @@ export interface NotificationPayload {
 }
 
 export function resolveMessageTemplate(template: string | null | undefined, payload: NotificationPayload): string | undefined
+
+export function scrubUrls(text: unknown): string

@@ -53,3 +53,10 @@ export function resolveMessageTemplate(template, payload) {
         return value !== undefined ? value : match
     })
 }
+
+// Error/notification text can quote a URL (a transport message, a JSON
+// parse snippet, an expanded template); URLs embedded in free text scrub to
+// <url> at the webhook send boundary. Lives in this pure shared module
+// (no imports, bundled client-side) so the Rehearse preview and the server
+// send share one implementation; url-ref.js re-exports it.
+export const scrubUrls = (text) => String(text ?? '').replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '<url>')

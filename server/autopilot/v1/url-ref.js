@@ -5,4 +5,6 @@ import { normalizeAddonUrl } from '../../utils/addon-url.js'
 export const urlRef = (url, prefix = 'ad') => `${prefix}_${createHash('sha256').update(normalizeAddonUrl(url)).digest('hex').slice(0, 16)}`
 
 // Error text can quote a URL (a transport message, a JSON parse snippet); logs keep the text minus URLs.
-export const scrubUrls = (text) => String(text ?? '').replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '<url>')
+// The regex lives in the pure shared failover-decision.js so the client
+// Rehearse preview scrubs identically without pulling node:crypto into the bundle.
+export { scrubUrls } from './failover-decision.js'

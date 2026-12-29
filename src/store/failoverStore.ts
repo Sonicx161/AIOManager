@@ -99,7 +99,7 @@ interface FailoverStore {
 
     initialize: () => Promise<void>
     syncServerState: () => Promise<void>
-    setWebhook: (url: string, enabled: boolean) => Promise<void>
+    setWebhook: (url: string, enabled: boolean) => Promise<boolean>
     addRule: (accountId: string, priorityChain: string[], name?: string, cooldown_ms?: number, webhookUrl?: string, notifyEnabled?: boolean, messageTemplate?: string, customCheckUrls?: CustomCheckEntry[], ruleId?: string) => Promise<void>
     updateRule: (ruleId: string, updates: Partial<FailoverRule>) => Promise<void>
     /** Re-point a rule at a live connection (clears a stale/missing binding) and sync it. */
@@ -112,7 +112,7 @@ interface FailoverStore {
     reorderRules: (accountId: string, orderedRuleIds: string[]) => Promise<void>
     toggleRuleActive: (ruleId: string, isActive: boolean) => Promise<void>
     checkRules: () => Promise<void>
-    pullServerState: (opts?: { skipRuleSync?: boolean }) => Promise<void>
+    pullServerState: (opts?: { skipRuleSync?: boolean }) => Promise<string[]>
     pulse: () => Promise<void>
     startAutomation: () => void
     stopAutomation: () => void
@@ -811,11 +811,15 @@ const syncRulesToServerBatch = async (rules: FailoverRule[]): Promise<RuleBatchO
 
 // The global webhook lives server-side (owner-scoped, encrypted); the engine resolves
 // it at notification time for rules saved with "Use global webhook" (empty webhookUrl).
-const pushGlobalWebhookToServer = async (url: string) => {
+// This is awaited by setWebhook and reports the outcome instead of silently
+// dropping, so the UI can only show "Active" for a URL the server accepted.
+type GlobalWebhookPushResult = { ok: true } | { ok: false; message: string }
+
+const pushGlobalWebhookToServer = async (url: string): Promise<GlobalWebhookPushResult> => {
     try {
         const { useSyncStore } = await import('@/store/syncStore')
         const { auth, serverUrl } = useSyncStore.getState()
-        if (!auth.isAuthenticated) return
+        if (!auth.isAuthenticated) return { ok: false, message: 'Sign in to your AIOManager cloud account to save the webhook on the server. It has not been saved.' }
 
         const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
         const syncToken = await getSyncPasswordHeader(auth)
@@ -831,13 +835,36 @@ const pushGlobalWebhookToServer = async (url: string) => {
             },
             body: JSON.stringify({ webhookUrl: url })
         })
-        // Silent drop = UI shows Active while notifications never fire - say so.
         if (resp && !resp.ok) {
-            toast({ title: 'Global webhook not saved', description: `Server rejected the webhook (status ${resp.status}). Notifications for rules using it will not fire.`, variant: 'destructive' })
+            return { ok: false, message: `Server rejected the webhook (status ${resp.status}). Notifications for rules using it will not fire.` }
         }
+        return { ok: true }
     } catch (err) {
         if (import.meta.env.DEV) console.error('[Autopilot] Global webhook server sync failed:', err)
-        toast({ title: 'Global webhook not saved', description: 'Could not reach the server. Notifications for rules using it will not fire.', variant: 'destructive' })
+        return { ok: false, message: 'Could not reach the server. Notifications for rules using it will not fire.' }
+    }
+}
+
+// Copy for a bulk pause/resume whose server batch reported failures.
+// Null when every rule was taken by the server (nothing to reconcile/say).
+export function bulkToggleFailureToast(
+    outcome: { restored: string[]; failed: Record<string, string> },
+    total: number,
+    isActive: boolean,
+): { title: string; description: string } | null {
+    const failedCount = Object.keys(outcome.failed).length
+    if (failedCount === 0 || total === 0) return null
+    const verb = isActive ? 'resumed' : 'paused'
+    const restoredCount = outcome.restored.length
+    if (restoredCount > 0) {
+        return {
+            title: 'Some rules not updated on the server',
+            description: `${failedCount} of ${total} rules could not be ${verb} on the server and were reverted to the server state. ${restoredCount} ${restoredCount === 1 ? 'rule was' : 'rules were'} updated.`,
+        }
+    }
+    return {
+        title: 'Rules not updated on the server',
+        description: `None of the ${total} ${total === 1 ? 'rule' : 'rules'} could be ${verb} on the server. Reverted to the server state: check your connection and sign-in, then try again.`,
     }
 }
 
@@ -1250,27 +1277,31 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
     pullServerState: async (opts) => {
         const { rules } = get()
-        if (rules.length === 0 || _isPulling) return
+        if (rules.length === 0 || _isPulling) return []
         const editsAtStart = new Map(_ruleEditSeq)
         const pendingAtStart = new Set(_pendingRuleUpdates)
+        // Rule ids that actually received authoritative server state from this
+        // pull (published, not skipped for a pending or mid-pull local edit).
+        // Callers reconciling a failed write must never roll these back.
+        const confirmedIds = new Set<string>()
 
         _isPulling = true
         let fetched = false
         let missingFound = false
         const sessionAtStart = get().sessionGeneration
         try {
-            if (useAuthStore.getState().isLocked) return
+            if (useAuthStore.getState().isLocked) return []
 
             const { useSyncStore } = await import('@/store/syncStore')
             const { auth, serverUrl } = useSyncStore.getState()
-            if (!auth.isAuthenticated) return
+            if (!auth.isAuthenticated) return []
 
             const accountIds = [...new Set(rules.map(r => r.accountId))]
-            if (accountIds.length === 0) { _lastPullIncomplete = true; return }
+            if (accountIds.length === 0) { _lastPullIncomplete = true; return [] }
             const apiPath = autopilotApiPath(serverUrl)
             const sessionIsCurrent = () => get().sessionGeneration === sessionAtStart && !useAuthStore.getState().isLocked
             const respData = await fetchAutopilotStates(apiPath, auth, accountIds)
-            if (!sessionIsCurrent()) return
+            if (!sessionIsCurrent()) return []
             fetched = true
             _lastPullIncomplete = Boolean(respData.partial)
             if (!respData.partial) _lastStatePullAt = Date.now()
@@ -1350,7 +1381,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                         // would resurrect the Swap & Hide clobber one level down the stack.
                         // It can wait on a sync lock or a provider read, so it is queued and
                         // run after the server state is published instead of withholding it.
-                        if (!sessionIsCurrent()) return
+                        if (!sessionIsCurrent()) return []
                         reconcileAfterPublish.push(updatedRules[ruleIndex].id)
                     }
                 }
@@ -1377,9 +1408,19 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                     const pulled = pulledById.get(r.id)
                     if (!pulled || _pendingRuleUpdates.has(r.id) || pendingAtStart.has(r.id)) return r
                     if ((_ruleEditSeq.get(r.id) ?? 0) !== (editsAtStart.get(r.id) ?? 0)) return r
+                    if (seenRuleIds.has(r.id)) confirmedIds.add(r.id)
                     return pulled
                 })
                 await commitRules(published)
+            } else {
+                // Nothing changed object-wise, but every seen rule still received
+                // authoritative server state unless it was pending or edited
+                // since the pull began (those keep their local state below).
+                for (const id of seenRuleIds) {
+                    if (_pendingRuleUpdates.has(id) || pendingAtStart.has(id)) continue
+                    if ((_ruleEditSeq.get(id) ?? 0) !== (editsAtStart.get(id) ?? 0)) continue
+                    confirmedIds.add(id)
+                }
             }
             if (reconcileAfterPublish.length > 0) {
                 // Provider-facing work, fenced to this session and never awaited by the
@@ -1414,10 +1455,20 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
             _isPulling = false
         }
         if (missingFound) void get().autoRestoreMissingRules()
+        return [...confirmedIds]
     },
 
     setWebhook: async (url, enabled) => {
         if (import.meta.env.DEV) console.log(`[Failover] setWebhook called - Link length: ${url?.length || 0}, Enabled: ${enabled}`)
+
+        // The server copy is what actually fires, so confirm the push
+        // before committing local state as "Active". On any failure the
+        // previous local config stays untouched and the caller gets false.
+        const push = await pushGlobalWebhookToServer(enabled !== false ? url : '')
+        if (!push.ok) {
+            toast({ title: 'Global webhook not saved', description: push.message, variant: 'destructive' })
+            return false
+        }
 
         const timestamp = Date.now()
         let configToStore: WebhookConfig = { url, enabled, updatedAt: timestamp }
@@ -1439,8 +1490,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         if (import.meta.env.DEV) console.log(`[Failover] Webhook persisted to localforage at ${new Date(timestamp).toISOString()}`)
 
         triggerSync()
-
-        pushGlobalWebhookToServer(enabled !== false ? url : '').catch(e => { if (import.meta.env.DEV) console.error(e) })
+        return true
     },
 
     addRule: async (accountId, priorityChain, name, cooldown_ms, webhookUrl, notifyEnabled, messageTemplate, customCheckUrls, ruleId) => {
@@ -2270,25 +2320,104 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
     toggleAllRulesForAccount: async (accountId, isActive) => {
         const prevRules = get().rules
+        const prevById = new Map(prevRules.map(r => [r.id, r]))
         const rules = prevRules.map(r =>
             r.accountId === accountId ? { ...r, isActive } : r
         )
-        await commitRules(rules)
+        // commitRules publishes in-memory before persisting, so a localforage
+        // failure must never escape this action (bulk-toggle callers do not
+        // catch): swallow it here; the published state stands and a later
+        // successful commit/pull persists it.
+        const commitSafely = async (next: FailoverRule[]) => {
+            try {
+                await commitRules(next)
+            } catch (err) {
+                if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccount local persist failed:', err)
+            }
+        }
+        // Baseline for mid-flight edits must be captured BEFORE the persist
+        // await: commitRules publishes in-memory first, then awaits
+        // localforage, so an edit landing during that await is already newer
+        // than the optimistic flip. Anything that replaces a rule object or
+        // bumps its edit sequence after this point must never be rolled back
+        // to the snapshot.
+        const optimisticById = new Map(rules.map(r => [r.id, r]))
+        const editSeqAtOptimistic = new Map(_ruleEditSeq)
+        await commitSafely(rules)
 
-        try {
-            const accountRules = rules.filter(rule => rule.accountId === accountId)
-            await syncRulesToServerBatch(accountRules)
-        } catch (err) {
-            if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccount batch failed, reconciling:', err)
-            const preHash = JSON.stringify(get().rules.map(r => `${r.id}:${r.isActive}`))
-            await get().pullServerState()
-            const serverRules = get().rules
-            if (serverRules.length !== rules.length || JSON.stringify(serverRules.map(r => `${r.id}:${r.isActive}`)) !== preHash) {
-                await localforage.setItem(STORAGE_KEY, serverRules)
+        const accountRules = rules.filter(rule => rule.accountId === accountId)
+
+        // pullServerState no-ops without touching rules when unauthenticated,
+        // locked, already pulling, or the fetch fails (caught internally), and it
+        // can throw. It returns the ids that received authoritative server
+        // state; only failed rules outside that set, still carrying the
+        // optimistic flip and untouched since it, restore to the prevRules
+        // snapshot. A dropped batch response whose write actually committed
+        // server-side therefore keeps the pulled state instead of being
+        // reverted over it, and a rule edited mid-flight keeps its edit.
+        const reconcileFailedRules = async (failedIds: string[]) => {
+            const failed = new Set(failedIds)
+            const prePullHash = JSON.stringify(get().rules.map(r => `${r.id}:${r.isActive}`))
+            let confirmed: Set<string> | null = null
+            try {
+                const pulled = await get().pullServerState() as unknown
+                if (pulled instanceof Set) confirmed = new Set(pulled as Iterable<string>)
+                else if (Array.isArray(pulled)) confirmed = new Set(pulled as string[])
+                else if (pulled && typeof pulled === 'object' && Array.isArray((pulled as { confirmedIds?: unknown }).confirmedIds)) {
+                    confirmed = new Set((pulled as { confirmedIds: string[] }).confirmedIds)
+                }
+            } catch (err) {
+                if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccount reconcile pull failed, reverting failed rules to snapshot:', err)
+            }
+            const current = get().rules
+            const stuckFlipped = current.filter(r => {
+                if (!failed.has(r.id)) return false
+                if (confirmed?.has(r.id)) return false
+                if (r.isActive !== isActive) return false
+                if (prevById.get(r.id)?.isActive === isActive) return false
+                if ((_ruleEditSeq.get(r.id) ?? 0) !== (editSeqAtOptimistic.get(r.id) ?? 0)) return false
+                // Legacy/stub pulls return no confirmed set: a replaced rule
+                // object (published by the pull, or edited mid-flight through
+                // any path) is then the only signal it is newer than the
+                // snapshot. A pull that reports its confirmed set is trusted
+                // for exactly that distinction instead.
+                const optimistic = optimisticById.get(r.id)
+                if (confirmed === null && optimistic && r !== optimistic) return false
+                return true
+            })
+            if (stuckFlipped.length > 0) {
+                const stuck = new Set(stuckFlipped.map(r => r.id))
+                await commitSafely(current.map(r =>
+                    stuck.has(r.id) ? { ...r, isActive: prevById.get(r.id)!.isActive } : r
+                ))
+            } else if (current.length !== rules.length || JSON.stringify(current.map(r => `${r.id}:${r.isActive}`)) !== prePullHash) {
+                await commitSafely(current)
             }
         }
 
-        triggerSync()
+        try {
+            // syncRulesToServerBatch never throws for batch failures;
+            // it reports them in outcome.failed. Inspect that outcome and
+            // reconcile instead of leaving the optimistic flip in place while
+            // the server keeps running the old state.
+            const outcome = await syncRulesToServerBatch(accountRules)
+            if (Object.keys(outcome.failed).length > 0) {
+                await reconcileFailedRules(Object.keys(outcome.failed))
+                const copy = bulkToggleFailureToast(outcome, accountRules.length, isActive)
+                if (copy) toast({ ...copy, variant: 'destructive' })
+            }
+        } catch (err) {
+            if (import.meta.env.DEV) console.error('[Autopilot] toggleAllRulesForAccount batch failed, reconciling:', err)
+            await reconcileFailedRules(accountRules.map(r => r.id))
+            const copy = bulkToggleFailureToast(
+                { restored: [], failed: Object.fromEntries(accountRules.map(r => [r.id, ''])) },
+                accountRules.length,
+                isActive,
+            )
+            if (copy) toast({ ...copy, variant: 'destructive' })
+        } finally {
+            triggerSync()
+        }
     },
 
     restoreRuleActiveStates: async (accountId, snapshot) => {

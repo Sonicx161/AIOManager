@@ -12,6 +12,33 @@ import { assertAccountActive, gateCode } from '../../admin/account-state.js'
 export const guardedWebhookFetch = (url, { method = 'POST', headers, body, signal } = {}) =>
     guardedFetch(String(url), { method, headers, body, signal, redirect: 'manual', maxHops: 0, discardBody: true, connectTimeoutMs: 5000, totalTimeoutMs: 10000 })
 
+// 0/unset means the default 10 min; only a finite positive value overrides it.
+export const cooldownMsOf = (rule) => { const n = Number(rule?.cooldown_ms); return Number.isFinite(n) && n > 0 ? n : 10 * 60 * 1000 }
+
+// Webhook send boundary scrubbing: decrypted addon URLs routinely embed
+// per-user API keys in the path, so a raw URL must never reach a third-party
+// webhook. A value that is wholly an absolute URL becomes its stable urlRef
+// (same correlation id as the logs); URLs embedded in free text are scrubbed
+// to <url>. Non-URL display names pass through unchanged.
+const WHOLE_ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\/[^\s]+$/i
+const scrubValue = (value) => {
+    if (typeof value !== 'string') return value
+    const trimmed = value.trim()
+    if (WHOLE_ABSOLUTE_URL.test(trimmed)) return urlRef(trimmed, 'ad')
+    return scrubUrls(value)
+}
+
+// Code-point truncation: the trailing ellipsis counts inside the cap
+// and a surrogate pair is never split.
+const cpSlice = (value, cap) => {
+    const pts = Array.from(String(value ?? ''))
+    if (pts.length <= cap) return pts.join('')
+    if (cap <= 0) return ''
+    if (cap === 1) return '…'
+    return `${pts.slice(0, cap - 1).join('')}…`
+}
+const cpLength = (value) => Array.from(String(value ?? '')).length
+
 export function createNotify({ fastify, nowMs, fetchImpl = guardedWebhookFetch, decryptRuleField }) {
     // Returns true only when the webhook got a 2xx; refusals and failed
     // deliveries return false. outcome.dispatched records that the call reached
@@ -20,14 +47,21 @@ export function createNotify({ fastify, nowMs, fetchImpl = guardedWebhookFetch, 
     // account-state gate entirely, so it is refused instead of sent unguarded.
     const sendNotification = async (webhookUrl, payload, outcome = null) => {
         if (!webhookUrl || !webhookUrl.startsWith('http')) return false
-        if (!payload?.owner) return false
+        if (!payload?.owner) {
+            fastify.log.warn({ category: 'Autopilot' }, 'Webhook refused: missing owner')
+            return false
+        }
         if (!isSafeUrl(webhookUrl)) return false
         // Final account-state check before the enqueue: a blocked owner sends nothing.
         // Notifications already queued before a block may still deliver.
         try {
             await assertAccountActive(payload.owner)
         } catch (stateErr) {
-            if (gateCode(stateErr)) return false
+            const code = gateCode(stateErr)
+            if (code) {
+                fastify.log.warn({ category: 'Autopilot' }, `[${maskContext(payload.owner)}] Webhook refused: owner account gate ${code}`)
+                return false
+            }
             throw stateErr
         }
 
@@ -35,50 +69,65 @@ export function createNotify({ fastify, nowMs, fetchImpl = guardedWebhookFetch, 
         await enqueueProxyRequest(webhookUrl, async () => {
             try {
                 const message = resolveMessageTemplate(payload.messageTemplate, payload)
+                // Scrub after template expansion: {to}/{addon}/{from} and
+                // any inline URL in free text must not leak raw addon URLs.
+                const safeMessage = scrubValue(message)
                 let body
 
                 if (webhookUrl.includes('discord.com/api/webhooks/')) {
+                    // Discord hard caps: description 4096, field value 1024,
+                    // content 2000, and 6000 total per embed/message.
+                    const title = payload.type === 'failover' ? '⚠️ Failover Triggered' : (payload.type === 'recovery' ? '✅ Recovery' : payload.type === 'debrid_down' ? '🔑 Debrid Provider Down' : '📡 Notification')
+                    const fields = payload.type === 'debrid_down'
+                        ? [{ name: 'Provider', value: cpSlice(scrubValue(payload.provider || 'Unknown'), 1024), inline: true }]
+                        : [
+                            { name: 'Account', value: cpSlice(scrubValue(payload.accountName || payload.accountId || 'Unknown'), 1024), inline: true },
+                            { name: 'Active Addon', value: cpSlice(scrubValue(payload.activeName || 'Unknown'), 1024), inline: true }
+                        ]
+                    let description = cpSlice(safeMessage, 4096)
+                    const nonDescriptionTotal = cpLength(title) + fields.reduce((sum, f) => sum + cpLength(f.name) + cpLength(f.value), 0)
+                    if (nonDescriptionTotal + cpLength(description) > 6000) {
+                        description = cpSlice(description, Math.max(0, 6000 - nonDescriptionTotal))
+                    }
                     body = {
                         username: 'AIOManager Autopilot',
                         avatar_url: 'https://raw.githubusercontent.com/Sonicx161/AIOManager/main/public/logo.png',
-                        content: payload.discordMention || undefined,
+                        content: payload.discordMention ? cpSlice(scrubValue(String(payload.discordMention)), 2000) : undefined,
                         embeds: [{
                             color: payload.type === 'failover' ? 0xff9900 : (payload.type === 'recovery' ? 0x00cc66 : payload.type === 'debrid_down' ? 0xff3333 : 0x3b82f6),
-                            title: payload.type === 'failover' ? '⚠️ Failover Triggered' : (payload.type === 'recovery' ? '✅ Recovery' : payload.type === 'debrid_down' ? '🔑 Debrid Provider Down' : '📡 Notification'),
-                            description: message,
-                            fields: payload.type === 'debrid_down'
-                                ? [{ name: 'Provider', value: payload.provider || 'Unknown', inline: true }]
-                                : [
-                                    { name: 'Account', value: payload.accountName || payload.accountId || 'Unknown', inline: true },
-                                    { name: 'Active Addon', value: payload.activeName || 'Unknown', inline: true }
-                                ],
+                            title,
+                            description,
+                            fields,
                             timestamp: new Date(nowMs()).toISOString()
                         }]
                     }
                 } else if (webhookUrl.includes('hooks.slack.com/')) {
                     const emoji = payload.type === 'failover' ? '⚠️' : (payload.type === 'recovery' ? '✅' : payload.type === 'debrid_down' ? '🔑' : '📡')
                     body = {
-                        text: `${emoji} *AIOManager Autopilot*\n${message}`,
+                        // Same caps as Discord on the message body / field values.
+                        text: cpSlice(`${emoji} *AIOManager Autopilot*\n${safeMessage}`, 4096),
                         attachments: [{
                             color: payload.type === 'failover' ? 'warning' : (payload.type === 'recovery' ? 'good' : payload.type === 'debrid_down' ? 'danger' : '#3b82f6'),
                             fields: payload.type === 'debrid_down'
-                                ? [{ title: 'Provider', value: payload.provider || 'Unknown', short: true }]
+                                ? [{ title: 'Provider', value: cpSlice(scrubValue(payload.provider || 'Unknown'), 1024), short: true }]
                                 : [
-                                    { title: 'Account', value: payload.accountName || payload.accountId || 'Unknown', short: true },
-                                    { title: 'Active Addon', value: payload.activeName || 'Unknown', short: true }
+                                    { title: 'Account', value: cpSlice(scrubValue(payload.accountName || payload.accountId || 'Unknown'), 1024), short: true },
+                                    { title: 'Active Addon', value: cpSlice(scrubValue(payload.activeName || 'Unknown'), 1024), short: true }
                                 ],
                             footer: 'AIOManager Autopilot',
                             ts: Math.floor(nowMs() / 1000)
                         }]
                     }
                 } else {
+                    // Generic webhooks: scrub URLs but do not truncate,
+                    // unknown consumers may accept long messages.
                     body = {
                         source: 'AIOManager Autopilot',
                         type: payload.type,
-                        message,
-                        accountName: payload.accountName || payload.accountId || 'Unknown',
-                        activeName: payload.activeName || 'Unknown',
-                        provider: payload.provider || undefined,
+                        message: safeMessage,
+                        accountName: scrubValue(payload.accountName || payload.accountId || 'Unknown'),
+                        activeName: scrubValue(payload.activeName || 'Unknown'),
+                        provider: payload.provider ? scrubValue(payload.provider) : undefined,
                         timestamp: new Date(nowMs()).toISOString()
                     }
                 }
@@ -125,7 +174,7 @@ export function createNotify({ fastify, nowMs, fetchImpl = guardedWebhookFetch, 
         let sent = false
         const now = nowMs()
         const lastNotification = rule.last_notification || 0
-        const cooldownMs = rule.cooldown_ms || (10 * 60 * 1000)
+        const cooldownMs = cooldownMsOf(rule)
 
         // Per-rule "notifications off" (saved by the client, never written per cycle)
         // silences this rule even when a global webhook exists. NULL/undefined = enabled.

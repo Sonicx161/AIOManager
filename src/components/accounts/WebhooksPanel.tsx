@@ -10,30 +10,10 @@ import { toast } from "@/hooks/use-toast"
 import { apiFetch } from "@/lib/http-client"
 import { useFailoverStore } from "@/store/failoverStore"
 import type { FailoverRule } from "@/store/failoverStore"
+import { webhookUrlShapeError } from "@/components/accounts/rule-dialog-fields"
+import { testWebhook } from "@/components/accounts/webhook-test"
 
-export async function testWebhook(
-    url: string | undefined,
-    accountId: string,
-    toastFn: (opts: { title: string; description: string; variant?: 'default' | 'destructive' }) => void,
-    accountName?: string
-) {
-    if (!url) return
-    try {
-        const { useSyncStore } = await import('@/store/syncStore')
-        const { serverUrl } = useSyncStore.getState()
-        const baseUrl = serverUrl || ''
-
-        const result = await apiFetch('/autopilot/test-webhook', {
-            method: 'POST',
-            baseUrl: baseUrl.startsWith('http') ? baseUrl : undefined,
-            body: { webhookUrl: url, accountName, accountId },
-        })
-        if (!result.ok) throw new Error(result.error || `Server returned ${result.status}`)
-        toastFn({ title: 'Test Sent', description: 'Check your notification channel.' })
-    } catch (err) {
-        toastFn({ title: 'Test Failed', description: 'Invalid URL or server error.', variant: 'destructive' })
-    }
-}
+export { testWebhook } from "@/components/accounts/webhook-test"
 
 interface WebhooksPanelProps {
     accountId: string
@@ -48,6 +28,9 @@ export function WebhooksPanel({ accountId, accountName, accountRules, onEditRule
     const [webhookUrl, setWebhookUrl] = useState("")
     const [serverGlobalWebhook, setServerGlobalWebhook] = useState<{ configured: boolean; masked?: string | null } | null>(null)
     const [showWebhookConfirm, setShowWebhookConfirm] = useState(false)
+    const [webhookError, setWebhookError] = useState<string | null>(null)
+    const [savingWebhook, setSavingWebhook] = useState(false)
+    const [testingUrl, setTestingUrl] = useState<string | null>(null)
 
     useEffect(() => {
         setWebhookUrl(webhook.url)
@@ -63,20 +46,48 @@ export function WebhooksPanel({ accountId, accountName, accountRules, onEditRule
     }, [])
 
     const handleSaveWebhook = () => {
-        if (webhook.url && webhookUrl && webhook.url !== webhookUrl) {
+        const trimmedUrl = webhookUrl.trim()
+        if (webhook.url && trimmedUrl && webhook.url !== trimmedUrl) {
             setShowWebhookConfirm(true)
             return
         }
         doSaveWebhook()
     }
 
-    const doSaveWebhook = () => {
-        setWebhook(webhookUrl, !!webhookUrl)
-        setShowWebhookConfirm(false)
-        if (webhookUrl) {
-            toast({ title: 'Notifications Enabled', description: 'Discord or Slack webhook saved.' })
-        } else {
-            toast({ title: 'Notifications Disabled', description: 'Webhook removed.' })
+    // Validate shape inline, then await the store's server push; the
+    // success toast fires only when the server accepted the URL (the store
+    // toasts the destructive failure and leaves local state unchanged).
+    const doSaveWebhook = async () => {
+        const trimmedUrl = webhookUrl.trim()
+        const shapeError = webhookUrlShapeError(trimmedUrl)
+        if (shapeError) {
+            setWebhookError(shapeError)
+            setShowWebhookConfirm(false)
+            return
+        }
+        setWebhookError(null)
+        setSavingWebhook(true)
+        try {
+            const saved = await setWebhook(trimmedUrl, !!trimmedUrl)
+            setShowWebhookConfirm(false)
+            if (!saved) return
+            if (trimmedUrl) {
+                toast({ title: 'Notifications Enabled', description: 'Discord or Slack webhook saved.' })
+            } else {
+                toast({ title: 'Notifications Disabled', description: 'Webhook removed.' })
+            }
+        } finally {
+            setSavingWebhook(false)
+        }
+    }
+
+    const runWebhookTest = async (url: string | undefined) => {
+        if (!url || testingUrl) return
+        setTestingUrl(url)
+        try {
+            await testWebhook(url, accountId, toast, accountName)
+        } finally {
+            setTestingUrl(null)
         }
     }
 
@@ -107,23 +118,27 @@ export function WebhooksPanel({ accountId, accountName, accountRules, onEditRule
                 <SecretUrlInput
                     placeholder="https://discord.com/api/webhooks/... or Slack URL"
                     value={webhookUrl}
-                    onChange={(url) => setWebhookUrl(url)}
+                    onChange={(url) => { setWebhookUrl(url); if (webhookError) setWebhookError(null) }}
                     className="rounded-lg"
                     ariaLabel="Global webhook URL"
                 />
                 <div className="flex gap-2">
-                    <Button size="sm" onClick={handleSaveWebhook}>Set Webhook</Button>
+                    <Button size="sm" disabled={savingWebhook} onClick={handleSaveWebhook}>Set Webhook</Button>
                     {webhook.url && (
                         <Button
                             size="sm"
+                            disabled={testingUrl === webhook.url}
                             className="bg-muted/40 text-foreground/70 border border-border/40 hover:bg-muted/70 shadow-none"
-                            onClick={() => testWebhook(webhook.url, accountId, toast, accountName)}
+                            onClick={() => void runWebhookTest(webhook.url)}
                         >
                             Test
                         </Button>
                     )}
                 </div>
             </div>
+            {webhookError && (
+                <p role="alert" className="text-xs text-destructive">{webhookError}</p>
+            )}
             <p className="text-xs text-muted-foreground/60 pt-1">
                 Supports Discord, Slack, and generic JSON webhooks. Platform is detected automatically from the URL.
             </p>
@@ -166,8 +181,9 @@ export function WebhooksPanel({ accountId, accountName, accountRules, onEditRule
                                 </Button>
                                 <Button
                                     size="sm"
+                                    disabled={testingUrl === rule.webhookUrl}
                                     className="bg-muted/40 text-foreground/70 border border-border/40 hover:bg-muted/70 shadow-none"
-                                    onClick={() => testWebhook(rule.webhookUrl, accountId, toast, accountName)}
+                                    onClick={() => void runWebhookTest(rule.webhookUrl)}
                                 >
                                     Test
                                 </Button>
@@ -183,7 +199,7 @@ export function WebhooksPanel({ accountId, accountName, accountRules, onEditRule
             title="Replace Webhook URL?"
             description="You already have a webhook configured. Are you sure you want to replace it with this new URL?"
             confirmText="Replace Webhook"
-            onConfirm={doSaveWebhook}
+            onConfirm={() => void doSaveWebhook()}
         />
         </>
     )

@@ -1451,7 +1451,7 @@ async function backfillServerCredentialsFromRules(db) {
     if (Number(credsCount?.c || 0) !== 0) return { seeded: 0, skipped: 0 }
     const rules = await db.query(
         `SELECT DISTINCT r.account_id, r.auth_key, r.owner_sync_user FROM autopilot_rules r
-         WHERE r.auth_key IS NOT NULL AND r.owner_sync_user IS NOT NULL
+         WHERE r.auth_key IS NOT NULL AND r.owner_sync_user IS NOT NULL AND r.connection_id IS NULL
            AND (r.platform = 'stremio' OR (r.platform IS NULL AND r.connection_id IS NULL))`
     )
     const existing = db.type === 'postgres' ? 'server_credentials.' : ''

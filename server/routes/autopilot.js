@@ -137,10 +137,23 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         )
     }
 
-    async function upsertCredential(owner, accountId, accountName, encryptedAuthKey, credentialType = 'stremio', connectionId = null, conn = db, connectionGeneration = null) {
+    async function upsertCredential(owner, accountId, accountName, encryptedAuthKey, credentialType = 'stremio', connectionId = null, conn = db, connectionGeneration = null, opts = {}) {
         if (!encryptedAuthKey && !connectionId) return
         try {
-            const credId = connectionId ? `${owner}:${connectionId}` : `${owner}:${accountId}`
+            const credId = connectionId ? `${credentialType}:${accountId}:${connectionId}` : `${owner}:${accountId}`
+            if (opts.preserveExisting) {
+                const existing = await conn.get(
+                    'SELECT auth_key FROM server_credentials WHERE id = $1 AND sync_user = $2',
+                    [credId, owner]
+                )
+                if (existing?.auth_key) {
+                    let existingPlain = null
+                    let incomingPlain = null
+                    try { existingPlain = decrypt(existing.auth_key, FALLBACK_KEYS) } catch { existingPlain = null }
+                    try { incomingPlain = decrypt(encryptedAuthKey, FALLBACK_KEYS) } catch { incomingPlain = null }
+                    if (existingPlain != null && incomingPlain != null && existingPlain !== incomingPlain) return
+                }
+            }
             const now = Date.now()
             // Replay protection runs inside the caller's account write lock, through the
             // supplied conn, so a carried-forward destination is written in the same
@@ -275,7 +288,16 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         if (priorityChain.length > 500) return 'Priority chain exceeds maximum size (500)'
         if (priorityChain.some(entry => typeof entry !== 'string' || entry.length > 2048)) return 'Priority chain entries must be URLs of at most 2048 characters'
         if (typeof name === 'string' && name.length > 500) return 'Rule name exceeds maximum length (500)'
-        if (typeof webhookUrl === 'string' && webhookUrl.length > 2048) return 'Webhook URL exceeds maximum length (2048)'
+        if (typeof webhookUrl === 'string' && webhookUrl.trim().length > 2048) return 'Webhook URL exceeds maximum length (2048)'
+        // A per-rule webhook must pass the same http(s)+SSRF gate as the
+        // global webhook (global PUT below); invalid values were stored and
+        // then silently never delivered at notify time. Empty = global fallback.
+        if (webhookUrl !== undefined && webhookUrl !== null && typeof webhookUrl !== 'string') return 'Webhook URL must be http(s)'
+        if (typeof webhookUrl === 'string' && webhookUrl.trim() !== '') {
+            const trimmedWebhook = webhookUrl.trim()
+            if (!/^https?:\/\//i.test(trimmedWebhook)) return 'Webhook URL must be http(s)'
+            if (!(await isSafeUrlResolved(trimmedWebhook))) return 'Invalid webhook URL'
+        }
         if (typeof messageTemplate === 'string' && messageTemplate.length > 10000) return 'Message template exceeds maximum length (10000)'
         const chainResults = await Promise.all(priorityChain.map(isSafeAutopilotUrl))
         if (!chainResults.every(Boolean)) return 'Priority chain contains an unsafe URL'
@@ -383,7 +405,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             JSON.stringify(existingChain) === JSON.stringify(priorityChain) &&
             JSON.stringify(existingAddonList) === JSON.stringify(addonList ?? null) &&
             (existingActiveUrl || null) === (activeUrl || null) &&
-            (existingWebhookUrl || null) === (webhookUrl || null) &&
+            (existingWebhookUrl || null) === ((typeof webhookUrl === 'string' ? webhookUrl.trim() : webhookUrl) || null) &&
             (notifyEnabled == null || (existingRule.notify_enabled ?? null) === (notifyEnabled ? 1 : 0)) &&
             !!existingRule.is_active === !!is_active &&
             !!existingRule.is_automatic === !!is_automatic &&
@@ -405,7 +427,8 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         // Blocked always implies an existing row, so the INSERT VALUES never land.
         const encryptedActiveUrl = (activeUrl && !preserveEngineOwned) ? encrypt(activeUrl, PRIMARY_KEY) : null
         const encryptedAddonList = (addonList && !preserveEngineOwned) ? sealListText(JSON.stringify(addonList)) : null
-        const encryptedWebhookUrl = webhookUrl ? encrypt(webhookUrl, PRIMARY_KEY) : null
+        const normalizedWebhookUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : webhookUrl
+        const encryptedWebhookUrl = normalizedWebhookUrl ? encrypt(normalizedWebhookUrl, PRIMARY_KEY) : null
         // NULL means "no statement" (older client) and keeps the stored mode; 0 is a real per-rule off.
         const notifyEnabledCol = notifyEnabled == null ? null : (notifyEnabled ? 1 : 0)
         const customCheckNormArr = normCustomChecks(customCheckUrls)
@@ -507,7 +530,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             throw Object.assign(new Error('Rule changed while saving. Refresh and try again.'), { statusCode: 409 })
         }
         if (effectivePlatform === 'stremio' && encryptedAuthKey) {
-            await upsertCredential(resolvedOwner, accountId, name, encryptedAuthKey, 'stremio', null, conn)
+            await upsertCredential(resolvedOwner, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionId ? connectionGeneration : null)
         }
         // A rule write changes sibling membership, destination policy inputs and the live
         // collection view for this account; retire its cycle-scoped reads.
@@ -873,7 +896,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                     }
                     if (authKey && effectivePlatform === 'stremio') {
                         const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                        await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken)
+                        await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken, { preserveExisting: true })
                     }
                     if (!engineOwnedBlocked) {
                         await enforceAfterSave({ id, accountId, authKey, connectionId, platform: effectivePlatform, ownerSyncUser: existingRule.owner_sync_user || authUser, priorityChain, activeUrl, addonList, is_active, is_automatic })
@@ -987,7 +1010,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
                             }
                             if (authKey && effectivePlatform === 'stremio') {
                                 const encryptedAuthKey = encrypt(authKey, PRIMARY_KEY)
-                                await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken)
+                                await upsertCredential(existingRule.owner_sync_user || authUser, accountId, name, encryptedAuthKey, 'stremio', connectionId || null, conn, connectionGenerationToken, { preserveExisting: true })
                             }
                             if (engineOwnedBlocked) {
                                 results.push({ id, ok: false, error: STORED_STATE_UNREADABLE })
@@ -1130,13 +1153,20 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             return { error: 'Invalid webhook URL' }
         }
 
-        await sendNotification(webhookUrl, {
+        const delivered = await sendNotification(webhookUrl, {
             type: 'info',
             message: '🚀 **Connectivity Test Successful**\n\nYour AIOManager Autopilot alerts are configured correctly and active.\n\n**Environment**: High-Scale Optimization\n**Encryption**: AES-256 Verified ✅',
             accountName: accountName || 'Test Account',
             activeName: 'System Test',
             owner: authUser,
         })
+
+        // Truthful test result: a refused/failed delivery is a 502, not
+        // a success. Sub-case (SSRF/blocked owner vs transport) is not leaked.
+        if (!delivered) {
+            reply.status(502);
+            return { success: false, error: 'Webhook delivery failed' }
+        }
 
         trace('autopilot', 'test-webhook.success', { timing: Date.now() - start })
         return { success: true }

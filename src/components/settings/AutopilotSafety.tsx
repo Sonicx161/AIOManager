@@ -80,8 +80,8 @@ export function AutopilotSafety() {
             {confirm && <p className="text-sm">Resume automatic changes for enabled rules? Individually paused rules will stay off.</p>}
             <div className="flex flex-wrap gap-2">
                 {status?.paused ? confirm ? <>
-                    <Button size="sm" onClick={() => void check('resume', status.pauseId)}>Confirm resume</Button>
-                    <Button size="sm" variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
+                    <Button size="sm" disabled={busy} onClick={() => void check('resume', status.pauseId)}>Confirm resume</Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
                 </> : <Button size="sm" onClick={() => setConfirm(true)}>Resume Autopilot</Button>
                     : <Button size="sm" disabled={busy} onClick={() => void check('pause')}>Stop Autopilot</Button>}
                 {!confirm && <Button variant="outline" size="sm" disabled={busy} onClick={() => void check()}>Check status</Button>}

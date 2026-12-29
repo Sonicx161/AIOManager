@@ -96,6 +96,16 @@ export function FailoverManager({
     const firstSeenRef = useRef(new Map<string, number>())
     const isAutopilotLive = isAutopilotServerLive(lastWorkerRun, now)
 
+    const [testingWebhookUrl, setTestingWebhookUrl] = useState<string | null>(null)
+    const runWebhookTest = async (url: string | undefined, accountName?: string) => {
+        if (!url || testingWebhookUrl) return
+        setTestingWebhookUrl(url)
+        try {
+            await testWebhook(url, accountId, toast, accountName)
+        } finally {
+            setTestingWebhookUrl(null)
+        }
+    }
     const [simulatingRuleId, setSimulatingRuleId] = useState<string | null>(null)
     const [simulationResults, setSimulationResults] = useState<Record<string, { healthy: boolean; checking: boolean; error?: string; latencyMs?: number }>>({})
     const [simulatedCustomChecks, setSimulatedCustomChecks] = useState<CustomCheckEntry[]>([])
@@ -732,7 +742,7 @@ export function FailoverManager({
                                                                     {webhookDisplayUrl(rule.webhookUrl, privacyUrlLevel)}
                                                                 </p>
                                                                 <div className="flex justify-end">
-                                                                    <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" onClick={() => testWebhook(rule.webhookUrl, accountId, toast, account.name)}>
+                                                                    <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" disabled={testingWebhookUrl === rule.webhookUrl} onClick={() => void runWebhookTest(rule.webhookUrl, account.name)}>
                                                                         <Send className="h-3 w-3" />
                                                                         Send test
                                                                     </Button>
@@ -766,7 +776,7 @@ export function FailoverManager({
                                                             Simulate Check
                                                         </DropdownMenuItem>
                                                         {webhookKind === 'custom' && (
-                                                            <DropdownMenuItem className="gap-2" onClick={() => testWebhook(rule.webhookUrl, accountId, toast, account.name)}>
+                                                            <DropdownMenuItem className="gap-2" disabled={testingWebhookUrl === rule.webhookUrl} onClick={() => void runWebhookTest(rule.webhookUrl, account.name)}>
                                                                 <Send className="w-4 h-4" />
                                                                 Test webhook
                                                             </DropdownMenuItem>

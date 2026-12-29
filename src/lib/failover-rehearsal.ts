@@ -1,5 +1,5 @@
 import {
-    CHECK_INTERVAL_MS, FAILOVER_THRESHOLD, RECOVERY_THRESHOLD, TRANSITION_MESSAGES, decideTarget, resolveMessageTemplate,
+    CHECK_INTERVAL_MS, FAILOVER_THRESHOLD, RECOVERY_THRESHOLD, TRANSITION_MESSAGES, decideTarget, resolveMessageTemplate, scrubUrls,
     type DecisionMember,
 } from '../../server/autopilot/v1/failover-decision.js'
 import type { Account } from '../types/account'
@@ -146,7 +146,12 @@ interface RehearsalNotification {
     message: string
 }
 
-// Same wording and template tokens as the engine. The engine fills the name tokens with addon URLs, so this does too.
+// Same wording and template tokens as the engine, and the same
+// post-expansion scrub: the engine fills the name tokens with addon URLs and
+// then scrubs URLs embedded in the message to <url> before anything reaches a
+// webhook (notify.js scrubValue/scrubUrls via url-ref.js, re-exported from the
+// pure failover-decision.js). The preview mirrors that here so what the user
+// sees is what recipients get, secrets included in neither.
 export function rehearsalNotification({ type, template, accountName, ruleName, fromUrl, targetUrl }: {
     type: 'failover' | 'recovery'
     template?: string
@@ -155,7 +160,7 @@ export function rehearsalNotification({ type, template, accountName, ruleName, f
     fromUrl: string
     targetUrl: string
 }): RehearsalNotification {
-    const message = resolveMessageTemplate(template || null, {
+    const expanded = resolveMessageTemplate(template || null, {
         type,
         message: TRANSITION_MESSAGES[type],
         accountName,
@@ -163,5 +168,5 @@ export function rehearsalNotification({ type, template, accountName, ruleName, f
         fromName: fromUrl,
         activeName: targetUrl,
     }) || TRANSITION_MESSAGES[type]
-    return { title: `Autopilot: ${type}`, message }
+    return { title: `Autopilot: ${type}`, message: scrubUrls(expanded) }
 }

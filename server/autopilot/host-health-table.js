@@ -250,7 +250,7 @@ export function createHostHealthTable({
         if (!entry) {
             entry = {
                 key: target.key, target, baseline: null, readCycle: -Infinity, judgedCycle: -1, carry: null, cyclePing: null, state: STATE.UNKNOWN, bits: [],
-                badStreak: 0, goodStreak: 0, resolverStreak: 0, lateResult: null, steppedCycle: -1, landedCycle: -1, suppressed: 0, last: null, lastGood: null, evalCycle: -1,
+                badStreak: 0, goodStreak: 0, resolverStreak: 0, lateResult: null, steppedCycle: -1, landedCycle: -1, suppressed: 0, suspectDefers: 0, last: null, lastGood: null, evalCycle: -1,
                 evaluation: null, evalSettledCycle: -1, inflight: null, referencedAt: now(), samples: new Map(), bytes: 0,
             }
             entries.set(target.key, entry)
@@ -455,6 +455,7 @@ export function createHostHealthTable({
         if (entry.steppedCycle === at) return entry
         // Real non-failing evidence for the target refills its suppression budget.
         if (outcome === 'good') entry.suppressed = 0
+        if (outcome === 'good' || outcome === 'bad') entry.suspectDefers = 0
         entry.steppedCycle = at
         entry.judgedCycle = at
         // Every decision input is the state plus the streaks clamped at their thresholds:
@@ -478,12 +479,22 @@ export function createHostHealthTable({
         } else if (gated) {
             const k = readManifest && entry.target.kind !== 'custom' ? readsFor(entry, result) : 0
             const confirmable = result.verdict !== VERDICT.SUSPECT
+            // SUSPECT defers have their own bounded budget: past it, one ordinary bad
+            // step through stepState (never a direct state assignment) escapes the park.
+            const noteSuspectDefer = () => {
+                entry.suspectDefers = (entry.suspectDefers || 0) + 1
+                if (entry.suspectDefers > SUPPRESS_MAX) { entry.suspectDefers = 0; return true }
+                return false
+            }
             if (k > 0) {
                 const budgetMs = Math.max(Math.min(GATE_MIN_MS, gateBudgetMs), Math.min(gateBudgetMs, due - Date.now() - 100))
                 outcome = await gate(entry, result, k, budgetMs)
                 // Spaced re-reads are for SUSPECT pings whose reads said nothing; a rate-limited read on an
                 // HTTP-level DOWN is read again next cycle.
-                if (outcome === 'defer' && result.verdict === VERDICT.SUSPECT) entry.gateDeferred = true
+                if (outcome === 'defer' && result.verdict === VERDICT.SUSPECT) {
+                    entry.gateDeferred = true
+                    if (noteSuspectDefer()) outcome = 'bad'
+                }
                 // Reads that decided nothing (queued, rate limited, challenged) spend the budget for H failures;
                 // once it is spent the failure commits.
                 if (outcome === 'defer' && confirmable) {
@@ -495,7 +506,7 @@ export function createHostHealthTable({
                     outcome = 'good'
                 }
             } else if (readManifest && result.verdict === VERDICT.SUSPECT && (entry.gateDeferred || entry.state === STATE.DOWN)) {
-                outcome = 'defer'
+                outcome = noteSuspectDefer() ? 'bad' : 'defer'
             }
         }
         if (outcome === 'good' || outcome === 'bad') entry.gateDeferred = false

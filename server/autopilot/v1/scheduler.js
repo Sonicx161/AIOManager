@@ -5,6 +5,7 @@ import { scrubUrls } from './url-ref.js'
 import { CHECK_INTERVAL_MS } from './failover-decision.js'
 import { accountBlockedInSnapshot } from '../../admin/account-state.js'
 import { runInCycleGeneration } from './cycle-cache.js'
+import { cooldownMsOf } from './notify.js'
 
 export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shouldSkipRuleCheck, prefetchSiblingRows, siblingKey, processAutopilotRule, flushUpdates, AUTOPILOT_SCAN_CHUNK_SIZE, AUTOPILOT_MAX_RULES_PER_CYCLE, AUTOPILOT_CYCLE_BUDGET_MS, RULE_RECHECK_MS, AUTOPILOT_CYCLE_WATCHDOG_MS = Math.max(3 * AUTOPILOT_CYCLE_BUDGET_MS, 300000), AUTOPILOT_RULE_CONCURRENCY = 32, probeCycle = null, workerLock = null, cycleCache = null, dirtyIndex = null, dirtyContext = null, AUTOPILOT_AUDIT_MS = 900000, RULE_HEARTBEAT_MS = 300000 }) {
     const { ruleCacheGet, ruleCacheSet, ruleCacheStats } = ruleCache
@@ -56,18 +57,38 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
         serverState.isWorkerRunning = true
         const generation = ++cycleGeneration
         const live = () => generation === cycleGeneration
-        cycleTargets.clear()
-        const cycleGen = cycleCache?.begin()
-        // Warm dirty mode probes tracked targets each cycle even though no rule reads them this cycle.
-        if (dirtyIndex?.enabled() && dirtyIndex.warm()) probeCycle?.activate?.(dirtyIndex.targetKeys?.() ?? [])
-        probeCycle?.begin?.()
-        serverState.lastWorkerRun = nowMs()
-        cycleStartedAt = serverState.lastWorkerRun
+        let cycleGen
+        let probeBegun = false
+        let readToken
+        try {
+            cycleTargets.clear()
+            cycleGen = cycleCache?.begin()
+            // Warm dirty mode probes tracked targets each cycle even though no rule reads them this cycle.
+            if (dirtyIndex?.enabled() && dirtyIndex.warm()) probeCycle?.activate?.(dirtyIndex.targetKeys?.() ?? [])
+            if (probeCycle?.begin) {
+                probeCycle.begin()
+                probeBegun = true
+            }
+            serverState.lastWorkerRun = nowMs()
+            cycleStartedAt = serverState.lastWorkerRun
 
-        fastify.log.debug({ category: 'Autopilot' }, `Autonomous Engine: Starting budgeted scaling-aware scan.`)
+            fastify.log.debug({ category: 'Autopilot' }, `Autonomous Engine: Starting budgeted scaling-aware scan.`)
 
-        const readToken = ruleCache.beginRead?.()
-        cycleReadToken = readToken
+            readToken = ruleCache.beginRead?.()
+            cycleReadToken = readToken
+        } catch (err) {
+            try {
+                if (readToken !== undefined) { try { ruleCache.endRead?.(readToken) } catch { /* best effort */ } }
+                if (cycleGen !== undefined) { try { cycleCache?.end(cycleGen) } catch { /* best effort */ } }
+                if (probeBegun) { try { probeCycle?.end?.() } catch { /* best effort */ } }
+                try { cycleTargets.clear() } catch { /* best effort */ }
+                cycleReadToken = null
+            } finally {
+                cycleStartedAt = 0
+                serverState.isWorkerRunning = false
+            }
+            throw err
+        }
         const run = async () => {
         try {
             const CHUNK_SIZE = AUTOPILOT_SCAN_CHUNK_SIZE
@@ -96,14 +117,14 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                 if (Number.isFinite(ctx.retry?.nextAt)) times.push(ctx.retry.nextAt)
                 if (Number.isFinite(ctx.hold?.retryAt)) times.push(ctx.hold.retryAt)
                 const lastNotification = ctx.runtime?.lastNotification ?? rule.last_notification
-                if (lastNotification && rule.cooldown_ms) times.push(lastNotification + rule.cooldown_ms)
+                if (lastNotification) times.push(lastNotification + cooldownMsOf(rule))
                 if (!dirtyIndex.hasTargets(rule.id) || ctx.runtime?.skipReason) times.push((ctx.runtime?.lastCheck ?? rule.last_check ?? 0) + RULE_RECHECK_MS)
                 const due = times.length > 0 ? Math.max(now + 1000, Math.min(...times)) : null
                 dirtyIndex.settle(rule.id, {
                     version: rule.updated_at ?? null,
                     lastCheck: ctx.runtime?.lastCheck ?? now,
                     lastNotification,
-                    cooldownMs: rule.cooldown_ms || 0,
+                    cooldownMs: cooldownMsOf(rule),
                     due,
                 })
             }
@@ -118,7 +139,7 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                     const auditLimit = Math.min(AUTOPILOT_MAX_RULES_PER_CYCLE, Math.max(200, Math.ceil((ruleCount * CHECK_INTERVAL_MS) / AUTOPILOT_AUDIT_MS)))
                     const auditRows = await db.query(
                         `SELECT r.id, r.updated_at, r.is_active, r.is_automatic, (p.sync_user IS NOT NULL) AS paused,
-                                EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user) AS blocked
+                                EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user AND (aas.disabled_at IS NOT NULL OR aas.deleted_at IS NOT NULL)) AS blocked
                          FROM autopilot_rules r LEFT JOIN autopilot_pauses p ON p.sync_user = r.owner_sync_user
                          WHERE r.id > $1 ORDER BY r.id ASC LIMIT $2`,
                         [dirtyIndex.cursor(), auditLimit],
@@ -195,7 +216,7 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                          AND r.is_automatic = 1
                          AND r.id > $1
                          AND (COALESCE(s.last_check, r.last_check) IS NULL OR COALESCE(s.last_check, r.last_check) < $2)
-                         AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user)
+                         AND NOT EXISTS (SELECT 1 FROM account_admin_state aas WHERE aas.sync_user = r.owner_sync_user AND (aas.disabled_at IS NOT NULL OR aas.deleted_at IS NOT NULL))
                          ORDER BY r.id ASC
                          LIMIT $3`,
                         [lastId, staleCutoff, candidateLimit]

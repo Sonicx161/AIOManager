@@ -20,6 +20,7 @@ import { switchReason, platformResults, pushErrorCode } from './history-detail.j
 import { PROBE_TIMEOUT_MS } from '../health-checks.js'
 import { assertAccountActive, ownerCanWrite, accountBlockedInSnapshot, gateCode, AuthStateError, StateUnavailableError } from '../../admin/account-state.js'
 import { withStremioWriteLock } from '../../lib/stremio-write-lock.js'
+import { newHistoryId } from './history.js'
 
 // Connection health is keyed by owner; a legacy rule without one is identified by its rule id, on write and on read.
 export const ruleHealthOwner = (rule) => (typeof rule.owner_sync_user === 'string' && rule.owner_sync_user) || `rule:${rule.id}`
@@ -29,7 +30,7 @@ export function createProcessRule({
     fastify, nowMs, reconciler, decryptRuleField, runtimeState, cycleTargets, siblingChainPlans,
     memberStatus, getHealthLatency, isSubstantial, fetchManifestRaw,
     buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
-    recordFailoverHistory, notifyTransition, planCommit,
+    annotateFailoverHistory = null, notifyTransition, planCommit,
     ruleSnapshots = null, connectionRetry = null, workerFence = null, cycleCache = null, onRuleChain = null,
 }) {
     const { setRuleRuntimeState, getRuleRuntimeState, clearRuleRuntimeState } = runtimeState
@@ -40,7 +41,7 @@ export function createProcessRule({
         // (zero DB reads, zero platform writes from the write boundaries below).
         if (!(await ownerCanWrite(rule.owner_sync_user))) return false
         const [sql, params] = ownerPredicate(rule.owner_sync_user, 3)
-        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${sql} LIMIT 1`, [rule.id, rule.account_id, ...params])
+        return !!await db.get(`SELECT 1 FROM autopilot_rules WHERE id = $1 AND account_id = $2 AND is_active = 1 AND NOT EXISTS (SELECT 1 FROM autopilot_pauses p WHERE p.sync_user = autopilot_rules.owner_sync_user)${sql} AND COALESCE(updated_at, 0) = $${3 + params.length} LIMIT 1`, [rule.id, rule.account_id, ...params, rule.updated_at ?? 0])
     }
     const ensureWorkerFence = async () => {
         if (workerFence && !(await workerFence())) throw Object.assign(new Error('Autopilot worker lock is no longer held'), { code: 'worker_fence_lost' })
@@ -196,6 +197,7 @@ export function createProcessRule({
         }
         const decryptedActiveUrl = decryptRuleField(rule, 'active_url') || rule.active_url
         let transitionEffect = null
+        let historyRecord = null
 
         let chain = []
         try {
@@ -814,6 +816,26 @@ export function createProcessRule({
 
                     const reason = switchReason({ type, decision, members, activeIndex, targetIndex: normalizedChainUrls.indexOf(normalizedTarget), chain, timeoutMs: PROBE_TIMEOUT_MS })
                     const retryAt = pushedPlatforms?.some(p => !p.ok) ? connectionRetry?.get?.(rule.id)?.nextAt ?? null : null
+                    historyRecord = {
+                        id: newHistoryId(),
+                        timestamp: nowMs(),
+                        type,
+                        msg,
+                        primaryUrl,
+                        targetActiveUrl,
+                        metadata: {
+                            chain: normalizedChain,
+                            activeUrl: normalizedTarget,
+                            from: currentActiveNorm,
+                            ...(reason ? { reason } : {}),
+                            ...(pushedPlatforms ? { platforms: pushedPlatforms } : {}),
+                            ...(retryAt ? { retryAt } : {}),
+                        },
+                        latencyMs: getHealthLatency(targetActiveUrl),
+                        ruleId: rule.id,
+                        accountId: rule.account_id,
+                        ownerSyncUser: rule.owner_sync_user,
+                    }
                     transitionEffect = async () => {
                         if (accountBlockedInSnapshot(rule.owner_sync_user)) return false
                         const notified = {}
@@ -823,17 +845,13 @@ export function createProcessRule({
                         } catch (err) {
                             fastify.log.error({ category: 'Autopilot' }, `[${maskContext(rule.account_id)}] Notification failed: ${scrubUrls(err?.message || String(err))}`)
                         }
-                        await recordFailoverHistory(rule, type, msg, primaryUrl, targetActiveUrl, {
-                            chain: normalizedChain,
-                            activeUrl: normalizedTarget,
-                            from: currentActiveNorm,
-                            ...(reason ? { reason } : {}),
-                            ...(pushedPlatforms ? { platforms: pushedPlatforms } : {}),
-                            notified: notified.channel ?? null,
-                            ...(notified.channel ? { notifiedOk: notified.sent === true } : {}),
-                            ...(retryAt ? { retryAt } : {}),
-                        }, getHealthLatency(targetActiveUrl))
-                        return sent
+                        if (notified.channel && annotateFailoverHistory) {
+                            await annotateFailoverHistory(historyRecord.id, { notified: notified.channel ?? null, notifiedOk: notified.sent === true })
+                        }
+                        // Only a delivered notification may stamp last_notification
+                        // Dispatched alone would burn the cooldown on a
+                        // failed/oversize delivery and suppress the next alert.
+                        return sent && notified.sent === true
                     }
                 }
                 if (ownerBlockedAfterWrite) {
@@ -883,6 +901,7 @@ export function createProcessRule({
         if (update) {
             update.ownerSyncUser = rule.owner_sync_user
             if (transitionEffect) update.transitionEffect = transitionEffect
+            if (historyRecord) update.historyRecord = historyRecord
         }
         return update
     }

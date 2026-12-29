@@ -78,7 +78,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     })
 
     const { isSubstantial, fetchManifestRaw, areCollectionsDifferent, prepareAddonsForStremio, fetchAndRefreshManifest } = createManifests({ fastify, nowMs, fetchImpl: deps.fetch, cycleCache })
-    const { recordFailoverHistory } = createHistory({ fastify, nowMs })
+    const { recordFailoverHistory, insertFailoverHistoryTx, annotateFailoverHistory } = createHistory({ fastify, nowMs })
     const workerLock = deps.workerLock !== undefined ? deps.workerLock
         : (autopilotWorkerEnabled() && !['1', 'true', 'yes', 'on'].includes(String(globalThis.process?.env?.READ_ONLY_REPLICA || '').toLowerCase()) ? createWorkerLock({ log: fastify.log, now: nowMs }) : null)
     const workerFence = workerLock?.fence ? () => workerLock.fence() : null
@@ -107,13 +107,13 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
 
     const { sendNotification, notifyTransition } = createNotify({ fastify, nowMs, fetchImpl, decryptRuleField })
 
-    const { planCommit, flushUpdates } = createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, clearRuleRuntimeState, onTransitionError: (err, id) => fastify.log.error({ category: 'Autopilot' }, `Transition effects failed for rule ${id}: ${scrubUrls(err?.message || String(err))}`), RULE_HEARTBEAT_MS })
+    const { planCommit, flushUpdates } = createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, clearRuleRuntimeState, insertFailoverHistoryTx, onTransitionError: (err, id) => fastify.log.error({ category: 'Autopilot' }, `Transition effects failed for rule ${id}: ${scrubUrls(err?.message || String(err))}`), RULE_HEARTBEAT_MS })
     const connectionRetry = createConnectionRetry({ nowMs })
     const { processAutopilotRule: processRuleUnguarded } = createProcessRule({
         fastify, nowMs, reconciler, decryptRuleField, runtimeState, cycleTargets, siblingChainPlans,
         memberStatus, getHealthLatency, isSubstantial, fetchManifestRaw,
         buildReconciledList, writeStremioCollection, enforceConnectionOnly, syncStremioLive,
-        recordFailoverHistory, notifyTransition, planCommit,
+        recordFailoverHistory, annotateFailoverHistory, notifyTransition, planCommit,
         ruleSnapshots: { get: ruleCache.ruleSnapshotGet, set: ruleCache.ruleSnapshotSet, getList: ruleCache.ruleListGet, holdList: ruleCache.ruleListHold, releaseList: ruleCache.ruleListRelease },
         connectionRetry, workerFence, cycleCache,
         onRuleChain: ({ ruleId, accountId, chain, customUrls }) => dirtyIndex.registerRule(ruleId, { chain, customUrls, accountId }),

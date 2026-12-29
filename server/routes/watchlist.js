@@ -9,6 +9,11 @@ const HOUSEHOLD_ACCOUNT_ID = '__household__'
 // found or deleted by its full id.
 const cleanItemId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128 ? v : null
 
+// Lookup-side validator: legacy rows were stored truncated to 128 chars, so
+// DELETE / status lookups accept longer ids and fall back to the 128-char
+// prefix. POST /add keeps the 128 cap above, so no new over-length rows appear.
+const cleanItemIdLookup = (v) => typeof v === 'string' && v.length > 0 && v.length <= 1024 ? v : null
+
 export function registerWatchlistRoutes(fastify) {
     fastify.post('/api/watchlist/add', {
         bodyLimit: 4096,
@@ -34,8 +39,8 @@ export function registerWatchlistRoutes(fastify) {
         try {
             await db.run(
                 db.type === 'postgres'
-                    ? `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET item_name = EXCLUDED.item_name, poster = EXCLUDED.poster, added_at = EXCLUDED.added_at`
-                    : `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT(sync_user, account_id, item_id) DO UPDATE SET item_name = excluded.item_name, poster = excluded.poster, added_at = excluded.added_at`,
+                    ? `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET item_type = EXCLUDED.item_type, item_name = EXCLUDED.item_name, poster = EXCLUDED.poster, added_at = EXCLUDED.added_at`
+                    : `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT(sync_user, account_id, item_id) DO UPDATE SET item_type = excluded.item_type, item_name = excluded.item_name, poster = excluded.poster, added_at = excluded.added_at`,
                 [authUser, effectiveAccountId, cleanId, cleanType, cleanName, cleanPoster, now]
             )
             return { success: true }
@@ -45,20 +50,20 @@ export function registerWatchlistRoutes(fastify) {
     }))
 
     fastify.delete('/api/watchlist/remove', {
-        bodyLimit: 1024,
+        bodyLimit: 4096,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { itemId, accountId } = request.body || {}
-        const cleanId = cleanItemId(itemId)
+        const cleanId = cleanItemIdLookup(itemId)
         if (!cleanId) { reply.status(400); return { error: !itemId ? 'itemId required' : 'itemId invalid' } }
 
         const effectiveAccountId = accountId || HOUSEHOLD_ACCOUNT_ID
 
         try {
             await db.run(
-                'DELETE FROM watchlist_items WHERE sync_user = $1 AND account_id = $2 AND item_id = $3',
+                'DELETE FROM watchlist_items WHERE sync_user = $1 AND account_id = $2 AND (item_id = $3 OR item_id = substr($3, 1, 128))',
                 [authUser, effectiveAccountId, cleanId]
             )
             return { success: true }
@@ -73,13 +78,14 @@ export function registerWatchlistRoutes(fastify) {
 
         const itemId = request.query && request.query.itemId
         if (itemId !== undefined) {
-            if (!cleanItemId(itemId)) { reply.status(400); return { error: 'itemId invalid' } }
+            const cleanLookupId = cleanItemIdLookup(itemId)
+            if (!cleanLookupId) { reply.status(400); return { error: 'itemId invalid' } }
             try {
                 const rows = await db.query(
-                    'SELECT account_id FROM watchlist_items WHERE sync_user = $1 AND item_id = $2',
-                    [authUser, itemId]
+                    'SELECT account_id FROM watchlist_items WHERE sync_user = $1 AND (item_id = $2 OR item_id = substr($2, 1, 128))',
+                    [authUser, cleanLookupId]
                 )
-                return { accountIds: (rows || []).map(r => r.account_id) }
+                return { accountIds: [...new Set((rows || []).map(r => r.account_id))] }
             } catch {
                 return { accountIds: [] }
             }

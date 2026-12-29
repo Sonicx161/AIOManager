@@ -42,7 +42,7 @@ async function runFullRuleUpdateBatch(conn, updates) {
     `, params))
 }
 
-export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, onTransitionError, RULE_HEARTBEAT_MS }) {
+export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, onTransitionError, RULE_HEARTBEAT_MS, insertFailoverHistoryTx = null }) {
     // Publishes the runtime state and returns the pending write (or null when nothing is due).
     const planCommit = ({ rule, stabilization, needsSync, syncSucceeded, hasChanged, decryptedActiveUrl, targetActiveUrl, reconciledList, updatedAddonList, storedAddonListKey, shouldUpdateNotificationTime }) => {
         const previous = getRuleRuntimeState(rule.id)
@@ -112,32 +112,49 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
             : (options?.fence ?? options?.canContinue ?? (() => Promise.resolve(true)))
         const fullUpdates = dirtyUpdates.filter(u => u.type === 'full')
         const heartbeatUpdates = dirtyUpdates.filter(u => u.type === 'heartbeat')
-        const committed = fullUpdates.length > 0 ? await db.tx(async (conn) => {
-            const committedIds = new Set()
-            const dirtyRules = []
-            for (const update of fullUpdates) {
-                if (update.ruleNoop) committedIds.add(update.ruleParams[3])
-                else dirtyRules.push(update)
-            }
-            for (let i = 0; i < dirtyRules.length; i += RULE_UPDATE_CHUNK_SIZE) {
-                // Fence BEFORE each rule-update chunk: a lost lock stops chunk 2+ while
-                // the enclosing tx still commits chunk 1 atomically and `committed`
-                // below only names rows that were actually written.
-                if (!(await fence())) break
-                const rows = await runFullRuleUpdateBatch(conn, dirtyRules.slice(i, i + RULE_UPDATE_CHUNK_SIZE))
-                for (const row of rows || []) committedIds.add(row.id)
-            }
-            const committedRows = []
-            for (const update of fullUpdates) {
-                // A row the optimistic guard skipped keeps its runtime state: the next cycle
-                // retries it with the decrypt failures and check state it already had.
-                if (committedIds.has(update.ruleParams[3])) committedRows.push(update)
-            }
-            return committedRows
-        }) : []
+        // A lost fence aborts the whole rule transaction: a partial chunk must
+        // never commit alongside history or notifications for only some rows.
+        const fenceLost = () => Object.assign(new Error('Autopilot worker lock is no longer held'), { code: 'worker_fence_lost_tx_abort' })
+        let committed = []
+        try {
+            committed = fullUpdates.length > 0 ? await db.tx(async (conn) => {
+                const committedIds = new Set()
+                const dirtyRules = []
+                for (const update of fullUpdates) {
+                    if (update.ruleNoop) committedIds.add(update.ruleParams[3])
+                    else dirtyRules.push(update)
+                }
+                for (let i = 0; i < dirtyRules.length; i += RULE_UPDATE_CHUNK_SIZE) {
+                    if (!(await fence())) throw fenceLost()
+                    const rows = await runFullRuleUpdateBatch(conn, dirtyRules.slice(i, i + RULE_UPDATE_CHUNK_SIZE))
+                    for (const row of rows || []) committedIds.add(row.id)
+                }
+                const committedRows = []
+                for (const update of fullUpdates) {
+                    // A row the optimistic guard skipped keeps its runtime state: the next cycle
+                    // retries it with the decrypt failures and check state it already had.
+                    if (committedIds.has(update.ruleParams[3])) committedRows.push(update)
+                }
+                if (insertFailoverHistoryTx && committedRows.some(u => u.historyRecord)) {
+                    // Recheck ownership/generation before history: losing it here
+                    // rolls back the rule chunks too, so no stale history commits.
+                    if (!(await fence())) throw fenceLost()
+                    for (const update of committedRows) {
+                        if (update.historyRecord) await insertFailoverHistoryTx(conn, update.historyRecord)
+                    }
+                }
+                return committedRows
+            }) : []
+        } catch (err) {
+            if (err?.code === 'worker_fence_lost_tx_abort') return []
+            throw err
+        }
         if (fullUpdates.length > 0) await yieldToLoop()
         await Promise.all(committed.map(async (update) => {
             if (!update.transitionEffect) return
+            // Recheck ownership/generation immediately before post-commit
+            // effects: a stale cycle must not notify or annotate history.
+            if (!(await fence())) return
             try {
                 if (await update.transitionEffect()) {
                     const timestamp = nowMs()

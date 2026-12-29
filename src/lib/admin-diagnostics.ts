@@ -43,7 +43,9 @@ export function formatDiagnosticsText({ version, mode, runtime, environment }: D
     if (e?.timezone) lines.push(`Timezone: ${e.timezone}`)
     if (e?.container) lines.push(`Container: ${e.container}`)
     if (e?.database) lines.push(`Database: ${e.database}`)
-    if (e?.dataDir) lines.push(`Data folder: ${e.dataDir}`)
+    // The on-screen Storage panel shows the data folder to the signed-in
+    // admin, but the clipboard copy must never carry the absolute host path
+    // (it embeds the username). Deliberately omitted here.
     if (e?.build) lines.push(`Build: ${e.build}`)
     return lines.join('\n')
 }

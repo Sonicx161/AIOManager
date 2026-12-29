@@ -483,7 +483,7 @@ function AutopilotAttentionList({ rows }: { rows: readonly AutopilotAttentionRow
   )
 }
 
-function AutopilotStatusDetails({ status, activeCount, staleCount = 0, uncheckedCount = 0, errorCount = 0, notMonitoredCount = 0, safeMode = null, checkedAt, onRefresh, attention = [], pullFailed = false, pullPartial = false, workerEnabled = true, hasRules = false }: { status: AutopilotChipStatus; activeCount: number; staleCount?: number; uncheckedCount?: number; errorCount?: number; notMonitoredCount?: number; safeMode?: AutopilotSafeMode | null; checkedAt: number | null; onRefresh: () => Promise<void>; attention?: readonly AutopilotAttentionRow[]; pullFailed?: boolean; pullPartial?: boolean; workerEnabled?: boolean; hasRules?: boolean }) {
+function AutopilotStatusDetails({ status, activeCount, staleCount = 0, uncheckedCount = 0, errorCount = 0, notMonitoredCount = 0, safeMode = null, checkedAt, onRefresh, attention = [], pullFailed = false, pullPartial = false, workerEnabled = true, hasRules = false }: { status: AutopilotChipStatus; activeCount: number; staleCount?: number; uncheckedCount?: number; errorCount?: number; notMonitoredCount?: number; safeMode?: AutopilotSafeMode | null; checkedAt: number | null; onRefresh: () => Promise<unknown>; attention?: readonly AutopilotAttentionRow[]; pullFailed?: boolean; pullPartial?: boolean; workerEnabled?: boolean; hasRules?: boolean }) {
   const [busy, setBusy] = useState(false)
   const refresh = async () => {
     if (busy) return

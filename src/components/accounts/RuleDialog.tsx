@@ -119,6 +119,7 @@ export function RuleDialog({
     const [scopeDecidedRuleIds, setScopeDecidedRuleIds] = useState<string[]>([])
     const [dismissedBackupRuleIds, setDismissedBackupRuleIds] = useState<string[]>([])
     const [isSaving, setIsSaving] = useState(false)
+    const [testingWebhook, setTestingWebhook] = useState(false)
     const [webhookError, setWebhookError] = useState<string | null>(null)
     const [saveError, setSaveError] = useState<string | null>(null)
     const chainErrorRef = useRef<HTMLParagraphElement>(null)
@@ -855,8 +856,9 @@ export function RuleDialog({
                                             {ruleWebhookUrl && (
                                                 <Button
                                                     size="sm"
+                                                    disabled={testingWebhook}
                                                     className="shrink-0 bg-muted/40 text-foreground/70 border border-border/40 hover:bg-muted/70 shadow-none"
-                                                    onClick={() => testWebhook(ruleWebhookUrl.trim(), accountId, toast, accountName)}
+                                                    onClick={() => { setTestingWebhook(true); void testWebhook(ruleWebhookUrl.trim(), accountId, toast, accountName).finally(() => setTestingWebhook(false)) }}
                                                 >
                                                     Test
                                                 </Button>

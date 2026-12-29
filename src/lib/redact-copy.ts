@@ -15,6 +15,13 @@ const PERCENT_URL_RE = /https?%3A%2F%2F[^\s'"<>()]+/gi
 const URL_RE = /\b[a-z][\w+.-]*:\/\/[^\s'"<>()]+/gi
 const PROTOCOL_RELATIVE_RE = /(?<=[\s('"<>])\/\/[A-Za-z0-9.-]+\.[a-z]{2,}[^\s'"<>()]*/g
 const RELATIVE_OPAQUE_PATH_RE = /(?<=[\s('"<>])\/[A-Za-z0-9_\-=%+~]{12,}(?:\/[^\s'"<>()]*)?/g
+// Multi-segment absolute filesystem paths (/home/<user>/…, /app/…,
+// C:\Users\<user>\…, UNC shares); their first segment is short and ordinary,
+// so the opaque-path rule above never fires on them. /assets frames are held
+// out before this runs and are not filesystem roots listed here.
+const POSIX_FS_PATH_RE = /(?<![\w/])\/(?:home|Users|app|var|etc|opt|srv|root|mnt|private)\b[^\s'"<>()]*/g
+const WINDOWS_FS_PATH_RE = /(?<![\w])[a-zA-Z]:[\\/][^\s'"<>()]*/g
+const UNC_FS_PATH_RE = /\\\\[^\s'"<>()]*/g
 const QUERY_HASH_TAIL_RE = /[?#][^\s'"()]+/g
 const QUOTED_JSON_PAIR_RE = /"([^"\n]{0,48})"\s*:\s*"([^"\n]*)"/g
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
@@ -45,6 +52,9 @@ export function redactCopyText(text: string): string {
         .replace(PERCENT_URL_RE, '[url]')
         .replace(URL_RE, '[path]')
         .replace(PROTOCOL_RELATIVE_RE, '[url]')
+        .replace(POSIX_FS_PATH_RE, '[path]')
+        .replace(WINDOWS_FS_PATH_RE, '[path]')
+        .replace(UNC_FS_PATH_RE, '[path]')
         .replace(RELATIVE_OPAQUE_PATH_RE, '[path]')
         .replace(QUERY_HASH_TAIL_RE, '')
         .replace(QUOTED_JSON_PAIR_RE, (match, key: string) => (QUOTED_KEY_SENSITIVE.test(key) ? `"${key}":"***"` : match))

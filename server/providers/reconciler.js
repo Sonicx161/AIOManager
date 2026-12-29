@@ -748,7 +748,8 @@ export function createReconciler(fastify) {
             lastErrorAt: null,
             lastSync: 0,
             status: 'active',
-            skipCyclesRemaining: 0
+            skipCyclesRemaining: 0,
+            lastBackoffTick: -1
         }
     }
 
@@ -826,7 +827,8 @@ export function createReconciler(fastify) {
             lastErrorAt: null,
             lastSync: Date.now(),
             status: 'active',
-            skipCyclesRemaining: 0
+            skipCyclesRemaining: 0,
+            lastBackoffTick: -1
         })
         trace('reconciler', 'recordSuccess', { accountId, connectionId: connId })
     }
@@ -845,6 +847,7 @@ export function createReconciler(fastify) {
             lastSync: prev.lastSync,
             status,
             skipCyclesRemaining,
+            lastBackoffTick: -1,
             failedKey: isAuthError ? keyFingerprint : (prev.failedKey ?? null)
         })
         trace('reconciler', 'recordFailure', { accountId, connectionId: connId, consecutiveFailures, isAuthError, status, error: error.message || String(error) })
@@ -853,7 +856,7 @@ export function createReconciler(fastify) {
     const EXPIRED_RETRY_COOLDOWN_MS = 30 * 60 * 1000 // 30 minutes; Supabase rate-limits auth to 6 req/min per IP. Hammering it gets users banned.
     const NETWORK_ERROR_COOLDOWN_MS = 2 * 60 * 1000  // 2 minutes for transient network issues
 
-    const skipReasonFor = (accountId, connId, owner, keyFingerprint = null, stateOwner = owner) => {
+    const skipReasonFor = (accountId, connId, owner, keyFingerprint = null, stateOwner = owner, { consume = true } = {}) => {
         // A fresh client collection write means the hub is momentarily behind the platforms.
         if (hasRecentClientCollectionWrite(owner, accountId)) return 'recent-write'
         const stored = connectionState.get(stateKey(stateOwner, accountId))?.get(connId)
@@ -866,13 +869,16 @@ export function createReconciler(fastify) {
         }
         if (state.status === 'error' && state.consecutiveFailures >= BACKOFF_THRESHOLD) {
             if (state.skipCyclesRemaining > 0) {
-                setState(stateOwner, accountId, connId, { ...state, skipCyclesRemaining: state.skipCyclesRemaining - 1 })
+                if (!consume) return 'backoff'
+                const tick = syncCycleCounters.get(accountId) || 0
+                if (state.lastBackoffTick === tick) return 'backoff'
+                setState(stateOwner, accountId, connId, { ...state, skipCyclesRemaining: state.skipCyclesRemaining - 1, lastBackoffTick: tick })
                 return 'backoff'
             }
         }
         return null
     }
-    const shouldSkip = (accountId, connection) => skipReasonFor(accountId, connection.id, connection.syncUser, stremioKeyFingerprint(connection), healthOwner(connection)) !== null
+    const shouldSkip = (accountId, connection, { consume = true } = {}) => skipReasonFor(accountId, connection.id, connection.syncUser, stremioKeyFingerprint(connection), healthOwner(connection), { consume }) !== null
 
     const tickCycleCounter = (accountId) => {
         evictStaleState()
@@ -1233,7 +1239,7 @@ export function createReconciler(fastify) {
     const reconcilePlugins = async (accountId, connection, opts = {}) => {
         if (connection.platform !== 'nuvio') return
         if (!connection.enabled) return
-        if (shouldSkip(accountId, connection)) return
+        if (shouldSkip(accountId, connection, { consume: false })) return
         if (nuvioPluginsUnsupported.has(pluginKey(connection))) return
 
         const driver = await loadDriver(connection.platform, connection.credentials || {}, connection)
@@ -1290,7 +1296,7 @@ export function createReconciler(fastify) {
         const limit = Math.min(Math.max(1, Number(opts.concurrency) || 4), 8)
         return mapLimit(targets, limit, async (connection) => {
             const connId = connection.id
-            if (shouldSkip(accountId, connection)) {
+            if (shouldSkip(accountId, connection, { consume: false })) {
                 return { connectionId: connId, platform: connection.platform, skipped: 'backoff' }
             }
             try {
