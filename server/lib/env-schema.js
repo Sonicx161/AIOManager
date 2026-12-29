@@ -98,6 +98,24 @@ function optionalString(desc, extraMeta = {}) {
     }
 }
 
+// Shared AUTOPILOT_HEARTBEAT_MS parsing: unset/empty/<=0/non-finite -> default 300_000;
+// a positive value below 30_000 clamps to 30_000. Engine, tripwire and this schema all use it.
+export const AUTOPILOT_HEARTBEAT_DEFAULT_MS = 300_000
+export const AUTOPILOT_HEARTBEAT_MIN_MS = 30_000
+export const resolveHeartbeatMs = (raw) => {
+    if (raw == null || String(raw).trim() === '') return AUTOPILOT_HEARTBEAT_DEFAULT_MS
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n <= 0) return AUTOPILOT_HEARTBEAT_DEFAULT_MS
+    return Math.max(AUTOPILOT_HEARTBEAT_MIN_MS, Math.floor(n))
+}
+
+function heartbeatMs(desc) {
+    return {
+        schema: z.preprocess((raw) => resolveHeartbeatMs(raw), z.number({ error: 'must be a number' }).int({ error: 'must be a whole number' }).min(AUTOPILOT_HEARTBEAT_MIN_MS, { error: `must be >= ${AUTOPILOT_HEARTBEAT_MIN_MS}` })).describe(desc),
+        meta: { type: 'integer', default: AUTOPILOT_HEARTBEAT_DEFAULT_MS, min: AUTOPILOT_HEARTBEAT_MIN_MS, desc },
+    }
+}
+
 function stringList(def, desc, extraMeta = {}) {
     return {
         schema: z
@@ -275,6 +293,8 @@ export const FIELDS = {
         'Most health targets (app instances) Autopilot keeps state for in memory. Targets no rule referenced for 30 minutes go first, then the least recently referenced.'),
     AUTOPILOT_RULE_RECHECK_MS: int(30000, { min: 10000, clampBelowMin: true },
         'Minimum interval in ms before a rule is re-evaluated.'),
+    AUTOPILOT_HEARTBEAT_MS: heartbeatMs(
+        'Steady-rule heartbeat cadence in ms: how often a rule that needs no evaluation gets a fresh persisted last_check. Unset, empty, 0, negative or non-numeric values use the default 300000; positive values below 30000 clamp to 30000. The write tripwire derives its heartbeat allowance from this cadence (see AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR).'),
     AUTOPILOT_RULE_CACHE_MAX_BYTES: int(268435456, { min: 0, clampBelowMin: true },
         'Byte budget for caching rules stable columns (addon_list/priority_chain) in memory so the worker stops re-reading them every cycle, a big win on remote databases (e.g. Supabase). Default: 256 MB. 0 disables.'),
     AUTOPILOT_RULE_CACHE_TTL_MS: int(86400000, { min: 60000, clampBelowMin: true },
@@ -286,9 +306,9 @@ export const FIELDS = {
     AUTOPILOT_WRITE_TRIPWIRE: bool(true,
         'Last-resort Autopilot write tripwire. Counts every engine-driven write (cycles, failover commits, stats, history) to autopilot_rules, autopilot_rule_stats and failover_history over a rolling 60 minutes. User rule saves and the echo they trigger never count here; they use the per-owner budget below. Above the limits below Autopilot enters safe mode: no DB writes, Stremio/Nuvio pushes, swaps or webhooks, so every user keeps their current addons. Safe mode is in memory only and lasts until the process restarts (fix the cause, then restart). /api/health shows autopilot.safeMode while it holds. false disables the tripwire and the per-owner budget.'),
     AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR: int(0, { min: 0 },
-        'Write statements per rolling hour that trip the tripwire. 0 derives max(600, active rules x 20), where active rules are those the engine checked in the last hour. Expected v1 load: 0 rule writes per steady cycle, heartbeat stats batched 100 rows per statement, and about 3 statements per failover or recovery (measured: 500 rules failing over in one cycle and recovering wrote 6.03 per rule). 20 per rule leaves room for every rule to fail over and recover three times in the same hour. The scheduler checks a rule at most once per 60s cycle, so a loop that rewrites a rule every cycle (60 per rule per hour) trips within about 20 minutes, and a tight loop within seconds.'),
+        'Write statements per rolling hour that trip the tripwire. 0 (auto) uses two separate budgets. Heartbeat budget (pure autopilot_rule_stats timestamp writes): ceil(1h / max(AUTOPILOT_HEARTBEAT_MS, check interval)) + 1 per heartbeat rule per hour (13 per rule at the default 5m heartbeat with a 60s tick), with a floor of one allowance. Mutation budget (rule-row updates, full stats upserts and failover history): max(600, mutation rules x 20), where mutation rules are rules the engine mutated in the last hour. Keeping them separate preserves the 20-per-rule rewrite-loop protection (a fleet rewriting every rule trips on round 21) without dormant heartbeat-only rules inflating it, and lets steady heartbeats scale to large rule counts. Expected v1 load: 0 rule writes per steady cycle, heartbeat stats batched 100 rows per statement, and about 3 statements per failover or recovery (measured: 500 rules failing over in one cycle and recovering wrote 6.03 per rule). Setting this above 0 replaces the split budgets with one combined hard cap on all counted statements.'),
     AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR: int(0, { min: 0 },
-        'Parameter bytes written per rolling hour that trip the tripwire. 0 derives max(50 MB, active rules x 1 MB). A typical encrypted addon_list is about 66 KB (measured: the 500-rule outage and recovery wrote 66 MB, which a flat 50 MB cap would have tripped), so 1 MB per rule allows about 15 full rewrites per rule per hour. A loop rewriting addon_list on every rule each cycle trips in about 15 minutes even at a low statement count.'),
+        'Parameter bytes written per rolling hour that trip the tripwire. 0 (auto) uses two separate budgets. Heartbeat budget: max(50 MB, heartbeat rules x 16 KiB). Mutation budget: max(50 MB, mutation rules x 1 MB). A typical encrypted addon_list is about 66 KB (measured: the 500-rule outage and recovery wrote 66 MB, which a flat 50 MB cap would have tripped), so 1 MB per mutation rule allows about 15 full rewrites per rule per hour, while the small 16 KiB per heartbeat rule means dormant heartbeat-only rules cannot inflate mutation byte headroom. Setting this above 0 replaces the split budgets with one combined hard cap on all counted bytes.'),
     AUTOPILOT_OWNER_WRITES_PER_HOUR: int(300, { min: 1 },
         'Per-owner rolling-hour budget of Autopilot table writes from that owner\'s own rule saves and the immediate enforcement each save triggers. Above it only that owner gets HTTP 429 ("Too many Autopilot changes, try again in N minutes") until the window rolls; other users and the engine are unaffected. A save costs 1 to 2 statements, so 300 covers re-saving a 100-rule account plus its echoes with room to spare. In memory only, up to 10000 owners (least recently active dropped first, idle owners pruned after an hour).'),
     AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR: int(33554432, { min: 1 },
@@ -333,7 +353,7 @@ export const ENV_GROUPS = [
     { title: 'LOGGING', vars: ['LOG_LEVEL', 'LOG_PRETTY_PRINT'] },
     { title: 'PROXY & IMAGE CACHING', vars: ['PROXY_CONCURRENCY_LIMIT', 'AIOSTREAMS_USER_API_THROTTLE_MS', 'IMAGE_PROXY_TIMEOUT_MS', 'IMAGE_PROXY_QUEUE_LIMIT', 'IMAGE_PROXY_THROTTLE_MS', 'IMAGE_CACHE_TTL_MS', 'IMAGE_CACHE_MAX_BYTES', 'IMAGE_CACHE_MAX_ITEM_BYTES', 'CINEMETA_CACHE_MAX_ROWS', 'DATASTORE_META_BATCH_MAX', 'DATASTORE_META_BATCH_CONCURRENCY', 'DATASTORE_META_BATCH_ENTRY_TIMEOUT_MS'] },
     { title: 'ACTIVITY ENGINE (OPT-IN)', note: 'Safe defaults shown. Only relevant when you explicitly opt into server-side activity capture via ACTIVITY_ENGINE_ENABLED. Events are kept permanently so Activity can behave like Replay.', vars: ['ACTIVITY_ENGINE_ENABLED', 'ACTIVITY_SCAN_INTERVAL_MS', 'ACTIVITY_SCAN_JITTER_MS', 'ACTIVITY_INITIAL_DELAY_MS', 'ACTIVITY_CYCLE_BUDGET_MS', 'ACTIVITY_MAX_ACCOUNTS_PER_CYCLE', 'ACTIVITY_MAX_EVENTS_PER_CYCLE', 'ACTIVITY_MAX_SNAPSHOT_WRITES_PER_CYCLE', 'ACTIVITY_BATCH_SIZE', 'ACTIVITY_FETCH_TIMEOUT_MS', 'ACTIVITY_HASH_CACHE_TTL_MS', 'ACTIVITY_HASH_CACHE_MAX', 'ACTIVITY_SCAN_CONCURRENCY', 'ACTIVITY_BREAKER_THRESHOLD', 'ACTIVITY_BREAKER_BASE_MS', 'ACTIVITY_BREAKER_MAX_MS', 'ACTIVITY_META_PRECHECK', 'ACTIVITY_META_FULL_PULL_INTERVAL_MS'] },
-    { title: 'AUTOPILOT ENGINE', vars: ['AUTOPILOT_SCAN_CHUNK_SIZE', 'AUTOPILOT_MAX_RULES_PER_CYCLE', 'AUTOPILOT_CYCLE_BUDGET_MS', 'AUTOPILOT_HEALTH_CACHE_TTL_MS', 'AUTOPILOT_MANIFEST_PROBES_PER_HOST', 'AUTOPILOT_HEALTH_TARGETS_MAX', 'AUTOPILOT_RULE_CONCURRENCY', 'AUTOPILOT_RULE_RECHECK_MS', 'AUTOPILOT_RULE_CACHE_MAX_BYTES', 'AUTOPILOT_RULE_CACHE_TTL_MS', 'AUTOPILOT_SHARED_MANIFEST_CACHE', 'AUTOPILOT_SHARED_MANIFEST_DENYLIST', 'AUTOPILOT_WORKER', 'AUTOPILOT_WRITE_TRIPWIRE', 'AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR', 'AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR', 'AUTOPILOT_OWNER_WRITES_PER_HOUR', 'AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR', 'AUTOPILOT_TRIPWIRE_WEBHOOK_URL'] },
+    { title: 'AUTOPILOT ENGINE', vars: ['AUTOPILOT_SCAN_CHUNK_SIZE', 'AUTOPILOT_MAX_RULES_PER_CYCLE', 'AUTOPILOT_CYCLE_BUDGET_MS', 'AUTOPILOT_HEALTH_CACHE_TTL_MS', 'AUTOPILOT_MANIFEST_PROBES_PER_HOST', 'AUTOPILOT_HEALTH_TARGETS_MAX', 'AUTOPILOT_RULE_CONCURRENCY', 'AUTOPILOT_RULE_RECHECK_MS', 'AUTOPILOT_HEARTBEAT_MS', 'AUTOPILOT_RULE_CACHE_MAX_BYTES', 'AUTOPILOT_RULE_CACHE_TTL_MS', 'AUTOPILOT_SHARED_MANIFEST_CACHE', 'AUTOPILOT_SHARED_MANIFEST_DENYLIST', 'AUTOPILOT_WORKER', 'AUTOPILOT_WRITE_TRIPWIRE', 'AUTOPILOT_WRITE_TRIPWIRE_PER_HOUR', 'AUTOPILOT_WRITE_TRIPWIRE_BYTES_PER_HOUR', 'AUTOPILOT_OWNER_WRITES_PER_HOUR', 'AUTOPILOT_OWNER_ADDON_LIST_BYTES_PER_HOUR', 'AUTOPILOT_TRIPWIRE_WEBHOOK_URL'] },
     { title: 'SYNC DELIVERY', note: 'Server side of the automatic sync delivery. Client builds mirror these with VITE_ prefixed names.', vars: ['HILLCLIMB_WATCH_SECTIONS', 'HILLCLIMB_RETAINED_WATCH', 'HILLCLIMB_PRIMARY_PUBLISH', 'HILLCLIMB_DIRECT_NOTE', 'HILLCLIMB_RETAINED_REPLY', 'HILLCLIMB_AUTO_SYNC', 'HILLCLIMB_CHANGE_MAX_WAITERS'] },
     { title: 'INTERNAL / DEBUG', note: 'AIOMAN_DEBUG_READS is an operator opt-in for local profiling; the rest are internal.', vars: ['SQLITE_DB_PATH', 'AIOMAN_TRACE', 'AIOMAN_DEBUG_READS', 'AIOMAN_DEBUG_READS_FILE'] },
 ]

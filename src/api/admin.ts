@@ -277,7 +277,28 @@ export interface AutopilotRaw {
         enabled: boolean
         statementsLastHour: number
         bytesLastHour: number
-        limits: { statements: number; bytes: number } | null
+        heartbeatRowsLastHour?: number
+        mutationRowsLastHour?: number
+        heartbeatBytesLastHour?: number
+        mutationBytesLastHour?: number
+        limits: {
+            statements: number
+            bytes: number
+            heartbeatStatements?: number
+            mutationStatements?: number
+            heartbeatBytes?: number
+            mutationBytes?: number
+        } | null
+        utilization?: {
+            statementsPct?: number
+            bytesPct?: number
+            heartbeatStatementsPct?: number
+            mutationStatementsPct?: number
+            heartbeatBytesPct?: number
+            mutationBytesPct?: number
+        } | null
+        statementsPct?: number
+        bytesPct?: number
         activeRules: number
         safeMode: { since: number; reason: string } | null
     }
@@ -1184,8 +1205,16 @@ const mappers = {
     autopilot(raw: AutopilotRaw): AutopilotInfo {
         const total = raw.rules.total || 1
         const limits = raw.tripwire.limits
-        const stmtPct = limits?.statements ? Math.min(100, Math.round((raw.tripwire.statementsLastHour / limits.statements) * 100)) : 0
-        const bytesPct = limits?.bytes ? Math.min(100, Math.round((raw.tripwire.bytesLastHour / limits.bytes) * 100)) : 0
+        // Server-computed utilization takes the highest active budget (heartbeat vs mutation);
+        // the fallback likewise compares each kind only against its own limit (capped at 100).
+        const fallbackStmtPct = limits?.heartbeatStatements && limits?.mutationStatements && raw.tripwire.heartbeatRowsLastHour != null && raw.tripwire.mutationRowsLastHour != null
+            ? Math.max((raw.tripwire.heartbeatRowsLastHour / limits.heartbeatStatements) * 100, (raw.tripwire.mutationRowsLastHour / limits.mutationStatements) * 100)
+            : limits?.statements ? (raw.tripwire.statementsLastHour / limits.statements) * 100 : 0
+        const fallbackBytesPct = limits?.heartbeatBytes && limits?.mutationBytes && raw.tripwire.heartbeatBytesLastHour != null && raw.tripwire.mutationBytesLastHour != null
+            ? Math.max((raw.tripwire.heartbeatBytesLastHour / limits.heartbeatBytes) * 100, (raw.tripwire.mutationBytesLastHour / limits.mutationBytes) * 100)
+            : limits?.bytes ? (raw.tripwire.bytesLastHour / limits.bytes) * 100 : 0
+        const stmtPct = Math.min(100, Math.round(raw.tripwire.utilization?.statementsPct ?? raw.tripwire.statementsPct ?? fallbackStmtPct))
+        const bytesPct = Math.min(100, Math.round(raw.tripwire.utilization?.bytesPct ?? raw.tripwire.bytesPct ?? fallbackBytesPct))
         return {
             worker: {
                 running: raw.worker.running,
@@ -1214,8 +1243,8 @@ const mappers = {
                 safeModeReason: raw.tripwire.safeMode?.reason ?? null,
                 statementsPct: stmtPct,
                 bytesPct,
-                statementsLabel: limits ? `${formatCount(raw.tripwire.statementsLastHour)} of ${formatCount(limits.statements)} statements` : 'no limit set',
-                bytesLabel: limits ? `${formatBytes(raw.tripwire.bytesLastHour)} of ${formatBytes(limits.bytes)}` : 'no limit set',
+                statementsLabel: limits ? `${formatCount(raw.tripwire.statementsLastHour)} statements in the last hour` : 'no limit set',
+                bytesLabel: limits ? `${formatBytes(raw.tripwire.bytesLastHour)} in the last hour` : 'no limit set',
                 note: 'Counts every engine-driven write over a rolling hour, in memory only. Above the budget Autopilot enters safe mode: no DB writes, no pushes, no swaps, no webhooks, until restart.',
             },
             healthCacheEntries: raw.caches?.health?.entries ?? null,

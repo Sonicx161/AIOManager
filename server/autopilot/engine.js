@@ -20,6 +20,7 @@ import { createConnectionRetry } from './v1/connection-retry.js'
 import { createCycleCache } from './v1/cycle-cache.js'
 import { scrubUrls } from './v1/url-ref.js'
 import { autopilotTripwire, guardFetch, guardProvider } from './write-tripwire.js'
+import { resolveHeartbeatMs } from '../lib/env-schema.js'
 
 export { stableStringify, addonListChanged } from './v1/commit.js'
 export { RULE_SKIP_REASONS, evaluateRuleSkip, resolveRuleSkipReason } from './v1/failover-evaluate.js'
@@ -50,7 +51,7 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
     const AUTOPILOT_RULE_CONCURRENCY = envMs('AUTOPILOT_RULE_CONCURRENCY', 32, 1)
     const RULE_RECHECK_MS = envMs('AUTOPILOT_RULE_RECHECK_MS', 30000, 10000)
     // Steady-rule heartbeat cadence; keeps persisted last_check fresh well under the client's 15-min staleness threshold
-    const RULE_HEARTBEAT_MS = envMs('AUTOPILOT_HEARTBEAT_MS', 300000, 30_000)
+    const RULE_HEARTBEAT_MS = resolveHeartbeatMs(globalThis.process?.env?.AUTOPILOT_HEARTBEAT_MS)
     // Rotating audit: every rule is revisited at least this often even without a modeled change.
     const AUTOPILOT_AUDIT_MS = envMs('AUTOPILOT_AUDIT_MS', 15 * 60 * 1000, 60_000)
     // Dirty-rule index (AUTOPILOT_DIRTY_INDEX=0 is the kill switch back to the full sweep).
@@ -117,11 +118,12 @@ export function createAutopilotEngine(fastify, rawReconciler = null, deps = {}) 
         connectionRetry, workerFence, cycleCache,
         onRuleChain: ({ ruleId, accountId, chain, customUrls }) => dirtyIndex.registerRule(ruleId, { chain, customUrls, accountId }),
     })
-    // Safe mode stops new rules mid-cycle; the seen set sizes the derived write limits.
+    // Safe mode stops new rules mid-cycle. Evaluated rules are NOT registered here: only actual
+    // mutation writes attribute their rule ids (see withWriteMeta call sites), so steady rules
+    // that write nothing cannot inflate the mutation budget.
     // A check that throws (proxy queue saturated) still records the attempt and its error, in memory only.
     const processAutopilotRule = async (rule, siblingRows = null) => {
         if (autopilotTripwire.isSafeMode()) return
-        autopilotTripwire.noteRule(rule?.id)
         try {
             return await processRuleUnguarded(rule, siblingRows)
         } catch (err) {

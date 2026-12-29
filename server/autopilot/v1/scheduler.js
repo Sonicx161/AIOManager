@@ -1,4 +1,4 @@
-import { autopilotDb as db, autopilotTripwire } from '../write-tripwire.js'
+import { autopilotDb as db, autopilotTripwire, withWriteMeta } from '../write-tripwire.js'
 import { globalHealthCache, serverState } from '../../state.js'
 import { HEALTH_CACHE_TTL_MS } from '../health-checks.js'
 import { scrubUrls } from './url-ref.js'
@@ -384,7 +384,11 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                     if (flushable.length === 0) {
                         // nothing to flush
                     } else if (!workerLock || typeof workerLock.fence !== 'function' || (!workerLock.isStandby?.() && await workerLock.fence())) {
-                        const committed = await flushUpdates(flushable)
+                        // Per-chunk fence for the evaluated flush: the live generation and
+                        // lock ownership are rechecked before every chunk inside flushUpdates,
+                        // so losing the lock after heartbeat chunk 1 stops chunk 2 writing.
+                        const fence = async () => live() && (!workerLock || typeof workerLock.fence !== 'function' || (!workerLock.isStandby?.() && await workerLock.fence())) && live()
+                        const committed = await flushUpdates(flushable, { fence })
                         if (committed?.length) cycleCache?.afterRuleCommit(new Set(committed.map(u => u.accountId)))
                     }
                 }
@@ -398,23 +402,30 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
 
             if (!live()) return
             // Steady rules keep their persisted heartbeat fresh without an evaluation.
-            if (useDirty) {
+            if (useDirty && live() && (!workerLock || typeof workerLock.fence !== 'function' || (!workerLock.isStandby?.() && await workerLock.fence()))) {
                 const beats = dirtyIndex.heartbeatDue(nowMs())
                 if (beats.length > 0) {
                     const beatNow = nowMs()
                     for (let i = 0; i < beats.length; i += 100) {
+                        if (!live()) break
+                        // Ownership is fenced per chunk: losing the lock after chunk 1 must stop
+                        // chunk 2 from being written or acknowledged.
+                        if (workerLock && typeof workerLock.fence === 'function') {
+                            if (workerLock.isStandby?.() || !(await workerLock.fence())) break
+                            if (!live()) break
+                        }
                         const chunk = beats.slice(i, i + 100)
                         const statRows = chunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
                         const statParams = chunk.flatMap(b => [b.id, null, beatNow, b.lastNotification, beatNow])
-                        await db.run(`
+                        await withWriteMeta({ kind: 'heartbeat', ruleIds: chunk.map(b => b.id) }, () => db.run(`
                             INSERT INTO autopilot_rule_stats (rule_id, stabilization, last_check, last_notification, updated_at)
                             VALUES ${statRows}
                             ON CONFLICT (rule_id) DO UPDATE SET
                                 last_check = EXCLUDED.last_check,
                                 updated_at = EXCLUDED.updated_at
-                        `, statParams)
+                        `, statParams))
+                        dirtyIndex.noteHeartbeats(chunk, beatNow)
                     }
-                    dirtyIndex.noteHeartbeats(beats, beatNow)
                 }
             }
             const budgetHit = totalProcessed >= AUTOPILOT_MAX_RULES_PER_CYCLE || nowMs() >= scanDeadline

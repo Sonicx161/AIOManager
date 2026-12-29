@@ -1,4 +1,4 @@
-import { autopilotDb as db } from '../write-tripwire.js'
+import { autopilotDb as db, withWriteMeta } from '../write-tripwire.js'
 import { encrypt } from '../../crypto.js'
 import { sealListText } from '../../lib/compressed-seal.js'
 import { PRIMARY_KEY } from '../../keys.js'
@@ -30,7 +30,7 @@ async function runFullRuleUpdateBatch(conn, updates) {
     const bump = postgres
         ? 'GREATEST(COALESCE(r.updated_at, 0) + 1, v.now)'
         : 'MAX(COALESCE(r.updated_at, 0) + 1, v.now)'
-    return conn.query(`
+    return withWriteMeta({ kind: 'mutation', ruleIds: updates.map(u => u.ruleParams?.[3]) }, () => conn.query(`
         WITH v(active_url, addon_list, now, id, read_version) AS (VALUES ${rows.join(',')})
         UPDATE autopilot_rules AS r
         SET active_url = COALESCE(v.active_url, r.active_url),
@@ -39,7 +39,7 @@ async function runFullRuleUpdateBatch(conn, updates) {
         FROM v
         WHERE r.id = v.id AND COALESCE(r.updated_at, 0) = v.read_version
         RETURNING ${postgres ? 'r.id' : 'id'}
-    `, params)
+    `, params))
 }
 
 export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, onTransitionError, RULE_HEARTBEAT_MS }) {
@@ -102,8 +102,14 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
     const RULE_UPDATE_CHUNK_SIZE = 100
     // Yield only outside transactions: yielding inside a SQLite db.tx lets reads see uncommitted rows.
     const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
-    const flushUpdates = async (dirtyUpdates) => {
+    const flushUpdates = async (dirtyUpdates, options = {}) => {
         if (dirtyUpdates.length === 0) return
+        // Per-chunk fencing: losing worker-lock ownership (or a dead cycle generation)
+        // must stop later rule/stats chunks from writing. Defaults to always-continue so
+        // direct callers/tests without a lock keep the legacy behaviour.
+        const fence = typeof options === 'function'
+            ? options
+            : (options?.fence ?? options?.canContinue ?? (() => Promise.resolve(true)))
         const fullUpdates = dirtyUpdates.filter(u => u.type === 'full')
         const heartbeatUpdates = dirtyUpdates.filter(u => u.type === 'heartbeat')
         const committed = fullUpdates.length > 0 ? await db.tx(async (conn) => {
@@ -114,6 +120,10 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
                 else dirtyRules.push(update)
             }
             for (let i = 0; i < dirtyRules.length; i += RULE_UPDATE_CHUNK_SIZE) {
+                // Fence BEFORE each rule-update chunk: a lost lock stops chunk 2+ while
+                // the enclosing tx still commits chunk 1 atomically and `committed`
+                // below only names rows that were actually written.
+                if (!(await fence())) break
                 const rows = await runFullRuleUpdateBatch(conn, dirtyRules.slice(i, i + RULE_UPDATE_CHUNK_SIZE))
                 for (const row of rows || []) committedIds.add(row.id)
             }
@@ -139,32 +149,49 @@ export function createCommit({ nowMs, setRuleRuntimeState, getRuleRuntimeState, 
                 onTransitionError?.(err, update.ruleParams[3])
             }
         }))
-        const allStats = [...committed, ...heartbeatUpdates]
-        if (allStats.length > 0) {
-            for (let si = 0; si < allStats.length; si += 100) {
-                const statChunk = allStats.slice(si, si + 100)
-                await db.tx(async (conn) => {
-                    const statRows = statChunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
-                    const statParams = statChunk.flatMap(u => u.statsParams)
-                    await conn.run(`
-                        INSERT INTO autopilot_rule_stats (rule_id, stabilization, last_check, last_notification, updated_at)
-                        VALUES ${statRows}
-                        ON CONFLICT (rule_id) DO UPDATE SET
-                            stabilization = COALESCE(EXCLUDED.stabilization, autopilot_rule_stats.stabilization),
-                            last_check = EXCLUDED.last_check,
-                            last_notification = EXCLUDED.last_notification,
-                            updated_at = EXCLUDED.updated_at
-                    `, statParams)
-                })
-                // Mark this chunk's persisted stabilization right after its transaction commits.
-                for (const update of statChunk) {
-                    if (!update.stabilizationToPersist) continue
-                    const ruleId = update.statsParams[0]
-                    const runtime = getRuleRuntimeState?.(ruleId)
-                    if (runtime) setRuleRuntimeState(ruleId, { ...runtime, persistedStabilization: update.stabilizationToPersist })
-                }
-                if (si + 100 < allStats.length) await yieldToLoop()
+        const statGroups = [
+            { kind: 'mutation', updates: committed },
+            { kind: 'heartbeat', updates: heartbeatUpdates },
+        ].filter(g => g.updates.length > 0)
+        const statChunks = []
+        for (const group of statGroups) {
+            for (let si = 0; si < group.updates.length; si += 100) {
+                statChunks.push({ kind: group.kind, chunk: group.updates.slice(si, si + 100) })
             }
+        }
+        for (let ci = 0; ci < statChunks.length; ci++) {
+            // Fence BEFORE each stats chunk (full and heartbeat alike): losing the lock
+            // after chunk 1 means chunk 2 never writes nor marks stabilization persisted.
+            if (!(await fence())) break
+            const { kind, chunk: statChunk } = statChunks[ci]
+            await db.tx(async (conn) => {
+                const statRows = statChunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
+                const statParams = statChunk.flatMap(u => u.statsParams)
+                // Pure heartbeat chunks carry a possibly stale last_notification snapshot:
+                // timestamp-only upsert so they can never regress a newer notification time.
+                const conflictClause = kind === 'heartbeat'
+                    ? `ON CONFLICT (rule_id) DO UPDATE SET
+                        last_check = EXCLUDED.last_check,
+                        updated_at = EXCLUDED.updated_at`
+                    : `ON CONFLICT (rule_id) DO UPDATE SET
+                        stabilization = COALESCE(EXCLUDED.stabilization, autopilot_rule_stats.stabilization),
+                        last_check = EXCLUDED.last_check,
+                        last_notification = EXCLUDED.last_notification,
+                        updated_at = EXCLUDED.updated_at`
+                await withWriteMeta({ kind, ruleIds: statChunk.map(u => u.statsParams[0]) }, () => conn.run(`
+                    INSERT INTO autopilot_rule_stats (rule_id, stabilization, last_check, last_notification, updated_at)
+                    VALUES ${statRows}
+                    ${conflictClause}
+                `, statParams))
+            })
+            // Mark this chunk's persisted stabilization right after its transaction commits.
+            for (const update of statChunk) {
+                if (!update.stabilizationToPersist) continue
+                const ruleId = update.statsParams[0]
+                const runtime = getRuleRuntimeState?.(ruleId)
+                if (runtime) setRuleRuntimeState(ruleId, { ...runtime, persistedStabilization: update.stabilizationToPersist })
+            }
+            if (ci + 1 < statChunks.length) await yieldToLoop()
         }
         return committed
     }

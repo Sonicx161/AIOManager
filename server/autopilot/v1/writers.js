@@ -1,4 +1,4 @@
-import { autopilotDb as db } from '../write-tripwire.js'
+import { autopilotDb as db, withWriteMeta } from '../write-tripwire.js'
 import { normalizeAddonUrl } from '../../utils/addon-url.js'
 import { orderManagedGroups } from '../../utils/addon-order.js'
 import { maskContext } from '../../utils/log-helpers.js'
@@ -276,7 +276,7 @@ export function createWriters({ fastify, nowMs, reconciler, stremioDriver, sibli
             if (err.status === 401) {
                 fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId)}] Auth Key Expired (401). Disabling rule.`)
                 const [ownerSql, ownerParams] = ownerPredicate(owner, 4)
-                await db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), ruleId, accountId, ...ownerParams])
+                await withWriteMeta({ kind: 'mutation', ruleIds: [ruleId] }, () => db.run(`UPDATE autopilot_rules SET is_active = 0, updated_at = ${nextRuleVersion('$1')} WHERE id = $2 AND account_id = $3${ownerSql}`, [nowMs(), ruleId, accountId, ...ownerParams]))
                 invalidateAccountCaches(accountId)
             }
             fastify.log.error({ category: 'Autopilot' }, `[${maskContext(accountId)}] Mirror sync failed: ${scrubUrls(err.message)}`)

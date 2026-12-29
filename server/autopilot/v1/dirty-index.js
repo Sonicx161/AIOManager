@@ -260,6 +260,10 @@ export function createDirtyIndex({ nowMs = () => Date.now(), auditMs = 15 * 60 *
                 if (exclude?.has(id)) continue
                 if (beat.lastCheck == null) continue
                 if (beat.lastCheck + heartbeatMs > now) continue
+                const info = ruleInfo.get(id)
+                if (info) {
+                    if (info.active === false || info.paused === true || info.automatic === false || info.blocked === true) continue
+                }
                 due.push({ id, lastNotification: beat.lastNotification || 0 })
             }
             return due

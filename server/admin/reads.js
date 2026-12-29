@@ -410,9 +410,40 @@ export function createReads({ autopilotEngine = null, activityEngine = null, lim
                 enabled: trip.enabled,
                 statementsLastHour: trip.totals?.statements ?? 0,
                 bytesLastHour: trip.totals?.bytes ?? 0,
+                heartbeatRowsLastHour: trip.totals?.heartbeatRows ?? 0,
+                mutationRowsLastHour: trip.totals?.mutationRows ?? 0,
+                heartbeatBytesLastHour: trip.totals?.heartbeatBytes ?? 0,
+                mutationBytesLastHour: trip.totals?.mutationBytes ?? 0,
+                byTable: trip.byTable ?? trip.totals?.byTable ?? null,
                 limits: trip.limits,
+                utilization: trip.utilization ?? null,
+                heartbeatStatementsPct: trip.heartbeatStatementsPct ?? trip.utilization?.heartbeatStatementsPct ?? 0,
+                mutationStatementsPct: trip.mutationStatementsPct ?? trip.utilization?.mutationStatementsPct ?? 0,
+                heartbeatBytesPct: trip.heartbeatBytesPct ?? trip.utilization?.heartbeatBytesPct ?? 0,
+                mutationBytesPct: trip.mutationBytesPct ?? trip.utilization?.mutationBytesPct ?? 0,
+                statementsPct: trip.statementsPct ?? trip.utilization?.statementsPct ?? 0,
+                bytesPct: trip.bytesPct ?? trip.utilization?.bytesPct ?? 0,
                 activeRules: trip.activeRules,
-                safeMode: trip.safeMode ? { since: trip.safeMode.since, reason: trip.safeMode.reason } : null,
+                heartbeatRules: trip.heartbeatRules ?? 0,
+                mutationRules: trip.mutationRules ?? 0,
+                cadenceMs: trip.cadenceMs ?? null,
+                safeMode: trip.safeMode ? {
+                    since: trip.safeMode.since,
+                    reason: trip.safeMode.reason,
+                    table: trip.safeMode.table ?? null,
+                    statements: trip.safeMode.statements ?? 0,
+                    bytes: trip.safeMode.bytes ?? 0,
+                    heartbeatRows: trip.safeMode.heartbeatRows ?? 0,
+                    mutationRows: trip.safeMode.mutationRows ?? 0,
+                    heartbeatBytes: trip.safeMode.heartbeatBytes ?? 0,
+                    mutationBytes: trip.safeMode.mutationBytes ?? 0,
+                    heartbeatRules: trip.safeMode.heartbeatRules ?? 0,
+                    mutationRules: trip.safeMode.mutationRules ?? 0,
+                    activeRules: trip.safeMode.activeRules ?? trip.activeRules ?? 0,
+                    cadenceMs: trip.safeMode.cadenceMs ?? trip.cadenceMs ?? null,
+                    byTable: trip.safeMode.byTable ?? null,
+                    limits: trip.safeMode.limits ?? trip.limits,
+                } : null,
             },
             caches: {
                 rules: autopilotEngine?.getRuleCacheStats ? autopilotEngine.getRuleCacheStats() : null,
@@ -521,8 +552,15 @@ export function createReads({ autopilotEngine = null, activityEngine = null, lim
         if (sys && !sys.database.healthy) add('action', 'db-unhealthy', 'The database is not answering health checks.')
         if (ap?.tripwire.safeMode) add('action', 'autopilot-safe-mode', 'Autopilot is in safe mode after its write tripwire tripped. Fix the cause, then restart.')
         if (!isReadOnlyReplica() && serverState.lastWorkerRun && now - serverState.lastWorkerRun > 5 * 60_000) add('action', 'autopilot-stalled', 'Autopilot has not started a cycle in over 5 minutes.')
-        const statementShare = ap?.tripwire.limits?.statements ? ap.tripwire.statementsLastHour / ap.tripwire.limits.statements : 0
-        if (statementShare >= 0.75 && !ap.tripwire.safeMode) add('watch', 'tripwire-near', `Autopilot used ${Math.round(statementShare * 100)}% of its hourly write budget.`)
+        // Highest active budget share (heartbeat vs mutation in auto mode; combined under an
+        // explicit override) — never combined statements against the mutation-only floor.
+        const tw = ap?.tripwire
+        const statementShare = tw?.utilization?.statements != null
+            ? tw.utilization.statements
+            : tw?.limits?.heartbeatStatements && tw?.limits?.mutationStatements
+                ? Math.max(tw.heartbeatRowsLastHour / tw.limits.heartbeatStatements, tw.mutationRowsLastHour / tw.limits.mutationStatements)
+                : tw?.limits?.statements ? tw.statementsLastHour / tw.limits.statements : 0
+        if (statementShare >= 0.75 && !ap.tripwire.safeMode) add('watch', 'tripwire-near', `Autopilot used ${Math.min(100, Math.round(statementShare * 100))}% of its hourly write budget.`)
         if (sys?.eventLoop && sys.eventLoop.p99Ms >= 200) add('watch', 'event-loop', `Event loop delay p99 is ${sys.eventLoop.p99Ms} ms.`)
         if (proxyQueue.length >= MAX_QUEUE_SIZE * 0.8) add('watch', 'proxy-queue', `The outbound proxy queue is ${proxyQueue.length}/${MAX_QUEUE_SIZE}.`)
         const lock = limiter?.snapshot ? limiter.snapshot() : null
