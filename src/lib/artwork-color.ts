@@ -26,16 +26,33 @@ function sharedCtx(): CanvasRenderingContext2D | null {
 }
 
 const dominantCache = new Map<string, Rgb | null>()
+const DOMINANT_CACHE_CAP = 1000
+
+// Plain value cache (a miss just re-samples): LRU cap via delete+set recency.
+function setDominant(url: string, value: Rgb | null): void {
+    dominantCache.delete(url)
+    dominantCache.set(url, value)
+    while (dominantCache.size > DOMINANT_CACHE_CAP) {
+        const oldest = dominantCache.keys().next().value
+        if (oldest === undefined) break
+        dominantCache.delete(oldest)
+    }
+}
 
 /** Saturation-weighted average of readable pixels; null when the host sends no CORS header. */
 export function dominantColorFromImageUrl(url: string): Promise<Rgb | null> {
-    if (dominantCache.has(url)) return Promise.resolve(dominantCache.get(url) ?? null)
+    if (dominantCache.has(url)) {
+        const value = dominantCache.get(url) ?? null
+        dominantCache.delete(url)
+        dominantCache.set(url, value)
+        return Promise.resolve(value)
+    }
     return new Promise(resolve => {
-        if (typeof Image === 'undefined') { dominantCache.set(url, null); resolve(null); return }
+        if (typeof Image === 'undefined') { setDominant(url, null); resolve(null); return }
         const img = new Image()
         img.crossOrigin = 'anonymous'
         img.decoding = 'async'
-        const done = (value: Rgb | null) => { dominantCache.set(url, value); resolve(value) }
+        const done = (value: Rgb | null) => { setDominant(url, value); resolve(value) }
         img.onerror = () => done(null)
         img.onload = () => {
             const ctx = sharedCtx()

@@ -32,4 +32,7 @@ export function initializeEncryptionKeys(fastify) {
             }
         }
     }
+    if (PRIMARY_KEY && PRIMARY_KEY.length < 32) {
+        fastify.log.warn({ category: 'Security' }, 'ENCRYPTION_KEY is shorter than 32 characters; existing data encrypted with this key remains readable, but consider rotating to a longer key (at least 32 characters) for stronger protection.')
+    }
 }

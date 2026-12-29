@@ -22,9 +22,7 @@ export const truncateUrl = (url, maxLen = 80) => {
 
         const maskSegment = (seg) => {
             if (!seg) return ''
-            if (seg.length > 12 || (/[0-9]/.test(seg) && /[a-zA-Z]/.test(seg))) {
-                return `${seg.substring(0, 4)}***${seg.substring(seg.length - 4)}`
-            }
+            if (seg.length > 4) return '****'
             return seg
         }
 

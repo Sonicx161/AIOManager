@@ -25,27 +25,26 @@ export async function apiFetch<T>(
     } = {}
 ): Promise<HttpResult<T>> {
     const { method = 'GET', signal, timeoutMs = 15000, authHeaders, contentType = 'application/json' } = opts
+    if (signal?.aborted) return { ok: false, status: 0, data: null, error: 'Aborted' }
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), timeoutMs)
     const onAbort = () => controller.abort()
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
 
-    const headers: Record<string, string> = { ...(authHeaders ?? await getSyncAuthHeaders()) }
-    // A bodyless request must not claim JSON: Fastify answers 400 to an empty JSON body.
-    if (opts.body !== undefined) headers['Content-Type'] = contentType
-    else delete headers['Content-Type']
-    const base = opts.baseUrl ? `${opts.baseUrl.replace(/\/$/, '')}/api` : '/api'
-    const fetchPromise = fetch(`${base}${path.startsWith('/') ? path : '/' + path}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: controller.signal,
-    })
-    fetchPromise.catch(() => {})
-
     try {
+        const headers: Record<string, string> = { ...(authHeaders ?? await getSyncAuthHeaders()) }
+        // A bodyless request must not claim JSON: Fastify answers 400 to an empty JSON body.
+        if (opts.body !== undefined) headers['Content-Type'] = contentType
+        else delete headers['Content-Type']
+        const base = opts.baseUrl ? `${opts.baseUrl.replace(/\/$/, '')}/api` : '/api'
+        const fetchPromise = fetch(`${base}${path.startsWith('/') ? path : '/' + path}`, {
+            method,
+            headers,
+            body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+            signal: controller.signal,
+        })
+        fetchPromise.catch(() => {})
         const res = await fetchPromise
-        clearTimeout(timeout)
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const parsed = parseErrorBody(text)
@@ -53,12 +52,16 @@ export async function apiFetch<T>(
         }
         const text = await res.text()
         if (!text) return { ok: true, status: res.status, data: null }
-        return { ok: true, status: res.status, data: JSON.parse(text) as T }
+        try {
+            return { ok: true, status: res.status, data: JSON.parse(text) as T }
+        } catch {
+            return { ok: false, status: res.status, data: null, error: `Invalid response from server (HTTP ${res.status})` }
+        }
     } catch (err) {
-        clearTimeout(timeout)
         if (err instanceof DOMException && err.name === 'AbortError') return { ok: false, status: 0, data: null, error: 'Aborted' }
         return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : 'Network error' }
     } finally {
+        clearTimeout(timeout)
         if (signal) signal.removeEventListener('abort', onAbort)
     }
 }

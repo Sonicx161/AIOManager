@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS device_credentials (
 -- One credential slot per (account, device); enrollment replaces it in place.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_device_credentials_account_device ON device_credentials (account_uuid, device_id);
 CREATE INDEX IF NOT EXISTS idx_device_credentials_account ON device_credentials (account_uuid);
+CREATE INDEX IF NOT EXISTS idx_device_credentials_expires ON device_credentials (expires_at);
 
 -- Sign-out-everywhere / password-change generation counter lives on the account row.
 -- sqlite has no ADD COLUMN IF NOT EXISTS; setup.js guards it with PRAGMA table_info.

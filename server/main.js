@@ -5,11 +5,12 @@ import fastifyCompress from '@fastify/compress'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import { rateLimitKey } from './utils/rate-limit-key.js'
+import { RateLimitStore } from './utils/rate-limit-store.js'
 import db from './db.js'
 import fs from 'fs'
 import { resolveLogoSource, registerStaticServing } from './lib/static-files.js'
 import { logFormatters } from './admin/log-fields.js'
-import { VERSION, PORT, loggerConfig, distPath, corsOrigins, ensureDataDirectory, isReadOnlyReplica } from './config.js'
+import { VERSION, PORT, DATA_DIR, loggerConfig, distPath, corsOrigins, ensureDataDirectory, isReadOnlyReplica } from './config.js'
 import { initializeEncryptionKeys } from './keys.js'
 import { proxyQueue, serverState } from './state.js'
 import { initializeDatabase } from './database/setup.js'
@@ -47,6 +48,17 @@ import { traceClientBatch, traceEnabled } from './utils/trace.js'
 
 const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'sha256-/IoHFeGfhbJzkkexCMOIOLSBQSF7qaaV2FIVD1GtBhE=' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://www.youtube.com https://youtube.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
 
+let listening = false
+const handleTerminationSignal = (signal) => {
+    if (!listening) {
+        console.log(`Received ${signal} during startup; exiting.`)
+        process.exit(signal === 'SIGINT' ? 130 : 143)
+    }
+    void shutdown(signal)
+}
+process.on('SIGINT', handleTerminationSignal)
+process.on('SIGTERM', handleTerminationSignal)
+
 const fastify = Fastify({
     logger: { ...loggerConfig, formatters: logFormatters },
     disableRequestLogging: true,
@@ -74,15 +86,21 @@ fastify.addHook('onResponse', async (request, reply) => {
     fastify.log.debug({ category: 'Server', method: request.method, route: request.routeOptions?.url, status: reply.statusCode, responseTime: reply.elapsedTime }, 'Rejected request')
 })
 
-ensureDataDirectory(fastify)
-initializeEncryptionKeys(fastify)
+let dbPath
+try {
+    ensureDataDirectory(fastify)
+    initializeEncryptionKeys(fastify)
 
-if (process.env.CUSTOM_HTML) {
-    fastify.log.info({ category: 'Server' }, 'Custom HTML injection active.')
+    if (process.env.CUSTOM_HTML) {
+        fastify.log.info({ category: 'Server' }, 'Custom HTML injection active.')
+    }
+
+    dbPath = await initializeDatabase(fastify)
+    await reapplyStoredLiveSettings(db, { logger: fastify.log, log: console })
+} catch (err) {
+    fastify.log.error({ category: 'Database' }, `Database startup failed (DATA_DIR=${DATA_DIR}): ${err?.message || String(err)}`)
+    process.exit(1)
 }
-
-const dbPath = await initializeDatabase(fastify)
-await reapplyStoredLiveSettings(db, { logger: fastify.log, log: console })
 
 // The Dashboard API never takes cross-origin requests, preflight included.
 await fastify.register(cors, {
@@ -91,7 +109,10 @@ await fastify.register(cors, {
 
 await fastify.register(rateLimit, {
     global: false,
-    keyGenerator: rateLimitKey
+    keyGenerator: rateLimitKey,
+    // Custom store: the plugin default LRU evicts exceeded buckets under a
+    // unique-key flood, resetting them inside the same window.
+    store: RateLimitStore
 })
 
 await fastify.register(fastifyCompress, { global: true })
@@ -174,50 +195,55 @@ if (staticEnabled) {
     await registerStaticServing(fastify, distPath)
 }
 
+// One health body shape for both statuses: the degraded 503 body omits
+// `capabilities`, which the schema does not require, so it stays valid.
+const healthResponseSchema = {
+    type: 'object',
+    properties: {
+        status: { type: 'string' },
+        version: { type: 'string' },
+        mode: { type: 'string' },
+        readOnly: { type: 'boolean' },
+        optimized: { type: 'boolean' },
+        capabilities: {
+            type: 'object',
+            properties: {
+                canonicalAddonsV2: { type: 'boolean' },
+                canonicalAddonsV2Ack: { type: 'boolean' }
+            }
+        },
+        database: {
+            type: 'object',
+            properties: {
+                type: { type: 'string' },
+                healthy: { type: 'boolean' }
+            }
+        },
+        autopilot: {
+            type: 'object',
+            properties: {
+                lastRun: { type: 'number' },
+                running: { type: 'boolean' },
+                safeMode: {
+                    type: ['object', 'null'],
+                    properties: {
+                        since: { type: 'number' },
+                        reason: { type: 'string' },
+                        statements: { type: 'number' },
+                        bytes: { type: 'number' }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fastify.get('/api/health', {
     config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
     schema: {
         response: {
-            200: {
-                type: 'object',
-                properties: {
-                    status: { type: 'string' },
-                    version: { type: 'string' },
-                    mode: { type: 'string' },
-                    readOnly: { type: 'boolean' },
-                    optimized: { type: 'boolean' },
-                    capabilities: {
-                        type: 'object',
-                        properties: {
-                            canonicalAddonsV2: { type: 'boolean' },
-                            canonicalAddonsV2Ack: { type: 'boolean' }
-                        }
-                    },
-                    database: {
-                        type: 'object',
-                        properties: {
-                            type: { type: 'string' },
-                            healthy: { type: 'boolean' }
-                        }
-                    },
-                    autopilot: {
-                        type: 'object',
-                        properties: {
-                            lastRun: { type: 'number' },
-                            running: { type: 'boolean' },
-                            safeMode: {
-                                type: ['object', 'null'],
-                                properties: {
-                                    since: { type: 'number' },
-                                    reason: { type: 'string' },
-                                    statements: { type: 'number' },
-                                    bytes: { type: 'number' }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            200: healthResponseSchema,
+            503: healthResponseSchema
         }
     }
 }, async (request, reply) => {
@@ -337,6 +363,7 @@ const start = async () => {
         registerCommandsRoutes(fastify)
 
         await fastify.listen({ port: PORT, host: '0.0.0.0' })
+        listening = true
         fastify.log.info({ category: 'Server' }, `Listening on port ${PORT}`)
         if (db.type === 'sqlite') {
             fastify.log.info({ category: 'Database' }, `Path: ${dbPath}`)
@@ -399,8 +426,6 @@ const shutdown = async (signal) => {
     }
 }
 
-process.on('SIGINT', () => shutdown('SIGINT'))
-process.on('SIGTERM', () => shutdown('SIGTERM'))
 const formatFatalError = (err) => {
     if (err instanceof Error) return err.stack || err.message
     if (err && typeof err === 'object') {

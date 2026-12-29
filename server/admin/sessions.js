@@ -70,10 +70,11 @@ export function createSessionStore({ limits = ADMIN_LIMITS } = {}) {
         // The idle half of the sweep must use each row's own idle window, or every
         // remembered session would be swept after 30 minutes. Cutoffs are computed here:
         // Postgres cannot type bound parameters used in arithmetic inside CASE.
-        await db.run(
-            'DELETE FROM admin_sessions WHERE expires_at <= $1 OR (remembered = 1 AND last_seen_at <= $2) OR (remembered <> 1 AND last_seen_at <= $3)',
+        const swept = await db.query(
+            'DELETE FROM admin_sessions WHERE expires_at <= $1 OR (remembered = 1 AND last_seen_at <= $2) OR (remembered <> 1 AND last_seen_at <= $3) RETURNING id_hash',
             [now, now - rememberedIdleMs - limits.lastSeenWriteMs, now - limits.sessionIdleMs - limits.lastSeenWriteMs]
         )
+        for (const r of swept) { lastSeen.delete(r.id_hash); persistedAt.delete(r.id_hash) }
         await db.run(
             'INSERT INTO admin_sessions (id_hash, created_at, last_seen_at, expires_at, ip_prefix, ua_hash, ua_family, remembered) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
             [row.id_hash, row.created_at, row.last_seen_at, row.expires_at, row.ip_prefix, row.ua_hash, row.ua_family, row.remembered]

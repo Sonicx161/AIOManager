@@ -99,6 +99,7 @@ const writeLine = (obj) => {
 }
 
 const URL_IN_TEXT = /\b(?:https?|stremio):\/\/[^\s"'<>]+/gi
+const SCHEMELESS_URL_IN_TEXT = /(?<![\w/@.])(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|\d{1,3})|localhost)(?::\d+)?\/[^\s"'<>]*/gi
 
 export const hostOf = (url) => {
     try {
@@ -112,7 +113,7 @@ export const hostOf = (url) => {
 // Keys are redacted like values; anything deeper than the limit or not plain data
 // becomes a marker rather than passing through unredacted.
 function redactTraceValue(value, depth = 0) {
-    if (typeof value === 'string') return value.replace(URL_IN_TEXT, hostOf)
+    if (typeof value === 'string') return value.replace(URL_IN_TEXT, hostOf).replace(SCHEMELESS_URL_IN_TEXT, (m) => hostOf('https://' + m))
     if (value === null || typeof value !== 'object') return typeof value === 'function' || typeof value === 'symbol' ? '[unsupported]' : value
     if (depth > 8) return '[truncated]'
     if (value instanceof Date) return value.toISOString()

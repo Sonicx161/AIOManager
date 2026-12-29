@@ -2,8 +2,11 @@ import { addonManifestUrl } from '../utils/addon-endpoint-url.js'
 import { STREMIO_API } from '../config.js'
 import { enqueueProxyRequest } from '../proxy-queue.js'
 import { trace } from '../utils/trace.js'
+import { guardedWebFetch } from '../utils/safe-fetch.js'
 
 export const STREMIO_DRIVER_TIMEOUT_MS = 20_000
+export const STREMIO_GET_MAX_BYTES = 10 * 1024 * 1024
+export const STREMIO_SET_MAX_BYTES = 2 * 1024 * 1024
 
 const isTimeout = (err) => err?.name === 'TimeoutError' || err?.name === 'AbortError'
 
@@ -39,7 +42,7 @@ const assertAuthKey = (authKey) => {
     throw err
 }
 
-export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = {}) {
+export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS, baseUrl = STREMIO_API, fetchImpl = guardedWebFetch } = {}) {
     return {
         capabilities: ['addons'],
 
@@ -47,20 +50,23 @@ export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = 
             assertAuthKey(authKey)
             const getCollection = async () => {
                 try {
-                    const res = await enqueueProxyRequest(STREMIO_API, () => fetch(`${STREMIO_API}/addonCollectionGet`, {
+                    // redirect:'manual' is load-bearing: the authKey rides the POST body, and a
+                    // followed 307/308 would replay it cross-origin. A 3xx lands in !res.ok below.
+                    const res = await enqueueProxyRequest(baseUrl, () => fetchImpl(`${baseUrl}/addonCollectionGet`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ type: 'AddonCollectionGet', authKey }),
-                        signal: AbortSignal.timeout(timeoutMs)
+                        signal: AbortSignal.timeout(timeoutMs),
+                        redirect: 'manual',
+                        maxBytes: STREMIO_GET_MAX_BYTES
                     }))
                     if (!res.ok) {
-                        const body = await res.text().catch(() => '')
-                        const err = new Error(`Stremio API ${res.status}: ${body}`)
+                        const err = new Error(`Stremio API ${res.status}`)
                         err.status = res.status
                         err._authExpired = (res.status === 401 || res.status === 403)
                         throw err
                     }
-                    return await res.json()
+                    try { return await res.json() } catch { throw new Error('Stremio addonCollectionGet returned an undecodable response') }
                 } catch (err) {
                     if (isTimeout(err)) {
                         const timeoutErr = new Error('Stremio addonCollectionGet timed out')
@@ -87,24 +93,26 @@ export function createStremioDriver({ timeoutMs = STREMIO_DRIVER_TIMEOUT_MS } = 
         async writeAddons(authKey, addons, { canWrite } = {}) {
             assertAuthKey(authKey)
             try {
-                const res = await enqueueProxyRequest(STREMIO_API, async () => {
+                const res = await enqueueProxyRequest(baseUrl, async () => {
                     // The proxy queue may have held this request since the rule was checked.
                     if (canWrite && !await canWrite()) throw Object.assign(new Error('Autopilot paused or rule removed'), { code: 'rule_changed' })
-                    return fetch(`${STREMIO_API}/addonCollectionSet`, {
+                    return fetchImpl(`${baseUrl}/addonCollectionSet`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ type: 'AddonCollectionSet', authKey, addons: addons.map(addon => ({ ...addon, transportUrl: addonManifestUrl(addon.transportUrl) })) }),
-                        signal: AbortSignal.timeout(timeoutMs)
+                        signal: AbortSignal.timeout(timeoutMs),
+                        redirect: 'manual',
+                        maxBytes: STREMIO_SET_MAX_BYTES
                     })
                 })
                 if (!res.ok) {
-                    const body = await res.text().catch(() => '')
-                    const err = new Error(`addonCollectionSet returned ${res.status}: ${body}`)
+                    const err = new Error(`addonCollectionSet returned ${res.status}`)
                     err.status = res.status
                     err._authExpired = (res.status === 401 || res.status === 403)
                     throw err
                 }
-                const body = await res.json()
+                let body
+                try { body = await res.json() } catch { throw new Error('addonCollectionSet returned an undecodable response') }
                 if (isStremioSessionGone(body)) throw sessionGoneError()
                 return body
             } catch (err) {

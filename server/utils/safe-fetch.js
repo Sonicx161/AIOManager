@@ -7,7 +7,7 @@ import pkg from '../../package.json' with { type: 'json' }
 import { isPrivateIp, isSafeUrl, isSafeUrlResolved } from './ssrf.js'
 import { resilientFetch } from './api-resilience.js'
 
-const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'apikey', 'x-sync-password'])
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'apikey', 'x-sync-password', 'x-stremio-account'])
 const CREDENTIAL_PATTERN = /(^|-)(api-?key|auth|token|secret|password|cookie)(-|$)/
 const isCredentialHeader = (name) => { const n = name.toLowerCase(); return CREDENTIAL_HEADERS.has(n) || CREDENTIAL_PATTERN.test(n) }
 export const stripCredentialHeaders = (headers) =>
@@ -279,6 +279,12 @@ export function guardedFetch(url, {
                         reqHeaders = omitHeaders(reqHeaders, ['content-type', 'content-length'])
                     }
                     if (next.origin !== u.origin) {
+                        // 307/308 (and non-POST 301/302) preserve method+body: never forward a
+                        // body cross-origin, where it may carry secrets (headers alone are stripped below).
+                        const hasBody = reqBody !== undefined && reqBody !== null
+                            && !(typeof reqBody === 'string' && reqBody.length === 0)
+                            && !(reqBody instanceof Uint8Array && reqBody.byteLength === 0)
+                        if (hasBody) return fail('ssrf-blocked')
                         reqHeaders = stripCredentialHeaders(reqHeaders)
                     }
                     phase = 'queued'

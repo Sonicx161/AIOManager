@@ -174,6 +174,9 @@ export function registerDeviceCredentialRoutes(fastify) {
         const body = request.body || {}
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
         if (!deviceId) { reply.status(400); return { error: 'deviceId required' } }
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device']) && deviceId !== request.headers['x-sync-device']) {
+            reply.status(403); return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
+        }
 
         try {
             const found = await db.tx(async (tx) => {
@@ -200,11 +203,20 @@ export function registerDeviceCredentialRoutes(fastify) {
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+            reply.status(403); return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
+        }
+
         try {
-            const account = await db.get('SELECT credential_epoch FROM kv_store WHERE key = $1', [authUser])
-            if (!account) { reply.status(404); return { error: 'Account not found' } }
-            const nextEpoch = (Number(account.credential_epoch) || 1) + 1
-            await db.run('UPDATE kv_store SET credential_epoch = $1 WHERE key = $2', [nextEpoch, authUser])
+            // Single atomic statement: concurrent revokes cannot both read the
+            // same epoch and overwrite each other (NULLIF keeps the old
+            // (Number(epoch) || 1) + 1 semantics exact for a hypothetical 0).
+            const row = await db.get(
+                'UPDATE kv_store SET credential_epoch = COALESCE(NULLIF(credential_epoch, 0), 1) + 1 WHERE key = $1 RETURNING credential_epoch',
+                [authUser]
+            )
+            if (!row) { reply.status(404); return { error: 'Account not found' } }
+            const nextEpoch = Number(row.credential_epoch)
             invalidateCachedAuth(passwordCacheKey(authUser))
             return { success: true, credentialEpoch: nextEpoch }
         } catch {
@@ -224,12 +236,23 @@ export function registerDeviceCredentialRoutes(fastify) {
         const label = typeof body.label === 'string' ? body.label.trim().slice(0, 100) : ''
         if (!deviceId) { reply.status(400); return { error: 'deviceId required' } }
         if (!label) { reply.status(400); return { error: 'label required' } }
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+            reply.status(403); return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
+        }
 
         try {
-            const row = await db.get('SELECT id FROM device_credentials WHERE account_uuid = $1 AND device_id = $2', [authUser, deviceId])
-            if (!row) { reply.status(404); return { error: 'Device not found' } }
-            await db.run('UPDATE device_credentials SET label = $1 WHERE id = $2', [label, row.id])
-            const updated = await db.get('SELECT * FROM device_credentials WHERE id = $1', [row.id])
+            // Single atomic liveness UPDATE ... RETURNING public columns only: a
+            // revoke/expire/epoch bump between statements cannot resurrect a dead
+            // row, and no second read (or token-hash material) is fetched.
+            const updated = await db.get(
+                `UPDATE device_credentials SET label = $1
+                 WHERE account_uuid = $2 AND device_id = $3 AND revoked = 0 AND expires_at > $4
+                   AND credential_epoch = (SELECT credential_epoch FROM kv_store WHERE key = $2)
+                   AND substr(device_id, 1, 8) <> $5
+                 RETURNING id, device_id, tier, label, created_at, expires_at, revoked, last_used_at, credential_epoch`,
+                [label, authUser, deviceId, Date.now(), SESSION_DEVICE_PREFIX]
+            )
+            if (!updated) { reply.status(404); return { error: 'Device not found' } }
             return { success: true, device: publicDeviceRecord(updated) }
         } catch {
             reply.status(500)
@@ -244,12 +267,16 @@ export function registerDeviceCredentialRoutes(fastify) {
         try {
             // Only the columns publicDeviceRecord reads; never pulls token_hash material.
             const rows = await db.query(
-                'SELECT id, device_id, tier, label, created_at, expires_at, revoked, last_used_at, credential_epoch FROM device_credentials WHERE account_uuid = $1 AND substr(device_id, 1, 8) <> $2 ORDER BY created_at DESC',
-                [authUser, SESSION_DEVICE_PREFIX]
+                `SELECT d.id, d.device_id, d.tier, d.label, d.created_at, d.expires_at, d.revoked, d.last_used_at, d.credential_epoch
+                 FROM device_credentials d
+                 INNER JOIN kv_store a ON a.key = d.account_uuid
+                 WHERE d.account_uuid = $1 AND substr(d.device_id, 1, 8) <> $2 AND d.revoked = 0 AND d.expires_at > $3 AND d.credential_epoch = a.credential_epoch
+                 ORDER BY d.created_at DESC`,
+                [authUser, SESSION_DEVICE_PREFIX, Date.now()]
             )
             return { devices: (rows || []).map(publicDeviceRecord) }
         } catch {
-            return { devices: [] }
+            reply.status(500); return { error: 'devices unavailable' }
         }
     }))
 

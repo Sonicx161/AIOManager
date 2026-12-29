@@ -10,6 +10,7 @@ import { useAuthStore } from './authStore'
 import { useVaultStore } from './vaultStore'
 import { toast } from '@/hooks/use-toast'
 import { deriveSyncToken } from '@/lib/crypto'
+import { CLOUD_DATA_UNREADABLE_MESSAGE, tooManyAttemptsMessage } from '@/lib/login-errors'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { resilientFetch, syncUploadTimeoutMs, SYNC_PULL_TIMEOUT_MS } from '@/lib/api-resilience'
 import { compressSyncPayload, decompressSyncPayload } from '@/lib/sync-payload-codec'
@@ -27,7 +28,7 @@ import { needsCredentialHeal, healMissingCredentials, credentialHealSignature } 
 import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
 import { mergeDeletedEventMaps, mergeRemoteWatchPull } from '@/lib/event-tombstones'
 import { mergeNotesTrash, filterNotesByTrash } from '@/lib/notes-tombstones'
-import { shouldSendPullEtag, readServerSyncTimestamp, shouldMirrorAccountPull } from '@/lib/pull-restore'
+import { shouldSendPullEtag, shouldClearNeedsReauthOnNotModified, readServerSyncTimestamp, shouldMirrorAccountPull } from '@/lib/pull-restore'
 import { setActiveWorkspace, getActiveWorkspaceId, getWorkspacePersistence, ANON_WORKSPACE_ID } from '@/lib/workspace-persistence'
 import {
     readPendingPushMarker,
@@ -707,7 +708,7 @@ export const useSyncStore = create<SyncState>()(
                     if ((e as Error)?.name === 'SyncOwnershipLostError') return
                     if (import.meta.env.DEV) console.error('[Sync] Post-unlock cloud refresh failed:', e)
                     const message = e instanceof Error ? e.message : 'Unknown sync error'
-                    if (message.toLowerCase().includes('decrypt') || message.toLowerCase().includes('password')) {
+                    if ((e as { corruptPayload?: boolean; cloudUnreadable?: boolean })?.corruptPayload || (e as { cloudUnreadable?: boolean })?.cloudUnreadable || message.toLowerCase().includes('decrypt') || message.toLowerCase().includes('password')) {
                         toast({
                             variant: 'destructive',
                             title: 'Sync Error',
@@ -884,7 +885,7 @@ export const useSyncStore = create<SyncState>()(
                     const syncToken = password ? await deriveSyncToken(password) : (sessionPullCred?.token ?? await deriveSyncToken(password))
                     const pullHeaders: Record<string, string> = { 'x-sync-password': syncToken }
                     // Bug #52: keep the derived wire credential (+ sync key) in sessionStorage so
-                    // the post-refresh session — which never sees the raw password again — stays
+                    // the post-refresh session - which never sees the raw password again - stays
                     // authenticated on platform calls and pushes. Skipped when the stored entry
                     // already matches (token equality implies the same password and key).
                     const persistSessionCredential = async () => {
@@ -1029,7 +1030,9 @@ export const useSyncStore = create<SyncState>()(
                         const unchangedTrusted = hydration
                             ? hydration.status === 'ok' && hydration.id === id
                             : !!storedEtag && sessionUnlocked
-                        set({ lastSyncCheckedAt: new Date().toISOString(), ...(unchangedTrusted ? { isInitialSyncCompleted: true } : {}) })
+                        // Re-read encryptionKey fresh: a lock() during the flight must not falsely clear needsReauth.
+                        const clearNeedsReauth = shouldClearNeedsReauthOnNotModified({ unchangedTrusted, sessionUnlockedNow: !!useAuthStore.getState().encryptionKey })
+                        set({ lastSyncCheckedAt: new Date().toISOString(), ...(unchangedTrusted ? { isInitialSyncCompleted: true, ...(clearNeedsReauth ? { needsReauth: false } : {}) } : {}) })
                         // An unchanged cloud copy still carries deleted-account residue; its account ids are the ones recorded with this ETag.
                         // Registration or an account-less pull can move the ETag without new ids; those never match.
                         if (unchangedTrusted && storedEtag && get().lastSyncedAccountIdsEtag === storedEtag) scheduleAccountServerCleanup(get().lastSyncedAccountIds)
@@ -1093,6 +1096,7 @@ export const useSyncStore = create<SyncState>()(
                         throw new Error("Incorrect Password. If you've forgotten it, you may need to reset your account.")
                     }
                     if (res.status === 404) throw new Error("Cloud Account not found. Check the ID or Register a new one.")
+                    if (res.status === 429) throw new Error(tooManyAttemptsMessage(res.headers.get('retry-after')))
                     if (!res.ok) throw new Error(`Cloud Sync Server error (${res.status}). Try again later.`)
 
                     let text = await res.text()
@@ -1146,6 +1150,7 @@ export const useSyncStore = create<SyncState>()(
                                     timeout: SYNC_PULL_TIMEOUT_MS,
                                 })
                                 ownership.assert()
+                                if (retryRes.status === 429) throw new Error(tooManyAttemptsMessage(retryRes.headers.get('retry-after')))
                                 if (retryRes.status === 304 || !retryRes.ok) throw new Error(`Cloud Sync Server error (${retryRes.status}). Try again later.`)
                                 text = await retryRes.text()
                                 ownership.assert()
@@ -1244,7 +1249,9 @@ export const useSyncStore = create<SyncState>()(
                                     if (typeof raw.syncSalt === 'string' && raw.syncSalt !== get().syncSaltB64) set({ syncSaltB64: raw.syncSalt })
                                 }
                             } catch {
-                                throw new Error("Decryption failed. Wrong password or corrupted cloud data.")
+                                const err = new Error(CLOUD_DATA_UNREADABLE_MESSAGE)
+                                ;(err as Error & { cloudUnreadable?: boolean }).cloudUnreadable = true
+                                throw err
                             }
 
                             let payloadStr: string
@@ -1260,7 +1267,7 @@ export const useSyncStore = create<SyncState>()(
                             try {
                                 payloadStr = sectionedPayloadStr ?? (raw.compressed ? await decompressSyncPayload(decryptedStr) : decryptedStr)
                             } catch (decompressErr) {
-                                if (import.meta.env.DEV) console.error('[Sync] Payload decompression failed — cloud copy is corrupt:', decompressErr)
+                                if (import.meta.env.DEV) console.error('[Sync] Payload decompression failed - cloud copy is corrupt:', decompressErr)
                                 const err = new Error('Cloud data is corrupted (stored payload cannot be decompressed). Sign in on a device that still has your data loaded and sync from there to repair the cloud copy.')
                                 ;(err as Error & { corruptPayload?: boolean }).corruptPayload = true
                                 throw err
@@ -1281,7 +1288,7 @@ export const useSyncStore = create<SyncState>()(
                                     data = {}
                                 }
                             } catch (parseErr) {
-                                if (import.meta.env.DEV) console.error('[Sync] Decrypted payload failed to parse — cloud copy is corrupt. Length:', decryptedStr.length)
+                                if (import.meta.env.DEV) console.error('[Sync] Decrypted payload failed to parse - cloud copy is corrupt. Length:', decryptedStr.length)
                                 const err = new Error('Cloud data is corrupted (stored payload is undecodable). Sign in on a device that still has your data loaded and sync from there to repair the cloud copy.')
                                 ;(err as Error & { corruptPayload?: boolean }).corruptPayload = true
                                 throw err
@@ -1337,14 +1344,19 @@ export const useSyncStore = create<SyncState>()(
 
                     } catch (e) {
                         if (import.meta.env.DEV) console.error("[Sync] Decryption/Parsing Error:", e)
-                        if ((e as Error & { corruptPayload?: boolean })?.corruptPayload) {
+                        if ((e as Error & { corruptPayload?: boolean; cloudUnreadable?: boolean })?.corruptPayload || (e as Error & { cloudUnreadable?: boolean })?.cloudUnreadable) {
+                            throw e
+                        }
+                        if ((e as Error)?.name === 'SyncOwnershipLostError') {
                             throw e
                         }
                         // If it's a JSON parse error (likely from getting HTML instead of JSON), show a better message
                         if (e instanceof SyntaxError) {
                             throw new Error("Invalid server response. Make sure the backend is running correctly.")
                         }
-                        throw new Error("Failed to decrypt cloud data. Verify your password.")
+                        const err = new Error(CLOUD_DATA_UNREADABLE_MESSAGE)
+                        ;(err as Error & { cloudUnreadable?: boolean }).cloudUnreadable = true
+                        throw err
                     }
 
                     const noteBase = certifiedNoteBase
@@ -1780,7 +1792,7 @@ export const useSyncStore = create<SyncState>()(
                             // needs to know the load is partial and syncing is paused. The
                             // push gate below stays closed until a pull fully succeeds.
                             if (!isSilent) {
-                                toast({ variant: "destructive", title: "Data Load Incomplete", description: "Some cloud data failed to load and syncing is paused. Your cloud copy is safe — sign in again or press Sync to retry.", href: "/settings" })
+                                toast({ variant: "destructive", title: "Data Load Incomplete", description: "Some cloud data failed to load and syncing is paused. Your cloud copy is safe - sign in again or press Sync to retry.", href: "/settings" })
                             }
                         })
 
@@ -1822,7 +1834,7 @@ export const useSyncStore = create<SyncState>()(
                             // Same contract as a deferred slice failure: warn instead of
                             // letting the earlier login flow imply the load completed.
                             if (!isSilent) {
-                                toast({ variant: "destructive", title: "Data Load Incomplete", description: "Your avatar could not be loaded from the cloud and syncing is paused. Your cloud copy is safe — sign in again or press Sync to retry.", href: "/settings" })
+                                toast({ variant: "destructive", title: "Data Load Incomplete", description: "Your avatar could not be loaded from the cloud and syncing is paused. Your cloud copy is safe - sign in again or press Sync to retry.", href: "/settings" })
                             }
                         }
                     }
@@ -3128,7 +3140,7 @@ export const useSyncStore = create<SyncState>()(
                 get().addLogEntry({
                     type: 'force-push',
                     status: ok ? 'success' : 'error',
-                    message: ok ? 'Force push completed.' : 'Force push failed — check the push error entry above for the reason.',
+                    message: ok ? 'Force push completed.' : 'Force push failed - check the push error entry above for the reason.',
                     isAuto: false
                 })
             },

@@ -296,7 +296,7 @@ async function loadStorageSizes(keys) {
 }
 
 export const BULK_DELETE_CAP = 25
-const isInactive180 = (u) => u.inactiveDays === null || u.inactiveDays >= 180
+const isInactive180 = (u) => u.status !== 'deleted' && (u.inactiveDays === null || u.inactiveDays >= 180)
 const USER_FILTERS = {
     // The default view hides deleted accounts; the explicit deleted filter shows them.
     all: (u) => u.status !== 'deleted',
@@ -581,7 +581,7 @@ export function createReads({ autopilotEngine = null, activityEngine = null, lim
             verdict,
             kpis: {
                 accounts: us ? us.users.length : null,
-                active7d: us ? us.users.filter((u) => u.inactiveDays !== null && u.inactiveDays < 7).length : null,
+                active7d: us ? us.users.filter(USER_FILTERS['active-7d']).length : null,
                 active30d: us ? us.users.filter(USER_FILTERS.active).length : null,
                 rulesActive: ap ? ap.rules.active : null,
                 connections,

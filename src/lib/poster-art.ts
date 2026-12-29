@@ -19,9 +19,23 @@ const published = new Map<string, string>()
 const versions = new Map<string, number>()
 const listeners = new Map<string, Set<() => void>>()
 
+// Evict-oldest-unsubscribed-only: a subscribed key's version snapshot feeds
+// useSyncExternalStore, so evicting/resetting it could make a later bump land
+// back on the snapshot React last saw and the change would be missed entirely.
+function evictUnsubscribed<K, V>(map: Map<K, V>, cap: number): void {
+    while (map.size > cap) {
+        let evicted = false
+        for (const key of map.keys()) {
+            if (!listeners.has(key as string)) { map.delete(key); evicted = true; break }
+        }
+        if (!evicted) return // all live-subscribed: exceed cap rather than break monotonicity
+    }
+}
+
 function bump(key: string): void {
     versions.set(key, (versions.get(key) ?? 0) + 1)
     listeners.get(key)?.forEach(listener => listener())
+    evictUnsubscribed(versions, 4000)
 }
 
 export function artIdentity(input: { imdbId?: string; tmdbId?: number; itemType?: string; kitsuId?: string }): string | null {
@@ -68,6 +82,7 @@ export function orderArtCandidates(
 export function markArtLoaded(identity: string | null, base: string): void {
     if (!identity || published.has(identity)) return
     published.set(identity, base)
+    evictUnsubscribed(published, 2000)
     bump(identity)
 }
 
@@ -76,6 +91,7 @@ export function markArtFailed(identity: string | null, base: string, now = Date.
     // Another error inside the first backoff is the same failure (a second poster of this source), not a retry.
     if (previous && !previous.repeat && now - previous.at <= ART_RETRY_AFTER_MS) return
     failedAt.set(base, { at: now, repeat: !!previous && now - previous.at <= ART_FAILURE_TTL_MS })
+    evictUnsubscribed(failedAt, 2000)
     if (identity && published.get(identity) === base) {
         published.delete(identity)
         bump(identity)

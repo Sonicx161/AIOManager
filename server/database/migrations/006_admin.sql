@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   row_hash TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit (ts);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_event_seq ON admin_audit (event, seq DESC);
 
 -- Operator account state (disable / soft delete / restore). deleted_at outranks
 -- disabled_at in enforcement; a prior disable is preserved across a soft delete so

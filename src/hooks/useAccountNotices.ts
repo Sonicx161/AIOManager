@@ -73,9 +73,16 @@ export function useNoticesList() {
 
 export function useNoticesNewIds() {
     const state = useSessionState()
-    const [newIds] = useState(() => session.peekNewIds())
-    useEffect(() => { if (state.status === 'ready') session.markNewShown() }, [state.status])
-    return newIds
+    const [capture, setCapture] = useState(() => (
+        state.status === 'ready' && state.key ? { key: state.key, newIds: session.peekNewIds() } : { key: null as string | null, newIds: new Set<string>() }
+    ))
+    useEffect(() => {
+        if (state.status !== 'ready' || !state.key) return
+        // Capture at the first ready transition for this identity, before markNewShown() hides the marks.
+        if (capture.key !== state.key) setCapture({ key: state.key, newIds: session.peekNewIds() })
+        session.markNewShown()
+    }, [state.status, state.key, capture.key])
+    return capture.newIds
 }
 
 export function useNoticesBadgeCount() {

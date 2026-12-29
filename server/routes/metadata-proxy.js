@@ -34,6 +34,7 @@ export function _redactKey(input) {
     if (input == null) return input
     if (typeof input === 'string') {
         return input
+            .replace(/api[_-]?key\s*[:=]\s*[^\s&'"]{6,}/gi, 'api_key=REDACTED')
             .replace(/api_key=[a-fA-F0-9_-]{16,}/gi, 'api_key=REDACTED')
             .replace(/api_key=[a-zA-Z0-9._-]{16,}/g, 'api_key=REDACTED')
             .replace(/Bearer\s+eyJ[a-zA-Z0-9._-]+/gi, 'Bearer REDACTED')
@@ -96,7 +97,7 @@ function buildTmdbRequest(pathParts, query, key, keyFormat) {
     }
 }
 
-// Empty find buckets can be transient upstream lag; non-empty finds are immutable — pick TTL per value.
+// Empty find buckets can be transient upstream lag; non-empty finds are immutable - pick TTL per value.
 const FIND_RESULT_BUCKETS = ['movie_results', 'tv_results', 'tv_episode_results', 'tv_season_results']
 export function findHasHit(value) {
     let data = value
@@ -218,12 +219,16 @@ function buildBaseCacheKey(provider, pathParts, query) {
 
 const UPSTREAM_TIMEOUT_MS = 15_000
 const UPSTREAM_RETRIES = 1
+// Tiered per-caller cap: these JSON/detail/review payloads are low
+// single-digit MB at most; the 25 MB web default stays for catalog passthroughs.
+const UPSTREAM_MAX_BYTES = 5 * 1024 * 1024
 
 async function fetchUpstream(requestDescriptor) {
     const response = await guardedResilientFetch(requestDescriptor.url, {
         ...requestDescriptor.init,
         timeout: UPSTREAM_TIMEOUT_MS,
         retries: UPSTREAM_RETRIES,
+        maxBytes: UPSTREAM_MAX_BYTES,
     })
     const text = await response.text()
     if (!response.ok) {
@@ -408,7 +413,7 @@ let detailFetchersOverride = null
 export function setMetadataDetailFetchersForTest(fetchers) { detailFetchersOverride = fetchers || null }
 
 async function fetchJsonUpstream(url, init = {}, timeoutMs = DETAIL_UPSTREAM_TIMEOUT_MS) {
-    const response = await guardedResilientFetch(url, { ...init, timeout: timeoutMs, retries: 0 })
+    const response = await guardedResilientFetch(url, { ...init, timeout: timeoutMs, retries: 0, maxBytes: UPSTREAM_MAX_BYTES })
     const text = await response.text()
     if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
     return text ? JSON.parse(text) : null
@@ -596,6 +601,7 @@ export function traktClientId() {
 
 export function registerMetadataProxyRoutes(fastify) {
     metadataCache.startCleanupJob()
+    fastify.addHook('onClose', async () => { metadataCache.stopCleanupJob() })
     metadataCache.cleanupPoisonedFindRows().catch(() => {})
 
     fastify.get('/api/metadata/detail', {
@@ -790,7 +796,7 @@ export function registerMetadataProxyRoutes(fastify) {
             const fetchers = reviewsFetchersOverride || {
                 fetchTmdbReviews: async (keyRecord, tmdbId, mediaType) => {
                     const req = buildTmdbRequest([mediaType, String(tmdbId), 'reviews'], '', keyRecord.key, keyRecord.format)
-                    const response = await guardedResilientFetch(req.url, { ...req.init, timeout: 6_000, retries: 0 })
+                    const response = await guardedResilientFetch(req.url, { ...req.init, timeout: 6_000, retries: 0, maxBytes: UPSTREAM_MAX_BYTES })
                     const text = await response.text()
                     if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
                     return text ? JSON.parse(text) : null
@@ -805,7 +811,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     const url = `https://api.trakt.tv/${segment}/${encodeURIComponent(imdbIdValue)}/comments/likes?limit=10`
                     const response = await guardedResilientFetch(url, {
                         headers: { 'Content-Type': 'application/json', 'trakt-api-version': '2', 'trakt-api-key': clientIdValue, 'User-Agent': APP_USER_AGENT },
-                        timeout: 6_000, retries: 0,
+                        timeout: 6_000, retries: 0, maxBytes: UPSTREAM_MAX_BYTES,
                     })
                     const text = await response.text()
                     if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
@@ -825,7 +831,7 @@ export function registerMetadataProxyRoutes(fastify) {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                             body: JSON.stringify({ query, variables }),
-                            timeout: 5_000, retries: 0,
+                            timeout: 5_000, retries: 0, maxBytes: UPSTREAM_MAX_BYTES,
                         })
                         const rtext = await response.text()
                         if (!response.ok) { const err = new Error(`upstream status ${response.status}`); err.status = response.status; throw err }
@@ -1140,23 +1146,30 @@ export function registerMetadataProxyRoutes(fastify) {
         try {
             const { value, hit } = await auxMetadataGet('pmdb', cacheKey, async () => {
                 const controller = new AbortController()
-                if (request.socket && !request.socket.destroyed) {
-                    request.socket.once('close', () => controller.abort())
+                const socket = request.socket
+                const onClose = () => controller.abort()
+                if (socket && !socket.destroyed && typeof socket.once === 'function') {
+                    socket.once('close', onClose)
                 }
-                const response = await guardedResilientFetch(url, {
-                    headers: {
-                        Authorization: `Bearer ${keyRecord.key}`,
-                        Accept: 'application/json',
-                        'User-Agent': APP_USER_AGENT,
-                    },
-                    signal: controller.signal,
-                    timeout: UPSTREAM_TIMEOUT_MS,
-                    retries: UPSTREAM_RETRIES,
-                })
-                const text = await response.text()
-                if (response.status === 499) throw Object.assign(new Error('Client closed request'), { name: 'AbortError' })
-                if (!response.ok) throw makeUpstreamError('PMDB', response.status)
-                return text
+                try {
+                    const response = await guardedResilientFetch(url, {
+                        headers: {
+                            Authorization: `Bearer ${keyRecord.key}`,
+                            Accept: 'application/json',
+                            'User-Agent': APP_USER_AGENT,
+                        },
+                        signal: controller.signal,
+                        timeout: UPSTREAM_TIMEOUT_MS,
+                        retries: UPSTREAM_RETRIES,
+                        maxBytes: UPSTREAM_MAX_BYTES,
+                    })
+                    const text = await response.text()
+                    if (response.status === 499) throw Object.assign(new Error('Client closed request'), { name: 'AbortError' })
+                    if (!response.ok) throw makeUpstreamError('PMDB', response.status)
+                    return text
+                } finally {
+                    socket?.off?.('close', onClose)
+                }
             }, AUX_CACHE_TTL_DEFAULT, owner)
             reply.header('Content-Type', 'application/json')
             if (hit) reply.header('X-Cache', 'HIT')
@@ -1192,12 +1205,14 @@ export function registerMetadataProxyRoutes(fastify) {
             ? `${PMDB_BASE}/${cleanPath}?${queryString}`
             : `${PMDB_BASE}/${cleanPath}`
 
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 15000)
+        const socket = request.socket
+        const onClose = () => controller.abort()
+        if (socket && !socket.destroyed && typeof socket.once === 'function') {
+            socket.once('close', onClose)
+        }
         try {
-            const controller = new AbortController()
-            const timeout = setTimeout(() => controller.abort(), 15000)
-            if (request.socket && !request.socket.destroyed) {
-                request.socket.once('close', () => controller.abort())
-            }
             const fetchOptions = {
                 method,
                 headers: {
@@ -1206,6 +1221,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     'User-Agent': APP_USER_AGENT,
                 },
                 signal: controller.signal,
+                maxBytes: UPSTREAM_MAX_BYTES,
             }
             if (method !== 'DELETE' && request.body !== undefined && request.body !== null) {
                 fetchOptions.headers['Content-Type'] = 'application/json'
@@ -1213,7 +1229,6 @@ export function registerMetadataProxyRoutes(fastify) {
                 fetchOptions.headers['Content-Length'] = String(Buffer.byteLength(fetchOptions.body))
             }
             const response = await guardedWebFetch(url, fetchOptions)
-            clearTimeout(timeout)
             const text = await response.text()
             if (!response.ok) {
                 fastify.log.warn({ category: 'MetadataProxy' }, `PMDB ${method} ${cleanPath} user ${maskContext(authUser)} upstream ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}`)
@@ -1227,14 +1242,19 @@ export function registerMetadataProxyRoutes(fastify) {
             fastify.log.warn({ category: 'MetadataProxy' }, `PMDB ${method} ${request.params['*'] || ''} user ${maskContext(authUser)} request failed: ${_redactKey(err && err.message)}`)
             reply.status(status)
             return { error: 'PMDB request failed' }
+        } finally {
+            clearTimeout(timeout)
+            socket?.off?.('close', onClose)
         }
     }
 
     fastify.post('/api/metadata/pmdb/*', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: RATE_LIMIT_PMDB },
     }, async (request, reply) => pmdbMutate(request, reply, 'POST'))
 
     fastify.delete('/api/metadata/pmdb/*', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: RATE_LIMIT_PMDB },
     }, async (request, reply) => pmdbMutate(request, reply, 'DELETE'))
 
@@ -1288,6 +1308,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
+                    maxBytes: UPSTREAM_MAX_BYTES,
                 })
                 const text = await response.text()
                 if (!response.ok) throw makeUpstreamError('MDBList', response.status)
@@ -1335,6 +1356,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     headers: { Authorization: `Bearer ${keyRecord.key}`, Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
+                    maxBytes: UPSTREAM_MAX_BYTES,
                 })
                 const text = await response.text()
                 if (!response.ok) throw makeUpstreamError('TVDB', response.status)
@@ -1376,6 +1398,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
                     timeout: UPSTREAM_TIMEOUT_MS,
                     retries: UPSTREAM_RETRIES,
+                    maxBytes: UPSTREAM_MAX_BYTES,
                 })
                 const text = await response.text()
                 if (!response.ok) throw makeUpstreamError('Fanart', response.status)

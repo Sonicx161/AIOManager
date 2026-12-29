@@ -196,6 +196,9 @@ export function createNoticesSession({ getIdentity, fetchNotices, canRequest = (
 
     const identityChanged = () => {
         const key = currentKey()
+        // `requested` tracks only the current identity: prune departed keys so
+        // A->B->A (or A->signed-out->A) re-fetches instead of hitting the stale set.
+        for (const k of requested) if (k !== key) requested.delete(k)
         if (state.key !== null && state.key !== key) {
             generation++
             set(EMPTY_STATE)

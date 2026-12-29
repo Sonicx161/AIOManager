@@ -23,6 +23,7 @@ import { findNewRuleOverlap, RULE_OVERLAP_MESSAGE } from '../lib/rule-overlap.js
 import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { stableStringify } from '../lib/stable-stringify.js'
 import { autopilotWorkerEnabled } from '../lib/autopilot-worker.js'
+import { forwardedInfo, limiterKey } from '../admin/net.js'
 import {
     PurgeStaleError,
     comparePurgeReview,
@@ -251,7 +252,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }).filter(Boolean)
     }
 
-    // appliesTo entries are comparison keys only — format-check, never SSRF-check.
+    // appliesTo entries are comparison keys only - format-check, never SSRF-check.
     const isValidAppliesToEntry = (entry) => {
         if (typeof entry !== 'string' || !entry.trim()) return false
         const trimmed = entry.trim()
@@ -791,7 +792,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
             })
     }
 
-    fastify.post('/api/autopilot/sync', { bodyLimit: AUTOPILOT_BODY_LIMIT, config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req) => 'apsync:' + req.ip } } }, async (request, reply) => {
+    fastify.post('/api/autopilot/sync', { bodyLimit: AUTOPILOT_BODY_LIMIT, config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req) => 'apsync:' + limiterKey(forwardedInfo(req).ip) } } }, async (request, reply) => {
         let { id, accountId, name, authKey, connectionId, platform, credentialType, priorityChain, activeUrl, is_active, is_automatic, addonList, webhookUrl, notifyEnabled, cooldown_ms, messageTemplate, customCheckUrls, connectionGeneration } = request.body
         const connectionGenerationToken = readConnectionGeneration(connectionGeneration)
         const start = Date.now()
@@ -1195,7 +1196,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         }
     })
 
-    fastify.post('/api/autopilot/:id/pause', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
+    fastify.post('/api/autopilot/:id/pause', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
         const { id } = request.params
         const rule = await db.get('SELECT account_id FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, authUser])
@@ -1211,7 +1212,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         })
     }))
 
-    fastify.post('/api/autopilot/:id/retry-conflict', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
+    fastify.post('/api/autopilot/:id/retry-conflict', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
         const { id } = request.params
         const rule = await db.get('SELECT account_id FROM autopilot_rules WHERE id = $1 AND owner_sync_user = $2', [id, authUser])
@@ -1225,7 +1226,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         })
     }))
 
-    fastify.delete('/api/autopilot/:id', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/autopilot/:id', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { id } = request.params
         const start = Date.now()
         trace('autopilot', 'delete.start', { ruleId: id })
@@ -1261,7 +1262,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     // snapshot is taken server-side inside the transaction and only those exact
     // rows are removed, so a rule created after the snapshot survives. Matching
     // stats and history go with the rows that were actually deleted.
-    fastify.delete('/api/autopilot/account/:accountId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/autopilot/account/:accountId', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
@@ -1406,7 +1407,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         return { accounts: accounts.sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0)), rules }
     }))
 
-    fastify.delete('/api/accounts/:accountId/server-state', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/accounts/:accountId/server-state', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
@@ -1440,7 +1441,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     })
 
     // An explicit account restore re-allows rule and credential writes for it.
-    fastify.delete('/api/accounts/:accountId/server-tombstone', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/accounts/:accountId/server-tombstone', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
@@ -1455,7 +1456,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     // Stremio rows go, every other provider's credential stays. The delete is bound to the
     // removal moment (client clock, mapped onto the server clock through sentAt), so a
     // login registered after the removal is never caught by a late retry.
-    fastify.delete('/api/accounts/:accountId/server-state/stremio-credentials', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/accounts/:accountId/server-state/stremio-credentials', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
@@ -1496,7 +1497,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
     // for this connection, in either table: such a row proves a newer incarnation
     // re-registered. A request carrying no generation (older client) may only claim
     // null rows, never a newer client's generation rows.
-    fastify.delete('/api/accounts/:accountId/server-state/connection/:connectionId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/accounts/:accountId/server-state/connection/:connectionId', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId, connectionId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }
@@ -1541,7 +1542,7 @@ export function registerAutopilotRoutes(fastify, autopilotEngine) {
         return { success: true, ...counts }
     })
 
-    fastify.delete('/api/autopilot/history/:accountId', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    fastify.delete('/api/autopilot/history/:accountId', { bodyLimit: 1024 * 16, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const { accountId } = request.params
         const authUser = await verifyAuth(request)
         if (!authUser) { reply.status(401); return { error: 'Unauthorized' } }

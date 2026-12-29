@@ -21,6 +21,13 @@ export function shouldSendPullEtag(inputs: PullEtagInputs): boolean {
     return true
 }
 
+// A trusted 304 proves the server verified the presented credential, so it
+// clears needsReauth - but only when the vault is still unlocked at the moment
+// the 304 is processed: a lock() landing mid-flight must not falsely clear it.
+export function shouldClearNeedsReauthOnNotModified(inputs: { unchangedTrusted: boolean; sessionUnlockedNow: boolean }): boolean {
+    return inputs.unchangedTrusted && inputs.sessionUnlockedNow
+}
+
 export function readServerSyncTimestamp(value: unknown): string | null {
     if (typeof value !== 'string') return null
     const time = Date.parse(value)

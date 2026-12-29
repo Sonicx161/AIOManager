@@ -49,7 +49,7 @@ const KEEP = [
     /^Write tripwire tripped \((statements|bytes|heartbeat_statements|mutation_statements|heartbeat_bytes|mutation_bytes)\): \d+ statements \(limit \d+\), \d+ bytes \(limit \d+\) in the last hour across \d+ active rule\(s\)\. Safe mode: no DB writes, provider pushes, swaps or webhooks until restart\.$/,
     /^Autopilot write safe mode active since [\dTZ:.-]+ \((statements|bytes|heartbeat_statements|mutation_statements|heartbeat_bytes|mutation_bytes)\); writes, pushes and webhooks stay off/,
     /^Activity engine (started \(interval: [\d.]+min, jitter: [\d.]+s\)|stopped\.|disabled\. Set ACTIVITY_ENGINE_ENABLED=true to enable background polling\.)$/,
-    /^Activity scan complete: \d+ accounts scanned \(\d+ hash-skipped, \d+ breaker-skipped\), \d+ events, \d+ snapshot writes, \d+ snapshot deletes in \d+ms( \(budget exhausted\))?$/,
+    /^Activity scan complete: \d+ accounts scanned \(\d+ hash-skipped, (?:\d+ meta-skipped, )?\d+ breaker-skipped\), \d+ events, \d+ snapshot writes, \d+ snapshot deletes in \d+ms( \(budget exhausted\))?$/,
     /^Non-Stremio accounts \(Nuvio\/(?:RealStream\/)?Hydra\) are present but not tracked by the activity scanner; only Stremio credentials are scanned\.$/,
     /^Dashboard enabled( \(setup required\))?\.$/,
     /^Dashboard: [A-Za-z0-9 ,.;:()'=_/-]+$/,

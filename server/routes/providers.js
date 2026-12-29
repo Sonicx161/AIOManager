@@ -13,6 +13,7 @@ import { activeCanonicalReview, addonHoldKey, readCanonicalHold, resolveCanonica
 import { mapNuvioLoginError, nuvioDriverFrom } from './nuvio-route-helpers.js'
 import { ACCOUNT_DELETED_ERROR, isAccountTombstoned, withAccountWriteLock } from '../lib/account-tombstones.js'
 import { assertWritablePrimary, ownerCanWriteOrFail, AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
+import { isSessionDevice } from '../lib/session-key.js'
 
 // Shared content-hash-keyed plaintext cache: a warm canonical read reuses the
 // decoded list from sync, and workspace deletion evicts this reader's entries too.
@@ -61,6 +62,33 @@ async function mapConcurrent(items, limit, worker) {
 }
 
 export function registerProviderRoutes(fastify, reconciler) {
+    // Token-issuing routes return live credentials: never let a cache store them, on
+    // success or error (onSend also covers parser/rate-limit error replies).
+    const TOKEN_ROUTE_URLS = new Set([
+        '/api/providers/nuvio/auth',
+        '/api/providers/nuvio/signup',
+        '/api/providers/nuvio/qr/start',
+        '/api/providers/nuvio/qr/exchange',
+        '/api/providers/connections/:connectionId/token',
+    ])
+    fastify.addHook('onSend', async (request, reply) => {
+        const routeUrl = request.routeOptions?.url
+        if (routeUrl) {
+            if (TOKEN_ROUTE_URLS.has(routeUrl)) {
+                reply.header('Cache-Control', 'private, no-store')
+            }
+            return
+        }
+        // No matched route (e.g. a pre-route error): fall back to the decoded
+        // raw path so percent-encoded token routes are still stamped.
+        const rawPath = String(request.url || '').split('?')[0]
+        let path = rawPath
+        try { path = decodeURIComponent(rawPath) } catch { path = rawPath }
+        if (/^\/api\/providers\/nuvio\/(auth|signup|qr\/start|qr\/exchange)$/.test(path)
+            || /^\/api\/providers\/connections\/[^/]+\/token$/.test(path)) {
+            reply.header('Cache-Control', 'private, no-store')
+        }
+    })
     // Spec F3 (managed-chain blindness): an active automatic rule's chain members
     // are engine-owned. A client-driven reconcile must neither drop them nor
     // re-flag them from the client's local copy: non-chain client changes flow
@@ -115,11 +143,14 @@ export function registerProviderRoutes(fastify, reconciler) {
     }
 
     fastify.post('/api/providers/sync/:accountId', {
+        bodyLimit: 1024 * 1024 * 16,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
 
         const { accountId } = request.params
         const { primaryConnectionId, connections, addons, allowCollectionShrink } = request.body || {}
+        if (Array.isArray(connections) && connections.length > 200) { reply.code(400); return { error: 'Too many connections' } }
+        if (Array.isArray(addons) && addons.length > 2000) { reply.code(400); return { error: 'Too many addons' } }
 
         if (!(await accountBelongsTo(accountId, authUser))) {
             return { synced: true, changes: [], connectionStates: {} }
@@ -240,6 +271,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     }))
 
     fastify.delete('/api/providers/subscribers/:accountId', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
@@ -305,7 +337,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     // rotated tokens. Compare-and-set on auth_key so a concurrent token refresh is never lost.
     // Ordering is a server-owned revision: an explicit toggle carries the revision the caller
     // last saw and is refused (409, current state returned) when another toggle already moved
-    // it. Bundles without a revision — anything stored by an older build — read as revision 0,
+    // it. Bundles without a revision - anything stored by an older build - read as revision 0,
     // so no client clock, however far in the future, can ever block a toggle. A migration only
     // fills a flag that was never stored and never touches the revision.
     async function setNativeCredentialEnabled(conn, syncUser, accountId, connectionId, type, enabled, { knownRev = null, migrate = false } = {}) {
@@ -363,6 +395,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     }
 
     fastify.post('/api/providers/connections/:connectionId/credentials', {
+        bodyLimit: 1024 * 64,
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
@@ -478,6 +511,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     }))
 
     fastify.delete('/api/providers/connections/:connectionId/credentials', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
@@ -498,6 +532,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     // forces one renewal of that stored token per cooldown; repeats inside the cooldown get
     // a 401 re-authenticate instead of the rejected token.
     fastify.post('/api/providers/connections/:connectionId/token', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
@@ -535,6 +570,7 @@ export function registerProviderRoutes(fastify, reconciler) {
     // Switches which Nuvio profile a connection syncs to. Updates only profileId in the stored
     // bundle, never the rotating tokens, so a client switch can't clobber a server-rotated token.
     fastify.post('/api/providers/connections/:connectionId/profile', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
@@ -577,10 +613,16 @@ export function registerProviderRoutes(fastify, reconciler) {
     // One-click account backup: proxies the Nuvio account-export RPC and sends the raw export
     // JSON as the response body (the client downloads it directly).
     fastify.post('/api/providers/nuvio/backup-export', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         // The export can rotate and persist the Nuvio token, so it is a write.
         assertWritablePrimary()
+
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+            reply.code(403)
+            return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
+        }
 
         const { accountId, connectionId } = request.body || {}
         if (!accountId || !connectionId) { reply.code(400); return { error: 'Missing accountId or connectionId' } }
@@ -596,13 +638,15 @@ export function registerProviderRoutes(fastify, reconciler) {
             const bundle = await refreshNuvioToken(connectionId, accountId, authUser)
             if (!bundle?.accessToken) { reply.code(401); return { error: 'Nuvio session expired, re-authenticate' } }
 
-            // Security: exports read a stored credential, so the driver comes from the stored bundle only — client baseUrl/publishableKey would let the caller steer the exfil target.
+            // Security: exports read a stored credential, so the driver comes from the stored bundle only - client baseUrl/publishableKey would let the caller steer the exfil target.
             const { createNuvioDriver } = await import('../providers/nuvio-driver.js')
             const driver = createNuvioDriver({
                 baseUrl: bundle.baseUrl || undefined,
                 publishableKey: bundle.publishableKey || undefined,
             })
-            return reply.send(await driver.exportAccountBackup(bundle.accessToken))
+            const backup = await driver.exportAccountBackup(bundle.accessToken)
+            reply.header('Cache-Control', 'private, no-store')
+            return reply.send(backup)
         } catch (err) {
             if (err.isAuthError || err._authExpired) { reply.code(401); return { error: 'Nuvio session expired, re-authenticate' } }
             fastify.log.error({ err, connectionId, accountId, category: 'NuvioBackup' }, `Nuvio backup export failed: ${err.message}`)
@@ -781,11 +825,13 @@ export function registerProviderRoutes(fastify, reconciler) {
     }))
 
     fastify.post('/api/providers/canonical-review', {
+        bodyLimit: 1024 * 256,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
     }, authed(async (request, reply, authUser) => {
         assertWritablePrimary()
 
         const { accountId, hash, positions } = request.body || {}
+        if (Array.isArray(positions) && positions.length > 2000) { reply.code(400); return { error: 'Invalid positions' } }
         if (typeof accountId !== 'string' || !accountId) { reply.code(400); return { error: 'Missing accountId' } }
         if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash)) { reply.code(400); return { error: 'Missing canonical hash' } }
         if (!Array.isArray(positions) || !positions.length || positions.some(position => !Number.isInteger(position) || position < 0)) {
@@ -877,7 +923,7 @@ export function registerProviderRoutes(fastify, reconciler) {
         const rows = conditional
             ? await db.query('SELECT account_id, addon_list, updated_at, review_hold FROM account_canonical_addons WHERE sync_user = $1', [authUser])
             : metadata
-        const canonical = {}
+        const canonical = Object.create(null)
         for (const row of rows) {
             let addons = []
             let hash

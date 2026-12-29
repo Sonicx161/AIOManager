@@ -15,7 +15,14 @@ function decodeSegment(raw) {
 // plus the claimed account id on sync and credential routes so right and wrong
 // guesses share one bucket and one 429. Only device credentials, which
 // deviceAuthHook cryptographically verifies before the limiter runs, may select
-// an account-only bucket; one NAT cannot starve those accounts.
+// an account-only bucket; one NAT cannot starve those accounts. The device
+// branch therefore precedes the /api/sync/ branch: request.deviceAuth is set
+// only post-verification (instance onRequest hook, which runs before the route
+// limiter) and a failed device credential 401s before the limiter runs, so
+// forged x-sync-device/x-sync-user headers can neither select nor escape a
+// bucket. If hook wiring ever changed so the limiter ran first, this branch
+// would simply fall through to sync: - dead, never unsafe. Precedence:
+// hydra > device > sync > cred > ip.
 export function rateLimitKey(request) {
     // The Dashboard's forwarded resolver, not request.ip: same trusted-peer and hop
     // rules, but it also rejects short or malformed X-Forwarded-For chains instead
@@ -35,14 +42,17 @@ export function rateLimitKey(request) {
         return typeof apiKey === 'string' && apiKey ? `k:${hashApiKey(apiKey)}` : ip
     }
 
+    // Verified enrolled devices (deviceAuth set only by deviceAuthHook after
+    // credential verification) key by account alone, even on /api/sync/ - see
+    // the ordering pin above. Never derive device from headers.
+    if (device) return `acct:${device}`
+
     // The id comes from the URL; the ip part stops a caller who knows the id from
     // spending the owner's bucket from elsewhere. Claimed, never verified.
     if (path.startsWith('/api/sync/')) {
         const id = decodeSegment(path.split('/')[3])
         return id ? `sync:${id}:${ip}` : ip
     }
-
-    if (device) return `acct:${device}`
 
     // Credential routes take a password or mint a credential: the claimed account is
     // part of the key but never the whole key, and never gated on password validity.

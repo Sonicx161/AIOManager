@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import db from '../db.js'
+import { isReadOnlyReplica } from '../config.js'
 import { recordDbRead, debugBytesOf, ageMsFromEpoch } from './debug-read-metrics.js'
 
 const MAX_ENTRIES = 10_000
@@ -115,14 +116,14 @@ class MetadataCache {
             const expiresAt = Number(row.expires_at)
             const raw = row.response
             if (!raw || typeof raw !== 'string') {
-                await this._deleteL2Row(key).catch(() => {})
+                await this._deleteL2Row(key, raw, row.expires_at).catch(() => {})
                 return null
             }
             let parsed
             try {
                 parsed = JSON.parse(raw)
             } catch {
-                await this._deleteL2Row(key).catch(() => {})
+                await this._deleteL2Row(key, raw, row.expires_at).catch(() => {})
                 return null
             }
             if (expiresAt && expiresAt < now) {
@@ -135,12 +136,23 @@ class MetadataCache {
         }
     }
 
-    async _deleteL2Row(key) {
+    async _deleteL2Row(key, expectedResponse, expectedExpiresAt) {
+        if (isReadOnlyReplica()) return
         try {
-            const res = await db.run(
-                'DELETE FROM metadata_cache WHERE key = $1',
-                [key]
-            )
+            // Condition on the exact row observed at read time so a concurrent
+            // refresh that replaces response/expires_at is never deleted.
+            const conditional = arguments.length >= 3
+            const res = conditional
+                ? await db.run(
+                    db.type === 'postgres'
+                        ? 'DELETE FROM metadata_cache WHERE key = $1 AND response IS NOT DISTINCT FROM $2 AND expires_at IS NOT DISTINCT FROM $3'
+                        : 'DELETE FROM metadata_cache WHERE key = $1 AND response IS $2 AND expires_at IS $3',
+                    [key, expectedResponse ?? null, expectedExpiresAt ?? null]
+                )
+                : await db.run(
+                    'DELETE FROM metadata_cache WHERE key = $1',
+                    [key]
+                )
             this.stats.db_deletes_total += Number(res?.changes || 0)
         } catch (err) {
             logger.warn && logger.warn(`[MetadataCache] L2 delete failed: ${err && err.message}`)
@@ -148,6 +160,7 @@ class MetadataCache {
     }
 
     async _insertL2(key, responseText, expiresAt, now, owner = null) {
+        if (isReadOnlyReplica()) return false
         if (owner) {
             try {
                 if (db.type === 'postgres') {
@@ -333,6 +346,7 @@ class MetadataCache {
     }
 
     async cleanupExpired() {
+        if (isReadOnlyReplica()) return 0
         const now = this._now()
         // Bounded chunks with an event-loop yield: one statement deleted 179 ms @100k rows
         // (≈1.8 s @1M) synchronously. The subquery stays on the expires_at index.
@@ -368,37 +382,60 @@ class MetadataCache {
     }
 
     async cleanupPoisonedFindRows() {
+        if (isReadOnlyReplica()) return 0
         const now = this._now()
         // One-shot purge of "permanent" empty find rows cached before the hit/empty TTL split; legit permanent hits have non-empty buckets
         const poisonedCutoff = now + 2 * 365 * 24 * 60 * 60 * 1000
+        // Verify candidates in JS in bounded keyset pages instead of casting in SQL:
+        // one invalid-JSON row aborts a PG DELETE (and pg_input_is_valid is PG16+ only,
+        // while a leading-'{' regex still casts '{"truncated'), so a single corrupt
+        // legacy row must never block deletion of the valid poisoned rows.
+        const CHUNK = 500
+        const RESULT_KEYS = ['movie_results', 'tv_results', 'tv_episode_results', 'tv_season_results']
+        const isPoisoned = (response) => {
+            let parsed
+            try { parsed = JSON.parse(response) } catch { return false }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+            return RESULT_KEYS.every(k => Array.isArray(parsed[k]) && parsed[k].length === 0)
+        }
+        const yieldToLoop = () => new Promise(resolve => setImmediate(resolve))
+        let deleted = 0
+        let scanned = 0
+        const MAX_SCAN = 50000
+        let lastKey = null
         try {
-            const res = db.type === 'postgres'
-                ? await db.run(
-                    `DELETE FROM metadata_cache
-                     WHERE key LIKE 'tmdb:find:%'
-                       AND expires_at > $1
-                       AND json_array_length(response::json->'movie_results') = 0
-                       AND json_array_length(response::json->'tv_results') = 0
-                       AND json_array_length(response::json->'tv_episode_results') = 0
-                       AND json_array_length(response::json->'tv_season_results') = 0`,
-                    [poisonedCutoff]
-                )
-                : await db.run(
-                    `DELETE FROM metadata_cache
-                     WHERE key LIKE 'tmdb:find:%'
-                       AND expires_at > $1
-                       AND json_array_length(response, '$.movie_results') = 0
-                       AND json_array_length(response, '$.tv_results') = 0
-                       AND json_array_length(response, '$.tv_episode_results') = 0
-                       AND json_array_length(response, '$.tv_season_results') = 0`,
-                    [poisonedCutoff]
-                )
-            const deleted = Number(res?.changes || 0)
+            while (true) {
+                const rows = lastKey == null
+                    ? await db.query(
+                        `SELECT key, response FROM metadata_cache
+                         WHERE key LIKE 'tmdb:find:%' AND expires_at > $1
+                         ORDER BY key LIMIT ${CHUNK}`,
+                        [poisonedCutoff],
+                    )
+                    : await db.query(
+                        `SELECT key, response FROM metadata_cache
+                         WHERE key LIKE 'tmdb:find:%' AND expires_at > $1 AND key > $2
+                         ORDER BY key LIMIT ${CHUNK}`,
+                        [poisonedCutoff, lastKey],
+                    )
+                if (rows.length === 0) break
+                lastKey = rows[rows.length - 1].key
+                scanned += rows.length
+                if (scanned > MAX_SCAN) break
+                for (const row of rows) {
+                    if (!isPoisoned(row.response)) continue
+                    const res = await db.run('DELETE FROM metadata_cache WHERE key = $1 AND expires_at > $2 AND response = $3', [row.key, poisonedCutoff, row.response])
+                    deleted += Number(res?.changes || 0)
+                }
+                if (rows.length < CHUNK) break
+                await yieldToLoop()
+            }
             this.stats.db_deletes_total += deleted
             return deleted
         } catch (err) {
+            if (deleted > 0) this.stats.db_deletes_total += deleted
             logger.warn && logger.warn(`[MetadataCache] poisoned find cleanup failed: ${err && err.message}`)
-            return 0
+            return deleted
         }
     }
 

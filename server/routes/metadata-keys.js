@@ -9,6 +9,7 @@ import { isSafeUrl } from '../utils/ssrf.js'
 import { guardedWebFetch } from '../utils/safe-fetch.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { invalidateUserKey } from '../lib/user-key-cache.js'
+import { isSessionDevice } from '../lib/session-key.js'
 
 const SUPPORTED_PROVIDERS = new Set([
     'tmdb', 'tvdb', 'mdblist', 'simkl', 'pmdb'
@@ -20,6 +21,21 @@ const ErrorResponse = {
     type: 'object',
     required: ['error'],
     properties: { error: { type: 'string' } }
+}
+
+// Exact shape is load-bearing: the client session-key interceptor retries
+// with the password wire token only on 403 + this code (device-session.ts).
+const PasswordAuthRequiredResponse = {
+    type: 'object',
+    required: ['error', 'code'],
+    properties: { error: { type: 'string' }, code: { type: 'string' } }
+}
+
+function passwordAuthRequired(request, reply) {
+    if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+        reply.status(403); return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
+    }
+    return null
 }
 
 const ProviderParam = {
@@ -114,11 +130,14 @@ export function registerMetadataKeysRoutes(fastify) {
                 },
                 400: ErrorResponse,
                 401: ErrorResponse,
+                403: PasswordAuthRequiredResponse,
                 500: ErrorResponse
             }
         }
     }, async (request, reply) => {
         const authUser = await verifyAuth(request)
+        const refused = passwordAuthRequired(request, reply)
+        if (refused) return refused
         const binding = authUser ? await workspaceBinding(authUser) : null
         const boundAuth = request.deviceAuth
             ? (await authenticateDeviceCredential(authUser, request.headers['x-sync-device'], request.headers['x-sync-password'])).ok
@@ -202,6 +221,7 @@ export function registerMetadataKeysRoutes(fastify) {
     }))
 
     fastify.delete('/api/metadata-keys/:provider', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
         schema: {
             tags: ['metadata-keys'],
@@ -215,10 +235,13 @@ export function registerMetadataKeysRoutes(fastify) {
                 },
                 400: ErrorResponse,
                 401: ErrorResponse,
+                403: PasswordAuthRequiredResponse,
                 500: ErrorResponse
             }
         }
     }, authed(async (request, reply, authUser) => {
+        const refused = passwordAuthRequired(request, reply)
+        if (refused) return refused
         assertWritablePrimary()
 
         const rawProvider = request.params.provider
@@ -258,12 +281,15 @@ export function registerMetadataKeysRoutes(fastify) {
                 },
                 400: ErrorResponse,
                 401: ErrorResponse,
+                403: PasswordAuthRequiredResponse,
                 404: ErrorResponse,
                 500: ErrorResponse
             }
         }
     }, async (request, reply) => {
         const authUser = await verifyAuth(request)
+        const refused = passwordAuthRequired(request, reply)
+        if (refused) return refused
         if (!authUser || !await db.get('SELECT 1 FROM kv_store WHERE key = $1', [authUser])) { reply.status(401); return { error: 'Unauthorized' } }
 
         const provider = normalizeProvider(request.params.provider)
@@ -283,6 +309,7 @@ export function registerMetadataKeysRoutes(fastify) {
             if (!plaintext) {
                 reply.status(500); return { error: 'Failed to decrypt key' }
             }
+            reply.header('Cache-Control', 'private, no-store')
             return { provider, key: plaintext }
         } catch (err) {
             fastify.log.error({ category: 'MetadataKeys' }, `Get value failed for provider ${provider}: ${err.message}`)
@@ -326,11 +353,14 @@ export function registerMetadataKeysRoutes(fastify) {
                 },
                 400: ErrorResponse,
                 401: ErrorResponse,
+                403: PasswordAuthRequiredResponse,
                 502: ErrorResponse
             }
         }
     }, async (request, reply) => {
         const authUser = await verifyAuth(request)
+        const refused = passwordAuthRequired(request, reply)
+        if (refused) return refused
         const binding = authUser ? await workspaceBinding(authUser) : null
         const boundAuth = request.deviceAuth
             ? (await authenticateDeviceCredential(authUser, request.headers['x-sync-device'], request.headers['x-sync-password'])).ok
@@ -362,7 +392,8 @@ export function registerMetadataKeysRoutes(fastify) {
                     method: 'POST',
                     signal: controller.signal,
                     headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({ password, addonPassword: addonPassword || undefined })
+                    body: JSON.stringify({ password, addonPassword: addonPassword || undefined }),
+                    maxBytes: 1024 * 1024
                 })
             } finally {
                 clearTimeout(timeout)

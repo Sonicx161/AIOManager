@@ -54,12 +54,14 @@ export async function resilientFetch(url, options = {}) {
                     }
                 }
                 if (DEV) console.warn(`[API] 429 Too Many Requests. Retrying in ${delay}ms...`)
+                await response.body?.cancel?.().catch(() => {})
                 await new Promise(resolve => setTimeout(resolve, delay))
                 continue
             }
 
             if (response.status >= 500 && attempt < retries && isIdempotent) {
                 if (DEV) console.warn(`[API] Server Error ${response.status}. Retrying in ${retryDelay * Math.pow(2, attempt)}ms...`)
+                await response.body?.cancel?.().catch(() => {})
                 await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempt)))
                 continue
             }

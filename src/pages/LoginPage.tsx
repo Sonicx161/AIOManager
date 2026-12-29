@@ -17,7 +17,8 @@ import { useAuthStore } from '@/store/authStore'
 import { clearLocalAuthSecrets, restoreLocalAuthSecrets } from '@/lib/session-key'
 import { apiGet } from '@/lib/http-client'
 import { endSessionAuthKey } from '@/lib/session-sync-token'
-import { CREDENTIALS_INCORRECT, firstMissingSignInField, signInErrorMessage, type SignInField } from '@/lib/login-errors'
+import { CREDENTIALS_INCORRECT, SECURE_CONTEXT_REQUIRED, firstMissingSignInField, insecureContextBlocked, normalizeLoginId, signInErrorMessage, type SignInField } from '@/lib/login-errors'
+import { createAuthFlightGuard } from '@/lib/auth-inflight'
 import type { RememberedGateInfo } from '@/lib/device-session'
 
 import { BorderBeam } from '@/components/ui/border-beam'
@@ -64,6 +65,10 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
 
     // Only the latest UI attempt may publish its outcome.
     const authAttemptSeq = useRef(0)
+    // One synchronous in-flight guard shared by login and register: state-based
+    // disabling renders async, so Enter/click re-entry (including after a mode
+    // switch) must be rejected before any side effect can supersede the attempt.
+    const [authFlight] = useState(createAuthFlightGuard)
 
     const [mode, setMode] = useState<'login' | 'register'>(initialMode)
     const [showPassword, setShowPassword] = useState(false)
@@ -96,6 +101,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     const [registrationsClosed, setRegistrationsClosed] = useState(false)
 
     const passwordsMatch = regPass === regPassConfirm || !regPassConfirm
+    const secureBlocked = insecureContextBlocked(window.isSecureContext, window.location.hostname)
     const normalizedLoginError = loginError?.toLowerCase() ?? ''
     const notFoundError = normalizedLoginError.includes('not found')
     const credentialsError = loginError === CREDENTIALS_INCORRECT
@@ -125,7 +131,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     useEffect(() => {
         const idParam = searchParams.get('id')
         if (idParam) {
-            setLoginId(idParam)
+            setLoginId(normalizeLoginId(idParam))
             setMode('login')
             toast({ title: "Account detected", description: "Enter your password to sign in." })
         }
@@ -149,6 +155,12 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     }, [auth.isAuthenticated, isLocked])
 
     const handleContinueWithDevice = async () => {
+        if (secureBlocked) {
+            toast({ variant: "destructive", title: "Secure connection required", description: SECURE_CONTEXT_REQUIRED })
+            return
+        }
+        const flight = authFlight.tryEnter()
+        if (!flight) return
         const attempt = ++authAttemptSeq.current
         setLoading(false)
         setIsUnlocking(false)
@@ -168,11 +180,13 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             if (attempt !== authAttemptSeq.current) return
             toast({ variant: "destructive", title: "Sign-in failed", description: "Something went wrong. Use the sign-in form below." })
         } finally {
+            authFlight.release(flight)
             if (attempt === authAttemptSeq.current) setDeviceBusy(false)
         }
     }
 
     const handleRegister = async () => {
+        if (secureBlocked) { setRegError(SECURE_CONTEXT_REQUIRED); return }
         if (!regPass) {
             toast({ variant: "destructive", title: "Password required", description: "Choose a password." })
             return
@@ -188,6 +202,8 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             return
         }
 
+        const flight = authFlight.tryEnter()
+        if (!flight) return
         setIsRegistering(true)
         setRegError(null)
         setHasCopied(false)
@@ -207,6 +223,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                 setRegError(msg)
             }
         } finally {
+            authFlight.release(flight)
             setIsRegistering(false)
         }
     }
@@ -233,22 +250,27 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     }
 
     const handleUnlock = async () => {
+        if (secureBlocked) { setLoginError(SECURE_CONTEXT_REQUIRED); return }
         if (!loginPass) {
             flagMissing('password')
             return
         }
 
-        // Explicit password auth outranks the remembered layer: await deactivation first.
-        await deactivateLoadedDeviceAuth()
-        endSessionAuthKey()
+        // Guard first: re-entry must not deactivate, end the session key, or
+        // bump the seq - that is what swallowed the first attempt's error.
+        const flight = authFlight.tryEnter()
+        if (!flight) return
         const attempt = ++authAttemptSeq.current
         let ownership = captureSyncOwnership()
-        setLoading(false)
-        setDeviceBusy(false)
-        setIsUnlocking(true)
-        setLoginError(null)
 
         try {
+            // Explicit password auth outranks the remembered layer: await deactivation first.
+            await deactivateLoadedDeviceAuth()
+            endSessionAuthKey()
+            setLoading(false)
+            setDeviceBusy(false)
+            setIsUnlocking(true)
+            setLoginError(null)
             const success = await unlock(loginPass)
             if (attempt !== authAttemptSeq.current || !ownership.current()) return
             if (!success) {
@@ -291,29 +313,35 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                 if (import.meta.env.DEV) console.error("Unlock error:", e)
             }
         } finally {
+            authFlight.release(flight)
             if (attempt === authAttemptSeq.current) setIsUnlocking(false)
         }
     }
 
     const handleLogin = async () => {
+        if (secureBlocked) { setLoginError(SECURE_CONTEXT_REQUIRED); return }
         const missing = firstMissingSignInField(loginId, loginPass)
         if (missing) {
             flagMissing(missing)
             return
         }
 
-        // Explicit password auth outranks the remembered layer: await deactivation first.
-        await deactivateLoadedDeviceAuth()
-        endSessionAuthKey()
+        // Guard first: re-entry must not deactivate, end the session key, or
+        // bump the seq - that is what swallowed the first attempt's error.
+        const flight = authFlight.tryEnter()
+        if (!flight) return
         const attempt = ++authAttemptSeq.current
         let ownership = captureSyncOwnership()
-        setIsUnlocking(false)
-        setDeviceBusy(false)
-        setLoading(true)
-        setLoginError(null)
         try {
+            // Explicit password auth outranks the remembered layer: await deactivation first.
+            await deactivateLoadedDeviceAuth()
+            endSessionAuthKey()
+            setIsUnlocking(false)
+            setDeviceBusy(false)
+            setLoading(true)
+            setLoginError(null)
             const { useSyncStore } = await import('@/store/syncStore')
-            const pending = useSyncStore.getState().login(loginId, loginPass)
+            const pending = useSyncStore.getState().login(normalizeLoginId(loginId), loginPass)
             ownership = captureSyncOwnership()
             await pending
             if (attempt !== authAttemptSeq.current || !ownership.current()) return
@@ -324,17 +352,21 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
             if (isSupersededAuthFailure(e, attempt, authAttemptSeq.current, ownership)) return
             setLoginError(signInErrorMessage((e as Error).message))
         } finally {
+            authFlight.release(flight)
             if (attempt === authAttemptSeq.current) setLoading(false)
         }
     }
 
     const handleCloudRecoveryLogin = async () => {
-        const effectiveId = loginId || auth.id
+        if (secureBlocked) { setLoginError(SECURE_CONTEXT_REQUIRED); return }
+        const effectiveId = normalizeLoginId(loginId) || normalizeLoginId(auth.id)
         if (!effectiveId || !loginPass) {
             toast({ variant: "destructive", title: "Missing credentials", description: "Enter your UUID and password." })
             return
         }
 
+        const flight = authFlight.tryEnter()
+        if (!flight) return
         const attempt = ++authAttemptSeq.current
         let ownership = captureSyncOwnership()
         setIsUnlocking(false)
@@ -362,6 +394,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                 setLoginError(msg)
             }
         } finally {
+            authFlight.release(flight)
             if (attempt === authAttemptSeq.current) setLoading(false)
         }
     }
@@ -390,7 +423,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                     </div>
                 </div>
 
-                {!window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && (
+                {secureBlocked && (
                     <div data-theme-tone="status" data-theme-part="panel" className="bg-destructive/10 border border-destructive/20 p-4 rounded-lg space-y-2 animate-in slide-in-from-top-2 duration-500">
                         <div className="flex items-center gap-2 text-sm text-destructive font-semibold">
                             <ShieldAlert className="h-5 w-5" />
@@ -499,7 +532,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                 </div>
                             </CardContent>
                             <CardFooter>
-                                <Button className="w-full gap-2" size="xl" onClick={handleRegister} disabled={isRegistering || showRegSuccess || (regPass.length > 0 && regPass.length < 8) || !passwordsMatch}>
+                                <Button className="w-full gap-2" size="xl" onClick={handleRegister} disabled={isRegistering || showRegSuccess || (regPass.length > 0 && regPass.length < 8) || !passwordsMatch || secureBlocked}>
                                     {isRegistering ? (
                                         <LoaderCircle className="h-4 w-4 animate-spin" />
                                     ) : (
@@ -540,7 +573,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                             placeholder="uuid-string..."
                                             className={`h-11 pl-10 font-mono text-sm ${notFoundError || credentialsError || missingField === 'uuid' ? 'border-destructive' : ''}`}
                                             value={loginId}
-                                            onChange={(e) => { setLoginId(e.target.value.trim()); setLoginError(null); setMissingField(null); }}
+                                            onChange={(e) => { setLoginId(normalizeLoginId(e.target.value)); setLoginError(null); setMissingField(null); }}
                                             aria-invalid={notFoundError || credentialsError || missingField === 'uuid' || undefined}
                                             aria-describedby={missingField === 'uuid' ? 'login-uuid-missing' : undefined}
                                             disabled={isLocked && auth.isAuthenticated}
@@ -603,9 +636,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                     )}
                                     {loginError && !notFoundError && !passwordError && !credentialsError && !sessionRestoreError && (
                                         <p className="text-xs text-destructive font-medium animate-in slide-in-from-top-1">
-                                            {loginError === 'Server error, try again later.'
-                                                ? 'Something went wrong on our end. Wait a moment and try again.'
-                                                : loginError}
+                                            {loginError}
                                         </p>
                                     )}
                                     {sessionRestoreError && (
@@ -618,7 +649,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                                 size="sm"
                                                 className="h-8 w-full border-warning/30 bg-background/60 text-warning hover:bg-warning/10"
                                                 onClick={handleCloudRecoveryLogin}
-                                                disabled={loading || isUnlocking}
+                                                disabled={loading || isUnlocking || secureBlocked}
                                             >
                                                 Sign in from cloud
                                             </Button>
@@ -659,7 +690,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                             variant="outline"
                                             size="sm"
                                             className="h-8 w-full text-xs border-warning/30 bg-background/60 text-warning hover:bg-warning/10"
-                                            disabled={loading || isUnlocking}
+                                            disabled={loading || isUnlocking || secureBlocked}
                                             onClick={handleCloudRecoveryLogin}
                                         >
                                             Sign in from cloud
@@ -674,7 +705,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                     className="w-full gap-2"
                                     size="xl"
                                     variant="default"
-                                    disabled={loading || isUnlocking}
+                                    disabled={loading || isUnlocking || secureBlocked}
                                 >
                                     {loading || isUnlocking ? (
                                         <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -705,7 +736,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
                                                 variant="outline"
                                                 className="shrink-0 gap-1.5"
                                                 onClick={handleContinueWithDevice}
-                                                disabled={deviceBusy}
+                                                disabled={deviceBusy || secureBlocked}
                                             >
                                                 {deviceBusy ? (
                                                     <LoaderCircle className="h-3.5 w-3.5 animate-spin" />

@@ -15,11 +15,13 @@ import { trace, keyTag, traceEnabled, hostOf } from '../utils/trace.js'
 import { getAddonUrlKey } from '../utils/addon-url.js'
 import { invalidateCanonicalAddons, invalidateCanonicalByAuthKey } from '../hydra/canonical-cache.js'
 import { clearAllLiveReads, invalidateAccountLiveRead } from '../autopilot/v1/cycle-cache.js'
+import { scrubUrls } from '../autopilot/v1/url-ref.js'
 import { PRIMARY_KEY } from '../keys.js'
 import { AVATAR_ALLOWED_TYPES, AVATAR_BUDGET_BYTES, AVATAR_CACHE_CONTROL, AVATAR_MAX_BYTES, AVATAR_SIGN_BATCH_MAX, POSTER_CACHE_CONTROL, clampImageWidth, createByteBudget, declaredTypeConflicts, detectImageType, ifNoneMatchSatisfies, keepCachedArtifact, metahubVariantUrl, signAvatarUrl, verifyAvatarSignature } from '../utils/image-variants.js'
 import { recordClientCollectionWrite } from '../lib/client-collection-writes.js'
 import { projectAIOStreamsStatus } from '../lib/aiostreams-status.js'
 import { createByteBoundedCache } from '../lib/byte-bounded-cache.js'
+import { forwardedInfo, limiterKey } from '../admin/net.js'
 
 // Byte caps for the in-memory proxy caches. 0 disables a cache; a missing or
 // invalid value keeps the default (IMAGE_CACHE_MAX_BYTES follows the same idea).
@@ -40,6 +42,18 @@ const DISCOVER_CACHE_MAX_BYTES = envByteCap('DISCOVER_CACHE_MAX_BYTES', 32 * 102
 const LAST_GOOD_COLLECTIONS_MAX_BYTES = envByteCap('LAST_GOOD_COLLECTIONS_MAX_BYTES', 32 * 1024 * 1024)
 
 export const briefAddons = (addons) => (Array.isArray(addons) ? addons.map(a => ({ id: a?.manifest?.id || a?.id || '?', host: a?.transportUrl ? hostOf(a.transportUrl) : '' })) : [])
+
+// Serve-time neutralization: preserve inert types (JSON/text/plain/octet-stream and
+// raster images, which the avatar flow needs) but never serve active content
+// (HTML/XHTML/SVG/JS or anything unknown) under its own type from this origin.
+export function safeMetaContentType(contentType) {
+    if (!contentType) return contentType
+    const base = String(contentType).split(';')[0].trim().toLowerCase()
+    if (!base) return base
+    if (base === 'application/json' || base.endsWith('+json') || base === 'text/plain' || base === 'application/octet-stream') return base
+    if (base.startsWith('image/') && base !== 'image/svg+xml') return base
+    return 'application/json'
+}
 
 const SHRINK_GUARD_RATIO = 0.25
 // x-account-context values that name no single account: a write under them retires every live read.
@@ -480,7 +494,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
         if (shareable) {
             const cached = manifestCacheGet(url)
             if (cached) {
-                if (cached.contentType) reply.type(cached.contentType)
+                if (cached.contentType) reply.type(safeMetaContentType(cached.contentType))
                 reply.header('Cache-Control', 'public, max-age=300')
                 return cached.buffer
             }
@@ -506,7 +520,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             reply.status(result.status)
             return result.body
         }
-        if (result.contentType) reply.type(result.contentType)
+        if (result.contentType) reply.type(safeMetaContentType(result.contentType))
         if (shareable) reply.header('Cache-Control', 'public, max-age=300')
         return result.body
     })
@@ -828,7 +842,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
                 reply.status(400)
                 return { error: 'Invalid profile authentication request' }
             }
-            const owner = String(ringAcct || request.ip || 'unknown')
+            const owner = String(ringAcct || limiterKey(forwardedInfo(request).ip) || 'unknown')
             const now = Date.now()
             const attempts = (profileAuthAttempts.get(owner) || []).filter(time => now - time < 60000)
             if (attempts.length >= 10) {
@@ -956,7 +970,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(upstreamBody)) },
                         body: upstreamBody,
-                        signal: controller.signal
+                        signal: controller.signal,
+                        maxBytes: 10 * 1024 * 1024
                     })
                 } finally {
                     releaseMeta?.()
@@ -1199,7 +1214,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(metaBody)) },
                         body: metaBody,
-                        signal: controller.signal
+                        signal: controller.signal,
+                        maxBytes: 10 * 1024 * 1024
                     })
                     if (!res.ok) { nullSlots++; continue }
                     const data = await res.json()
@@ -1285,10 +1301,26 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
         }
     }
 
+    const cinemetaStore = createCinemetaStore({ database: db, maxRows: CINEMETA_CACHE_MAX_ROWS, readOnly: isReadOnlyReplica, log: fastify.log })
     const cinemetaCache = createCinemetaCache({
-        store: createCinemetaStore({ database: db, maxRows: CINEMETA_CACHE_MAX_ROWS, readOnly: isReadOnlyReplica, log: fastify.log }),
+        store: cinemetaStore,
         fetchUpstream: fetchCinemetaUpstream,
         readOnly: isReadOnlyReplica,
+    })
+    fastify.addHook('onClose', async () => {
+        let drainTimer
+        try {
+            await Promise.race([
+                cinemetaCache.idle(),
+                new Promise((resolve) => {
+                    drainTimer = setTimeout(resolve, 5000)
+                    drainTimer.unref?.()
+                }),
+            ])
+        } catch { /* best-effort drain on shutdown */ } finally {
+            clearTimeout(drainTimer)
+        }
+        await cinemetaStore.close().catch(() => {})
     })
     registerCacheLayer('cinemeta', { label: 'Cinemeta meta cache', stats: () => cinemetaCache.stats() })
 
@@ -1624,11 +1656,10 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
         if (!(await isSafeUrlResolved(url))) {
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 10000)
         try {
-            const controller = new AbortController()
-            const timeout = setTimeout(() => controller.abort(), 10000)
             const { response, error } = await fetchWithSafeRedirects(url, { method: 'HEAD', signal: controller.signal })
-            clearTimeout(timeout)
             if (error) { reply.status(403); return { success: false, error: { message: error } } }
             reply.status(200)
             return { success: true, exists: response.ok }
@@ -1637,6 +1668,8 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             fastify.log.error({ category: 'AIOStreamsProxy' }, `Check failed: ${e.message}`)
             reply.status(502)
             return { success: false, error: { message: 'Failed to reach AIOStreams instance' } }
+        } finally {
+            clearTimeout(timeout)
         }
     })
 
@@ -1660,17 +1693,18 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
         if (!(await isSafeUrlResolved(url))) {
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 10000)
         try {
-            const controller = new AbortController()
-            const timeout = setTimeout(() => controller.abort(), 10000)
             const { response, error } = await fetchWithSafeRedirects(url, { signal: controller.signal })
-            clearTimeout(timeout)
             if (error) { reply.status(403); return { success: false, error: { message: error } } }
             if (!response.ok) { reply.status(502); return { success: false, error: { message: 'Instance returned an error' } } }
             const data = await response.json()
             return { success: true, data: projectAIOStreamsStatus(data.data || data) }
         } catch (e) {
             return { success: false, error: { message: e.message } }
+        } finally {
+            clearTimeout(timeout)
         }
     })
 
@@ -1856,7 +1890,7 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             const failureKind = !isOnline && (result?.failureKind === 'network' || result?.failureKind === 'http') ? result.failureKind : undefined
             return { isOnline, error: isOnline ? undefined : 'Unreachable', ...(failureKind ? { failureKind } : {}) }
         } catch (err) {
-            fastify.log.error({ category: 'HealthProxy' }, `Failed to check health for ${url}: ${err.message}`)
+            fastify.log.error({ category: 'HealthProxy' }, `Failed to check health for ${truncateUrl(url)}: ${scrubUrls(err.message)}`)
             reply.status(500);
             return { isOnline: false, error: 'Internal Server Error' }
         }

@@ -4,6 +4,9 @@ import { normalizeHydraAddonInput } from '../utils/addon-shape.js'
 
 const DEFAULT_TIMEOUT = 15000
 const HEALTH_TIMEOUT = 8000
+const STATUS_MAX_BYTES = 1024 * 1024
+const ADDONS_MAX_BYTES = 5 * 1024 * 1024
+const WRITE_MAX_BYTES = 1024 * 1024
 
 // A remote Hydra instance cannot resolve another device's loopback/private addon URLs;
 // pushing them makes the whole collection write fail with 400.
@@ -52,6 +55,7 @@ export async function createHydraClient(config) {
             const r = await resilientFetch(`${base}/hydra/status`, {
                 headers: makeHeaders(),
                 timeout: DEFAULT_TIMEOUT,
+                maxBytes: STATUS_MAX_BYTES,
             })
             if (!r.ok) throw new Error(`Hydra status failed: ${r.status}`)
             return r.json()
@@ -61,6 +65,7 @@ export async function createHydraClient(config) {
             const r = await resilientFetch(`${base}/hydra/addons`, {
                 headers: makeHeaders(),
                 timeout: DEFAULT_TIMEOUT,
+                maxBytes: ADDONS_MAX_BYTES,
             })
             if (!r.ok) throw new Error(`Hydra readAddons failed: ${r.status}`)
             const body = await r.json()
@@ -88,6 +93,7 @@ export async function createHydraClient(config) {
                 headers: { 'Content-Type': 'application/json', ...makeHeaders() },
                 body: JSON.stringify({ addons: flat }),
                 timeout: DEFAULT_TIMEOUT,
+                maxBytes: WRITE_MAX_BYTES,
             })
             if (!r.ok) throw new Error(`Hydra writeAddons failed: ${r.status}`)
             return r.json()

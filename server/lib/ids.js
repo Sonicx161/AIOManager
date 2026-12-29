@@ -9,4 +9,4 @@ const hasControlCharacter = (value) => {
     return false
 }
 
-export const isAcceptableNewId = (value) => typeof value === 'string' && value.length > 0 && value.length <= MAX_NEW_ID_LENGTH && !hasControlCharacter(value) && !value.includes(':')
+export const isAcceptableNewId = (value) => typeof value === 'string' && value.length > 0 && value.length <= MAX_NEW_ID_LENGTH && value.trim() === value && !hasControlCharacter(value) && !value.includes(':')

@@ -38,7 +38,7 @@ export async function listServerCredentialSummary(syncUser, conn = db) {
         `SELECT account_id, credential_type, auth_key FROM server_credentials WHERE sync_user = $1 AND ${PLATFORM_CRED_PREDICATE}`,
         [syncUser]
     )
-    const summary = {}
+    const summary = Object.create(null)
     for (const row of rows) {
         if (!row.account_id || !platformCredentialEnabled(row.credential_type, row.auth_key)) continue
         const platform = normalizeCredentialPlatform(row.credential_type)
@@ -87,7 +87,7 @@ export async function listStremioCredentialedAccountIds(syncUser, conn = db) {
 // Canonical pin for account-level Stremio APIs (commands, hydra inbound reads/writes):
 // the account-level row (connection_id IS NULL) is the mirror of the canonical login the
 // client reports. Secondary logins register per-connection rows; letting "latest row
-// wins" run across those would pin enforcement to whichever login synced most recently —
+// wins" run across those would pin enforcement to whichever login synced most recently -
 // a nondeterministic choice that can silently route an account-level action through a
 // secondary's session. Fail closed instead: with no account-level row there is NO
 // well-defined canonical target for an account-level API (the client always registers

@@ -1,3 +1,5 @@
+import { waitFor } from './abortable-wait.ts'
+
 interface ResilientFetchOptions extends RequestInit {
     timeout?: number;
     retries?: number;
@@ -48,11 +50,18 @@ export async function resilientFetch(
     let lastError: Error | null = null;
 
     let lastResponse: Response | null = null;
+    const cancelBody = (res: Response | null) => {
+        try { void res?.body?.cancel().catch(() => {}); } catch { /* body mock/no-op */ }
+    };
     for (let attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0 && shouldRetry && !shouldRetry()) {
             if (lastResponse) return lastResponse;
             throw lastError ?? new Error('Request retry cancelled');
         }
+        // Retry is committed past this point: any stashed 429/5xx response is
+        // being retried past, so cancel its body before the next fetch. The
+        // shouldRetry()===false path above returns it still readable.
+        if (lastResponse) { cancelBody(lastResponse); lastResponse = null; }
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(new DOMException(`Request timed out after ${Math.round(timeout / 1000)}s`, 'TimeoutError')), timeout);
 
@@ -94,15 +103,23 @@ export async function resilientFetch(
                         }
                     }
                 }
-                if (import.meta.env.DEV) console.warn(`[API] 429 Too Many Requests. Retrying in ${delay}ms...`);
-                await new Promise(resolve => setTimeout(resolve, delay));
+                if (import.meta.env?.DEV) console.warn(`[API] 429 Too Many Requests. Retrying in ${delay}ms...`);
+                await waitFor(delay, fetchOptions.signal ?? undefined);
+                if (fetchOptions.signal?.aborted) {
+                    cancelBody(lastResponse); lastResponse = null;
+                    return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+                }
                 continue;
             }
 
             if (response.status >= 500 && attempt < retries && isIdempotent) {
                 lastResponse = response;
-                if (import.meta.env.DEV) console.warn(`[API] Server Error ${response.status}. Retrying in ${retryDelay * Math.pow(2, attempt)}ms...`);
-                await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempt)));
+                if (import.meta.env?.DEV) console.warn(`[API] Server Error ${response.status}. Retrying in ${retryDelay * Math.pow(2, attempt)}ms...`);
+                await waitFor(retryDelay * Math.pow(2, attempt), fetchOptions.signal ?? undefined);
+                if (fetchOptions.signal?.aborted) {
+                    cancelBody(lastResponse); lastResponse = null;
+                    return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+                }
                 continue;
             }
 
@@ -110,18 +127,28 @@ export async function resilientFetch(
         } catch (err) {
             clearTimeout(id);
             lastError = err instanceof Error ? err : new Error(String(err));
+            const errName = lastError.name;
 
-            if (lastError.name === 'AbortError' && fetchOptions.signal?.aborted) {
+            // Caller abort wins first, name-independent: the internal timeout signal
+            // never aborts the caller's, so an aborted caller signal must never retry.
+            if (fetchOptions.signal?.aborted) {
+                cancelBody(lastResponse); lastResponse = null;
                 return new Response(null, { status: 499, statusText: 'Client Closed Request' })
             }
 
             if (attempt < retries && isIdempotent) {
-                const isTimeout = lastError.name === 'AbortError';
-                const isNetworkError = lastError.message === 'Failed to fetch';
+                const isTimeout = errName === 'AbortError' || errName === 'TimeoutError';
+                const isNetworkError = lastError.message === 'Failed to fetch' || lastError.message.includes('fetch failed')
+                    || lastError.message.includes('NetworkError when attempting to fetch resource')
+                    || lastError.message.includes('Load failed');
 
                 if (isTimeout || isNetworkError) {
-                    if (import.meta.env.DEV) console.warn(`[API] ${isTimeout ? 'Timeout' : 'Network Error'} on attempt ${attempt + 1}. Retrying...`);
-                    await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempt)));
+                    if (import.meta.env?.DEV) console.warn(`[API] ${isTimeout ? 'Timeout' : 'Network Error'} on attempt ${attempt + 1}. Retrying...`);
+                    await waitFor(retryDelay * Math.pow(2, attempt), fetchOptions.signal ?? undefined);
+                    if (fetchOptions.signal?.aborted) {
+                        cancelBody(lastResponse); lastResponse = null;
+                        return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+                    }
                     continue;
                 }
             }

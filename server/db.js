@@ -9,6 +9,86 @@ let _sqliteTxQueue = Promise.resolve()
 
 const SQLITE_STMT_CACHE_MAX = 500
 
+// Quote-aware $n -> ? rewrite for SQLite's positional binds. Placeholders inside
+// single-quoted strings ('' escape), double-quoted/backtick identifiers, line and
+// block comments, and dollar-quoted strings ($tag$...$tag$) are left untouched.
+// Pure helper (no connection): shared by db.js and the cinemeta write worker.
+export function parseSqlitePlaceholders(sql) {
+    const text = String(sql)
+    let rewritten = ''
+    const indices = []
+    let i = 0
+    while (i < text.length) {
+        const ch = text[i]
+        if (ch === "'" || ch === '"' || ch === '`') {
+            const quote = ch
+            let j = i + 1
+            while (j < text.length) {
+                if (text[j] === quote) {
+                    if (text[j + 1] === quote) { j += 2; continue }
+                    j += 1
+                    break
+                }
+                j += 1
+            }
+            rewritten += text.slice(i, j)
+            i = j
+            continue
+        }
+        if (ch === '-' && text[i + 1] === '-') {
+            let j = text.indexOf('\n', i + 2)
+            if (j === -1) j = text.length
+            rewritten += text.slice(i, j)
+            i = j
+            continue
+        }
+        if (ch === '/' && text[i + 1] === '*') {
+            let j = text.indexOf('*/', i + 2)
+            j = j === -1 ? text.length : j + 2
+            rewritten += text.slice(i, j)
+            i = j
+            continue
+        }
+        if (ch === '$') {
+            const dollarQuote = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i))
+            if (dollarQuote) {
+                const tag = dollarQuote[0]
+                const close = text.indexOf(tag, i + tag.length)
+                const j = close === -1 ? text.length : close + tag.length
+                rewritten += text.slice(i, j)
+                i = j
+                continue
+            }
+            const placeholder = /^\$(\d+)/.exec(text.slice(i))
+            if (placeholder) {
+                indices.push(Number(placeholder[1]))
+                rewritten += '?'
+                i += placeholder[0].length
+                continue
+            }
+        }
+        rewritten += ch
+        i += 1
+    }
+    const sequential = indices.every((n, idx) => n === idx + 1)
+    return { rewritten, indices, sequential }
+}
+
+// Per-call bind: sequential placeholders pass params through untouched (identity,
+// zero alloc); reordered/repeated placeholders are remapped; any out-of-bounds
+// index throws instead of silently binding undefined.
+export function bindSqliteParams(parsed, params = []) {
+    const values = params == null ? [] : params
+    const { indices, sequential } = parsed
+    for (const n of indices) {
+        if (!Number.isInteger(n) || n < 1 || n > values.length) {
+            throw new Error(`placeholder $${n} out of range`)
+        }
+    }
+    if (sequential) return values
+    return indices.map((n) => values[n - 1])
+}
+
 // Marks the async chain of a running SQLite transaction body with a per-run
 // token. Plain writes from chains holding the active token (the body itself)
 // run on the connection directly; anything else, including a chain that still
@@ -61,16 +141,24 @@ class DB {
 
     _prepare(sql) {
         // Keyed by the original SQL so the $n -> ? rewrite only runs on a miss.
-        let stmt = this._stmtCache.get(sql)
-        if (!stmt) {
-            stmt = this.client.prepare(sql.replace(/\$\d+/g, '?'))
-            this._stmtCache.set(sql, stmt)
+        // The cache holds {stmt, parsed}; stmt is prepared from the rewritten SQL
+        // while bindSqliteParams reorders values per call for this statement.
+        let entry = this._stmtCache.get(sql)
+        if (!entry) {
+            const parsed = parseSqlitePlaceholders(sql)
+            entry = { stmt: this.client.prepare(parsed.rewritten), parsed }
+            this._stmtCache.set(sql, entry)
             if (this._stmtCache.size > SQLITE_STMT_CACHE_MAX) {
                 const oldest = this._stmtCache.keys().next().value
                 if (oldest !== undefined) this._stmtCache.delete(oldest)
             }
         }
-        return stmt
+        return entry
+    }
+
+    _bind(sql, params = []) {
+        const entry = this._prepare(sql)
+        return { stmt: entry.stmt, params: bindSqliteParams(entry.parsed, params) }
     }
 
     async init() {
@@ -170,7 +258,19 @@ class DB {
             const res = await this.pool.query(sql, params)
             return res.rows
         } else {
-            return this._prepare(sql).all(params)
+            // Foreign reads queue behind an open transaction exactly like writes
+            // (run/exec below): on the shared connection they would otherwise
+            // observe uncommitted state that a rollback erases. The chain holding
+            // the active ALS token (the tx body itself, even when it reaches for
+            // db.query instead of tx.query) bypasses the queue, so it can never
+            // deadlock waiting on its own transaction.
+            if (this._sqliteTxOpen && sqliteTxContext.getStore() !== this._sqliteTxToken) {
+                const queued = _sqliteTxQueue.then(() => { const bound = this._bind(sql, params); return bound.stmt.all(bound.params) })
+                _sqliteTxQueue = queued.catch(() => {})
+                return queued
+            }
+            const bound = this._bind(sql, params)
+            return bound.stmt.all(bound.params)
         }
     }
 
@@ -179,7 +279,13 @@ class DB {
             const res = await this.pool.query(sql, params)
             return res.rows[0]
         } else {
-            return this._prepare(sql).get(params)
+            if (this._sqliteTxOpen && sqliteTxContext.getStore() !== this._sqliteTxToken) {
+                const queued = _sqliteTxQueue.then(() => { const bound = this._bind(sql, params); return bound.stmt.get(bound.params) })
+                _sqliteTxQueue = queued.catch(() => {})
+                return queued
+            }
+            const bound = this._bind(sql, params)
+            return bound.stmt.get(bound.params)
         }
     }
 
@@ -195,12 +301,13 @@ class DB {
             // the active token runs directly; a closed transaction's stale token
             // queues like any other foreign write.
             if (this._sqliteTxOpen && sqliteTxContext.getStore() !== this._sqliteTxToken) {
-                const queued = _sqliteTxQueue.then(() => this._prepare(sql).run(params))
+                const queued = _sqliteTxQueue.then(() => { const bound = this._bind(sql, params); return bound.stmt.run(bound.params) })
                 _sqliteTxQueue = queued.catch(() => {})
                 const info = await queued
                 return { changes: info.changes }
             }
-            const info = this._prepare(sql).run(params)
+            const boundDirect = this._bind(sql, params)
+            const info = boundDirect.stmt.run(boundDirect.params)
             return { changes: info.changes }
         }
     }
@@ -250,9 +357,9 @@ class DB {
                 try {
                     const sqliteFns = {
                         type: 'sqlite',
-                        query: (sql, params = []) => this._prepare(sql).all(params),
-                        get: (sql, params = []) => this._prepare(sql).get(params),
-                        run: (sql, params = []) => ({ changes: this._prepare(sql).run(params).changes }),
+                        query: (sql, params = []) => { const bound = this._bind(sql, params); return bound.stmt.all(bound.params) },
+                        get: (sql, params = []) => { const bound = this._bind(sql, params); return bound.stmt.get(bound.params) },
+                        run: (sql, params = []) => { const bound = this._bind(sql, params); return { changes: bound.stmt.run(bound.params).changes } },
                         bestEffort: async (work) => work(),
                     }
                     const result = await sqliteTxContext.run(token, () => fn(sqliteFns))

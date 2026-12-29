@@ -26,7 +26,7 @@ export function cachedRead(ttlMs, compute, { now = () => Date.now(), failTtlMs =
                     if (backingOff()) throw failure.err
                     return Promise.resolve().then(compute).then(
                         (v) => { if (gen === generation) { value = v; at = now(); failure = null } return v },
-                        (err) => { failure = { err, at: now() }; throw err },
+                        (err) => { if (gen === generation) failure = { err, at: now() }; throw err },
                     )
                 })
                 .finally(() => { if (inflight === run) inflight = null })

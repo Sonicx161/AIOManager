@@ -50,7 +50,10 @@ export const ADMIN_TABLES = [
             prev_hash TEXT NOT NULL,
             row_hash TEXT NOT NULL
         );`,
-        indexes: ['CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit (ts)'],
+        indexes: [
+            'CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit (ts)',
+            'CREATE INDEX IF NOT EXISTS idx_admin_audit_event_seq ON admin_audit (event, seq DESC)',
+        ],
         columns: ['seq', 'ts', 'event', 'actor', 'ip_prefix', 'ua_hash', 'result', 'details', 'prev_hash', 'row_hash'],
         pk: ['seq'],
     },

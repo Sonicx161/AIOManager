@@ -36,4 +36,6 @@ ENV PORT=1610
 
 EXPOSE 1610
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/nodejs/bin/node", "server/healthcheck.js"]
+
 CMD ["server/index.js"]

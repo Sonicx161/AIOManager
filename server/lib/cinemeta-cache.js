@@ -74,7 +74,7 @@ const encodePayload = (meta) => {
 
 const decodePayload = (payload) => {
     try {
-        const meta = JSON.parse(zlib.inflateSync(payload).toString('utf8'))
+        const meta = JSON.parse(zlib.inflateSync(payload, { maxOutputLength: MAX_PAYLOAD_BYTES }).toString('utf8'))
         return isObject(meta) ? meta : null
     } catch {
         return null
@@ -133,6 +133,7 @@ const WRITER_TIMEOUT_MS = 30 * 1000
 const createWriterThread = (dbPath) => {
     let worker = null
     let seq = 0
+    let closed = false
     const waiting = new Map()
     const fail = (error) => {
         for (const { reject, timer } of waiting.values()) { clearTimeout(timer); reject(error) }
@@ -158,11 +159,20 @@ const createWriterThread = (dbPath) => {
     }
     return {
         run: (payload) => new Promise((resolve, reject) => {
+            if (closed) { reject(new Error('cinemeta writer closed')); return }
             const id = ++seq
             const timer = setTimeout(() => { waiting.delete(id); reject(new Error('cinemeta writer timed out')) }, WRITER_TIMEOUT_MS)
             waiting.set(id, { resolve, reject, timer })
             try { ensure().postMessage({ id, ...payload }) } catch (error) { clearTimeout(timer); waiting.delete(id); reject(error) }
         }),
+        close: async () => {
+            if (closed) return
+            closed = true
+            const w = worker
+            worker = null
+            fail(new Error('cinemeta writer closed'))
+            await w?.terminate().catch(() => {})
+        },
     }
 }
 
@@ -173,6 +183,7 @@ export function createCinemetaStore({ database, maxRows = CINEMETA_DEFAULT_MAX_R
     const writer = writerThread && process.env.CINEMETA_WRITER_THREAD === 'on' && usesFileSqlite(database) ? createWriterThread(database.dbPath) : null
     const enabled = () => maxRows > 0
     let disabledUntil = 0
+    let closing = false
     let rowEstimate = null
     let lastLoggedAt = 0
     const counters = { reads: 0, readErrors: 0, writes: 0, writeErrors: 0, rowsWritten: 0, pruned: 0 }
@@ -219,7 +230,7 @@ export function createCinemetaStore({ database, maxRows = CINEMETA_DEFAULT_MAX_R
 
     // entries: [{ id, type, status: 200 | 404, meta }]; one transaction, then oldest-first pruning past maxRows.
     async function write(entries) {
-        if (!enabled() || readOnly() || entries.length === 0 || now() < disabledUntil) return false
+        if (closing || !enabled() || readOnly() || entries.length === 0 || now() < disabledUntil) return false
         const stamp = now()
         try {
             let written = null
@@ -230,6 +241,7 @@ export function createCinemetaStore({ database, maxRows = CINEMETA_DEFAULT_MAX_R
                     warn(`Cinemeta writer thread failed, writing inline: ${error.message}`)
                 }
             }
+            if (!written && closing) return false
             if (!written) {
                 const rows = buildRows(entries, stamp)
                 if (rows.length === 0) return false
@@ -252,7 +264,7 @@ export function createCinemetaStore({ database, maxRows = CINEMETA_DEFAULT_MAX_R
     }
 
     const stats = () => ({ ...counters, rows: rowEstimate, maxRows, persistent: enabled(), readOnly: readOnly(), writerThread: Boolean(writer) })
-    return { enabled, read, write, stats }
+    return { enabled, read, write, stats, close: async () => { closing = true; await writer?.close() } }
 }
 
 const createLru = (max) => {
@@ -442,7 +454,9 @@ export function createCinemetaCache({
                 negative.delete(key)
                 pendingCorrections.delete(key)
                 lostCorrections.delete(key)
-                positive.set(key, meta, { fetchedAt: now(), expiresAt: now() + memoryTtlMs })
+                let admit = false
+                try { admit = Buffer.byteLength(JSON.stringify(meta)) <= MAX_PAYLOAD_BYTES } catch { admit = false }
+                if (admit) positive.set(key, meta, { fetchedAt: now(), expiresAt: now() + memoryTtlMs })
                 return { status: 200, meta }
             }
             if (result.status === 404) {

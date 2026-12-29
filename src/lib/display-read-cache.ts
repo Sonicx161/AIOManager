@@ -20,6 +20,19 @@ interface CacheOptions {
 }
 
 const cache = new Map<string, DisplayCacheEntry<unknown>>()
+const DISPLAY_CACHE_CAP = 256
+
+// Cap only: eviction means the next read re-fetches. peek stays stale-while-
+// revalidate by design - expired entries are never deleted on read.
+function setDisplayCacheEntry(key: string, entry: DisplayCacheEntry<unknown>): void {
+    cache.delete(key)
+    cache.set(key, entry)
+    while (cache.size > DISPLAY_CACHE_CAP) {
+        const oldest = cache.keys().next().value
+        if (oldest === undefined) break
+        cache.delete(oldest)
+    }
+}
 const inflight = new Map<string, Promise<unknown>>()
 let generation = 0
 
@@ -44,7 +57,7 @@ export async function cachedRead<T>(key: string, load: () => Promise<T>, options
     const promise = load().then((value) => {
         if (inflight.get(key) === promise) inflight.delete(key)
         // A result that lands after a lock/logout clear is dropped, never re-seeded.
-        if (gen === generation) cache.set(key, { value, fetchedAt: Date.now() })
+        if (gen === generation) setDisplayCacheEntry(key, { value, fetchedAt: Date.now() })
         return value
     }).catch((error) => {
         if (inflight.get(key) === promise) inflight.delete(key)

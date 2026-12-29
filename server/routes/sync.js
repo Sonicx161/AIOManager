@@ -477,9 +477,9 @@ const SKIP_MISMATCH_WARNED_MAX = 5000
  * Also reports each verified hub's stored-plaintext hash as its base version.
  */
 async function skipPathCanonicalReceipts(tx, id, canonicalAddons, log) {
-    const receipts = {}
-    const reasons = {}
-    const versions = {}
+    const receipts = Object.create(null)
+    const reasons = Object.create(null)
+    const versions = Object.create(null)
     if (!canonicalAddons || typeof canonicalAddons !== 'object') return { receipts, reasons, versions }
     const submitted = Object.entries(canonicalAddons).filter(([accountId, addons]) => accountId && Array.isArray(addons))
     const stored = new Map()
@@ -662,7 +662,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 && typeof proposedWatch === 'string' && REVISION_HASH.test(proposedWatch)
                 && typeof ifNoneMatch === 'string' && REVISION_HASH.test(ifNoneMatch)
                 && knownWatchAllowed(id) ? proposedWatch : null
-            if (knownWatch) reply.header('Cache-Control', 'private, no-store')
+            reply.header('Cache-Control', 'private, no-store')
             // Opt-in delta: valid cached section hashes only. A delta response
             // must never be served from or stored into the shared full cache.
             const deltaHashes = parseSyncSectionHashesHeader(request.headers['x-sync-section-hashes'])
@@ -960,7 +960,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         // Device-authed pushes keep the stored password, so no hash is needed for them.
         // For an EXISTING row the stored scrypt hash already verifies this exact
         // password (a mismatch 401s below), so the UPDATE below keeps row.password and
-        // only a possible REGISTRATION (row missing) pays the KDF — still outside the tx.
+        // only a possible REGISTRATION (row missing) pays the KDF - still outside the tx.
         // Password verification also runs before the tx; inside the tx only a string
         // compare re-checks that the stored credential is still the exact one verified.
         // The pre-tx result stays request-local: nothing reaches the shared auth cache
@@ -972,7 +972,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         const rowMayExist = request.deviceAuth || preTxRow != null
         if (!rowMayExist && !isAcceptableNewId(id)) {
             reply.status(400);
-            return { error: 'Workspace ids may only use up to 128 characters without colons or control characters.' }
+            return { error: 'Workspace ids may only use up to 128 characters without leading or trailing whitespace, colons, or control characters.' }
         }
         const precomputedHashedPass = (request.deviceAuth || rowMayExist) ? null : await hashSyncPassword(password)
 
@@ -1489,7 +1489,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     return { error: primaryOnly ? 'No existing checkpoint to retain' : 'No watch snapshot to retain' }
                 }
                 // Race guard: the pre-tx existence check saw a row but the tx does not
-                // (account deleted mid-request). Never INSERT a null password hash —
+                // (account deleted mid-request). Never INSERT a null password hash -
                 // fail closed and let the client retry.
                 if (!precomputedHashedPass) {
                     reply.status(409);
@@ -1559,7 +1559,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 // a client that never folded an external push has local=[] for an account
                 // whose server store is populated; pushing that empty list would destroy
                 // the external write. An empty incoming list never overwrites a non-empty
-                // store UNLESS the client flags the hub in emptiedHubs — the fold marks a
+                // store UNLESS the client flags the hub in emptiedHubs - the fold marks a
                 // hub once it merges external content in, so a later empty push from a
                 // marked hub is a deliberate full removal, not a fold-starved client.
                 const emptiedHubs = Array.isArray(data.emptiedHubs)
@@ -1602,7 +1602,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                                 if (idx >= 0) canonicalWrites.splice(idx, 1)
                                 canonicalReceipts[accountId] = 'rejected'
                                 canonicalReasons[accountId] = 'not-applied'
-                                fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'empty-push' }, `Canonical shrink guard: kept ${parsed.length} stored addon(s) for account ${accountId} (push carried an empty list — likely unfolded external write).`)
+                                fastify.log.warn({ category: 'Sync', fmt: 'sync.canonical_skip', acct: accountId, reason: 'empty-push' }, `Canonical shrink guard: kept ${parsed.length} stored addon(s) for account ${accountId} (push carried an empty list - likely unfolded external write).`)
                             }
                         } catch {}
                     }
@@ -1815,7 +1815,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
 
             invalidateSyncResponseCache(id)
             // A successful push does NOT change the account password (it stores the
-            // same verified value), so the 60s password cache stays valid — exactly
+            // same verified value), so the 60s password cache stays valid - exactly
             // like the no-op/conflict early returns above. Restore and delete keep
             // their invalidations because they swap or remove the password.
             for (const [accountId] of canonicalWrites) {
@@ -1885,6 +1885,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
     }
 
     fastify.post('/api/sync/:id/restore', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
     }, async (request, reply) => {
         // Account state gate ahead of the archived-history read; outside the try below.
@@ -1898,6 +1899,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         if (!id || !password) {
             reply.status(400)
             return { error: 'Missing ID or Password header' }
+        }
+
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+            reply.status(403)
+            return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
         }
 
         try {
@@ -1967,6 +1973,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
     })
 
     fastify.delete('/api/sync/:id', {
+        bodyLimit: 1024 * 16,
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
     }, async (request, reply) => {
         // Account state gate ahead of the password read and cascade; outside the try below.
@@ -1985,6 +1992,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             trace('syncRoute', 'delete.error', { accountId: id, error: 'missing-credentials' })
             reply.status(400);
             return { error: 'Missing ID or Password header' }
+        }
+
+        if (request.deviceAuth && isSessionDevice(request.headers['x-sync-device'])) {
+            reply.status(403)
+            return { error: 'Password sign-in required', code: 'PASSWORD_AUTH_REQUIRED' }
         }
 
         const row = await db.get('SELECT password FROM kv_store WHERE key = $1', [id])
@@ -2009,8 +2021,16 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             const lock = db.type === 'postgres' ? ' FOR UPDATE' : ''
             const locked = await tx.get(`SELECT key, password FROM kv_store WHERE key = $1${lock}`, [id])
             if (!locked || locked.password == null) return false
+            // SQLite BINARY collation makes the half-open range an exact prefix interval for
+            // ','/':'-terminated prefixes (cf. activity.js); guard + fallback keep every other
+            // shape on the original predicate; PG keeps substr (non-C collations break the interval).
             for (const prefix of privateCachePrefixes) {
-                await tx.run('DELETE FROM metadata_cache WHERE substr(key, 1, length($1)) = $2', [prefix, prefix])
+                const last = prefix.charCodeAt(prefix.length - 1)
+                const hi = db.type !== 'postgres' && !prefix.includes('\0') && (last === 0x2c || last === 0x3a)
+                    ? prefix.slice(0, -1) + String.fromCharCode(last + 1) // ','->'-' (0x2C->0x2D), ':'->';' (0x3A->0x3B)
+                    : null
+                if (hi) await tx.run('DELETE FROM metadata_cache WHERE key >= $1 AND key < $2', [prefix, hi])
+                else await tx.run('DELETE FROM metadata_cache WHERE substr(key, 1, length($1)) = $2', [prefix, prefix])
             }
             await tx.run('DELETE FROM metadata_keys WHERE user_id = $1', [id])
             await tx.run('DELETE FROM stremio_catalog WHERE user_id = $1', [id])

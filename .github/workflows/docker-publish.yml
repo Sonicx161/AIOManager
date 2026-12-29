@@ -240,8 +240,10 @@ jobs:
             esac
           done <<< '${{ steps.meta.outputs.tags }}'
           [ ${#tag_args[@]} -gt 0 ] || { echo "no GHCR tags to push"; exit 1; }
-          docker buildx imagetools create "${tag_args[@]}" \
-            $(printf "${image}@sha256:%s " *)
+          refs=()
+          for f in *; do [ -e "$f" ] || continue; refs+=("${image}@sha256:${f}"); done
+          [ ${#refs[@]} -gt 0 ] || { echo "no digest files in /tmp/digests"; exit 1; }
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
           echo "source=${first}" >> "$GITHUB_OUTPUT"
 
       # Copied from the finished GHCR manifest rather than rebuilt from the
@@ -256,5 +258,5 @@ jobs:
               "${DOCKER_HUB_IMAGE}:"*) tag_args+=(-t "$tag") ;;
             esac
           done <<< '${{ steps.meta.outputs.tags }}'
-          [ ${#tag_args[@]} -gt 0 ] || { echo "no Docker Hub tags to push"; exit 0; }
+          [ ${#tag_args[@]} -gt 0 ] || { echo "::warning::no Docker Hub tags to push; GHCR-only publish"; exit 0; }
           docker buildx imagetools create "${tag_args[@]}" "${{ steps.ghcr.outputs.source }}"

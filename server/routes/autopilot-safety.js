@@ -9,13 +9,13 @@ export function registerAutopilotSafety(fastify) {
         const row = await db.get('SELECT pause_id FROM autopilot_pauses WHERE sync_user = $1', [owner])
         return { paused: !!row, pauseId: row?.pause_id ?? null }
     }
-    fastify.get(path, async (request, reply) => {
+    fastify.get(path, { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store')
         const owner = await verifyAuth(request)
         if (!owner) return reply.code(401).send({ error: 'Unauthorized' })
         return status(owner)
     })
-    fastify.post(path, { bodyLimit: 1024 }, async (request, reply) => {
+    fastify.post(path, { bodyLimit: 1024, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store')
         const owner = await verifyAuth(request)
         if (!owner) return reply.code(401).send({ error: 'Unauthorized' })

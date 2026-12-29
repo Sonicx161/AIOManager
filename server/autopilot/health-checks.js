@@ -3,7 +3,7 @@ import { normalizeAddonUrl } from '../utils/addon-url.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { enqueueProxyRequest } from '../proxy-queue.js'
 import { isSafeUrl } from '../utils/ssrf.js'
-import { guardedFetch } from '../utils/safe-fetch.js'
+import { guardedFetch, stripCredentialHeaders } from '../utils/safe-fetch.js'
 import { trace } from '../utils/trace.js'
 import { urlRef } from './v1/url-ref.js'
 import { VERDICT, STRENGTH, PEEK_BYTES, registrableDomain, classifyResponse, classifyTransport, takeSignalCounts, responseFingerprint } from './health-signals.js'
@@ -90,7 +90,7 @@ const manifestUrlFor = (url) => {
 // safeFetchWithRedirects semantics over an injectable transport: each hop is its own guarded request.
 export async function fetchWithHops(fetchImpl, url, { signal, headers, method = 'HEAD', maxHops = 3, methodFallback = false, timeoutMs } = {}) {
     if (!isSafeUrl(url)) return null
-    const reqHeaders = { ...PROBE_HEADERS, ...(headers || {}) }
+    let reqHeaders = { ...PROBE_HEADERS, ...(headers || {}) }
     let currentUrl = url
     for (let hop = 0; hop <= maxHops; hop++) {
         const init = { method, signal, redirect: 'manual', headers: reqHeaders, timeoutMs }
@@ -105,6 +105,7 @@ export async function fetchWithHops(fetchImpl, url, { signal, headers, method = 
             let nextUrl
             try { nextUrl = new URL(location, currentUrl).toString() } catch { return null }
             if (!isSafeUrl(nextUrl)) return null
+            if (new URL(nextUrl).origin !== new URL(currentUrl).origin) reqHeaders = stripCredentialHeaders(reqHeaders)
             currentUrl = nextUrl
             continue
         }

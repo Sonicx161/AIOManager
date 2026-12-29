@@ -11,11 +11,17 @@ const ALLOW_PRIVATE = process.env.SSRF_ALLOW_PRIVATE === 'true' || process.env.S
 const isPrivateIPv4 = (ip) => {
     const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
     if (!m) return false
-    const a = parseInt(m[1], 10), b = parseInt(m[2], 10)
+    const a = parseInt(m[1], 10), b = parseInt(m[2], 10), c = parseInt(m[3], 10)
     if (a === 0 || a === 10 || a === 127) return true
     if (a === 169 && b === 254) return true
     if (a === 172 && b >= 16 && b <= 31) return true
     if (a === 192 && b === 168) return true
+    // Documentation / TEST-NET and IETF special-use: 192.0.0/24, 192.0.2/24,
+    // 198.51.100/24, 203.0.113/24 are non-routable (RFC 5737 / RFC 6890).
+    // (192.31.196/24 and 192.175.48/24 AS112 are reachable - do not block.)
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
+    if (a === 198 && b === 51 && c === 100) return true
+    if (a === 203 && b === 0 && c === 113) return true
     if (a === 100 && b >= 64 && b <= 127) return true
     if (a === 198 && (b === 18 || b === 19)) return true
     if (a >= 224) return true // multicast 224/4, reserved 240/4, broadcast
@@ -100,7 +106,7 @@ export const isSafeUrl = (url) => {
         if (/^169\.254\./.test(hostname)) return false
         if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostname)) return false
         if (/^198\.1[89]\./.test(hostname)) return false
-        if (/^fc00:/i.test(hostname) || /^fd/i.test(hostname)) return false
+        if (/^fc00:/i.test(hostname) || /^fd[0-9a-f]{2}:/i.test(hostname)) return false
         if (/^fe80:/i.test(hostname)) return false
         if (/^::ffff:/i.test(hostname)) return false
         if (/^0(?:\.0){0,3}$/.test(hostname)) return false

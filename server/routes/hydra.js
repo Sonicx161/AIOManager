@@ -698,7 +698,8 @@ async function validateManifest(manifestUrl) {
         res = await enqueueProxyRequest(manifestUrl, () => guardedResilientFetch(manifestUrl, {
             headers: { 'Accept': 'application/json' },
             timeout: 10000,
-            retries: 1
+            retries: 1,
+            maxBytes: 5 * 1024 * 1024
         }))
     } catch (err) {
         if (err.code === 'ssrf-blocked') return { valid: false, errors: ['Unsafe or private manifest URL'] }
@@ -1043,7 +1044,8 @@ export function registerHydraRoutes(fastify, reconciler = null) {
             const start = Date.now()
             const res = await enqueueProxyRequest(rawUrl, () => guardedResilientFetch(rawUrl, {
                 timeout: 8000,
-                retries: 1
+                retries: 1,
+                maxBytes: 5 * 1024 * 1024
             }))
             const latencyMs = Date.now() - start
             return { healthy: res.ok, latencyMs }

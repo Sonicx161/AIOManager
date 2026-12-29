@@ -623,13 +623,17 @@ export function computeMetrics(
         localDays.sort()
         let currentStreak = 0, bestStreak = 0, tempStreak = 0
         if (localDays.length > 0) {
+            // Construct each day once, after dedupe+sort above, keeping
+            // split('-').map(Number) + new Date(y, m-1, d) + Math.round(diff/864e5)
+            // verbatim - identical timestamps, so DST/leap/skipped-date/'unknown'
+            // behavior is bit-identical. No integer-day substitution.
+            const dayTimes = localDays.map(day => {
+                const p = day.split('-').map(Number)
+                return new Date(p[0], p[1] - 1, p[2]).getTime()
+            })
             for (let i = 0; i < localDays.length; i++) {
                 if (i === 0) { tempStreak = 1; continue }
-                const prev = localDays[i - 1].split('-').map(Number)
-                const curr = localDays[i].split('-').map(Number)
-                const prevDate = new Date(prev[0], prev[1] - 1, prev[2])
-                const currDate = new Date(curr[0], curr[1] - 1, curr[2])
-                const diffDays = Math.round((currDate.getTime() - prevDate.getTime()) / 864e5)
+                const diffDays = Math.round((dayTimes[i] - dayTimes[i - 1]) / 864e5)
                 if (diffDays === 1) tempStreak++
                 else { bestStreak = Math.max(bestStreak, tempStreak); tempStreak = 1 }
             }

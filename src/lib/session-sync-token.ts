@@ -3,7 +3,7 @@
  *
  * Since the raw password stopped being persisted, a page refresh leaves
  * `auth.password` empty, so every header builder derived
- * `x-sync-password: deriveSyncToken('')` — a constant garbage token that 401s
+ * `x-sync-password: deriveSyncToken('')` - a constant garbage token that 401s
  * stremio-proxy, Nuvio QR, backup-export, connection refresh and re-auth
  * persistence, while the push gate silently skipped ("no in-session
  * credentials").
@@ -12,11 +12,11 @@
  * the SHA-256 sync token (the exact x-sync-password value the server verifies)
  * plus the base64 raw sync-encryption key, so pushes after a refresh encrypt
  * with the correct key (same trust tier as the remembered-device blob's stored
- * syncKey — the vault AES key already lives raw in sessionStorage under
+ * syncKey - the vault AES key already lives raw in sessionStorage under
  * 'aioman:session-key'). The raw password itself is NEVER stored, in any form.
  *
  * Scope rules: sessionStorage only (survives a refresh in the same tab, dies
- * when the tab closes — a closed tab means sign in again, identical to the
+ * when the tab closes - a closed tab means sign in again, identical to the
  * pre-e4edd08 contract), account-id-scoped on read, cleared by logout,
  * deactivateDeviceAuth(), lock() and 401 session wipes. Read-at-use: the
  * storage IS the restore path, so there is no boot hydration race to lose.
@@ -28,7 +28,7 @@
 const SESSION_SYNC_TOKEN_KEY = 'aiom-session-sync-token'
 
 interface SessionSyncCredential {
-    /** SHA-256 wire token (deriveSyncToken output) — the x-sync-password header value. */
+    /** SHA-256 wire token (deriveSyncToken output) - the x-sync-password header value. */
     token: string
     /** Base64 raw sync-encryption key (exportSyncKeyRaw output) for password-less pushes. */
     syncKey: string
@@ -72,7 +72,7 @@ function readStored(): ({ id: string; key: SessionAuthKey | null } & SessionSync
         if (!raw) return null
         const parsed = JSON.parse(raw) as StoredShape
         // A token without its sync key would pass the push gate but produce
-        // undecryptable payloads — shape validation is load-bearing.
+        // undecryptable payloads - shape validation is load-bearing.
         if (typeof parsed.id !== 'string' || !parsed.id) return null
         if (typeof parsed.token !== 'string' || !parsed.token) return null
         if (typeof parsed.syncKey !== 'string' || !parsed.syncKey) return null
@@ -94,7 +94,7 @@ export function saveSessionSyncToken(id: string, token: string, syncKey: string)
         return true
     } catch {
         // Storage blocked (private mode/quota): the session continues on the
-        // in-memory password alone — same failure mode as the pre-fix world.
+        // in-memory password alone - same failure mode as the pre-fix world.
         return false
     }
 }
@@ -157,12 +157,30 @@ export function dropSessionAuthKey(deviceId?: string): void {
     }
 }
 
-export function sessionKeyCoversUrl(keyBase: string, url: string, pageUrl: string): boolean {
+const SESSION_KEY_EXCLUDED_EXACT = new Set([
+    'devices/session',
+    'devices/enroll',
+    'devices/revoke',
+    'devices/rename',
+    'devices/revoke-everywhere',
+    'providers/nuvio/backup-export',
+])
+
+export function sessionKeyCoversUrl(keyBase: string, url: string, pageUrl: string, method?: string): boolean {
     try {
         const target = new URL(url, pageUrl)
         const base = new URL(keyBase.replace(/\/$/, '') + '/', pageUrl)
         if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return false
-        return target.pathname !== base.pathname + 'devices/session' && target.pathname !== base.pathname + 'devices/enroll'
+        // Metadata-key secrets and writes require password auth, never the 24h session key:
+        // the wire token rides directly instead (server also refuses with the retry code).
+        // The same applies to device management, credential-bearing backup export, and
+        // sync restore (unattended recovery must present the wire token or enrolled trio).
+        const rest = target.pathname.slice(base.pathname.length)
+        if (SESSION_KEY_EXCLUDED_EXACT.has(rest)) return false
+        if (rest === 'metadata-keys' || rest.startsWith('metadata-keys/')) return false
+        if (/^sync\/[^/]+\/restore$/.test(rest)) return false
+        if (method && method.toUpperCase() === 'DELETE' && /^sync\/[^/]+$/.test(rest)) return false
+        return true
     } catch {
         return false
     }
@@ -175,7 +193,7 @@ export type SessionAuthKeyChoice = { use: SessionAuthKey & { accountId: string }
  * session's own wire token, for this account, to the API that issued the key. A typed or different password is
  * never replaced, so password checks still reach the server as they were sent.
  */
-export function chooseSessionAuthKey(request: { url: string; user: string | null; password: string | null }, pageUrl: string, now: number): SessionAuthKeyChoice {
+export function chooseSessionAuthKey(request: { url: string; user: string | null; password: string | null; method?: string | null }, pageUrl: string, now: number): SessionAuthKeyChoice {
     if (!request.password) return null
     const stored = readStored()
     const id = memoryKey?.id ?? stored?.id
@@ -183,7 +201,7 @@ export function chooseSessionAuthKey(request: { url: string; user: string | null
     const key = memoryKey ? parseSessionAuthKey(memoryKey) : stored?.key ?? null
     if (!id || !wireToken || !key) return null
     if (request.password !== wireToken || (request.user !== null && request.user !== id)) return null
-    if (!sessionKeyCoversUrl(key.base, request.url, pageUrl)) return null
+    if (!sessionKeyCoversUrl(key.base, request.url, pageUrl, request.method ?? undefined)) return null
     if (key.expiresAt - 30_000 <= now) return { expired: key }
     return { use: { ...key, accountId: id } }
 }

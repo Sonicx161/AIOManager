@@ -58,6 +58,12 @@ async function validateSyncAuth(request, reply) {
 
 const EVENT_COLUMNS = 'id, account_id, account_name, item_id, unique_item_id, item_name, item_type, poster, season, episode, video_id, event_type, event_ts, duration, progress, watched, times_watched, is_in_progress, overall_time_watched, metadata'
 
+// Escape a literal LIKE prefix (single regex pass, backslash first by construction):
+// `\`, `%`, and `_` become literal under `ESCAPE '\'`.
+export function escapeLikePrefix(value) {
+    return String(value ?? '').replace(/[\\%_]/g, '\\$&')
+}
+
 // Keyset cursor over the exact paging order (event_ts DESC, id DESC). Opaque to
 // clients; offset keeps working for older ones.
 function encodeActivityCursor(ts, id) {
@@ -159,8 +165,8 @@ export function registerActivityRoutes(fastify, activityEngine) {
                     accountIdFilter: params => {
                         params.push(accountId)
                         const eqIdx = params.length
-                        params.push(`${accountId}::`)
-                        return `(account_id = $${eqIdx} OR account_id LIKE ($${params.length} || '%'))`
+                        params.push(`${escapeLikePrefix(accountId)}::`)
+                        return `(account_id = $${eqIdx} OR account_id LIKE ($${params.length} || '%') ESCAPE '\\')`
                     },
                 })
                 events = await db.query(query.sql, query.params)

@@ -156,6 +156,7 @@ export async function registerAdminRoutes(fastify, { limits = ADMIN_LIMITS, log 
 
     const sessions = createSessionStore({ limits })
     const systemSampler = sampler || createSystemSampler()
+    fastify.addHook('onClose', async () => { systemSampler.stop() })
     const reads = createReads({ autopilotEngine, activityEngine, limiter, sessions, sampler: systemSampler, hostSampler: hostMetrics })
     const settings = createSettings({ log, logger: fastify.log, actor: () => storedUser, ...(settingsBoot ? { boot: settingsBoot } : {}) })
 

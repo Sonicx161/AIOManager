@@ -156,7 +156,8 @@ async function fetchWithSessionAuthKey(originalFetch: typeof window.fetch, input
     const headers = new Headers(effective?.headers ?? init?.headers)
     if (!headers.has('x-sync-password')) return effective ? originalFetch(effective) : originalFetch(input, init)
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    const choice = chooseSessionAuthKey({ url, user: headers.get('x-sync-user'), password: headers.get('x-sync-password') }, window.location.href, Date.now())
+    const method = effective?.method ?? init?.method ?? 'GET'
+    const choice = chooseSessionAuthKey({ url, user: headers.get('x-sync-user'), password: headers.get('x-sync-password'), method }, window.location.href, Date.now())
     if (!choice) return effective ? originalFetch(effective) : originalFetch(input, init)
     if ('expired' in choice) {
         dropSessionAuthKey(choice.expired.deviceId)

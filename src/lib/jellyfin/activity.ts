@@ -576,6 +576,15 @@ function settleBursts(items: ActivityItem[]): ActivityItem[] {
  * the title is unambiguous for the account.
  */
 export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
+    const titleCache = new Map<string, string>() // per-call: zero cross-call retention
+    const copyTitleCached = (name: string): string => {
+        let v = titleCache.get(name)
+        if (v === undefined) {
+            v = /^[a-z0-9]+$/.test(name) ? name : copyTitle(name)
+            titleCache.set(name, v)
+        }
+        return v
+    }
     const byId = new Map<string, ActivityItem[]>()
     const byTitle = new Map<string, ActivityItem[]>()
     const titleIds = new Map<string, Set<string>>()
@@ -597,7 +606,7 @@ export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
             push(byId, `${scope}id:${item.itemId}|${shape.episode}`, item)
             const tt = COPY_ID_PATTERN.exec(item.itemId)?.[1].toLowerCase()
             if (tt && tt !== item.itemId) push(byId, `${scope}id:${tt}|${shape.episode}`, item)
-            const title = copyTitle(item.name)
+            const title = copyTitleCached(item.name)
             if (title) {
                 push(byTitle, `${scope}${title}|${shape.episode}`, item)
                 const ids = titleIds.get(`${scope}${title}`) || new Set<string>()
@@ -621,7 +630,7 @@ export function collapseImportedCopies(items: ActivityItem[]): ActivityItem[] {
         const tt = COPY_ID_PATTERN.exec(copy.itemId)?.[1].toLowerCase()
         let originals = byId.get(`${scope}id:${copy.itemId}|${shape.episode}`) || (tt ? byId.get(`${scope}id:${tt}|${shape.episode}`) : undefined)
         if (!originals && !tt) {
-            const title = copyTitle(copy.name)
+            const title = copyTitleCached(copy.name)
             if (title && titleIds.get(`${scope}${title}`)?.size === 1) originals = byTitle.get(`${scope}${title}|${shape.episode}`)
         }
         if (!originals) continue

@@ -31,8 +31,8 @@ async function readWithin(tx, syncUser, kind, countSql) {
     const exactRow = await tx.get(countSql, [syncUser])
     const exact = Number(exactRow?.count ?? exactRow?.total ?? 0) || 0
     await tx.run(
-        'UPDATE activity_counts SET total = $3, seeded = 1 WHERE sync_user = $1 AND kind = $2',
-        [syncUser, kind, exact]
+        'UPDATE activity_counts SET total = $1, seeded = 1 WHERE sync_user = $2 AND kind = $3',
+        [exact, syncUser, kind]
     )
     return exact
 }
@@ -48,8 +48,14 @@ export async function readActivityCount(syncUser, kind, countSql, conn = db) {
     if (cached && Number(cached.seeded) === 1) return Number(cached.total) || 0
     try {
         return await conn.tx((tx) => readWithin(tx, syncUser, kind, countSql))
-    } catch {
-        const row = await conn.get(countSql, [syncUser]).catch(() => null)
+    } catch (txErr) {
+        let row
+        try {
+            row = await conn.get(countSql, [syncUser])
+        } catch {
+            throw txErr
+        }
+        if (row == null) throw txErr
         return Number(row?.count ?? row?.total ?? 0) || 0
     }
 }
