@@ -402,6 +402,8 @@ export function createScheduler({ fastify, nowMs, cycleTargets, ruleCache, shoul
                 const beats = dirtyIndex.heartbeatDue(nowMs())
                 if (beats.length > 0) {
                     const beatNow = nowMs()
+                    // Heartbeat rows count against the write tripwire, so their rules size its limit too.
+                    for (const beat of beats) autopilotTripwire.noteRule(beat.id)
                     for (let i = 0; i < beats.length; i += 100) {
                         const chunk = beats.slice(i, i + 100)
                         const statRows = chunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, $${j * 5 + 5})`).join(',')
