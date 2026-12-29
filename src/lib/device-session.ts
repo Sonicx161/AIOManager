@@ -163,6 +163,34 @@ function isOwnApiRequest(input: RequestInfo | URL, apiBase?: string): boolean {
     }
 }
 
+// Sync routes carry the account id in the URL path (/sync/<id>, /sync/<id>/...)
+// and send x-sync-password without x-sync-user. Resolve the account a request
+// belongs to from the header when present, else from that path segment, and
+// refuse when the two disagree. Only own-API requests (exact origin and API
+// base segment, device management excluded) ever resolve.
+export function resolveRequestAccountId(input: RequestInfo | URL, headers: Headers, apiBase?: string): string | null {
+    if (!isOwnApiRequest(input, apiBase)) return null
+    let pathAccountId: string | null = null
+    try {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const url = new URL(raw, window.location.href)
+        const baseUrl = new URL(apiBase ?? getSyncApiPath(useSyncStore.getState().serverUrl), window.location.href)
+        const basePath = baseUrl.pathname.replace(/\/+$/, '') || '/'
+        const rest = basePath === '/' ? url.pathname : url.pathname.slice(basePath.length)
+        const parts = rest.split('/')
+        if (parts[1] === 'sync' && parts[2]) {
+            try { pathAccountId = decodeURIComponent(parts[2]) } catch { pathAccountId = null }
+        }
+    } catch {
+        return null
+    }
+    const headerUser = headers.get('x-sync-user')
+    if (headerUser && pathAccountId && headerUser !== pathAccountId) return null
+    if (headerUser && (headers.has('x-sync-user') || headers.has('x-sync-password'))) return headerUser
+    if (pathAccountId && headers.has('x-sync-password')) return pathAccountId
+    return null
+}
+
 interface SessionFence {
     generation: number
     workspace: string
@@ -216,7 +244,7 @@ async function fetchWithSelfHeal(originalFetch: typeof window.fetch, input: Requ
     }
     if (effective?.signal?.aborted || effective?.bodyUsed) replayable = false
     const effectiveHeaders = new Headers(effective?.headers ?? init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    const capturedUser = effectiveHeaders.get('x-sync-user')
+    const capturedUser = resolveRequestAccountId(effective ?? input, effectiveHeaders)
     const fence = captureSessionFence(capturedUser ?? '')
     const eligible = !!capturedUser && (effectiveHeaders.has('x-sync-password') || effectiveHeaders.has('x-sync-user'))
     const res = effective
@@ -276,7 +304,7 @@ export function installDeviceAuthInterceptor(): void {
         // Device credentials only ever go to the configured API base (exact
         // origin + path segment, device-management excluded) and only for the
         // account they belong to; anything else passes through untouched.
-        if (!isOwnApiRequest(input) || headers.get('x-sync-user') !== session.accountUUID) {
+        if (resolveRequestAccountId(input, headers) !== session.accountUUID) {
             return originalFetch(input, init)
         }
         headers.set('x-sync-user', session.accountUUID)
