@@ -18,7 +18,7 @@ export function canonicalAddonSelectorQuery(query: string): string {
   }
   if (params.length === 0) return ''
   params.sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1))
-  return `?${params.map(([key, value]) => `${key}=${value}`).join('&')}`
+  return `?${params.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&')}`
 }
 
 // Trailing slashes and every repeated `/manifest.json` suffix, in one backward
@@ -37,7 +37,10 @@ export function stripManifestSuffix(path: string): string {
 export function normalizeAddonUrl(url: string): string {
   if (!url) return ''
   const normalized = url.trim().replace(/^stremio:\/\//i, 'https://')
-  return stripManifestSuffix(normalized).toLowerCase()
+  const suffixAt = normalized.search(/[?#]/)
+  const head = suffixAt >= 0 ? normalized.slice(0, suffixAt) : normalized
+  const suffix = suffixAt >= 0 ? normalized.slice(suffixAt) : ''
+  return `${stripManifestSuffix(head)}${suffix}`.toLowerCase()
 }
 
 // Invariant: must stay in lockstep with the server normalizer (server/utils/addon-url.js).

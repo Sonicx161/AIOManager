@@ -57,17 +57,22 @@ export async function getWatchlist(accountId?: string): Promise<WatchlistItem[]>
     }
 }
 
-/** Lists holding one item ('' is the household list), or null when the server predates the itemId lookup. */
+/**
+ * Lists holding one item ('' is the household list), or null when the holding
+ * is unknown: the server predates the itemId lookup, or the request failed
+ * (non-2xx/network). Callers must fall back rather than treat null as empty.
+ * An empty Set means a well-formed 200 confirmed the item is saved nowhere.
+ */
 export async function getWatchlistTargets(itemId: string): Promise<Set<string> | null> {
     try {
         const res = await fetch(`/api/watchlist?itemId=${encodeURIComponent(itemId)}`, { headers: await getSyncAuthHeaders() })
-        if (!res.ok) return new Set()
+        if (!res.ok) return null
         const json = await res.json()
         if (!Array.isArray(json?.accountIds)) return null
         const targets = new Set<string>()
         for (const id of json.accountIds) if (typeof id === 'string') targets.add(id === HOUSEHOLD_ACCOUNT_ID ? '' : id)
         return targets
     } catch {
-        return new Set()
+        return null
     }
 }

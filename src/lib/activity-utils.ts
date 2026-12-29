@@ -89,7 +89,7 @@ function stremioActivityItemKey(accountId: string, uniqueItemId: string, sourceC
  * Human label distinguishing same-account peer logins (rail/detail surfaces): the
  * connection's own email or displayName when known, else a stable per-platform ordinal
  * ("Login 2"). Returns undefined without attribution or when the platform has only one
- * login (the account label already covers it). Raw values — callers apply privacy masking.
+ * login (the account label already covers it). Raw values - callers apply privacy masking.
  */
 export function peerLoginLabel(
     account: { connections?: Array<{ id: string; platform: string; enabled?: boolean; displayName?: string; credentials?: Record<string, string> }> } | undefined,
@@ -256,7 +256,7 @@ export function transformLibraryItemToActivityItem(
     const flaggedWatched = item.state?.flaggedWatched
     // Imported saved watch state (bitfield-aggregate series / flagged-only movie) carries no
     // watch dates and no resume: presentation layers must treat it as saved state, never as
-    // a dated, percent-complete watch. Detection is conservative — any real anchor, resume,
+    // a dated, percent-complete watch. Detection is conservative - any real anchor, resume,
     // accounted time or watch date opts the row out.
     const importedSavedState = isDatelessSavedWatchState(item)
 
@@ -269,9 +269,9 @@ export function transformLibraryItemToActivityItem(
     const progress = duration > 0 ? Math.min(100, Math.max(0, (timeOffset / duration) * 100)) : 0
     const isInProgress = (timeOffset > 3000 || progress > 0.5) && progress < 95
     const accountColorIndex = accounts.indexOf(account) % 10
-    // Stable per-origin identity: BOTH canonical and secondary items record which login
+    // Stable per-origin identity: TH canonical and secondary items record which login
     // they came from (deletes resolve the exact key after a canonical switch/promotion),
-    // but only a SECONDARY tags its id — the canonical keeps the legacy id so cached
+    // but only a SECONDARY tags its id - the canonical keeps the legacy id so cached
     // feeds, deleted-entry keys and tombstones stay valid, and two logins watching the
     // same title stay independently visible and independently deletable.
     const itemId = options?.connectionId && options.distinctId !== false
@@ -521,10 +521,10 @@ export function historyEntryToActivityItem(entry: HistoryEntry): ActivityItem {
         // to the newest event of the identity while the library still holds the row), so
         // its progress is the display state; the event's own measure stays historical
         // (#85's unmeasured-event borrow and Sol R1 F5's 23%-event-vs-93%-row both hold).
-        progress: Math.min(
-            entry.liveProgress ?? entry.progress,
-            100,
-        ),
+        progress: (() => {
+            const raw = entry.liveProgress ?? entry.progress
+            return (typeof raw === 'number' && !Number.isNaN(raw)) ? Math.min(100, Math.max(0, raw)) : 0
+        })(),
         // Authoritative current resume, separate from the credited time above (Sol R2-10):
         // present only when the overlay supplied one, so a near-zero reset never falls
         // back to historical event credit in the badge.

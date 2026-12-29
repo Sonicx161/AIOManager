@@ -23,7 +23,7 @@ export function interpolatePositionTicks(sample: ProgressSample, now: number): n
     const position = Math.max(0, finiteNonNegative(sample.positionTicks))
     const runtime = finiteNonNegative(sample.runtimeTicks)
     let next = position
-    if (!sample.paused) {
+    if (!sample.paused && Number.isFinite(now) && Number.isFinite(sample.at)) {
         const elapsed = Math.max(0, now - sample.at)
         next = position + elapsed * TICKS_PER_MILLISECOND
     }

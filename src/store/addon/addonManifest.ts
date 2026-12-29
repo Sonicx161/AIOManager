@@ -78,6 +78,49 @@ export async function updateSavedAddonManifest(id: string): Promise<SavedAddonMa
       triggerSync()
     }
 
+    const manifestChangeHints = get().manifestChangeHints
+    const hadManifestChangeHint = Object.prototype.hasOwnProperty.call(manifestChangeHints, id)
+    const existingHint = manifestChangeHints[id]
+
+    let syncedCount = 0
+    const syncFailures: string[] = []
+
+    if (updatedSavedAddon.syncWithInstalled && (previousFingerprint !== nextFingerprint || hadManifestChangeHint)) {
+      const { useAccountStore } = await import('../accountStore')
+      const targets = updatedSavedAddon.syncAccountIds
+      if (Array.isArray(targets) && targets.length > 0) {
+        await mapConcurrent(targets, SAVED_ADDON_ACCOUNT_CONCURRENCY, async (targetAccountId) => {
+          try {
+            await useAccountStore.getState().replaceTransportUrl(
+              savedAddon.installUrl,
+              savedAddon.installUrl,
+              targetAccountId,
+              effectiveManifest,
+              updatedSavedAddon.metadata
+            )
+            syncedCount++
+          } catch (error) {
+            syncFailures.push(targetAccountId)
+            if (import.meta.env.DEV) console.error(`[AddonStore] Manifest sync failed for account ${targetAccountId}:`, error)
+          }
+        })
+      } else if (!Array.isArray(targets)) {
+        try {
+          await useAccountStore.getState().replaceTransportUrl(
+            savedAddon.installUrl,
+            savedAddon.installUrl,
+            undefined,
+            effectiveManifest,
+            updatedSavedAddon.metadata
+          )
+          syncedCount++
+        } catch (error) {
+          syncFailures.push('*')
+          if (import.meta.env.DEV) console.error(`[AddonStore] Manifest sync failed for all accounts:`, error)
+        }
+      }
+    }
+
     const latestVersions = { ...get().latestVersions }
     const versionKey = getAddonVersionKey({
       transportUrl: savedAddon.installUrl,
@@ -91,15 +134,15 @@ export async function updateSavedAddonManifest(id: string): Promise<SavedAddonMa
       latestVersions[versionKey] = freshManifest.version
     }
 
-    const manifestChangeHints = get().manifestChangeHints
-    const hadManifestChangeHint = Object.prototype.hasOwnProperty.call(manifestChangeHints, id)
     const stateUpdates: Partial<AddonStore> = {}
 
     if (latestVersionsChanged) {
       stateUpdates.latestVersions = latestVersions
     }
 
-    if (hadManifestChangeHint) {
+    if (syncFailures.length > 0) {
+      stateUpdates.manifestChangeHints = { ...manifestChangeHints, [id]: existingHint ?? manifestChanges }
+    } else if (hadManifestChangeHint) {
       const nextManifestChangeHints = { ...manifestChangeHints }
       delete nextManifestChangeHints[id]
       stateUpdates.manifestChangeHints = nextManifestChangeHints
@@ -116,34 +159,6 @@ export async function updateSavedAddonManifest(id: string): Promise<SavedAddonMa
       `Updated saved addon "${savedAddon.name}" from v${previousVersion} to v${freshManifest.version}`
     )
 
-    if (updatedSavedAddon.syncWithInstalled && previousFingerprint !== nextFingerprint) {
-      const { useAccountStore } = await import('../accountStore')
-      const targets = updatedSavedAddon.syncAccountIds
-      if (Array.isArray(targets) && targets.length > 0) {
-        await mapConcurrent(targets, SAVED_ADDON_ACCOUNT_CONCURRENCY, async (targetAccountId) => {
-          try {
-            await useAccountStore.getState().replaceTransportUrl(
-              savedAddon.installUrl,
-              savedAddon.installUrl,
-              targetAccountId,
-              effectiveManifest,
-              updatedSavedAddon.metadata
-            )
-          } catch (error) {
-            if (import.meta.env.DEV) console.error(`[AddonStore] Manifest sync failed for account ${targetAccountId}:`, error)
-          }
-        })
-      } else if (!Array.isArray(targets)) {
-        await useAccountStore.getState().replaceTransportUrl(
-          savedAddon.installUrl,
-          savedAddon.installUrl,
-          undefined,
-          effectiveManifest,
-          updatedSavedAddon.metadata
-        )
-      }
-    }
-
     return {
       ...manifestChanges,
       previousVersion,
@@ -152,6 +167,8 @@ export async function updateSavedAddonManifest(id: string): Promise<SavedAddonMa
       libraryChanged,
       preservedRemovedCatalogs: preservedOverrides.preservedRemovedCatalogs,
       remappedRemovedCatalogs: preservedOverrides.remappedRemovedCatalogs,
+      syncedCount,
+      syncFailures,
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to update saved addon manifest'

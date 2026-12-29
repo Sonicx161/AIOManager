@@ -2,6 +2,7 @@ import { readApiErrorMessage } from '@/api/error-message'
 import { resilientFetch } from '@/lib/api-resilience'
 import { useSyncStore, getSyncApiPath } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
+import { getSessionGeneration } from '@/lib/session-sync-token'
 import type { HydraStatus } from '@/types/provider'
 import type { AddonDescriptor } from '@/types/addon'
 
@@ -33,6 +34,7 @@ export async function testHydraEndpoint(
     authValue: string,
 ): Promise<HydraStatus> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/hydra/test`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -40,7 +42,7 @@ export async function testHydraEndpoint(
         timeout: 15000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
     return res.json()
 }
@@ -54,6 +56,7 @@ export async function storeConnectionCredential(
     options?: { createOnly?: boolean },
 ): Promise<void> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/connections/${connectionId}/credentials`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -61,7 +64,7 @@ export async function storeConnectionCredential(
         timeout: 10000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
 }
 
@@ -92,6 +95,7 @@ export async function setConnectionCredentialEnabled(
 ): Promise<NativeEnabledResult> {
     const { serverUrl, auth } = options.context ?? useSyncStore.getState()
     const base = getSyncApiPath(serverUrl)
+    const fence = captureProviderFence(base, auth.id)
     const res = await resilientFetch(`${base}/providers/connections/${connectionId}/credentials`, {
         method: 'POST',
         headers: await getAuthHeaders({ auth }),
@@ -107,6 +111,10 @@ export async function setConnectionCredentialEnabled(
         }
     }
     if (!res.ok) {
+        if (isAiomanagerAuthEnvelope(res.status, body?.error)) {
+            if (providerFenceCurrent(fence) && !useSyncStore.getState().needsReauth) useSyncStore.setState({ needsReauth: true })
+            throw Object.assign(new Error('Your AIOManager session expired. Sign back in to continue.'), { status: res.status })
+        }
         throw new Error(body?.error || 'Failed to update connection')
     }
     return {
@@ -116,6 +124,66 @@ export async function setConnectionCredentialEnabled(
     }
 }
 
+// Our own auth middleware answers a bare 401 { error: 'Unauthorized' } (or a
+// rejected device credential) when this tab's AIOManager session credential
+// is dead. That is not a provider failure: surface the session expiry honestly
+// and raise the in-place re-auth banner instead of blaming the provider.
+// Upstream provider auth messages ('Invalid email or password',
+// 'Nuvio session expired...') pass through untouched. Silent device self-heal
+// in the fetch interceptor runs before this point, so reaching here means it
+// could not recover. One shared classifier serves every provider call.
+export interface ProviderRequestFence {
+    accountId: string
+    apiBase: string
+    generation?: number
+}
+
+export function captureProviderFence(apiBase: string, accountId?: string): ProviderRequestFence {
+    return { accountId: accountId ?? useSyncStore.getState().auth.id, apiBase, generation: getSessionGeneration() }
+}
+
+export function providerFenceCurrent(fence?: ProviderRequestFence): boolean {
+    if (!fence) return true
+    if (typeof fence.generation === 'number' && fence.generation !== getSessionGeneration()) return false
+    const state = useSyncStore.getState()
+    return state.auth.isAuthenticated && state.auth.id === fence.accountId
+        && getSyncApiPath(state.serverUrl) === fence.apiBase
+}
+
+export function isAiomanagerAuthEnvelope(status: number, message: unknown): boolean {
+    return status === 401 && (message === 'Unauthorized' || message === 'Device credential rejected')
+}
+
+export async function throwIfAiomanagerSessionExpired(res: Response, fence?: ProviderRequestFence): Promise<boolean> {
+    if (res.status !== 401) return false
+    let message: unknown
+    try {
+        message = (await res.clone().json() as { error?: unknown })?.error
+    } catch {
+        return false
+    }
+    if (!isAiomanagerAuthEnvelope(res.status, message)) return false
+    if (providerFenceCurrent(fence) && !useSyncStore.getState().needsReauth) {
+        useSyncStore.setState({ needsReauth: true })
+    }
+    throw Object.assign(new Error('Your AIOManager session expired. Sign back in to continue.'), { status: res.status })
+}
+
+export async function providerErrorFor(res: Response, fence?: ProviderRequestFence, fallbackMessage?: string): Promise<Error> {
+    const message = await readApiErrorMessage(res)
+    if (isAiomanagerAuthEnvelope(res.status, message)) {
+        if (providerFenceCurrent(fence) && !useSyncStore.getState().needsReauth) {
+            useSyncStore.setState({ needsReauth: true })
+        }
+        return Object.assign(new Error('Your AIOManager session expired. Sign back in to continue.'), { status: res.status })
+    }
+    return Object.assign(new Error(fallbackMessage ?? message), { status: res.status })
+}
+
+async function throwProvidersError(res: Response, fence?: ProviderRequestFence): Promise<never> {
+    throw await providerErrorFor(res, fence)
+}
+
 export async function nuvioAuth(
     email: string,
     password: string,
@@ -123,15 +191,14 @@ export async function nuvioAuth(
     baseUrl?: string,
 ): Promise<{ tokens: { accessToken: string; refreshToken: string; expiresAt: number }; profiles: Array<{ id: string; name: string }> }> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/nuvio/auth`, {
         method: 'POST',
         headers: await getAuthHeaders(),
         body: JSON.stringify({ email, password, publishableKey, baseUrl }),
         timeout: 15000,
     })
-    if (!res.ok) {
-        throw Object.assign(new Error(await readApiErrorMessage(res)), { status: res.status })
-    }
+    if (!res.ok) await throwProvidersError(res, fence)
     return res.json()
 }
 
@@ -142,15 +209,14 @@ export async function nuvioSignup(
     baseUrl?: string,
 ): Promise<{ tokens: { accessToken: string; refreshToken: string; expiresAt: number }; profiles: Array<{ id: string; name: string }> }> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/nuvio/signup`, {
         method: 'POST',
         headers: await getAuthHeaders(),
         body: JSON.stringify({ email, password, publishableKey, baseUrl }),
         timeout: 20000,
     })
-    if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
-    }
+    if (!res.ok) await throwProvidersError(res, fence)
     return res.json()
 }
 
@@ -173,7 +239,9 @@ export interface CanonicalFetchResult {
  */
 export async function fetchCanonical(includeActions = false, fresh = false): Promise<CanonicalFetchResult> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
-    const owner = `${base}|${useSyncStore.getState().auth.id}|${includeActions}`
+    const ownerAccountId = useSyncStore.getState().auth.id
+    const owner = `${base}|${ownerAccountId}|${includeActions}`
+    const fence = captureProviderFence(base, ownerAccountId)
     const headers = await getAuthHeaders()
     const ownCache = canonicalCache?.owner === owner ? canonicalCache : null
     if (!fresh && ownCache?.etag) headers['If-None-Match'] = ownCache.etag
@@ -184,7 +252,7 @@ export async function fetchCanonical(includeActions = false, fresh = false): Pro
     if (res.status === 304 && ownCache) {
         return { canonical: ownCache.canonical, serverStremioCredentialedAccounts: ownCache.serverStremioCredentialedAccounts, serverCredentialedPlatforms: ownCache.serverCredentialedPlatforms }
     }
-    if (!res.ok) throw new Error('Could not read saved addons.')
+    if (!res.ok) throw await providerErrorFor(res, fence, 'Could not read saved addons.')
     const body = await res.json()
     if (!body?.canonical || typeof body.canonical !== 'object' || Array.isArray(body.canonical)) throw new Error('Invalid saved addon list.')
     const canonical = body.canonical as Record<string, CanonicalEntry>
@@ -198,13 +266,14 @@ export async function fetchCanonical(includeActions = false, fresh = false): Pro
 
 export async function registerCanonicalReview(accountId: string, hash: string, positions: number[]): Promise<CanonicalEntry['review']> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/canonical-review`, {
         method: 'POST',
         headers: await getAuthHeaders(),
         body: JSON.stringify({ accountId, hash, positions }),
         timeout: 10000,
     })
-    if (!res.ok) throw new Error('Could not register addon review.')
+    if (!res.ok) throw await providerErrorFor(res, fence, 'Could not register addon review.')
     canonicalCache = null
     const body = await res.json()
     const review = body?.review
@@ -225,17 +294,22 @@ export interface HydraSubscriber {
 
 export async function fetchSubscribers(accountId: string): Promise<HydraSubscriber[]> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/subscribers/${accountId}`, {
         headers: await getAuthHeaders(),
         timeout: 10000,
     })
-    if (!res.ok) return []
+    if (!res.ok) {
+        await throwIfAiomanagerSessionExpired(res, fence)
+        return []
+    }
     const body = await res.json().catch(() => ({}))
     return Array.isArray(body.subscribers) ? body.subscribers : []
 }
 
 export async function deleteSubscriber(accountId: string, name: string): Promise<void> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/subscribers/${accountId}`, {
         method: 'DELETE',
         headers: await getAuthHeaders(),
@@ -243,7 +317,7 @@ export async function deleteSubscriber(accountId: string, name: string): Promise
         timeout: 10000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
 }
 

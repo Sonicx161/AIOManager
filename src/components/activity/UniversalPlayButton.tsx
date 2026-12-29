@@ -27,6 +27,7 @@ import {
     findRememberedDevice,
     isAppDeepLinkId,
     loadRememberedTarget,
+    normalizePlayType,
     nuvioDetailLink,
     openJellyfinWebDetail,
     openNuvioDetail,
@@ -266,7 +267,7 @@ export function UniversalPlayButton({
     // apps understand, keeping a native remote-play id untouched.
     const appItemId = isAppDeepLinkId(item.itemId) ? item.itemId : item.externalId ?? item.itemId
     const appLinkable = isAppDeepLinkId(appItemId)
-    const playableType = item.type === 'movie' || item.type === 'series' || item.type === 'episode' || item.type === 'anime'
+    const playableType = normalizePlayType(item.type) !== null
     // Open in App is a picker, not a mirror of the configured connections:
     // every linkable title offers all three app targets.
     const showStremio = (platforms.stremio || playableType) && appLinkable
@@ -608,7 +609,8 @@ export function UniversalPlayButton({
     }
 
     const parsed = parsePlayItemId(item.itemId)
-    const effectiveType = effectivePlayType(item.type, item.episode ?? parsed.episode)
+    const remoteType = item.type.trim().toLowerCase() === 'tv' ? 'series' : item.type.trim().toLowerCase()
+    const effectiveType = effectivePlayType(remoteType, item.episode ?? parsed.episode)
 
     const providerItem = (extra?: { imdbId?: string; tmdbId?: number; tvdbId?: string; name?: string }) => {
         // Activity ids can look like `tt1234567:1:14`, `tmdb:1234:1:14` or `tvdb:1234:1:14`; the suffix carries the episode.
@@ -1151,7 +1153,10 @@ export function UniversalPlayButton({
             logo: stremioLogo,
             lastUsed: remembered?.kind === 'stremio',
             ariaLabel: 'Open this title in the Stremio app',
-            onClick: () => { remember({ kind: 'stremio' }); openStremioDetail(item.type, appItemId); close() },
+            onClick: () => {
+                if (openStremioDetail(item.type, appItemId)) { remember({ kind: 'stremio' }); close() }
+                else setRowError({ message: 'This title cannot be opened in Stremio.' })
+            },
         })] : []),
         ...(showStremio ? [dockCell({
             key: 'stremio-web',
@@ -1160,7 +1165,10 @@ export function UniversalPlayButton({
             logo: stremioLogo,
             lastUsed: remembered?.kind === 'stremio-web',
             ariaLabel: 'Open this title in Stremio Web in the browser',
-            onClick: () => { remember({ kind: 'stremio-web' }); openStremioWebDetail(item.type, appItemId); close() },
+            onClick: () => {
+                if (openStremioWebDetail(item.type, appItemId)) { remember({ kind: 'stremio-web' }); close() }
+                else setRowError({ message: describePlayError(new PlayMenuError('popup-blocked'), 'web') })
+            },
         })] : []),
         ...(showNuvio ? [dockCell({
             key: 'nuvio',
@@ -1169,7 +1177,10 @@ export function UniversalPlayButton({
             logo: nuvioLogo,
             lastUsed: remembered?.kind === 'nuvio',
             ariaLabel: 'Open this title in the Nuvio app on this device',
-            onClick: () => { remember({ kind: 'nuvio' }); openNuvioDetail(item.type, appItemId); close() },
+            onClick: () => {
+                if (openNuvioDetail(item.type, appItemId)) { remember({ kind: 'nuvio' }); close() }
+                else setRowError({ message: 'This title cannot be opened in Nuvio.' })
+            },
         })] : []),
         ...jellyfinWebTargets.map(target => dockCell({
             key: `web:${target.connection.id}`,

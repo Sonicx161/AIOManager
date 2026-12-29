@@ -159,9 +159,9 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
 
     const readAIOStreamsJson = async (response, product = 'AIOStreams') => {
         try {
-            return await response.json()
+            return { json: await response.json(), invalidBody: false }
         } catch {
-            return { success: false, error: { message: `${product} returned an invalid response` } }
+            return { json: { success: false, error: { message: `${product} returned an invalid response` } }, invalidBody: true }
         }
     }
 
@@ -202,10 +202,10 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
                     clearTimeout(timeout)
                 }
             }, getAIOStreamsQueueOptions(url))
-            const json = await readAIOStreamsJson(response, product)
+            const { json, invalidBody } = await readAIOStreamsJson(response, product)
 
             if (response.status !== 429 || attempt >= rateLimitRetries) {
-                return { response, json }
+                return { response, json, invalidBody }
             }
 
             const retryMs = getRetryAfterMs(response) ?? (2500 * (attempt + 1))
@@ -1438,9 +1438,13 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             }
             try {
                 const product = category === 'AIOMetadataProxy' ? 'AIOMetadata' : 'AIOStreams'
-                const { response, json } = await fetchAIOStreamsJson(url, buildInit(request), product)
+                const { response, json, invalidBody } = await fetchAIOStreamsJson(url, buildInit(request), product)
                 if (response.status >= 300 && response.status < 400) {
                     reply.status(403); return { error: 'Access Denied: Redirect not allowed' }
+                }
+                if (invalidBody) {
+                    reply.status(response.status >= 400 ? response.status : 502)
+                    return json
                 }
                 reply.status(response.status)
                 return json
@@ -1818,10 +1822,11 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
         try {
-            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
+            const { response, json, invalidBody } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
             if (response.status >= 300 && response.status < 400) {
                 reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
             }
+            if (invalidBody) { reply.status(502); return { success: false, error: { message: 'Failed to reach AIOMetadata instance' } } }
             if (!response.ok) { reply.status(response.status); return { success: false, error: { message: 'Instance returned an error' } } }
             return { success: true, data: json }
         } catch (e) {
@@ -1849,9 +1854,13 @@ export function registerProxyRoutes(fastify, { checkAddonHealthInternal, checkAd
             reply.status(403); return { success: false, error: { message: 'Unsafe URL' } }
         }
         try {
-            const { response, json } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
+            const { response, json, invalidBody } = await fetchAIOStreamsJson(url, { headers: { 'Accept': 'application/json' } }, 'AIOMetadata')
             if (response.status >= 300 && response.status < 400) {
                 reply.status(403); return { success: false, error: { message: 'Unsafe redirect' } }
+            }
+            if (invalidBody) {
+                reply.status(response.status >= 400 ? response.status : 502)
+                return { success: false, data: null }
             }
             reply.status(response.status)
             return { success: response.ok, data: json }

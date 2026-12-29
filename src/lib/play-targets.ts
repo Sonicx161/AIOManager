@@ -112,14 +112,27 @@ export function findRememberedDevice(
 
 /** Base show id and full episode id for `tt10986410:3:1` / `tmdb:1234:1:2` style ids. */
 export function splitEpisodeId(id: string): { showId: string; episodeId?: string } {
-    const parsed = parsePlayItemId(id)
-    if (parsed.season === undefined || parsed.episode === undefined) return { showId: id }
-    const segments = id.split(':')
-    return { showId: segments.slice(0, -2).join(':'), episodeId: id }
+    const value = id.trim()
+    if (value === '') return { showId: value }
+    const parsed = parsePlayItemId(value)
+    if (parsed.season !== undefined && parsed.episode !== undefined) {
+        const segments = value.split(':')
+        return { showId: segments.slice(0, -2).join(':'), episodeId: value }
+    }
+    // Episode 0 is never valid (`tt1234567:1:0`): degrade to the show id
+    // instead of carrying the bogus suffix as a show id. Season 0 (`:0:1`,
+    // specials) stays a real episode above.
+    const ep0 = /^(.*):\d+:0$/.exec(value)
+    if (ep0 && isAppDeepLinkId(ep0[1])) return { showId: ep0[1] }
+    return { showId: value }
 }
 
-function stremioType(type: string): string {
-    return type === 'anime' || type === 'episode' ? 'series' : type
+/** Single shared app-link type normalizer; null means the type is not playable in any app. */
+export function normalizePlayType(type: string): 'movie' | 'series' | null {
+    const normalized = type.trim().toLowerCase()
+    if (normalized === 'movie') return 'movie'
+    if (normalized === 'series' || normalized === 'episode' || normalized === 'anime' || normalized === 'tv') return 'series'
+    return null
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
@@ -134,34 +147,45 @@ function stremioSegment(value: string): string {
     return encodeURIComponent(wellFormed).replace(/%3A/gi, ':')
 }
 
-/** Stremio app deep link; episodes carry showId/videoId so the app opens the episode. */
-export function stremioAppLink(type: string, id: string): string {
+function appLinkParts(type: string, id: string): { normalizedType: 'movie' | 'series'; showId: string; episodeId?: string } | null {
+    const normalizedType = normalizePlayType(type)
+    if (normalizedType === null || !isAppDeepLinkId(id)) return null
     const { showId, episodeId } = splitEpisodeId(id)
-    const normalizedType = stremioSegment(stremioType(type))
-    return episodeId === undefined
-        ? `stremio:///detail/${normalizedType}/${stremioSegment(showId)}`
-        : `stremio:///detail/${normalizedType}/${stremioSegment(showId)}/${stremioSegment(episodeId)}`
+    if (!isAppDeepLinkId(showId)) return null
+    return { normalizedType, showId, episodeId }
 }
 
-/** Stremio Web detail URL, opened in a browser tab when no app handler exists. */
-export function stremioWebLink(type: string, id: string): string {
-    const { showId, episodeId } = splitEpisodeId(id)
-    const normalizedType = stremioSegment(stremioType(type))
-    return episodeId === undefined
-        ? `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(showId)}`
-        : `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(showId)}/${stremioSegment(episodeId)}`
+/** Stremio app deep link; episodes carry showId/videoId so the app opens the episode. Null for non-app ids/types. */
+export function stremioAppLink(type: string, id: string): string | null {
+    const parts = appLinkParts(type, id)
+    if (parts === null) return null
+    const normalizedType = stremioSegment(parts.normalizedType)
+    return parts.episodeId === undefined
+        ? `stremio:///detail/${normalizedType}/${stremioSegment(parts.showId)}`
+        : `stremio:///detail/${normalizedType}/${stremioSegment(parts.showId)}/${stremioSegment(parts.episodeId)}`
 }
 
-export function openStremioWebDetail(type: string, id: string): void {
-    window.open(stremioWebLink(type, id), '_blank', 'noopener,noreferrer')
+/** Stremio Web detail URL, opened in a browser tab when no app handler exists. Null for non-app ids/types. */
+export function stremioWebLink(type: string, id: string): string | null {
+    const parts = appLinkParts(type, id)
+    if (parts === null) return null
+    const normalizedType = stremioSegment(parts.normalizedType)
+    return parts.episodeId === undefined
+        ? `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(parts.showId)}`
+        : `https://web.stremio.com/#/detail/${normalizedType}/${stremioSegment(parts.showId)}/${stremioSegment(parts.episodeId)}`
+}
+
+/** Opens Stremio Web; false when there is no link or the popup was blocked. */
+export function openStremioWebDetail(type: string, id: string): boolean {
+    const link = stremioWebLink(type, id)
+    if (link === null) return false
+    const opened = window.open(link, '_blank', 'noopener,noreferrer')
+    return opened !== null && opened.closed !== true
 }
 
 /** Nuvio only understands the two media types its bridge accepts; anything else has no link. */
 function nuvioType(type: string): 'movie' | 'series' | null {
-    const normalized = type.trim().toLowerCase()
-    if (normalized === 'movie') return 'movie'
-    if (normalized === 'series' || normalized === 'episode' || normalized === 'anime') return 'series'
-    return null
+    return normalizePlayType(type)
 }
 
 // Canonical Nuvio id: trimmed, `imdb:` prefix and episode suffix stripped,
@@ -189,11 +213,42 @@ export function nuvioDetailLink(type: string, id: string): string | null {
     return `nuvio://meta?type=${encodeURIComponent(normalizedType)}&id=${encodeURIComponent(normalizedId)}`
 }
 
-/** Local Nuvio app deep link. It never claims to control another device, and does nothing without a valid link. */
-export function openNuvioDetail(type: string, id: string): void {
+/**
+ * Local Nuvio app deep link. It never claims to control another device, and
+ * does nothing without a valid link (returns false so callers can surface an
+ * error instead of silently closing). When a valid link was attempted but no
+ * app claimed it (no blur/visibility change), falls back to Stremio Web like
+ * the Stremio app path instead of stranding the user on an invalid scheme.
+ */
+export function openNuvioDetail(type: string, id: string): boolean {
     const link = nuvioDetailLink(type, id)
-    if (link === null) return
+    if (link === null) return false
+    const webLink = stremioWebLink(type, id)
+    const isMobile = typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+    let leftPage = false
+    const onBlur = () => { leftPage = true }
+    const onVisibility = () => {
+        if (document.visibilityState !== 'hidden') return
+        leftPage = true
+        cleanup()
+    }
+    const cleanup = () => {
+        window.removeEventListener('blur', onBlur)
+        document.removeEventListener('visibilitychange', onVisibility)
+    }
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
     window.location.href = link
+    if (webLink !== null) {
+        const timer = setTimeout(() => {
+            cleanup()
+            if (leftPage) return
+            if (isMobile) window.location.href = webLink
+            else window.open(webLink, '_blank', 'noopener,noreferrer')
+        }, isMobile ? 1200 : 500)
+        ;(timer as unknown as { unref?: () => void }).unref?.()
+    }
+    return true
 }
 
 /**

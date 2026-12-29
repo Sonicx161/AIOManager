@@ -88,7 +88,8 @@ export function matchesWatchPatch(record: WatchStateRecord, patch: { watched?: t
 }
 
 export function formatWatchPosition(value: number): string {
-    const seconds = Math.floor(value / 1_000)
+    const safe = Number.isFinite(value) && value > 0 ? value : 0
+    const seconds = Math.floor(safe / 1_000)
     const hours = Math.floor(seconds / 3_600)
     const minutes = Math.floor(seconds / 60) % 60
     const rest = String(seconds % 60).padStart(2, '0')

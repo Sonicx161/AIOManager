@@ -11,6 +11,7 @@ import type { CinemetaMeta } from '@/lib/activity-utils'
 import { TMDB_IMAGE_BASE_URL, tmdbBackdropUrl, tmdbCastPhotoUrl, tmdbEpisodeStillUrl, tmdbGalleryThumbUrl, tmdbImageUrl, tmdbPosterUrl } from '@/lib/tmdb-image'
 import { getTmdbIdb, putTmdbIdb } from '@/lib/tmdb-idb-cache'
 import { fetchWithTmdbRetry, isAbortError } from './tmdb-retry.ts'
+import { dedupeVideoKeys, validYouTubeKey } from '@/lib/youtube-key'
 
 const TMDB_PROVIDER_ID = 'tmdb'
 
@@ -511,10 +512,10 @@ function extractYear(dateStr: string | undefined | null): number | undefined {
 function pickTrailerKey(videos: TmdbVideosPayload | undefined): string | undefined {
     const results = videos?.results
     if (!Array.isArray(results) || results.length === 0) return undefined
-    const trailers = results.filter(v => v.type === 'Trailer' && v.site === 'YouTube')
+    const trailers = results.filter(v => v.type === 'Trailer' && v.site === 'YouTube' && validYouTubeKey(v.key) !== null)
     if (trailers.length === 0) return undefined
     const official = trailers.find(v => v.official === true)
-    return (official ?? trailers[0]).key
+    return validYouTubeKey((official ?? trailers[0]).key) ?? undefined
 }
 
 function genresFromIds(ids: number[] | undefined): string[] | undefined {
@@ -1259,8 +1260,8 @@ async function loadTmdbDetailsAsMeta(
     const crewList = Array.from(crewMap.values()).slice(0, 30)
 
     const rawVideos = Array.isArray(data.videos?.results) ? data.videos!.results : []
-    const videoList = rawVideos
-        .filter((v) => v.site === 'YouTube' && v.key)
+    const videoList = dedupeVideoKeys(rawVideos
+        .filter((v) => v.site === 'YouTube' && validYouTubeKey(v.key) !== null)
         .map((v, idx) => {
             const rawName = typeof v.name === 'string' ? v.name.trim() : ''
             const isRawHash = !rawName || rawName === v.key || /^[A-Za-z0-9_-]{10,14}$/.test(rawName)
@@ -1273,7 +1274,7 @@ async function loadTmdbDetailsAsMeta(
                 type: v.type || 'Trailer',
                 official: !!v.official,
             }
-        })
+        }))
 
     const trailerKey = pickTrailerKey(data.videos)
     const releaseDate = data.release_date || data.first_air_date

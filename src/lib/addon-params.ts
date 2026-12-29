@@ -103,11 +103,23 @@ function safelyEncode(value: string): string {
 
 function applyVariantToBase(base: string, variantId: string, location: 'path' | 'query'): string {
     if (location === 'path') {
-        const manifestIdx = base.indexOf('/manifest.json')
-        if (manifestIdx >= 0) {
-            return `${base.substring(0, manifestIdx)}/v/${safelyEncode(variantId)}${base.substring(manifestIdx)}`
+        const insertPath = (pathname: string): string => {
+            const manifestIdx = pathname.indexOf('/manifest.json')
+            if (manifestIdx >= 0) {
+                return `${pathname.substring(0, manifestIdx)}/v/${safelyEncode(variantId)}${pathname.substring(manifestIdx)}`
+            }
+            return `${pathname.replace(/\/+$/, '')}/v/${safelyEncode(variantId)}/manifest.json`
         }
-        return `${base}/v/${safelyEncode(variantId)}/manifest.json`
+        try {
+            const u = new URL(base)
+            u.pathname = insertPath(u.pathname)
+            return u.toString()
+        } catch {
+            const suffixAt = base.search(/[?#]/)
+            const head = suffixAt >= 0 ? base.slice(0, suffixAt) : base
+            const suffix = suffixAt >= 0 ? base.slice(suffixAt) : ''
+            return `${insertPath(head)}${suffix}`
+        }
     }
     const sep = base.includes('?') ? '&' : '?'
     return `${base}${sep}v=${safelyEncode(variantId)}`

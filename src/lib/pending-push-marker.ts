@@ -1,4 +1,4 @@
-// Durable retry marker for a deferred push that never confirmed (Sol P1-SYNC-01). A
+// Durable retry marker for a deferred push that never confirmed. A
 // phone can suspend the page after pagehide before the async push reaches the server,
 // so the hidden-flush path records this marker: localStorage only, no secrets, just a
 // timestamp per workspace. Markers and confirmed-push timestamps are workspace-scoped:
@@ -126,4 +126,21 @@ export function pendingPushDue(
 export function noteConfirmedPush(workspaceId: string, now: number = Date.now()): void {
     clearPendingPushMarker(workspaceId)
     try { localStorage.setItem(confirmedKey(workspaceId), String(now)) } catch {}
+}
+
+// Retire the marker only if no marker was written after `confirmedThrough`
+// (the moment the confirmed push's snapshot was serialized). A newer marker
+// covers edits the confirmed snapshot cannot contain, so neither clear it nor
+// stamp the confirm time (a stamp past markedAt would suppress the boot retry
+// via pendingPushDue even with the marker intact). Returns true iff retired.
+export function noteConfirmedPushThrough(
+    workspaceId: string,
+    confirmedThrough: number,
+    now: number = Date.now(),
+): boolean {
+    const marker = readPendingPushMarker(workspaceId)
+    if (marker && marker.markedAt > confirmedThrough) return false
+    clearPendingPushMarker(workspaceId)
+    try { localStorage.setItem(confirmedKey(workspaceId), String(now)) } catch {}
+    return true
 }

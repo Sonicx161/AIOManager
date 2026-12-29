@@ -665,6 +665,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const previewRef = useRef<HTMLDivElement>(null)
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const pendingSaveRef = useRef<{ noteId: string; title: string; content: string } | null>(null)
     const exportRef = useRef<HTMLDivElement>(null)
     const cellInputRef = useRef<HTMLInputElement>(null)
     const loadedNoteIdRef = useRef<string | null>(null)
@@ -697,11 +698,27 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     const autosave = useCallback((newTitle: string, newContent: string) => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
         setSaveStatus('saving')
+        pendingSaveRef.current = { noteId: note.id, title: newTitle, content: newContent }
         saveTimerRef.current = setTimeout(() => {
+            pendingSaveRef.current = null
             Promise.resolve(updateNote(note.id, { title: newTitle.trim() || 'Untitled', content: newContent }))
                 .then(() => setSaveStatus('saved'), () => setSaveStatus('idle'))
         }, 600)
     }, [note.id, updateNote])
+
+    const updateNoteRef = useRef(updateNote)
+    updateNoteRef.current = updateNote
+
+    // Flush-on-unmount: a pending autosave must land today (timer firing post-unmount),
+    // so clear the timer and save immediately instead of dropping the last keystrokes.
+    useEffect(() => () => {
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+        const pending = pendingSaveRef.current
+        pendingSaveRef.current = null
+        if (pending) {
+            Promise.resolve(updateNoteRef.current(pending.noteId, { title: pending.title.trim() || 'Untitled', content: pending.content })).catch(() => {})
+        }
+    }, [])
 
     const pushHistory = useCallback((val: string) => {
         const idx = historyIndexRef.current
@@ -909,6 +926,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
 
     const handleSave = useCallback(() => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+        pendingSaveRef.current = null
         Promise.resolve(updateNote(note.id, { title: title.trim() || 'Untitled', content }))
             .then(() => setSaveStatus('saved'), () => setSaveStatus('idle'))
         setViewMode('preview')
@@ -967,7 +985,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
 
     const handleReplaceAll = useCallback(() => {
         if (!findText) return
-        const newVal = content.replaceAll(findText, replaceText)
+        const newVal = content.replaceAll(findText, () => replaceText)
         setContent(newVal); pushHistory(newVal); autosave(title, newVal)
     }, [content, findText, replaceText, pushHistory, autosave, title])
 

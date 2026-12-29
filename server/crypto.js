@@ -42,12 +42,16 @@ export function decrypt(encryptedData, secrets) {
     if (!secrets) throw new Error('Encryption secret is required')
 
     if (!encryptedData || typeof encryptedData !== 'string' || !encryptedData.includes(':')) return encryptedData
-    // Plaintext URL passthrough: legacy rows store unencrypted URLs (often with a port, which
-    // would otherwise split into exactly 3 colon-parts and be misread as IV:ciphertext:tag).
-    if (encryptedData.startsWith('http')) return encryptedData
 
     const parts = encryptedData.split(':')
+    // Legacy plaintext passthrough is load-bearing: non-3-part values (plaintext JSON
+    // bundles, passwords, tokens) cannot be encrypt() output and return verbatim.
     if (parts.length !== 3) return encryptedData
+    // Try GCM before any http passthrough: a genuine ciphertext whose IV base64
+    // happens to start with "http" must decrypt (the old startsWith('http')
+    // early-return made such rows self-perpetuating). Legacy plaintext URLs with
+    // a port split into exactly 3 parts but fail GCM auth, then fall through to
+    // the URL-parse fallback below.
 
     const candidates = Array.isArray(secrets) ? secrets : [secrets]
 
@@ -73,6 +77,14 @@ export function decrypt(encryptedData, secrets) {
         } catch (err) {
             continue
         }
+    }
+
+    // GCM failed for every candidate: a legacy plaintext URL (3 colon-parts, e.g.
+    // with a port) still passes through verbatim; anything else is lost/null as before.
+    if (/^https?:\/\//i.test(encryptedData)) {
+        try {
+            if (new URL(encryptedData).hostname) return encryptedData
+        } catch { /* not a URL - fall through to null */ }
     }
 
     console.warn('[Crypto] Decryption failed for all candidate keys. Data may be corrupted or key lost.')

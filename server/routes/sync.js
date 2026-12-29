@@ -336,29 +336,56 @@ function hasNewApiKey(existing, apiKeys) {
     return false
 }
 
-async function archiveCurrentKV(tx, key, authUser) {
+async function archiveCurrentKV(tx, key, authUser, { force = false } = {}) {
+    const now = Date.now()
+    let archived = false
+    const work = async () => {
+        const newest = await tx.get(
+            'SELECT archived_at, content_hash FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
+            [key],
+        )
+        if (!force && newest && now - Number(newest.archived_at) < 10 * 60 * 1000) return
+        if (force) {
+            // Dedupe-skip: a forced archive (restore) must not duplicate the
+            // newest history row when the head already equals it. That row
+            // already holds the displaced head, so the skip is a success.
+            const head = await tx.get('SELECT content_hash FROM kv_store WHERE key = $1', [key])
+            if (head?.content_hash && newest?.content_hash === head.content_hash) return
+        }
+        archived = true
+        // Monotonic archive stamp: successive restores inside one millisecond
+        // must still produce distinct, correctly ordered history rows.
+        const archivedAt = force ? Math.max(now, (Number(newest?.archived_at) || 0) + 1) : now
+        const archiveResult = await tx.run(
+            `INSERT INTO kv_store_history (key, value, password, updated_at, content_hash, archived_at)
+             SELECT key, value, password, updated_at, content_hash, $1 FROM kv_store WHERE key = $2`,
+            [archivedAt, key]
+        )
+        const archiveChanges = Number(archiveResult?.changes ?? archiveResult?.rowCount ?? 0)
+        if (archiveChanges !== 1) {
+            // A zero-row archive (for example a trigger that ignores the row)
+            // must never let a forced restore overwrite the head without an
+            // archived copy: throw so the surrounding transaction rolls back.
+            // The dedupe-skip above is the only positively-established case.
+            throw new Error('Forced archive inserted no history row; restore aborted')
+        }
+        await tx.run(
+            `DELETE FROM kv_store_history WHERE key = $1 AND archived_at NOT IN (
+                 SELECT archived_at FROM kv_store_history WHERE key = $2 ORDER BY archived_at DESC LIMIT $3
+             )`,
+            [key, key, KV_HISTORY_KEEP]
+        )
+    }
+    if (force) {
+        // Forced archive (cloud restore): the displaced head must be durably
+        // archived inside this transaction or the restore aborts and rolls
+        // back with the head and its sections untouched. Never swallow.
+        await work()
+        if (archived) trace('syncRoute', 'kv.archived', { accountId: key, by: authUser || 'system' })
+        return
+    }
     try {
-        const now = Date.now()
-        let archived = false
-        await tx.bestEffort(async () => {
-            const newest = await tx.get(
-                'SELECT archived_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
-                [key],
-            )
-            if (newest && now - Number(newest.archived_at) < 10 * 60 * 1000) return
-            archived = true
-            await tx.run(
-                `INSERT INTO kv_store_history (key, value, password, updated_at, content_hash, archived_at)
-                 SELECT key, value, password, updated_at, content_hash, $1 FROM kv_store WHERE key = $2`,
-                [now, key]
-            )
-            await tx.run(
-                `DELETE FROM kv_store_history WHERE key = $1 AND archived_at NOT IN (
-                     SELECT archived_at FROM kv_store_history WHERE key = $2 ORDER BY archived_at DESC LIMIT $3
-                 )`,
-                [key, key, KV_HISTORY_KEEP]
-            )
-        })
+        await tx.bestEffort(work)
         if (archived) trace('syncRoute', 'kv.archived', { accountId: key, by: authUser || 'system' })
     } catch (err) {
         trace('syncRoute', 'kv.archive.failed', { accountId: key, error: err && err.message })
@@ -767,8 +794,8 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 const manifest = parseSectionManifest(syncData)
                 if (manifest && deltaHashes) {
                     const changedNames = SECTION_NAMES.filter(name => deltaHashes[name] !== manifest.sections[name].revision)
-                    const changedSections = await syncSections.loadDeltaSections(db, id, manifest, changedNames)
-                    const assembled = JSON.stringify({ v: 3, format: 'sectioned-delta', sections: changedSections })
+                    // loadDeltaSections returns the assembled string (concat); assign directly.
+                    const assembled = await syncSections.loadDeltaSections(db, id, manifest, changedNames)
                     const { format, v, sections, sectionTag, ...outer } = syncData
                     outer.data = assembled
                     outer.sectionDelta = true
@@ -832,6 +859,15 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             if (row.content_hash) reply.header('ETag', row.content_hash)
             return syncData && typeof syncData === 'object' ? syncData : {}
         } catch (err) {
+            if (err?.code === 'SYNC_SECTION_MISSING') {
+                // Fail closed: stored section rows are gone, so the envelope cannot be
+                // assembled. A coded 409 lets the client push a repairing snapshot
+                // instead of retrying a 500 forever; never serve the raw manifest.
+                fastify.log.error({ category: 'Sync', fmt: 'sync.section-missing', op: 'pull', acct: id, err }, `[${maskContext(id)}] Stored sync section unavailable; failing closed with 409: ${err.message}`)
+                trace('syncRoute', 'pull.error', { accountId: id, error: 'SYNC_SECTION_MISSING', timing: Date.now() - start })
+                reply.status(409);
+                return { error: 'Stored sync section unavailable', code: 'SYNC_SECTION_MISSING', conflict: true }
+            }
             fastify.log.error({ category: 'Sync', fmt: 'sync.error', op: 'pull', acct: id, err }, `[${maskContext(id)}] GET Error: ${err.message}`)
             trace('syncRoute', 'pull.error', { accountId: id, error: err.message, timing: Date.now() - start })
             reply.status(500);
@@ -982,7 +1018,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         // authenticate), and the in-tx re-check below stays the decision point then.
         // preVerified is an explicit boolean because verifiedPassword cannot carry the
         // outcome on its own: a NULL stored password also reads as null, and a
-        // passwordless row must never authorize (P1-a).
+        // passwordless row must never authorize (-a).
         let preVerified = false
         let verifiedPassword = null // exact stored string the pre-tx check authenticated
         let legacyUpgrade = null // { legacy, hashed } pending upgrade of a legacy-format row
@@ -1012,6 +1048,13 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         }
 
         const clientSyncedAt = data.syncedAt ? new Date(data.syncedAt).getTime() : 0
+        // Present-but-unparseable or implausibly future syncedAt cannot come from a
+        // current client (its outer syncedAt is always a server receipt or null), so
+        // on the legacy branch it is an untrustworthy clock and must conflict rather
+        // than silently win. Absent/null stays the supported first-push path.
+        const clientSyncedAtPresent = data.syncedAt !== undefined && data.syncedAt !== null && data.syncedAt !== ''
+        const clientSyncedAtInvalid = clientSyncedAtPresent && Number.isNaN(clientSyncedAt)
+        const clientSyncedAtFuture = clientSyncedAtPresent && Number.isFinite(clientSyncedAt) && clientSyncedAt > Date.now() + 5000
         const force = data.force === true
         // contentHint is the client's hash of its logical state (pre-syncedAt stamp); unlike
         // content_hash (over the random-IV envelope, never stable), a match proves the logical
@@ -1023,6 +1066,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         // still conflict via hash mismatch. Null for first pushes / legacy
         // snapshots: those fall back to the timestamp guard below.
         const clientBase = typeof data.baseContentHash === 'string' && data.baseContentHash ? data.baseContentHash : null
+        const legacyClockConflict = (serverUpdated) =>
+            clientSyncedAtInvalid || clientSyncedAtFuture ||
+            (clientSyncedAt > 0 && serverUpdated > 0 && clientSyncedAt < serverUpdated - 5000)
         // Optional per-hub revision this device last saw confirmed. Absent for old clients
         // (write as before); present entries are compare-and-swap bases for the canonical row.
         const canonicalBaseVersions = (() => {
@@ -1060,17 +1106,21 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             const hasRevisionBase = clientBase !== null && head.content_hash != null
             const blocked = !force && (hasRevisionBase
                 ? clientBase !== head.content_hash
-                : clientSyncedAt > 0 && serverUpdated > 0 && clientSyncedAt < serverUpdated - 5000)
+                : legacyClockConflict(serverUpdated))
             const decoded = blocked || data.canonicalAddonsV2 === undefined ? null : decodeCanonicalAddonsV2(data.canonicalAddonsV2)
             if (!blocked && (decoded || data.canonicalAddonsV2 === undefined)
                 && !(request.deviceAuth && isSessionDevice(request.headers['x-sync-device']) && data.apiKeys && typeof data.apiKeys === 'object' && hasNewApiKey(await readApiKeys(db, id), data.apiKeys))) {
                 const expanded = decoded && (!data.canonicalAddons || typeof data.canonicalAddons !== 'object')
                 const skipCanonical = await skipPathCanonicalReceipts(db, id, expanded ? decoded.accounts : data.canonicalAddons, fastify.log)
                 // A push that committed while the receipts were read must take the full path and return its conflict.
-                const current = await db.get(`SELECT content_hash FROM ${kvHeadSource()} WHERE key = $1`, [id])
-                if (current?.content_hash === head.content_hash) {
+                const skipApplied = await db.tx(async tx => {
+                    const current = await tx.get('SELECT content_hash FROM kv_store WHERE key = $1 FOR UPDATE', [id])
+                    if (current?.content_hash !== head.content_hash) return false
+                    await writeDestinationPolicies(tx, id, data.destinationPolicies)
+                    return true
+                })
+                if (skipApplied) {
                     if (!deviceSameAccount && getCachedAuthBound(passwordCacheKey(id), head.password)) setCachedAuth(passwordCacheKey(id), password, head.password)
-                    await db.tx(tx => writeDestinationPolicies(tx, id, data.destinationPolicies))
                     trace('syncRoute', 'push.success', { accountId: id, skipped: true, reason: 'unchanged', keysChanged, timing: Date.now() - postStart })
                     return {
                         success: true,
@@ -1206,7 +1256,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 // (explicit user action) bypasses both, unchanged.
                 const hasRevisionBase = clientBase !== null && row.content_hash != null
                 const revisionConflict = hasRevisionBase && clientBase !== row.content_hash
-                const clockConflict = clientSyncedAt > 0 && serverUpdated > 0 && clientSyncedAt < serverUpdated - 5000
+                const clockConflict = legacyClockConflict(serverUpdated)
                 if (sectionPatchNames && clientBase !== row.content_hash) {
                     reply.code(409)
                     return { error: 'Sync conflict', conflict: true, code: 'section-conflict', contentHash: row.content_hash ?? null }
@@ -1933,18 +1983,27 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             }
 
             const result = await db.tx(async (tx) => {
-                const archived = await tx.get(
-                    'SELECT value, password, content_hash, updated_at, archived_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT 1',
-                    [id]
+                const head = await tx.get(`SELECT password, content_hash, updated_at FROM kv_store WHERE key = $1${db.type === 'postgres' ? ' FOR UPDATE' : ''}`, [id])
+                const historyRows = await tx.query(
+                    'SELECT value, password, content_hash, updated_at, archived_at FROM kv_store_history WHERE key = $1 ORDER BY archived_at DESC LIMIT $2',
+                    [id, KV_HISTORY_KEEP + 1]
                 )
+                // Capture the target before archiving: newest row that differs from
+                // the head and can authenticate its workspace again.
+                const archived = (historyRows || []).find(row => row.password != null && row.content_hash !== head?.content_hash)
                 recordDbRead({ table: 'kv_store_history', op: 'restore', rows: archived ? 1 : 0, bytes: debugBytesOf(archived?.value), ageMs: ageMsFromEpoch(archived?.archived_at), ms: Date.now() - restoreStart })
                 // A history row without a password cannot authenticate its workspace again:
                 // writing it would null the live credential and lock the account out for good.
-                if (!archived || archived.password == null) return { restored: false }
+                if (!archived) return { restored: false }
+
+                // Archive the displaced head first, transactionally: if the
+                // archive fails this throws and the whole restore rolls back,
+                // so restoring never destroys the version it replaces.
+                await archiveCurrentKV(tx, id, id, { force: true })
 
                 const restored = await tx.run(
                     `UPDATE kv_store SET value = $1, password = $2, updated_at = $3, content_hash = $4, content_hint = NULL WHERE key = $5 AND password IS NOT NULL`,
-                    [archived.value, archived.password, archived.updated_at, archived.content_hash, id]
+                    [archived.value, archived.password, Math.max(Date.now(), (Number(head.updated_at) || 0) + 1), archived.content_hash, id]
                 )
                 if (restored?.changes) {
                     await watchSections?.prune(tx, id)

@@ -87,6 +87,8 @@ export interface SavedAddonManifestUpdateResult extends SavedAddonManifestChange
   libraryChanged: boolean
   preservedRemovedCatalogs: number
   remappedRemovedCatalogs: number
+  syncedCount: number
+  syncFailures: string[]
 }
 
 /**

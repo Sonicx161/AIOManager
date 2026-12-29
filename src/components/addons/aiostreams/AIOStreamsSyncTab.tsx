@@ -752,21 +752,20 @@ export function AIOStreamsSyncTab({
                 }
 
                 try {
-                    const preview = previews.get(target.transportUrl)
-                    const hasUsablePreview = !!preview && !preview.error && !!preview.targetConfig && !!preview.plannedConfig
-                    const targetConfig = hasUsablePreview
-                        ? cloneConfig(preview!.targetConfig!)
-                        : ((await fetchAIOStreamsUser(target.baseUrl, target.uuid, password, { raw: true })).userData as Record<string, unknown>)
+                    // Never write the preview snapshot: it is up to
+                    // PREVIEW_STALE_MS old and AIOStreams has no version
+                    // guard, so a concurrent target edit would be silently
+                    // overwritten. Refetch raw at apply time and rebuild
+                    // the planned config (and preservation inputs) from
+                    // that fresh target; the preview map only gates entry
+                    // above (errors / no-changes / expiry).
+                    const targetConfig = ((await fetchAIOStreamsUser(target.baseUrl, target.uuid, password, { raw: true })).userData as Record<string, unknown>)
                     const comparableTargetConfig = getComparableTargetConfig(targetConfig)
-                    const plannedConfig = hasUsablePreview
-                        ? cloneConfig(preview!.plannedConfig!)
-                        : buildTargetConfig(sourceConfig, targetConfig, syncMode, selectedSections, copyBranding)
-                    const changedSections = hasUsablePreview
-                        ? preview!.changedSections
-                        : selectedPreviewKeys.filter(key => configsDiffer(
-                            getGroupData(comparableTargetConfig, getSyncGroupFields(key)),
-                            getGroupData(plannedConfig, getSyncGroupFields(key))
-                        ))
+                    const plannedConfig = buildTargetConfig(sourceConfig, targetConfig, syncMode, selectedSections, copyBranding)
+                    const changedSections = selectedPreviewKeys.filter(key => configsDiffer(
+                        getGroupData(comparableTargetConfig, getSyncGroupFields(key)),
+                        getGroupData(plannedConfig, getSyncGroupFields(key))
+                    ))
                     const fullConfigChanged = configsDiffer(comparableTargetConfig, plannedConfig)
 
                     if (!fullConfigChanged) {
@@ -873,7 +872,7 @@ export function AIOStreamsSyncTab({
             setSyncing(false)
             syncInFlightRef.current = false
         }
-    }, [selectedTargets, targetOptions, selectedSections, selectedPreviewKeys, selectedPreviewFieldKeys, sourceConfig, syncMode, copyBranding, preservedLabels, sourceName, sourceAccountName, sourceBaseUrl, toast, previews, previewCreatedAt, previewChangedCount, previewErrorCount, instanceAccessKey])
+    }, [selectedTargets, targetOptions, selectedSections, selectedPreviewKeys, selectedPreviewFieldKeys, sourceConfig, syncMode, copyBranding, preservedLabels, sourceName, sourceAccountName, sourceBaseUrl, toast, previewCreatedAt, previewChangedCount, previewErrorCount, instanceAccessKey])
 
     const handleRetryFailed = useCallback(() => {
         const failedUrls = new Set(results.filter(r => r.status === 'failed').map(r => r.target.transportUrl))

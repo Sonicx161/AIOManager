@@ -66,7 +66,9 @@ export function readAccountImport(data: Record<string, unknown>): Record<string,
         if (!row || typeof row !== 'object' || Array.isArray(row)
             || !['id', 'name', 'email', 'authKey', 'apiKey'].some(k => typeof row[k] === 'string' && row[k].trim())
             || ['id', 'name', 'email', 'authKey', 'apiKey', 'password'].some(k => row[k] !== undefined && typeof row[k] !== 'string')
-            || ['addons', 'connections', 'profiles'].some(k => row[k] !== undefined && !Array.isArray(row[k]))) {
+            || ['addons', 'connections', 'profiles'].some(k => row[k] !== undefined && !Array.isArray(row[k]))
+            || ['addons', 'connections', 'profiles'].some(k => Array.isArray(row[k])
+                && (row[k] as unknown[]).some(e => !e || typeof e !== 'object' || Array.isArray(e)))) {
             throw new Error('Backup contains an invalid account')
         }
         if (row.id && ids.has(row.id)) throw new Error('Backup contains duplicate account IDs')

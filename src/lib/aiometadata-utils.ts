@@ -12,6 +12,7 @@ import {
     getAIOMetadataConfigVersion,
     interpretAIOMetadataUpdateFailure,
 } from './aiometadata-config-safety.ts'
+import { addonEndpointUrl } from './addon-endpoint-url.ts'
 
 export {
     AIOMETADATA_SESSION_KEYS,
@@ -54,13 +55,7 @@ export function parseAIOMetadataUrl(transportUrl: string): { baseUrl: string; uu
 }
 
 export function getAIOMetadataConfigureUrl(transportUrl: string): string | null {
-    try {
-        const [base, query] = transportUrl.split('?')
-        const configure = base.replace(/\/manifest(\.json)?$/i, '/configure').replace(/([^:]\/)\/+/g, '$1')
-        return query ? `${configure}?${query}` : configure
-    } catch {
-        return null
-    }
+    try { return addonEndpointUrl(transportUrl, 'configure') } catch { return null }
 }
 
 async function authHeaders(): Promise<Record<string, string>> {    const auth = useSyncStore.getState().auth
@@ -145,13 +140,15 @@ export async function fetchAIOMetadataConfig(
     })
     const json = await readAIOMetadataProxyJson(res, 'Failed to load config')
     if (!json.success) throw new Error(formatAIOMetadataError(json, 'Failed to load config'))
-    return (json.config ?? {}) as Record<string, unknown>
+    const cfg = json.config
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('Failed to load config (incomplete response)')
+    return cfg as Record<string, unknown>
 }
 
 /**
  * Write a config, guarding stale saves with the loaded `baseVersion` when the
  * caller supplies one. A 409 CONFIG_CHANGED surfaces as
- * AIOMetadataConfigConflictError — reload and reapply; this helper never
+ * AIOMetadataConfigConflictError - reload and reapply; this helper never
  * forces and never retries on its own.
  *
  * Returns the server's new top-level configVersion so follow-up writes (e.g.
@@ -193,7 +190,10 @@ export async function createAIOMetadataUser(
     })
     const json = await readAIOMetadataProxyJson(res, 'Failed to create config')
     if (!json.success) throw new Error(formatAIOMetadataError(json, 'Failed to create config'))
-    return { uuid: json.userUUID as string, installUrl: json.installUrl as string }
+    if (typeof json.userUUID !== 'string' || !json.userUUID || typeof json.installUrl !== 'string' || !json.installUrl) {
+        throw new Error('AIOMetadata returned an incomplete creation response (the user may already exist)')
+    }
+    return { uuid: json.userUUID, installUrl: json.installUrl }
 }
 
 // Vault password storage ----------------------------------------------------
@@ -257,7 +257,8 @@ export function getStoredAIOMetadataAddonPassword(baseUrl: string, uuid: string)
 
 export async function saveAIOMetadataAddonPassword(baseUrl: string, uuid: string, addonPassword: string): Promise<void> {
     const name = addonPasswordEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
     const existing = findAIOMetadataAddonPasswordEntry(keys, baseUrl, uuid)
     if (existing) {
         await useVaultStore.getState().updateKey(existing.id, { value: addonPassword, serverUrl: baseUrl })
@@ -267,7 +268,9 @@ export async function saveAIOMetadataAddonPassword(baseUrl: string, uuid: string
 }
 
 export async function removeAIOMetadataAddonPassword(baseUrl: string, uuid: string): Promise<void> {
-    const existing = findAIOMetadataAddonPasswordEntry(useVaultStore.getState().keys, baseUrl, uuid)
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
+    const existing = findAIOMetadataAddonPasswordEntry(keys, baseUrl, uuid)
     if (existing) await useVaultStore.getState().removeKey(existing.id)
 }
 

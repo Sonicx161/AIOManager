@@ -154,6 +154,14 @@ export function noteCanonicalRejected(rejectedHubs: readonly string[] = []) {
     }
 }
 
+// True once the current rejected hub set has spent its retry budget (the same
+// condition under which nextPushedHash certifies the hash anyway).
+export function republishExhausted(rejectedHubs: readonly string[]): boolean {
+    return rejectedHubs.length > 0
+        && sameHubSet(sortedHubs(rejectedHubs), _rejectedHubs)
+        && _attempts >= MAX_ATTEMPTS
+}
+
 // Certify only a state whose canonical part was accepted, so an exhausted hub
 // set (a permanent rejection) stops forcing pushes and the skip gate resumes.
 // Call after noteCanonicalRejected so the attempt just made is counted.

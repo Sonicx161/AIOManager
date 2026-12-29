@@ -53,6 +53,14 @@ export function mergeTombstones(...sets: VaultTombstone[][]): VaultTombstone[] {
     return normalizeTombstones(sets.flat())
 }
 
+function canonicalVaultKey(key: VaultKey): string {
+    const sorted: Record<string, unknown> = {}
+    for (const field of Object.keys(key).sort()) {
+        sorted[field] = (key as unknown as Record<string, unknown>)[field]
+    }
+    return JSON.stringify(sorted)
+}
+
 async function persistTombstones(tombstones: VaultTombstone[], ownership?: SyncOwnership) {
     // Fence each vault persistence dispatch after awaiting earlier writes.
     ownership?.assert()
@@ -80,7 +88,7 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
 
         // Serialize initialization with the mutators on the same queue. An unqueued
         // initialize can read the OLD persisted vault while a queued addKey is still
-        // encrypting, then publish its stale snapshot after the add completed — erasing
+        // encrypting, then publish its stale snapshot after the add completed - erasing
         // the saved key from memory, which the next queued import persists durably. The
         // queued body must not wait on the queue again (its callers already do).
         const op = _vaultQueue.then(async () => {
@@ -100,7 +108,13 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
                 }
 
                 const decryptedData = await decrypt(encryptedData, encryptionKey)
-                const keys = JSON.parse(decryptedData) as VaultKey[]
+                const parsed: unknown = JSON.parse(decryptedData)
+                if (!Array.isArray(parsed) || !parsed.every(e => e !== null && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string' && typeof (e as { value?: unknown }).value === 'string')) {
+                    throw new Error('Vault payload has unexpected shape')
+                }
+                const parsedKeys = parsed as VaultKey[]
+                const tombstoneById = new Map(tombstones.map(t => [t.id, t.deletedAt]))
+                const keys = parsedKeys.filter(k => (tombstoneById.get(k.id) ?? -1) < (k.updatedAt || 0))
                 // Recheck ownership before publishing hydrated state.
                 own.assert()
                 if (mine()) set({ keys, tombstones, isLocked: false, loading: false })
@@ -129,6 +143,7 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
             if (generation !== _vaultRuntimeGeneration) return
             const { encryptionKey } = useAuthStore.getState()
             if (!encryptionKey) throw new Error('Session expired. Sign in again to continue.')
+            if (get().isLocked && !get().loading) throw new Error('Session expired. Sign in again to continue.')
 
             const key: VaultKey = {
                 ...newKey,
@@ -158,19 +173,23 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
 
     removeKey: (id) => {
         const generation = _vaultRuntimeGeneration
-        _vaultQueue = _vaultQueue.then(async () => {
+        const op = _vaultQueue.then(async () => {
             if (generation !== _vaultRuntimeGeneration) return
             const { encryptionKey } = useAuthStore.getState()
             if (!encryptionKey) throw new Error('Session expired. Sign in again to continue.')
+            if (get().isLocked && !get().loading) throw new Error('Session expired. Sign in again to continue.')
 
             const updatedKeys = get().keys.filter((k) => k.id !== id)
             const tombstones = mergeTombstones(get().tombstones, [{ id, deletedAt: Date.now() }])
             try {
                 const encryptedData = await encrypt(JSON.stringify(updatedKeys), encryptionKey)
                 if (generation !== _vaultRuntimeGeneration) return
-                await localforage.setItem(STORAGE_KEY, encryptedData)
-                if (generation !== _vaultRuntimeGeneration) return
+                // Write-ahead tombstone : persist the tombstone before the
+                // key payload, so a payload-write failure cannot resurrect the
+                // removed key on the next pull - the durable tombstone filters it.
                 await persistTombstones(tombstones)
+                if (generation !== _vaultRuntimeGeneration) return
+                await localforage.setItem(STORAGE_KEY, encryptedData)
             } catch (err) {
                 if (import.meta.env.DEV) console.error('[VaultStore] Failed to persist removeKey:', err)
                 throw new Error('Failed to remove key from vault. Please try again.')
@@ -179,10 +198,11 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
             if (generation !== _vaultRuntimeGeneration) return
             set({ keys: updatedKeys, tombstones, saveFailed: false })
             triggerSync()
-        }).catch(() => {
+        })
+        _vaultQueue = op.catch(() => {
             if (generation === _vaultRuntimeGeneration) set({ saveFailed: true })
         })
-        return _vaultQueue
+        return op
     },
 
     updateKey: (id, updates) => {
@@ -191,6 +211,7 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
             if (generation !== _vaultRuntimeGeneration) return
             const { encryptionKey } = useAuthStore.getState()
             if (!encryptionKey) throw new Error('Session expired. Sign in again to continue.')
+            if (get().isLocked && !get().loading) throw new Error('Session expired. Sign in again to continue.')
 
             const updatedKeys = get().keys.map((k) =>
                 k.id === id ? { ...k, ...updates, updatedAt: Date.now() } : k
@@ -214,24 +235,35 @@ export const useVaultStore = create<VaultStore>((set, get) => ({
         return op
     },
 
-    clearVault: async () => {
+    clearVault: () => {
         const generation = _vaultRuntimeGeneration
-        const tombstones = mergeTombstones(
-            get().tombstones,
-            get().keys.map(key => ({ id: key.id, deletedAt: Date.now() }))
-        )
-        try {
-            await localforage.removeItem(STORAGE_KEY)
+        const op = _vaultQueue.then(async () => {
+            // Tombstones are captured at execution time (inside the queue), so a
+            // key added while this clear was queued is tombstoned too, not resurrected.
+            const tombstones = mergeTombstones(
+                get().tombstones,
+                get().keys.map(key => ({ id: key.id, deletedAt: Date.now() }))
+            )
+            try {
+                // Write-ahead tombstones : persist tombstones before removing
+                // the key payload, so a remove failure cannot leave cleared keys
+                // without durable tombstones to filter them on the next pull.
+                await persistTombstones(tombstones)
+                if (generation !== _vaultRuntimeGeneration) return
+                await localforage.removeItem(STORAGE_KEY)
+            } catch (err) {
+                if (import.meta.env.DEV) console.error('[VaultStore] Failed to clear vault:', err)
+                throw new Error('Failed to clear vault. Please try again.')
+            }
             if (generation !== _vaultRuntimeGeneration) return
-            await persistTombstones(tombstones)
-        } catch (err) {
-            if (import.meta.env.DEV) console.error('[VaultStore] Failed to clear vault:', err)
-            throw new Error('Failed to clear vault. Please try again.')
-        }
-        if (generation !== _vaultRuntimeGeneration) return
-        const { encryptionKey } = useAuthStore.getState()
-        set({ keys: [], tombstones, isLocked: !encryptionKey })
-        triggerSync()
+            const { encryptionKey } = useAuthStore.getState()
+            set({ keys: [], tombstones, isLocked: !encryptionKey })
+            triggerSync()
+        })
+        _vaultQueue = op.catch(() => {
+            if (generation === _vaultRuntimeGeneration) set({ saveFailed: true })
+        })
+        return op
     },
 
     resetRuntime: () => {
@@ -282,7 +314,9 @@ async function importVaultInner(keys: VaultKey[], tombstones: VaultTombstone[], 
 
         const existing = mergedById.get(key.id)
         const existingUpdatedAt = existing?.updatedAt ?? 0
-        if (!existing || keyUpdatedAt >= existingUpdatedAt) {
+        if (!existing || keyUpdatedAt > existingUpdatedAt) {
+            mergedById.set(key.id, key)
+        } else if (keyUpdatedAt === existingUpdatedAt && canonicalVaultKey(key) > canonicalVaultKey(existing)) {
             mergedById.set(key.id, key)
         }
     }
@@ -296,13 +330,14 @@ async function importVaultInner(keys: VaultKey[], tombstones: VaultTombstone[], 
 
     const mergedKeys = Array.from(mergedById.values())
     const encryptedData = await encrypt(JSON.stringify(mergedKeys), encryptionKey)
-    // Fence key and tombstone writes separately, then fence state publication.
-    if (generation !== _vaultRuntimeGeneration) return
-    own.assert()
-    await localforage.setItem(STORAGE_KEY, encryptedData)
+    // Tombstones persist before keys (crash window cannot resurrect), each
+    // write fenced separately, then state publication is fenced.
     if (generation !== _vaultRuntimeGeneration) return
     own.assert()
     await persistTombstones(mergedTombstones, own)
+    if (generation !== _vaultRuntimeGeneration) return
+    own.assert()
+    await localforage.setItem(STORAGE_KEY, encryptedData)
     if (generation !== _vaultRuntimeGeneration) return
     own.assert()
 

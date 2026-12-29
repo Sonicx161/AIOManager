@@ -174,15 +174,21 @@ export function RepairTools() {
         setRunning('connections')
         setProgress({ done: 0, total: targets.length })
         const { refreshConnectionStates } = useConnectionStore.getState()
+        let failed = 0
         await mapConcurrent(targets, 5, async (account) => {
             if (runIdRef.current !== runId) return
-            try { await refreshConnectionStates(account.id) } catch {}
+            const ok = await refreshConnectionStates(account.id)
+            if (!ok && runIdRef.current === runId) failed++
             setProgress(p => (p && runIdRef.current === runId ? { ...p, done: p.done + 1 } : p))
         })
         if (runIdRef.current !== runId) return
         setProgress(null)
         setRunning(null)
-        toast({ title: 'Connections Re-checked', description: `Refreshed status for ${targets.length} account${targets.length !== 1 ? 's' : ''}.` })
+        toast({
+            title: 'Connections Re-checked',
+            description: `Refreshed status for ${targets.length} account${targets.length !== 1 ? 's' : ''}.${failed > 0 ? ` ${failed} could not be refreshed.` : ''}`,
+            variant: failed > 0 ? 'destructive' : undefined,
+        })
     }
 
     const handleCopySupportInfo = async () => {

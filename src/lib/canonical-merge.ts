@@ -183,17 +183,110 @@ function sortDeep(value: unknown): unknown {
     return value
 }
 
+type SideVal = { present: boolean; value?: unknown }
+
+function sideVal(row: Record<string, unknown>, k: string): SideVal {
+    // Absence and explicit undefined are the same JSON value; normalize both away.
+    return k in row && row[k] !== undefined ? { present: true, value: row[k] } : { present: false }
+}
+
+function valEq(a: SideVal, b: SideVal): boolean {
+    if (!a.present || !b.present) return !a.present && !b.present
+    return stable(a.value) === stable(b.value)
+}
+
+function plainRecord(v: unknown): Record<string, unknown> {
+    return (typeof v === 'object' && v !== null && !Array.isArray(v)) ? v as Record<string, unknown> : {}
+}
+
+/**
+ * Field-wise three-way merge for a row present on both sides with a recorded
+ * base. Per top-level key: unchanged-from-base yields to the other side, both
+ * diverged keeps the documented remote tie-break. `flags`/`metadata` merge
+ * subfield-wise (mirroring `intentOf`'s exclusions); `destinations` keep their
+ * own LWW merge and are never field-merged.
+ */
+function mergePresentBoth(L: CanonicalAddon, R: CanonicalAddon, B: CanonicalAddon): CanonicalAddon {
+    const lRow = L as Record<string, unknown>, rRow = R as Record<string, unknown>, bRow = B as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+
+    // flags: subfield merge; an undefined side yields, both-diverged keeps remote.
+    const lFlags = plainRecord(lRow.flags), rFlags = plainRecord(rRow.flags), bFlags = plainRecord(bRow.flags)
+    const flags: Record<string, unknown> = {}
+    for (const k of new Set([...Object.keys(lFlags), ...Object.keys(rFlags), ...Object.keys(bFlags)])) {
+        const lv = sideVal(lFlags, k), rv = sideVal(rFlags, k), bv = sideVal(bFlags, k)
+        let chosen: SideVal
+        if (!lv.present && !rv.present) continue
+        else if (!lv.present) chosen = rv
+        else if (!rv.present) chosen = lv
+        else if (valEq(lv, bv)) chosen = rv
+        else if (valEq(rv, bv)) chosen = lv
+        else chosen = rv
+        if (chosen.present) flags[k] = chosen.value
+    }
+    if (Object.keys(flags).length > 0) out.flags = flags
+
+    // metadata: subfield merge; lastUpdated/originalManifest are provider stamps
+    // (remote wins outright), and a custom* value copied from the base manifest
+    // is residue, not intent (mirrors intentOf) so renames cannot pin forever.
+    const lMeta = plainRecord(lRow.metadata), rMeta = plainRecord(rRow.metadata), bMeta = plainRecord(bRow.metadata)
+    const bManifest = plainRecord(bRow.manifest)
+    const customCounterpart: Record<string, string> = { customName: 'name', customLogo: 'logo', customDescription: 'description' }
+    const effMeta = (meta: Record<string, unknown>, k: string): SideVal => {
+        const sv = sideVal(meta, k)
+        if (sv.present && k in customCounterpart && sv.value === bManifest[customCounterpart[k]]) return { present: false }
+        return sv
+    }
+    const metadata: Record<string, unknown> = {}
+    for (const k of new Set([...Object.keys(lMeta), ...Object.keys(rMeta), ...Object.keys(bMeta)])) {
+        if (k === 'lastUpdated' || k === 'originalManifest') {
+            const rv = sideVal(rMeta, k)
+            if (rv.present) metadata[k] = rv.value
+            continue
+        }
+        const lv = effMeta(lMeta, k), rv = effMeta(rMeta, k), bv = effMeta(bMeta, k)
+        let chosenMeta: Record<string, unknown>
+        const chosenKey = k
+        if (valEq(lv, bv)) chosenMeta = rMeta
+        else if (valEq(rv, bv)) chosenMeta = lMeta
+        else chosenMeta = rMeta
+        const raw = sideVal(chosenMeta, chosenKey)
+        if (raw.present) metadata[k] = raw.value
+    }
+    if (Object.keys(metadata).length > 0) out.metadata = metadata
+
+    // destinations: own revision LWW, never field-merged.
+    const destinations = mergeDestinationsPolicy(
+        lRow.destinations as DestinationPolicy,
+        rRow.destinations as DestinationPolicy,
+    )
+    if (destinations) out.destinations = destinations
+
+    // manifest and every other key: whole-value three-way rule. Key absence is a
+    // distinct value, so a deletion propagates when the other side == base.
+    for (const k of new Set([...Object.keys(lRow), ...Object.keys(rRow), ...Object.keys(bRow)])) {
+        if (k === 'flags' || k === 'metadata' || k === 'destinations') continue
+        const lv = sideVal(lRow, k), rv = sideVal(rRow, k), bv = sideVal(bRow, k)
+        let chosen: SideVal
+        if (valEq(lv, bv)) chosen = rv
+        else if (valEq(rv, bv)) chosen = lv
+        else chosen = rv
+        if (chosen.present) out[k] = chosen.value
+    }
+    return out as CanonicalAddon
+}
+
 /**
  * Merge an inbound `remote` canonical list with the client's `local` addons against the
  * `base` (the canonical this client last reconciled to; pass null/undefined if none is
  * recorded). A recorded empty base (`[]`) is a real ancestor, not a first run.
  *
  * First-run safety: with no recorded base the client has never folded this Hub, so a
- * populated remote is external inbound content (API-key writers) — NOT evidence of the
+ * populated remote is external inbound content (API-key writers) - NOT evidence of the
  * client's own last push. Every remote entry is treated as an inbound add and folded in;
  * local deletes can only exist once a base exists to compare against. (The previous
  * first-run behaviour treated remote as the ancestor, which silently swallowed every
- * external write to a fold-virgin Hub — the exact data the feature exists to carry.)
+ * external write to a fold-virgin Hub - the exact data the feature exists to carry.)
  */
 export function threeWayMergeCanonical(
     base: CanonicalAddon[] | null | undefined,
@@ -240,32 +333,33 @@ export function threeWayMergeCanonical(
     for (const a of effectiveBase) { const k = keyOf(a); if (k) baseMap.set(k, a) }
 
     // Local ordering first (preserves user-curated priority), inbound-added appended.
-    const orderedKeys: string[] = []
-    const seen = new Set<string>()
-    for (const a of local) { const k = keyOf(a); if (k && !seen.has(k)) { seen.add(k); orderedKeys.push(k) } }
-    for (const a of remote) { const k = keyOf(a); if (k && !seen.has(k)) { seen.add(k); orderedKeys.push(k) } }
-
+    // Keyless local rows (no transportUrl) have no key to resolve against and push
+    // through inline in place (parity with the no-base path); keyless remote rows
+    // have no identity to fold in and drop, as before.
     const result: CanonicalAddon[] = []
-    for (const k of orderedKeys) {
+    const seen = new Set<string>()
+    const resolveKey = (k: string) => {
         const L = localMap.get(k)
         const R = remoteMap.get(k)
         const B = baseMap.get(k)
         const inL = !!L, inR = !!R, inB = !!B
 
         if (inL && inR) {
-            // Present both sides → resolve updates. Inbound update wins when remote
-            // diverged from base; otherwise keep local (carries client-side edits).
-            const remoteChanged = inB ? R !== B && stableOf(R as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
-            const localChanged = inB ? L !== B && stableOf(L as CanonicalAddon) !== stableOf(B as CanonicalAddon) : true
-            if (!remoteChanged && localChanged) result.push(keepMergedDestinations(L as CanonicalAddon, R))
-            else if (remoteChanged) result.push(keepMergedDestinations(keepAbsentLocalFlags(R as CanonicalAddon, L), L)) // inbound wins ties
-            else result.push(keepMergedDestinations(L as CanonicalAddon, R))
+            if (inB) {
+                // Present both sides with a recorded ancestor → field-wise merge so
+                // disjoint local edits survive a remote refresh (and vice versa).
+                result.push(mergePresentBoth(L as CanonicalAddon, R as CanonicalAddon, B as CanonicalAddon))
+            } else {
+                // No ancestor ⇒ no disjointness claim possible: whole-row remote
+                // wins (documented tie-break), absent remote flags keep local intent.
+                result.push(keepMergedDestinations(keepAbsentLocalFlags(R as CanonicalAddon, L), L))
+            }
         } else if (inL && !inR) {
             if (inB) {
                 // In base + local, gone from remote → inbound deletion. Honour it unless
                 // this mode keeps locally edited rows and the user changed this one.
                 const shrink = inboundDeletesShrink === true
-                    || (inboundDeletesShrink === 'unmodified' && intentOf(L, B) === intentOf(B, B))
+                    || (inboundDeletesShrink === 'unmodified' && intentOf(L as CanonicalAddon, B as CanonicalAddon) === intentOf(B as CanonicalAddon, B as CanonicalAddon))
                 if (!shrink) result.push(L as CanonicalAddon)
             } else {
                 // Not in base → client added it since last sync → keep.
@@ -282,6 +376,19 @@ export function threeWayMergeCanonical(
             }
         }
         // !inL && !inR → removed everywhere → omit.
+    }
+    for (const a of local) {
+        const k = keyOf(a)
+        if (!k) { result.push(a); continue }
+        if (seen.has(k)) continue
+        seen.add(k)
+        resolveKey(k)
+    }
+    for (const a of remote) {
+        const k = keyOf(a)
+        if (!k || seen.has(k)) continue
+        seen.add(k)
+        resolveKey(k)
     }
 
     return { addons: result, changed: listsDiffer(result, local, stableOf) }

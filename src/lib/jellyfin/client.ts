@@ -130,7 +130,10 @@ export function normalizeJellyfinUrl(input: string): string {
     if (url.search !== '' || url.hash !== '') {
         throw new JellyfinError('invalid-url', 'Jellyfin server address must not include a query string or fragment')
     }
-    const path = url.pathname.replace(/\/+$/, '')
+    // Collapse interior duplicate slashes in the path only: the
+    // `${protocol}//${host}` prefix below is constructed separately, so the
+    // scheme separator is never touched.
+    const path = url.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
     return `${url.protocol}//${url.host}${path}`
 }
 
@@ -190,6 +193,24 @@ function parseUser(value: unknown, label: string): JellyfinUser {
         throw new JellyfinError('invalid-response', `${label} returned a user without an Id`)
     }
     return record as JellyfinUser
+}
+
+// Display lists: one malformed row must not reject the whole picker.
+// Keep every parseable user; fail closed only when rows were returned but
+// none are valid (a non-array response is rejected by the caller).
+function parseUserList(rows: unknown[], label: string): JellyfinUser[] {
+    const users: JellyfinUser[] = []
+    for (const entry of rows) {
+        try {
+            users.push(parseUser(entry, label))
+        } catch {
+            // Skip the malformed row; valid siblings still surface.
+        }
+    }
+    if (rows.length > 0 && users.length === 0) {
+        throw new JellyfinError('invalid-response', `${label} returned an unexpected shape`)
+    }
+    return users
 }
 
 function parseItem(value: unknown, label: string): JellyfinItem {
@@ -289,7 +310,7 @@ function isGuidForm(value: string): boolean {
 
 /**
  * Item identity for clearWatchState readback verification. Exact string
- * equality always passes, with one strictly scoped tolerance: when BOTH ids
+ * equality always passes, with one strictly scoped tolerance: when TH ids
  * are valid GUID forms (32 hex or standard dashed), differences in dash
  * placement and letter case are ignored, because facade servers can re-emit
  * ids in the other shape for the same item. Arbitrary strings are never
@@ -329,9 +350,9 @@ export interface JellyfinWatchClient extends JellyfinClient {
     /**
      * Clears the watched flag and resume position of exactly one user/item
      * pair. Two requests, no more: a DELETE to
-     * /Users/{userId}/PlayedItems/{itemId} — the played-items endpoint whose
+     * /Users/{userId}/PlayedItems/{itemId} - the played-items endpoint whose
      * ResetPlayedState semantics clear Played, PlaybackPositionTicks and
-     * PlayCount on Jellyfin, AIOMetadata and AIOStreams alike — followed by a
+     * PlayCount on Jellyfin, AIOMetadata and AIOStreams alike - followed by a
      * GET of the same user/item. The DELETE response is never trusted as
      * proof (the AIOMetadata route swallows errors and answers with a canned
      * result): success requires the readback to name the same item and carry
@@ -491,7 +512,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     async function listPublicUsers(signal?: AbortSignal): Promise<JellyfinUser[]> {
         const res = await request({ label: 'Users/Public', path: '/Users/Public', signal })
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Users/Public returned an unexpected shape')
-        return res.map((entry) => parseUser(entry, 'Users/Public'))
+        return parseUserList(res, 'Users/Public')
     }
 
     async function signIn(username: string, password: string, signal?: AbortSignal): Promise<JellyfinSignIn> {
@@ -621,7 +642,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
     async function listUsers(accessToken: string, signal?: AbortSignal): Promise<JellyfinUser[]> {
         const res = await request({ label: 'Users', path: '/Users', token: accessToken, signal })
         if (!Array.isArray(res)) throw new JellyfinError('invalid-response', 'Users returned an unexpected shape')
-        return res.map((entry) => parseUser(entry, 'Users'))
+        return parseUserList(res, 'Users')
     }
 
     // Approve as the signed-in profile: only an explicit JSON true counts.
@@ -749,7 +770,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
             // 403/404 mean the authenticated info endpoint is unavailable to this
             // credential; public info still names the server, but the public
             // endpoint never carries a PackageName, so product detection can only
-            // fall back to 'compatible' — every facade also claims the Jellyfin
+            // fall back to 'compatible' - every facade also claims the Jellyfin
             // ProductName, so it proves nothing. Auth failures and upstream
             // errors propagate untouched.
             if (err instanceof JellyfinError && (err.status === 403 || err.status === 404)) {
@@ -818,7 +839,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
      * Bounded resume read (Limit 50). Returns the honest bounded-result
      * contract: `total` is the upstream TotalRecordCount only when it is a
      * finite nonnegative integer (null otherwise), and `complete` is true only
-     * when the page provably covers the resume set — a matching total, or a
+     * when the page provably covers the resume set - a matching total, or a
      * short page/bare array without one. A page that ignores Limit, duplicates
      * ids, or contradicts its own total is never reported complete.
      */
@@ -862,9 +883,9 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
      * is the fresh HEAD the activity poll refreshes quickly; the full history
      * comes from readAllPlayed's archive walk, and callers merge the two (see
      * mergePlayedReads). Pages are deduplicated by Id so duplicates never
-     * count toward the upstream total, and any anomaly — a repeated page, a
+     * count toward the upstream total, and any anomaly - a repeated page, a
      * duplicate id, a moving total, an ignored Limit, a short page
-     * contradicting its own total, or truncation by the bound — keeps the
+     * contradicting its own total, or truncation by the bound - keeps the
      * result incomplete. `total` is the upstream TotalRecordCount when it is a
      * finite nonnegative integer, null otherwise; an unknown total is judged
      * only by natural exhaustion (short/empty page).
@@ -877,13 +898,13 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
      * raw entries remain; a short page therefore only ends the walk when a
      * usable total says the raw space is (or cannot be proven not to be)
      * exhausted. Hitting the 500-item bound without any paging anomaly is
-     * reported as `limited`, the intentional head bound — distinct from
+     * reported as `limited`, the intentional head bound - distinct from
      * malformed or unverifiable listings, which stay plain incomplete.
      *
      * Pages are requested with SortBy=DatePlayed&SortOrder=Descending (the
      * standard query ordering by last-played date) when the upstream accepts
      * it; a 400 on the sorted query downgrades to unsorted paging for the rest
-     * of the read. Sorting is a preference — correctness never relies on it.
+     * of the read. Sorting is a preference - correctness never relies on it.
      */
     async function readPlayed(accessToken: string, userId: string, signal?: AbortSignal, onProgress?: JellyfinPagedReadOptions['onProgress'], parallelHeadPages?: boolean, pageRetries?: number): Promise<JellyfinItemResult> {
         const pages = new Map<string, unknown>()
@@ -923,7 +944,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
 
     /**
      * Full-history played read for the archive walk: pages the ENTIRE raw
-     * space (default bound 50,000 items — a deterministic sanity bound, never
+     * space (default bound 50,000 items - a deterministic sanity bound, never
      * a visible product cutoff) at raw offsets with fail-closed semantics: it
      * never stops on the total, so a lying small TotalRecordCount cannot
      * truncate it, and it is only `complete` when natural exhaustion yields
@@ -1084,7 +1105,7 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
      * A page shorter than its requested Limit is NOT proof of exhaustion: the
      * facade may have filtered entries out of a full window. The walk ends on
      * a short page only when the total is unknown (the bare-array contract) or
-     * — for `stopOnTotal` reads only — the raw space is provably covered
+     * - for `stopOnTotal` reads only - the raw space is provably covered
      * (rawStart >= total). Otherwise it continues at the next raw offset until
      * an empty page beyond the claimed raw space, the item cap, the page bound
      * or raw coverage of a trusted total. An EMPTY page inside the claimed raw
@@ -1399,9 +1420,8 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
         let stoppedByCap = false
         let stoppedByPageBound = false
         let exhaustedNaturally = false
-        let observedMaxPage = 0
         // Windowed prefetch: after a full page, issue the next windows at the exact serial offsets
-        // in parallel (processed in order); any clamped/short/empty page discards the speculation.
+        // in parallel (processed in order); a short/empty page that ends the walk discards the speculation.
         const windowConcurrency = Math.max(1, Math.min(options?.windowConcurrency ?? (options?.allowSparseTotal ? 2 : 4), 4))
         interface ResumeWindow { promise: Promise<unknown>; controller: AbortController }
         const prefetched = new Map<number, ResumeWindow>()
@@ -1492,8 +1512,11 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 limitIgnored = true
                 page = page.slice(0, pageSize)
             }
-            observedMaxPage = Math.max(observedMaxPage, page.length)
-            cursor += page.length
+            // Raw-offset tiling, as in readItemPages: StartIndex advances by the REQUESTED
+            // window, never by the returned (post-filter) count. Facades slice their raw
+            // entry space with StartIndex/Limit then drop entries inside the page, so only
+            // multiples of the requested window tile the space without gaps or repeats.
+            cursor += pageSize
             const before = items.length
             for (const entry of page) {
                 const parsed = parseItem(entry, 'Resume items')
@@ -1506,15 +1529,13 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 else truncatedByCap = true
             }
             if (page.length === 0) {
-                discardPrefetch()
                 // An empty window inside the claimed raw space may be a filtered facade
-                // window: the requested window was covered, so continue while the total says more.
-                // Advance by the largest window this server actually served: a clamped server
-                // (25 rows for a 50-row request) must not have the next raw rows skipped.
-                if (total !== null && cursor < total) {
-                    cursor = Math.min(total, cursor + (observedMaxPage > 0 ? observedMaxPage : pageSize))
-                    continue
-                }
+                // window (or the sentinel just past it): the requested window was covered
+                // by the raw advance above, so keep walking while the total says more raw
+                // entries remain, including the sentinel window at cursor === total whose
+                // empty page proves exhaustion. Prefetched windows stay keyed at raw offsets.
+                if (total !== null && cursor <= total) continue
+                discardPrefetch()
                 exhaustedNaturally = true
                 break
             }
@@ -1524,10 +1545,12 @@ export function createJellyfinClient(baseUrl: string, options?: JellyfinClientOp
                 break
             }
             if (page.length < pageSize) {
+                // A short window is not exhaustion while the total claims more raw entries:
+                // a sparse facade filtered the window, and the raw cursor already advanced
+                // past it. Continue through the sentinel at cursor === total; prefetched
+                // windows are keyed at those same raw offsets, so they stay valid.
+                if (total !== null && cursor <= total) continue
                 discardPrefetch()
-                // A short window is not exhaustion while the total claims more raw entries.
-                // The cursor follows what the server returned, so a clamped page is neither skipped nor re-read.
-                if (total !== null && cursor < total) continue
                 exhaustedNaturally = true
                 break
             }

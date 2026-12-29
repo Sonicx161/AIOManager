@@ -262,14 +262,15 @@ function plannedLastWatched(existing: unknown, patch: WatchStatePatch, scope: 'm
 }
 
 /**
- * Stremio devices pull a library row only when its _mtime is newer than the copy they hold,
- * so a real change must advance _mtime. Continue Watching sorts by _mtime, so it moves only as far
- * as the watch date requires: just past the stored value, or to a newer exact lastWatched.
+ * Stremio devices pull a library row only when its _mtime is more than 1s newer than the copy
+ * they hold, so a real change must advance _mtime by over 1001ms. Continue Watching sorts by
+ * _mtime, so it moves only as far as the watch date requires: that floor, or a newer exact
+ * lastWatched. Real watch dates are preserved in state.lastWatched regardless.
  */
 function stampedRow(base: Record<string, unknown>, state: Record<string, unknown>): Record<string, unknown> {
     const previous = typeof base._mtime === 'string' ? Date.parse(base._mtime) : Number.NaN
     const watched = typeof state.lastWatched === 'string' ? Date.parse(state.lastWatched) : Number.NaN
-    const floor = Number.isFinite(previous) ? previous + 1 : Date.now()
+    const floor = Number.isFinite(previous) ? previous + 1001 : Date.now()
     const next = Math.min(Number.isFinite(watched) ? Math.max(floor, watched) : floor, Math.max(floor, Date.now()))
     return { ...base, state, _mtime: new Date(next).toISOString() }
 }

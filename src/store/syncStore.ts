@@ -35,6 +35,7 @@ import {
     writePendingPushMarker,
     pendingPushDue,
     noteConfirmedPush,
+    noteConfirmedPushThrough,
     readLastConfirmedPushAt,
 } from '@/lib/pending-push-marker'
 import {
@@ -46,6 +47,7 @@ import {
     clearRepublishState,
     noteCanonicalRejected,
     nextPushedHash,
+    republishExhausted,
 } from '@/lib/canonical-republish'
 
 export { learnServerCredentialedAccounts }
@@ -87,6 +89,7 @@ import {
 export { markAccountsHydrated, readIdentityProfile, getSyncApiPath } from './sync-store-helpers'
 import {
     endSessionAuthKey,
+    getSessionGeneration,
     getSessionSyncCredential,
     saveSessionSyncToken,
 } from '@/lib/session-sync-token'
@@ -102,6 +105,11 @@ import { createHydrationRunner } from './hydration-runner'
 import { getWatchRevision } from '@/lib/watch-state-revision'
 
 let queuedAutoPush: { accountId: string; workspace: string } | null = null
+// Bounded repair for a pull that fails closed because server section rows
+// are missing: at most one repair push per minute, scheduled after the
+// pull unwinds (the pull holds the syncing flag a push would bounce off).
+let sectionMissingRepairInFlight = false
+let lastSectionMissingRepairAt = 0
 
 // Each operation that owns isSyncing advances this claim. A stale operation may
 // release only the flag it claimed, never a newer session's sync, and still
@@ -920,6 +928,8 @@ export const useSyncStore = create<SyncState>()(
                                     blobAccountIds,
                                     deletedAccounts: accountsState.deletedAccounts,
                                     restoredAccounts: accountsState.restoredAccounts ?? {},
+                                    serverUrl: get().serverUrl,
+                                    owner: auth.id,
                                 })
                                 await m.drainPendingStremioCredentialCleanup({
                                     call,
@@ -1084,6 +1094,32 @@ export const useSyncStore = create<SyncState>()(
                             const body = await res.json() as { reason?: unknown }
                             if (body && typeof body.reason === 'string') reason = body.reason
                         } catch {}
+                        // Honest recovery when silent self-heal could not recover:
+                        // an authenticated pull whose credential is dead (terminal
+                        // device reason, stale session credential, or no usable
+                        // credential at all) must not strand the tab authenticated
+                        // but silently unsyncable. Drop the dead credential so the
+                        // session no longer reads as usable, and surface re-auth
+                        // in place. The terminal throws below still run, so the
+                        // device-unlock caller keeps its existing handling (it
+                        // signs the tab out, which hides the banner by design).
+                        const terminalDeviceReason = reason === 'revoked' || reason === 'expired' || reason === 'generation' || reason === 'unknown'
+                        if (get().auth.isAuthenticated && get().auth.id === id
+                            && (terminalDeviceReason || sessionPullCred || !password)) {
+                            // Dead-device cleanup is one generation-scoped operation
+                            // that runs only while this pull still owns the session;
+                            // it removes only the rejected remembered credential
+                            // and asks for in-place re-auth, retaining local data.
+                            if (ownership.current()) {
+                                clearSyncCredentialCaches()
+                                const fence = { generation: getSessionGeneration(), workspace: ownership.workspace, accountId: id }
+                                import('@/lib/device-session').then(async ({ handleRejectedDeviceCredential, getActiveDeviceId }) => {
+                                    await handleRejectedDeviceCredential({ accountUUID: id, deviceId: getActiveDeviceId() ?? '' }, fence)
+                                }).catch(() => {})
+                                set({ needsReauth: true })
+                            }
+                            trace('sync', 'pull.reauth-required', { accountId: id, reason: reason || undefined })
+                        }
                         if (deviceUnlock && (reason === 'revoked' || reason === 'expired' || reason === 'generation')) {
                             throw Object.assign(new Error('Your remembered sign-in ended. Sign in again to continue.'), { reason })
                         }
@@ -1097,6 +1133,57 @@ export const useSyncStore = create<SyncState>()(
                     }
                     if (res.status === 404) throw new Error("Cloud Account not found. Check the ID or Register a new one.")
                     if (res.status === 429) throw new Error(tooManyAttemptsMessage(res.headers.get('retry-after')))
+                    if (res.status === 409) {
+                        let code = ''
+                        try {
+                            const body = await res.clone().json() as { code?: unknown }
+                            if (body && typeof body.code === 'string') code = body.code
+                        } catch {}
+                        if (code === 'SYNC_SECTION_MISSING') {
+                            // The server fails closed when stored section rows are
+                            // gone. Local data is never touched by a pull failure.
+                            // Recovery is an automatic full upload with ordinary
+                            // conflict and empty-account protection (never a manual
+                            // force-push), bound to this pull's ownership fence and
+                            // the cloud revision last verified by this session. A
+                            // verified local snapshot means hydration completed and
+                            // a last-synced revision exists; without either, local
+                            // state is preserved for explicit user recovery.
+                            const expectedRevision = get().lastSyncedCloudEtag
+                            const verifiedLocalSnapshot = get().isInitialSyncCompleted
+                                && useAccountStore.getState().hydrated
+                                && !!expectedRevision
+                                && syncRuntime.vaultImportReady
+                            const canRepair = get().auth.isAuthenticated && get().auth.id === id
+                                && verifiedLocalSnapshot && !sectionMissingRepairInFlight
+                                && Date.now() - lastSectionMissingRepairAt > 60_000
+                            if (canRepair) {
+                                lastSectionMissingRepairAt = Date.now()
+                                sectionMissingRepairInFlight = true
+                                const repairOwnership = ownership
+                                const repairAccountId = id
+                                const repairApiPath = apiPath
+                                trace('sync', 'pull.section-missing-repair', { accountId: id, isSilent })
+                                get().addLogEntry({ type: 'pull', status: 'error', message: 'Server sync sections are missing. Repairing cloud data with a full upload; your local data is unchanged.', isAuto: isSilent })
+                                setTimeout(() => {
+                                    const stillCurrent = repairOwnership.current()
+                                        && get().auth.isAuthenticated && get().auth.id === repairAccountId
+                                        && getSyncApiPath(get().serverUrl) === repairApiPath
+                                        && get().lastSyncedCloudEtag === expectedRevision
+                                    if (!stillCurrent) {
+                                        sectionMissingRepairInFlight = false
+                                        return
+                                    }
+                                    void get().syncToRemote(true, false, true, false)
+                                        .catch(() => {})
+                                        .finally(() => { sectionMissingRepairInFlight = false })
+                                }, 0)
+                            } else {
+                                trace('sync', 'pull.section-missing', { accountId: id, isSilent })
+                            }
+                            throw new Error('Cloud sync data is incomplete on the server (missing sections). Your local data is safe and unchanged.')
+                        }
+                    }
                     if (!res.ok) throw new Error(`Cloud Sync Server error (${res.status}). Try again later.`)
 
                     let text = await res.text()
@@ -2078,6 +2165,16 @@ export const useSyncStore = create<SyncState>()(
                 }
                 if (!auth.isAuthenticated || syncInProgress || isLocked || !useAccountStore.getState().hydrated || !hasSessionCredentials || !isInitialSyncCompleted) {
                     const reason = !auth.isAuthenticated ? 'not signed in' : syncInProgress ? 'a sync is in progress' : isLocked ? 'vault is locked' : !hasSessionCredentials ? 'no in-session credentials' : !isInitialSyncCompleted ? 'initial pull still applying' : 'account state not hydrated'
+                    // An auto/debounced push rejected by the
+                    // locked / no-creds / initial-pull guards records retry state so
+                    // unlock/reconnect drains it exactly once. Gated on authenticated
+                    // + ownership-current so it is inert under teardown;
+                    // never armed for 'not signed in'.
+                    if ((isAuto || isDebounced) && auth.isAuthenticated && ownership.current()
+                        && (reason === 'vault is locked' || reason === 'no in-session credentials' || reason === 'initial pull still applying')) {
+                        syncRuntime.pendingRetry = true
+                        syncRuntime.pendingVaultRetry = true
+                    }
                     // Credentialless-but-otherwise-operational is the corpse state of the refresh
                     // bug: skipping silently kept it invisible. Raise the re-auth state so the
                     // dashboard banners the stopped sync (live bug #51, part 2).
@@ -2269,6 +2366,10 @@ export const useSyncStore = create<SyncState>()(
 
                 const syncClaim = claimSyncFlag()
                 set({ isSyncing: true, lastActionTimestamp: Date.now() })
+                // Scope-local permanent-failure tag, set only
+                // at the throw sites below (413, blocked-empty, local size ceiling,
+                // non-429 4xx) - never by matching error.message in the catch.
+                let failurePermanent = false
                 try {
                     // Fold other hubs before exporting. A failed fold remains
                     // best-effort, but lost ownership must stop publication.
@@ -2327,6 +2428,7 @@ export const useSyncStore = create<SyncState>()(
                     })) {
                         trace('sync', 'push.blocked-empty-accounts', { accountId: auth.id, lastSyncedAccountCount: syncRuntime.lastSyncedAccountCount })
                         console.warn('[Sync] Blocked automatic push of 0 accounts (data-loss guard, issue #34). If you intentionally deleted all accounts, use a manual sync to force it.')
+                        failurePermanent = true
                         throw new Error('Blocked push of 0 accounts: local state contradicts the last synced cloud copy. Restore accounts or trigger a manual sync to force-push.')
                     }
                     if (useVaultStore.getState().isLocked && useAuthStore.getState().encryptionKey) {
@@ -2409,6 +2511,7 @@ export const useSyncStore = create<SyncState>()(
                         return { primary, watch: { watchEvents, watchSnapshot, watchEventRollups, deletedWatchEvents } }
                     })() : null
                     const { full: serializedPrimary, skipInput, parts: primaryParts, skipParts } = serializeStateForPush(splitInput?.primary ?? state)
+                    const snapshotConfirmedThrough = Date.now()
                     const limit = 100 * 1024 * 1024
                     const scope = JSON.stringify([apiPath, auth.id, ownership.workspace])
                     const credentialProof = splitSalt && (auth.password || sessionCred)
@@ -2445,6 +2548,7 @@ export const useSyncStore = create<SyncState>()(
                     if (payloadBytes > limit) {
                         const mb = (payloadBytes / 1024 / 1024).toFixed(1)
                         console.error(`[Sync] Payload is ${mb}MB - exceeds safe threshold (100MB). Aborting push.`)
+                        failurePermanent = true
                         throw new Error(`Sync payload too large (${mb}MB). Remove some accounts or data.`)
                     }
 
@@ -2454,6 +2558,9 @@ export const useSyncStore = create<SyncState>()(
                     const watchDigest = splitInput ? (reuseWatchDigest ? previousWatch!.digest : await computeHash(watchJsonOf())) : null
                     const stateHash = await computeHash(watchDigest ? `split-watch-v1:${watchDigest}:${skipInput}` : skipInput)
                     ownership.assert()
+                    const followUpPending = (!!queuedAutoPush && queuedAutoPush.workspace === ownership.workspace
+                        && queuedAutoPush.accountId === auth.id)
+                        || syncRuntime.syncDebounceTimer !== null || syncRuntime.followUpPushRequested
                     if (!forceCanonicalRepublish && !forceFull && get().pendingConflictAccountId !== auth.id && syncRuntime.lastPushedHash !== null && stateHash === syncRuntime.lastPushedHash) {
                         trace('sync', 'push.skip-unchanged', { accountId: auth.id, isAuto })
                         if (!isAuto && !isDebounced) {
@@ -2461,8 +2568,8 @@ export const useSyncStore = create<SyncState>()(
                             setTimeout(() => { if (pushCurrent()) get().syncFromRemote(true).catch(() => {}) }, 0)
                         }
                         // The server already confirmed this exact state: any pending-push
-                        // marker for this workspace is delivered (Sol P1-SYNC-01).
-                        noteConfirmedPush(getActiveWorkspaceId())
+                        // marker for this workspace is delivered.
+                        if (!followUpPending) noteConfirmedPushThrough(ownership.workspace, snapshotConfirmedThrough)
                         return true
                     }
 
@@ -2556,7 +2663,7 @@ export const useSyncStore = create<SyncState>()(
                                         })
                                         syncRuntime.pendingRetry = false
                                         syncRuntime.pendingVaultRetry = false
-                                        noteConfirmedPush(getActiveWorkspaceId())
+                                        if (!followUpPending) noteConfirmedPushThrough(ownership.workspace, snapshotConfirmedThrough)
                                         get().addLogEntry({ type: 'push', status: 'success', message: 'Sync successful', isAuto })
                                         trace('sync', 'push.sectioned-patch', { accountId: auth.id, sections: sectionChangedNow.join(','), bytes: patchBody.length, timing: Date.now() - pushStart })
                                         notifyBrowserTabs()
@@ -2774,6 +2881,15 @@ export const useSyncStore = create<SyncState>()(
                     })
                     const sendPush = async (pushBody: string): Promise<Record<string, unknown> | null> => {
                         if (!pushCurrent()) return null
+                        // Capture the rejected-credential fence before dispatch so a
+                        // delayed push 401 can only ever clean up this push's device.
+                        const pushFence = { generation: getSessionGeneration(), workspace: ownership.workspace, accountId: auth.id }
+                        let pushDeviceId = ''
+                        try {
+                            const ds = await import('@/lib/device-session')
+                            pushDeviceId = ds.getActiveDeviceId() ?? ''
+                        } catch {}
+                        if (!pushCurrent()) return null
                         // Size the debounce for a full upload unless the retained write is corroborated.
                         const omittedWatchBytes = splitWatch && 'retainWatchBlob' in splitWatch.body
                             ? retainedWatch?.watchBytes ?? 0 : 0
@@ -2795,19 +2911,28 @@ export const useSyncStore = create<SyncState>()(
                         if (splitWatch && res.status === 404) return { splitWatchUnavailable: true }
 
                         if (res.status === 401) {
-                            const profile = readIdentityProfile()
-                            set({ auth: { id: '', password: '', name: profile.name, avatar: profile.avatar, isAuthenticated: false }, isSyncing: false, isInitialSyncCompleted: false, needsReauth: false })
-                            clearVaultSyncRuntime()
-                            clearSyncCredentialCaches()
-                            setActiveWorkspace(ANON_WORKSPACE_ID)
-                            const expiredOwnership = captureSyncOwnership()
-                            import('@/lib/device-session').then(({ deactivateDeviceAuth }) => {
-                                if (expiredOwnership.current() && !get().auth.isAuthenticated) deactivateDeviceAuth()
-                            }).catch(() => {})
+                            // Dead-device cleanup is the same generation-scoped operation
+                            // as the pull path: remove only the rejected remembered
+                            // credential and ask for in-place re-auth, retaining local
+                            // data and the signed-in session instead of signing out.
+                            if (ownership.current() && pushCurrent()) {
+                                // Run the generation fenced cleanup first: clearing the
+                                // session credential bumps the generation, which would
+                                // make this push's own fence stale before cleanup ran.
+                                try {
+                                    const { handleRejectedDeviceCredential } = await import('@/lib/device-session')
+                                    await handleRejectedDeviceCredential({ accountUUID: auth.id, deviceId: pushDeviceId }, pushFence)
+                                } catch {}
+                                if (pushFence.generation === getSessionGeneration()) {
+                                    clearSyncCredentialCaches()
+                                    set({ needsReauth: true })
+                                }
+                            }
                             throw new Error('Sync session expired')
                         }
 
                         if (res.status === 413) {
+                            failurePermanent = true
                             throw new Error('Sync data was too large for the server to accept (413). If AIOManager sits behind nginx, raise client_max_body_size in its config. Your data is safe locally and will push once the limit is raised.')
                         }
 
@@ -2828,6 +2953,7 @@ export const useSyncStore = create<SyncState>()(
                                 && (genuineDeltaRejection || res.status === 400)) {
                                 return { watchDeltaRejected: true }
                             }
+                            if (res.status >= 400 && res.status < 500 && res.status !== 429) failurePermanent = true
                             throw new Error(errorData.message || `Server Error: ${res.status}`)
                         }
 
@@ -3087,11 +3213,17 @@ export const useSyncStore = create<SyncState>()(
                         isAuto
                     })
                     trace('sync', 'push.success', { accountId: auth.id, isAuto, bytes: logicalByteLength(), compressed: encrypted.compressed, timing: Date.now() - pushStart })
-                    syncRuntime.pendingRetry = false
+                    // Server-rejected canonical hubs are not confirmed delivery: keep the durable
+                    // marker for the boot retry (transient case) unless the retry budget is spent
+                    // (permanent case, already certified by nextPushedHash). pendingRetry mirrors
+                    // this so an 'online' flap can retry in-session; bounded by exhaustion.
+                    const canonicalSettled = rejectedHubs.length === 0 || republishExhausted(rejectedHubs)
+                    syncRuntime.pendingRetry = canonicalSettled ? false : true
                     syncRuntime.pendingVaultRetry = false
                     if (rejectedHubs.length === 0) resetRepublishAttempts()
-                    // Confirmed delivery retires any pending-push marker for this workspace.
-                    noteConfirmedPush(getActiveWorkspaceId())
+                    if (canonicalSettled && !followUpPending) {
+                        noteConfirmedPushThrough(ownership.workspace, snapshotConfirmedThrough)
+                    }
 
                     notifyBrowserTabs()
                     return true
@@ -3099,7 +3231,11 @@ export const useSyncStore = create<SyncState>()(
                     if (!pushCurrent()) return false
                     const message = pushErrorMessage(e)
                     if (import.meta.env.DEV) console.error("Sync error:", apiPath, e)
-                    if (isAuto) syncRuntime.pendingRetry = true
+                    // Arm retry for auto/debounced origins on
+                    // transient failures only. The pushCurrent() early return above
+                    // precedes any arming (401/ownership-loss/lock-mid-flight never
+                    // arm); permanent classes are tagged at their throw sites.
+                    if ((isAuto || isDebounced) && !failurePermanent) syncRuntime.pendingRetry = true
                     get().addLogEntry({
                             type: 'push',
                             status: 'error',
@@ -3706,12 +3842,16 @@ if (typeof window !== 'undefined') {
     // A hidden/closing page must not drop a deferred change. The async push may still
     // complete, but iOS can suspend the page before it reaches the server, so the hide
     // path also writes a durable pending-push marker (workspace id + timestamp only) and
-    // the next valid session retries one normal push (Sol P1-SYNC-01). The local account
+    // the next valid session retries one normal push. The local account
     // persist flush rides the same events in accountStore.
     const flushPendingPushForHide = () => {
         const flushed = flushSyncPushDebounce(syncRuntime, () => { useSyncStore.getState().syncToRemote(false, true).catch(() => {}) })
         const inFlight = useSyncStore.getState().isSyncing
-        if (flushed || inFlight) writePendingPushMarker(getActiveWorkspaceId())
+        // A pendingRetry left by a failed debounced push
+        // also implies unsynced edits, so the hide marker covers it. The catch
+        // itself never writes the marker (fresh Date.now() per failure would
+        // defeat attemptKey dedupe and loop within one boot).
+        if (flushed || inFlight || syncRuntime.pendingRetry) writePendingPushMarker(getActiveWorkspaceId())
     }
     window.addEventListener('pagehide', flushPendingPushForHide)
     window.addEventListener('beforeunload', flushPendingPushForHide)

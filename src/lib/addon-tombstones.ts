@@ -34,7 +34,10 @@ function stripManifestSuffix(path: string): string {
 export function normUrl(url: string | undefined): string {
     if (!url) return ''
     const n = url.trim().replace(/^stremio:\/\//i, 'https://')
-    return stripManifestSuffix(n).toLowerCase()
+    const suffixAt = n.search(/[?#]/)
+    const head = suffixAt >= 0 ? n.slice(0, suffixAt) : n
+    const suffix = suffixAt >= 0 ? n.slice(suffixAt) : ''
+    return `${stripManifestSuffix(head)}${suffix}`.toLowerCase()
 }
 
 const key = (url: string | undefined) => normUrl(url)
@@ -112,7 +115,7 @@ function mergeTombstones(a: Tombstones | undefined, b: Tombstones | undefined, n
     return out
 }
 
-// Suppress a remote addon iff it is tombstoned AND not present locally. Local presence (an
+// Suppress a remote addon iff it is tombstoned D not present locally. Local presence (an
 // intentional re-add, or a disabled addon kept local) always wins, so the filter only ever
 // removes a pure resurrection -- never an addon the user currently has.
 export function filterResurrected<T extends AddonLike>(remote: T[], local: AddonLike[], tombstones: Tombstones | undefined, now = Date.now(), ttl = DEFAULT_TTL_MS): T[] {

@@ -26,7 +26,7 @@ export function canonicalAddonSelectorQuery(query) {
     }
     if (params.length === 0) return ''
     params.sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1))
-    return `?${params.map(([key, value]) => `${key}=${value}`).join('&')}`
+    return `?${params.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&')}`
 }
 
 // Strips trailing slashes and every repeated `/manifest.json` suffix in one
@@ -47,7 +47,7 @@ export function stripManifestSuffix(path) {
  * Scheme-less input is treated as https, stremio:// maps to https://, http:// upgrades to
  * https://, and manifest.json suffixes and trailing slashes are stripped. Query strings are
  * dropped except the canonical selector params (v/viewer/tag), which identify variants.
- * The result is a comparison key — never construct a fetch URL from it.
+ * The result is a comparison key - never construct a fetch URL from it.
  *
  * @param {string} url - The addon URL to normalize
  * @returns {string} Normalized URL or empty string if input is falsy

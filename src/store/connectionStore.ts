@@ -18,7 +18,7 @@ import { legacyConnectionGeneration } from '@/lib/connection-generation'
 
 /**
  * Canonical Stremio identity transitions: returns the demoted canonical connection id
- * (native stored logins only — a legacy authKey-only account has no identity to move)
+ * (native stored logins only - a legacy authKey-only account has no identity to move)
  * so the caller can migrate the demoted login's bare-scope history and notify the server.
  * The canonical "changed" only when a DIFFERENT stored login takes it over.
  */
@@ -65,7 +65,7 @@ interface ConnectionStore {
     updateConnection: (accountId: string, connectionId: string, updates: Partial<Connection>, mediaReadSession?: MediaReadSession, options?: { authKeyPlaintext?: string; passwordPlaintext?: string }) => Promise<void>
     toggleConnection: (accountId: string, connectionId: string) => Promise<void>
     syncConnections: (accountId: string) => Promise<void>
-    refreshConnectionStates: (accountId: string) => Promise<void>
+    refreshConnectionStates: (accountId: string) => Promise<boolean>
     /** Persists one connection-picture row's state (followsDefault flips, lastWritten markers, locks). */
     setConnectionPictureState: (accountId: string, rowId: string, state: PictureRowState | null) => Promise<void>
 }
@@ -144,7 +144,7 @@ useAccountStore.subscribe((state, prev) => { if (state.accounts !== prev.account
 scheduleDisabledReport()
 
 // The context a toggle or migration was made in (server URL, workspace, signed-in state):
-// pending work must never land in — or publish into — a replacement context. The module is
+// pending work must never land in - or publish into - a replacement context. The module is
 // primed at load so the identity can also be read synchronously at the exact moment work is
 // queued or published; an await-only read could observe a replacement identity instead.
 // Sessions are also counted: every sign-out/sign-in or server/workspace switch starts a new
@@ -200,7 +200,7 @@ function nativeGenerationCurrent(accountId: string, connectionId: string, genera
 
 // Toggles go to the server one at a time per connection, each carrying the server-owned
 // revision the client last saw. The server refuses a stale revision and answers with its
-// current state, which is adopted here — no device clock is involved, so a skewed clock
+// current state, which is adopted here - no device clock is involved, so a skewed clock
 // can never wedge a connection.
 const toggleChains = new Map<string, Promise<void>>()
 const nativeEnabledRev = new Map<string, number>()
@@ -212,7 +212,7 @@ function sendNativeEnabled(accountId: string, connectionId: string, platform: 'n
     const seq = (nativeToggleIntent.get(key) || 0) + 1
     nativeToggleIntent.set(key, seq)
     // The immutable context this request was made in, captured synchronously at enqueue
-    // — server, workspace, signed-in identity and session incarnation; the revision and
+    // - server, workspace, signed-in identity and session incarnation; the revision and
     // intent bookkeeping travels inside it. Without a synchronous snapshot the toggle is
     // dropped: it must never be captured later against a replacement identity.
     const context = currentToggleContext()
@@ -227,8 +227,8 @@ function sendNativeEnabled(accountId: string, connectionId: string, platform: 'n
         // Every toggle participates in revision ordering, including the first one in
         // this runtime: a never-seen revision is sent as 0, which the server compares
         // like any other, so a newer change from another device wins instead of being
-        // overwritten. Both attempts below reuse this same expected revision — never a
-        // newer one — so a delayed retry can never replay this device's old intent
+        // overwritten. Both attempts below reuse this same expected revision - never a
+        // newer one - so a delayed retry can never replay this device's old intent
         // over another device's confirmed newer state.
         const options = { knownRev: nativeEnabledRev.get(revKey) ?? 0, context }
         let result
@@ -236,7 +236,7 @@ function sendNativeEnabled(accountId: string, connectionId: string, platform: 'n
             result = await setConnectionCredentialEnabled(accountId, connectionId, platform, enabled, options)
         } catch {
             // A retry is still the original request: it may only run while the very
-            // same context — session incarnation included — and the same connection
+            // same context - session incarnation included - and the same connection
             // incarnation are current, never in a replacement.
             if (!contextCurrent(context) || !nativeGenerationCurrent(accountId, connectionId, generation)) return
             result = await setConnectionCredentialEnabled(accountId, connectionId, platform, enabled, options)
@@ -395,7 +395,7 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
         await updateAccount(accountId, account => {
             // Multiplicity: every completed sign-in appends its own connection, so one
             // local account can manage several remote logins on the same platform. The
-            // canonical addon connection is never displaced — the first addon
+            // canonical addon connection is never displaced - the first addon
             // connection stays primary and later logins bind as secondaries.
             const currentConnections = account.connections || []
             const legacyStremio = connection.platform === 'stremio'
@@ -447,6 +447,10 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     },
 
     removeConnection: async (accountId, connectionId, options) => {
+        // capture the pre-removal live-state entry so the cleanup after
+        // a successful removal only deletes that exact entry, never a newer
+        // one minted for a re-added same-id incarnation.
+        const cachedBeforeRemoval = get().connectionStates[accountId]?.[connectionId]
         const { accounts } = useAccountStore.getState()
         const account = accounts.find(a => a.id === accountId)
         const conn = account?.connections?.find(c => c.id === connectionId)
@@ -536,6 +540,19 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
                 } : {}),
             }
         })
+        // the removal succeeded - drop the stale live-state entry so a
+        // re-added same-id connection never inherits it. Identity check (as in
+        // updateConnection's rotation cleanup) so a concurrent refresh for a
+        // re-added incarnation is not clobbered.
+        if (cachedBeforeRemoval) {
+            set(state => {
+                const states = state.connectionStates[accountId]
+                if (!states || states[connectionId] !== cachedBeforeRemoval) return state
+                const next = { ...states }
+                delete next[connectionId]
+                return { connectionStates: { ...state.connectionStates, [accountId]: next } }
+            })
+        }
         if (isStremioRemoval && loginsRemaining >= 0) {
             const removedCanonicalId = account?.primaryConnectionId === connectionId || demotedId === connectionId
                 ? connectionId
@@ -661,7 +678,9 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
             return {
                 ...account,
                 connections: (account.connections || []).map(c =>
-                    c.id === connectionId ? { ...c, enabled: !c.enabled } : c
+                    // negate the UI-displayed state (enabled !== false is ON),
+                    // so a legacy/imported enabled:undefined row toggles OFF first.
+                    c.id === connectionId ? { ...c, enabled: c.enabled === false } : c
                 ),
             }
         })
@@ -723,7 +742,8 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
                     },
                 }
             })
-        } catch {}
+            return true
+        } catch { return false }
     },
 
     setConnectionPictureState: async (accountId, rowId, state) => {

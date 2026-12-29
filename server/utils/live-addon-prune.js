@@ -17,7 +17,16 @@ export function pruneUnmanagedLive(canonical, live, { chainUrls = [], preserveUr
 
     const urlOf = (row) => normalize(row?.transportUrl || row?.url || '')
     const retain = new Set([...(chainUrls || []), ...(preserveUrls || [])].map(normalize).filter(Boolean))
-    const excluded = excludedUrls instanceof Set ? excludedUrls : new Set()
+    // Accept any non-string iterable (arrays included, like the sibling lists);
+    // junk iterables fail open to an empty set rather than throwing here.
+    let excluded = new Set()
+    if (excludedUrls && typeof excludedUrls !== 'string' && typeof excludedUrls[Symbol.iterator] === 'function') {
+        try {
+            excluded = new Set([...excludedUrls].map(normalize).filter(Boolean))
+        } catch {
+            excluded = new Set()
+        }
+    }
     const liveUrls = new Set(liveRows.map(urlOf).filter(Boolean))
     const liveIds = new Set(liveRows.map(row => row?.manifest?.id).filter(Boolean))
 

@@ -4,6 +4,11 @@ import { assertWritablePrimary } from '../admin/account-state.js'
 
 const HOUSEHOLD_ACCOUNT_ID = '__household__'
 
+// Reject over-length ids on every route instead of slicing on INSERT only:
+// a sliced id collides with others sharing the prefix and can never be
+// found or deleted by its full id.
+const cleanItemId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128 ? v : null
+
 export function registerWatchlistRoutes(fastify) {
     fastify.post('/api/watchlist/add', {
         bodyLimit: 4096,
@@ -14,6 +19,10 @@ export function registerWatchlistRoutes(fastify) {
         const { itemId, type, name, poster, accountId } = request.body || {}
         if (!itemId || typeof itemId !== 'string') {
             reply.status(400); return { error: 'itemId required' }
+        }
+        const cleanId = cleanItemId(itemId)
+        if (!cleanId) {
+            reply.status(400); return { error: 'itemId invalid' }
         }
 
         const effectiveAccountId = accountId || HOUSEHOLD_ACCOUNT_ID
@@ -27,7 +36,7 @@ export function registerWatchlistRoutes(fastify) {
                 db.type === 'postgres'
                     ? `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (sync_user, account_id, item_id) DO UPDATE SET item_name = EXCLUDED.item_name, poster = EXCLUDED.poster, added_at = EXCLUDED.added_at`
                     : `INSERT INTO watchlist_items (sync_user, account_id, item_id, item_type, item_name, poster, added_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT(sync_user, account_id, item_id) DO UPDATE SET item_name = excluded.item_name, poster = excluded.poster, added_at = excluded.added_at`,
-                [authUser, effectiveAccountId, itemId.slice(0, 128), cleanType, cleanName, cleanPoster, now]
+                [authUser, effectiveAccountId, cleanId, cleanType, cleanName, cleanPoster, now]
             )
             return { success: true }
         } catch {
@@ -42,14 +51,15 @@ export function registerWatchlistRoutes(fastify) {
         assertWritablePrimary()
 
         const { itemId, accountId } = request.body || {}
-        if (!itemId) { reply.status(400); return { error: 'itemId required' } }
+        const cleanId = cleanItemId(itemId)
+        if (!cleanId) { reply.status(400); return { error: !itemId ? 'itemId required' : 'itemId invalid' } }
 
         const effectiveAccountId = accountId || HOUSEHOLD_ACCOUNT_ID
 
         try {
             await db.run(
                 'DELETE FROM watchlist_items WHERE sync_user = $1 AND account_id = $2 AND item_id = $3',
-                [authUser, effectiveAccountId, itemId]
+                [authUser, effectiveAccountId, cleanId]
             )
             return { success: true }
         } catch {
@@ -63,7 +73,7 @@ export function registerWatchlistRoutes(fastify) {
 
         const itemId = request.query && request.query.itemId
         if (itemId !== undefined) {
-            if (typeof itemId !== 'string' || !itemId || itemId.length > 512) { reply.status(400); return { error: 'itemId invalid' } }
+            if (!cleanItemId(itemId)) { reply.status(400); return { error: 'itemId invalid' } }
             try {
                 const rows = await db.query(
                     'SELECT account_id FROM watchlist_items WHERE sync_user = $1 AND item_id = $2',

@@ -66,7 +66,7 @@ export function buildRuntimeIndex(
 ): RuntimeIndex {
     const durations = new Map<string, number[]>()
     for (const row of rows) {
-        if (!row.itemId || !(row.duration && row.duration > 0)) continue
+        if (!row.itemId || !(row.duration !== undefined && Number.isFinite(row.duration) && row.duration > 0)) continue
         const list = durations.get(row.itemId)
         if (list) list.push(row.duration)
         else durations.set(row.itemId, [row.duration])
@@ -83,7 +83,7 @@ export function buildRuntimeIndex(
             if (!row.itemId || typical.has(row.itemId) || seen.has(row.itemId)) continue
             seen.add(row.itemId)
             const known = extra(row.itemId)
-            if (known && known > 0) {
+            if (known !== undefined && Number.isFinite(known) && known > 0) {
                 typical.set(row.itemId, known)
                 longest.set(row.itemId, known)
             }

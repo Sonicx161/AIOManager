@@ -72,34 +72,42 @@ async function readWatchedField(watchedStr: string | null | undefined): Promise<
     }
 }
 
-/** Returns Stremio's visible indices, or null for an invalid field. */
+/** Returns Stremio's visible indices, or null for an invalid/unmappable field. */
 export async function decodeStremioVisibleIndices(
     watchedStr: string | null | undefined,
     videos: readonly { id: string }[],
 ): Promise<number[] | null> {
-    const field = await readWatchedField(watchedStr)
-    const token = String(watchedStr || '').split(':').slice(-2, -1)[0] ?? ''
-    if (!/^[1-9][0-9]*$/.test(token) || !Number.isSafeInteger(Number(token))
-        || !field?.buf || !field.videoId || field.length !== Number(token)) return null
+    const field = await readCompleteWatchedField(watchedStr)
+    if (!field) return null
     const anchor = videos.findIndex(video => video.id === field.videoId)
-    if (anchor < 0) return []
+    // Anchor missing: callers pre-check this and fail closed ('unprovable'/'skip');
+    // returning [] would be indistinguishable from an honestly all-zero field.
+    if (anchor < 0) return null
     const offset = field.length - anchor - 1
     const indices: number[] = []
-    for (let i = 0; i < videos.length; i++) {
-        const previous = i + offset
-        if (previous < 0 || (offset !== 0 && previous >= videos.length)) continue
-        if (previous < field.buf.length * 8 && (field.buf[previous >> 3] & (1 << (previous & 7)))) indices.push(i)
+    for (let stored = 0; stored < field.length; stored++) {
+        if (!(field.buf[stored >> 3] & (1 << (stored & 7)))) continue
+        const index = stored - offset
+        // A set bit mapping outside the video list means the field belongs to a
+        // different list span: fail closed instead of silently dropping it (a
+        // partial [] here would re-encode and write the dropped episode away).
+        if (index < 0 || index >= videos.length) return null
+        indices.push(index)
     }
     return indices
 }
 
 export async function decodeWatchedBitfield(watchedStr: string | null | undefined): Promise<DecodedBitfield | null> {
-    const field = await readWatchedField(watchedStr)
+    // Same completeness validation as readCompleteWatchedField: malformed length
+    // tokens, failed inflation, or a payload shorter than the declared length
+    // are unreadable (null), never partial indices. Stored-bit semantics and
+    // { videoId } for well-formed anchor-missing fields are preserved (the sole
+    // caller needs videoId to detect the missing anchor).
+    const field = await readCompleteWatchedField(watchedStr)
     if (!field) return null
     const { videoId, length, buf } = field
-    if (!buf) return { videoId, length, watchedIndices: [] }
 
-    const limit = length > 0 ? Math.min(length, buf.length * 8) : buf.length * 8
+    const limit = Math.min(length, buf.length * 8)
     const watchedIndices: number[] = []
     for (let idx = 0; idx < limit; idx++) {
         if (buf[idx >> 3] & (1 << (idx & 7))) watchedIndices.push(idx)

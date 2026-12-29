@@ -14,14 +14,18 @@ function manifestKey(url: string | undefined): string {
 // Placeholders are minted when a manifest cannot be fetched: id 'unknown' or a
 // 'pending-sync-' recovery id, or a 0.0.0 shell with no resources, catalogs or description.
 export function isPlaceholderManifest(manifest: ManifestLike): boolean {
-    if (!manifest) return true
-    const id = manifest.id || ''
+    if (!manifest || typeof manifest !== 'object') return true
+    // Stored/remote manifests are runtime-untrusted JSON: scalar fields may be
+    // non-strings. Type-guard before any string method so one malformed row
+    // cannot poison every later collection read.
+    const id = typeof manifest.id === 'string' ? manifest.id : ''
     if (!id || id === 'unknown' || id.startsWith('pending-sync-')) return true
-    const version = (manifest.version || '').replace(/^v/, '')
+    const version = (typeof manifest.version === 'string' ? manifest.version : '').replace(/^v/, '')
     if (version !== '0.0.0' && version !== '') return false
+    const description = typeof manifest.description === 'string' ? manifest.description : ''
     const hasShape = (Array.isArray(manifest.resources) && manifest.resources.length > 0)
         || (Array.isArray(manifest.catalogs) && manifest.catalogs.length > 0)
-        || Boolean(manifest.description && !manifest.description.startsWith('Addon from '))
+        || Boolean(description && !description.startsWith('Addon from '))
     return !hasShape
 }
 

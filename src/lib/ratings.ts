@@ -1,9 +1,47 @@
 import type { ProviderRating, RatingSource } from '@/components/activity/detail/RatingBadge'
 import { authedFetch } from '@/api/metadata/adapters/shared-fetch'
 
-export async function fetchAdditionalRatings(imdbId: string): Promise<ProviderRating[]> {
+/** Only finite numbers (or numeric strings) produce a badge; every other shape is skipped, never stringified. 0 is treated as "no rating" for every source. */
+function numericRatingValue(value: unknown): number | null {
+    if (typeof value === 'number') return Number.isFinite(value) && value !== 0 ? value : null
+    if (typeof value === 'string' && value.trim() !== '') {
+        const parsed = Number(value)
+        return Number.isFinite(parsed) && parsed !== 0 ? parsed : null
+    }
+    return null
+}
+
+export function parseMdblistRatings(data: unknown): ProviderRating[] {
     const results: ProviderRating[] = []
     const has = (src: RatingSource) => results.some(x => x.source === src)
+    const ratings = (data && typeof data === 'object' && Array.isArray((data as { ratings?: unknown }).ratings))
+        ? (data as { ratings: unknown[] }).ratings
+        : []
+    for (const entry of ratings) {
+        if (!entry || typeof entry !== 'object') continue
+        const r = entry as { source?: unknown; value?: unknown }
+        const source = typeof r.source === 'string' ? r.source : ''
+        const value = numericRatingValue(r.value)
+        if (value === null) continue
+        if (source === 'tomatoes' && !has('tomatoes')) {
+            results.push({ source: 'tomatoes', value: `${value}%` })
+        } else if (source === 'tomatoesaudience' && !has('popcorn')) {
+            results.push({ source: 'popcorn', value: `${value}%` })
+        } else if (source === 'metacritic' && !has('metacritic')) {
+            results.push({ source: 'metacritic', value: String(value) })
+        } else if (source === 'trakt' && !has('trakt')) {
+            results.push({ source: 'trakt', value: value > 10 ? (value / 10).toFixed(1) : value.toFixed(1) })
+        } else if (source === 'letterboxd' && !has('letterboxd')) {
+            results.push({ source: 'letterboxd', value: value.toFixed(1) })
+        } else if (source === 'simkl' && !has('simkl')) {
+            results.push({ source: 'simkl', value: value > 10 ? (value / 10).toFixed(1) : value.toFixed(1) })
+        }
+    }
+    return results
+}
+
+export async function fetchAdditionalRatings(imdbId: string): Promise<ProviderRating[]> {
+    const results: ProviderRating[] = []
     const DEV = import.meta.env?.DEV
 
     if (!imdbId.startsWith('tt')) return results
@@ -15,23 +53,7 @@ export async function fetchAdditionalRatings(imdbId: string): Promise<ProviderRa
         if (mdblistRes.ok) {
             const data = await mdblistRes.json()
             const before = results.length
-            if (Array.isArray(data?.ratings)) {
-                for (const r of data.ratings) {
-                    if (r.source === 'tomatoes' && r.value && !has('tomatoes')) {
-                        results.push({ source: 'tomatoes', value: `${r.value}%` })
-                    } else if (r.source === 'tomatoesaudience' && r.value && !has('popcorn')) {
-                        results.push({ source: 'popcorn', value: `${r.value}%` })
-                    } else if (r.source === 'metacritic' && r.value && !has('metacritic')) {
-                        results.push({ source: 'metacritic', value: String(r.value) })
-                    } else if (r.source === 'trakt' && r.value && !has('trakt')) {
-                        results.push({ source: 'trakt', value: typeof r.value === 'number' ? (r.value > 10 ? (r.value / 10).toFixed(1) : r.value.toFixed(1)) : String(r.value) })
-                    } else if (r.source === 'letterboxd' && r.value && !has('letterboxd')) {
-                        results.push({ source: 'letterboxd', value: typeof r.value === 'number' ? r.value.toFixed(1) : String(r.value) })
-                    } else if (r.source === 'simkl' && r.value && !has('simkl')) {
-                        results.push({ source: 'simkl', value: typeof r.value === 'number' ? (r.value > 10 ? (r.value / 10).toFixed(1) : r.value.toFixed(1)) : String(r.value) })
-                    }
-                }
-            }
+            results.push(...parseMdblistRatings(data))
             if (DEV) console.log('[trace] mdblist: +%d ratings (%s)', results.length - before, results.slice(before).map(r => r.source).join(', ') || 'none')
         }
     } catch (e) { if (DEV) console.warn('[trace] mdblist: FAILED', e) }

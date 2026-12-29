@@ -39,6 +39,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { GripVertical, Home, Trash2, Info } from 'lucide-react'
+import { filterCatalogsByRemovals } from '@/lib/catalog-removal'
 import { useState, useEffect } from 'react'
 
 interface SortableCatalogItemProps {
@@ -188,11 +189,11 @@ export function CatalogEditorDialog({
     useEffect(() => {
         if (open && addon.manifest.catalogs) {
             const overrideCatalogs = addon.catalogOverrides?.catalogs
-            const removedIds = new Set(addon.catalogOverrides?.removed || [])
             const sourceCatalogs = overrideCatalogs || addon.manifest.catalogs
 
-            const effectiveCatalogs = sourceCatalogs
-                .filter(cat => overrideCatalogs || !removedIds.has(cat.id))
+            const effectiveCatalogs = (overrideCatalogs
+                ? sourceCatalogs
+                : filterCatalogsByRemovals(sourceCatalogs, addon.catalogOverrides?.removed))
                 .map((cat, idx) => ({
                     ...cat,
                     _tempId: `${cat.id}-${cat.type}-${idx}`,

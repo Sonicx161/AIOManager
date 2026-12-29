@@ -8,7 +8,7 @@
 //     config } where config carries the stored `configVersion`/`lastModified`.
 //   - PUT /api/config/update/:uuid accepts a top-level `baseVersion`; when the
 //     stored config is newer it replies 409 { error, code: 'CONFIG_CHANGED',
-//     configVersion } — a typed conflict to surface, never to force through
+//     configVersion } - a typed conflict to surface, never to force through
 //     (`force: true` exists upstream and is deliberately never sent here).
 //   - The update response echoes the new top-level `configVersion`.
 //   - The server stamps `lastModified`/`configVersion` itself and may strip
@@ -49,6 +49,7 @@ export function cloneAIOMetadataConfig(config: AIOMetadataConfig): AIOMetadataCo
 export function sanitizeAIOMetadataConfigForCreate(config: AIOMetadataConfig): AIOMetadataConfig {
     const next = cloneAIOMetadataConfig(config)
     for (const key of [...AIOMETADATA_SESSION_KEYS, ...AIOMETADATA_TARGET_LOCAL_KEYS]) delete next[key]
+    stripAIOMetadataTrackerCredentials(next)
     return next
 }
 

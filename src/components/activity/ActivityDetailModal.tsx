@@ -16,6 +16,7 @@ import { buildActivityDetailKey, getActivityDetailCached, getDetailFromCache, pu
 import { bundleToCinemetaMeta, fetchServerActivityDetail, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 import { buildActivityDetailBase, buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
+import { validYouTubeKey, youtubeEmbedUrl, youtubeThumbUrl } from '@/lib/youtube-key'
 import { fetchTmdbDetailsAsMeta, fetchTmdbImdbId, proxyFetch, findTmdbByImdb, findTmdbByExternalId, fetchSeasonEpisodes, fetchSeasonsList, pickTmdbIdFromFind, searchCinemeta, type TmdbDetailsAsMetaResult } from '@/api/metadata/adapters/tmdb'
 import { traceAsync } from '@/api/metadata/adapters/shared-fetch'
 import { addToWatchlist, removeFromWatchlist, getWatchlist, getWatchlistTargets } from '@/lib/watchlist'
@@ -258,8 +259,8 @@ export type NavEntry =
 //
 // DESIGN CHOICE: the in-component navStack remains the source of truth (URL
 // params cannot carry loaded filmography / episode data). Every nav change
-// mirrors the CURRENT entry into the /activity search params — a deeper stack
-// pushes a history entry so browser Back pops one nav level — and external
+// mirrors the CURRENT entry into the /activity search params - a deeper stack
+// pushes a history entry so browser Back pops one nav level - and external
 // param changes (browser back/forward) are reconciled back into the stack.
 //
 // Encoding (cumulative, the entry kind determines which keys are present):
@@ -269,7 +270,7 @@ export type NavEntry =
 //   person  → …&person=<name>   (layered over whatever entry is below)
 //
 // Known limits (honest scope): the URL only encodes the nav path down to the
-// current entry — deeper stack context (e.g. a person page two levels below a
+// current entry - deeper stack context (e.g. a person page two levels below a
 // filmography-picked film) survives browser Back but not a fresh page load,
 // and person filmography / episode details are re-fetched on restore.
 
@@ -741,7 +742,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             }
             baseItem = baseEntry.item
         } else {
-            // Forward nav to a different base film — rebuild around a minimal
+            // Forward nav to a different base film - rebuild around a minimal
             // item; the modal's metadata fetch fills in name/poster.
             baseItem = { itemId: target.detail, type: target.type || 'movie' }
             stack = [{ kind: 'item', item: baseItem }]
@@ -1143,10 +1144,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         setWatchlistLoading(true)
         try {
             if (wasPresent) {
-                await traceAsync('watchlist-remove', () => removeFromWatchlist(itemId, accountId))
+                const ok = await traceAsync('watchlist-remove', () => removeFromWatchlist(itemId, accountId))
+                if (!ok) throw new Error('watchlist write failed')
                 toast({ title: 'Removed from Watchlist' })
             } else {
-                await traceAsync('watchlist-add', () => addToWatchlist(itemId, itemType, itemName, itemPoster, accountId))
+                const ok = await traceAsync('watchlist-add', () => addToWatchlist(itemId, itemType, itemName, itemPoster, accountId))
+                if (!ok) throw new Error('watchlist write failed')
                 const targetAccount = accounts.find(a => a.id === target)
                 toast({ title: 'Added to Watchlist', description: target === '' ? 'Available in your universal catalog' : `Added to ${maskedAccountLabel(targetAccount)} watchlist` })
             }
@@ -1349,17 +1352,23 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         )
     }
 
+    const trailerEmbedUrl = trailer ? youtubeEmbedUrl(trailer.youTubeId) : null
+    const uniqueVideoKeyCount = meta?.videoList ? new Set(meta.videoList.map(v => validYouTubeKey(v.key)).filter(k => k !== null)).size : 0
+
     const handleNextTrailer = () => {
         if (!meta?.videoList || meta.videoList.length === 0) return
         const currentIndex = meta.videoList.findIndex(v => v.key === trailer?.youTubeId)
-        const nextIndex = (currentIndex + 1) % meta.videoList.length
-        const nextVid = meta.videoList[nextIndex]
-        if (nextVid) {
-            setTrailer({ youTubeId: nextVid.key, source: 'tmdb' })
+        for (let step = 1; step <= meta.videoList.length; step++) {
+            const nextVid = meta.videoList[(currentIndex + step) % meta.videoList.length]
+            if (!nextVid) continue
+            const validKey = validYouTubeKey(nextVid.key)
+            if (validKey === null || validKey === trailer?.youTubeId) continue
+            setTrailer({ youTubeId: validKey, source: 'tmdb' })
             toast({
                 title: 'Switched Clip',
                 description: `Now playing: ${nextVid.name || nextVid.type}`,
             })
+            return
         }
     }
 
@@ -1426,8 +1435,9 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     setProviderRatings(prev => mergeRatingsKeepExisting(prev, [{ source: 'tmdb', value: tmdbScore.toFixed(1) }]))
                 }
             }
-            if (result.trailerYouTubeId) {
-                setTrailer({ youTubeId: result.trailerYouTubeId, source: 'tmdb' })
+            const validTrailerKey = validYouTubeKey(result.trailerYouTubeId)
+            if (validTrailerKey !== null) {
+                setTrailer({ youTubeId: validTrailerKey, source: 'tmdb' })
             } else if (fetchExtras && result.imdbId) {
                 resolveTrailerAsync({ imdbId: result.imdbId, type: renderItem.type })
                     .then(res => { if (active) setTrailer(prev => prev ?? res) })
@@ -2141,7 +2151,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                         </div>
                                     )}
 
-                                    {/* ── ANIME SECTION ────────────────────────────────────── */}
+                                    {/* ── IME SECTION ────────────────────────────────────── */}
                                     {(currentEntry.activeTab === 'all' || currentEntry.activeTab === 'anime') && currentEntry.anime.length > 0 && (
                                         <div>
                                             <h3 className="mb-3.5 flex items-center gap-2 border-b border-[color:var(--chrome-line)] pb-2 text-xs font-bold uppercase tracking-widest text-muted-foreground/80">
@@ -2456,7 +2466,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         <div className="relative -mt-16 px-4 sm:px-8">
                             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
 
-                                {/* Poster — taller on desktop */}
+                                {/* Poster - taller on desktop */}
                                 <div className="relative hidden aspect-[2/3] w-24 sm:block sm:w-32 shrink-0 overflow-hidden rounded-xl shadow-2xl ring-1 ring-white/10 sm:w-40 sm:rounded-2xl">
                                     {loading ? (
                                         <Skeleton className="h-full w-full rounded-none" />
@@ -2487,7 +2497,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                     ) : (
                                         <>
 
-                                            {/* Title — HD logo if available, text fallback */}
+                                            {/* Title - HD logo if available, text fallback */}
                                             <div ref={heroTitleRef} data-hero-title="" className="flex h-16 items-end sm:h-24">
                                                 {meta?.logo ? (
                                                     <img
@@ -2530,7 +2540,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 )}
                                             </div>
 
-                                            {/* Rating row — Platform Branded Badges */}
+                                            {/* Rating row - Platform Branded Badges */}
                                             {allRatings.length > 0 && (
                                                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                                                     {allRatings.map((r, idx) => (
@@ -2541,7 +2551,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 </div>
                                             )}
 
-                                            {/* Action buttons row — Authentic Apple TV Action Pills */}
+                                            {/* Action buttons row - Authentic Apple TV Action Pills */}
                                             <div ref={heroActionsRef} className="mt-4 flex flex-row flex-wrap items-center gap-2 sm:gap-3">
                                                 <UniversalPlayButton
                                                     variant="hero"
@@ -2604,7 +2614,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
                             </div>
 
-                            {/* ══ SCROLLABLE BODY ════════════════════════════════════════ */}
+                            {/* ══ SCROLLABLE DY ════════════════════════════════════════ */}
                             <div className="px-5 py-5 sm:px-8">
                             <div className="space-y-6">
 
@@ -2683,7 +2693,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                     </div>
                                 )}
 
-                                {/* ── SEASON / EPISODE BROWSER ─────────────────────────────────── */}
+                                {/* ── SEASON / EPISODE OWSER ─────────────────────────────────── */}
                                 {!loading && renderItem.importedSavedState && (renderItem.type === 'series' || renderItem.type === 'anime' || renderItem.type === 'episode') && (
                                     <div data-theme-part="panel" className="rounded-xl border border-border/40 bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
                                         <span className="font-semibold text-foreground/80">
@@ -2789,7 +2799,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 )}
 
                                 {/* ── TRAILER ────────────────────────────────────────── */}
-                                {!loading && trailer && (
+                                {!loading && trailer && trailerEmbedUrl && (
                                     <div id="modal-trailer-section" ref={trailerSectionRef}>
                                         <div className="mb-2.5 flex items-center justify-between">
                                             <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground/80">
@@ -2801,7 +2811,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                     </span>
                                                 )}
                                             </h3>
-                                            {meta?.videoList && meta.videoList.length > 1 && (
+                                            {uniqueVideoKeyCount > 1 && (
                                                 <button
                                                     type="button"
                                                     data-theme-part="button"
@@ -2816,7 +2826,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                         <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-border/40 bg-black shadow-xl">
                                             <Tooltip content={`${title} trailer`}>
                                                 <iframe
-                                                    src={`https://www.youtube.com/embed/${trailer.youTubeId}?enablejsapi=1`}
+                                                    src={trailerEmbedUrl}
                                                     className="absolute inset-0 h-full w-full"
                                                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                                                     allowFullScreen
@@ -2831,7 +2841,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 Having trouble? Private or unavailable videos can be searched directly on YouTube.
                                             </span>
                                             <div className="flex items-center gap-2 shrink-0">
-                                                {meta?.videoList && meta.videoList.length > 1 && (
+                                                {uniqueVideoKeyCount > 1 && (
                                                     <button
                                                         type="button"
                                                         data-theme-part="button"
@@ -2857,7 +2867,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                 )}
 
                                 {/* No trailer */}
-                                {!loading && !trailer && (
+                                {!loading && !trailerEmbedUrl && (
                                     <div className="flex items-center gap-3 rounded-xl border border-dashed border-border/50 bg-muted/20 px-4 py-3">
                                         <Film className="h-4 w-4 shrink-0 text-muted-foreground/40" />
                                         <span className="text-xs text-muted-foreground">No trailer found.</span>
@@ -2908,14 +2918,16 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                     type="button"
                                                     key={`vid-${vid.key}-${idx}`}
                                                     onClick={() => {
-                                                        setTrailer({ youTubeId: vid.key, source: 'tmdb' })
+                                                        const validKey = validYouTubeKey(vid.key)
+                                                        if (validKey === null) return
+                                                        setTrailer({ youTubeId: validKey, source: 'tmdb' })
                                                         trailerSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
                                                     }}
                                                     className="group relative flex w-56 shrink-0 flex-col gap-2 rounded-2xl border border-border/40 bg-card/60 p-2.5 shadow-md transition-all hover:border-primary/50 hover:shadow-xl text-left"
                                                 >
                                                     <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-muted">
                                                         <img
-                                                            src={`https://img.youtube.com/vi/${vid.key}/mqdefault.jpg`}
+                                                            src={youtubeThumbUrl(vid.key) ?? undefined}
                                                             alt={vid.name}
                                                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                                                             loading="lazy"
@@ -2940,7 +2952,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                     </div>
                                 )}
 
-                                {/* ── CONTENT-AWARE MORE LIKE THIS CAROUSEL ─────────────── */}
+                                {/* ── CONTENT-ARE MORE LIKE THIS CAROUSEL ─────────────── */}
                                 {!loading && meta?.relatedList && meta.relatedList.length > 0 && (
                                     <div className="mt-6">
                                         <div className="mb-3 flex items-center justify-between">

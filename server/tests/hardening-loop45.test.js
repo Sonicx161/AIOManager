@@ -56,9 +56,11 @@ before(async () => {
     discoverMod = await loadTs('src/api/discover.ts', 'discover.mjs')
     cnMod = await loadTs('src/lib/cn.ts', 'cn.mjs')
     membershipMod = await loadTs('src/lib/account-membership.ts', 'account-membership.mjs')
+    await loadTs('src/lib/youtube-key.ts', 'youtube-key.mjs')
     cinemetaMod = await loadTs('src/lib/cinemeta-cache.ts', 'cinemeta-cache.mjs', [
         [/import \{ cinemetaMediaTypes \} from '[^']*'\n/, "const cinemetaMediaTypes = (t) => t === 'movie' ? ['movie'] : t === 'series' ? ['series'] : ['series', 'movie'];\n"],
         [/import \{ setBounded \} from '[^']*'\n/, "const setBounded = (map, k, v) => { map.set(k, v); };\n"],
+        [/from '\.\/youtube-key\.ts'/, `from './youtube-key.mjs'`],
     ])
 
     const hashed = await hashSyncPassword(PW)
@@ -221,7 +223,7 @@ test('cinemeta: a well-formed id still attempts a lookup', async () => {
 // --- Backup import: tombstones, rollback snapshot, duplicate ids ----------------
 
 test('backup import: accounts-off filter strips deletedWatchEvents', () => {
-    const settings = readSrc('src/pages/SettingsPage.tsx')
+    const settings = readSrc('src/lib/export-section-filter.ts')
     const block = settings.slice(settings.indexOf('function applySectionFilter'), settings.indexOf("if (!sections.has('library'))"))
     assert.match(block, /delete data\.deletedWatchEvents/)
 })

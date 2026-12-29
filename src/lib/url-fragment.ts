@@ -4,5 +4,7 @@ export function escapeReplaceRegExp(s: string) {
 }
 
 export function replaceUrlFragment(url: string, find: string, replace: string) {
-    return url.replace(new RegExp(escapeReplaceRegExp(find), 'gi'), replace)
+    // Function replacer: the replacement text is literal, never subject to
+    // $&/$$/$'/$`/$n substitution patterns.
+    return url.replace(new RegExp(escapeReplaceRegExp(find), 'gi'), () => replace)
 }

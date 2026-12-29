@@ -1,3 +1,4 @@
+import { applySectionFilter } from '@/lib/export-section-filter'
 import { useState, useRef, useEffect, useMemo, useCallback, useSyncExternalStore, Suspense, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { m, AnimatePresence } from 'framer-motion'
@@ -191,14 +192,6 @@ function BackupSectionRow({ section, isSelected, onToggle }: {
     )
 }
 
-function applySectionFilter(data: Record<string, unknown>, sections: Set<string>): void {
-    if (!sections.has('accounts')) { delete data.accounts; delete data.deletedAccounts; delete data.restoredAccounts; delete data.manifests; delete data.apiKeys; delete data.watchEvents; delete data.watchSnapshot; delete data.deletedWatchEvents; delete data.portableConnectionCredentials; delete data.portableSecrets }
-    if (!sections.has('library')) { delete data.addons; delete data.accountStates; delete data.profiles }
-    if (!sections.has('vault')) { delete data.vault; delete data.vaultTombstones }
-    if (!sections.has('failover')) { delete data.failover }
-    if (!sections.has('settings')) { delete data.settings; delete data.customThemes; delete data.changelog; delete data.identity }
-    if (!sections.has('notes')) { delete data.notes; delete data.notesTrash }
-}
 
 // Desktop renders the tab layout at lg and up; below lg the phone home list applies.
 const DESKTOP_QUERY = '(min-width: 1024px)'
@@ -652,7 +645,7 @@ export function SettingsPage() {
                     }))
                 }
                 if (skipped > 0) {
-                    toast({ title: 'Syncio export detected', description: `Importing ${syncioAccounts.length} accounts, ${skipped} skipped (no auth key).` })
+                    toast({ title: 'Syncio export detected', description: `Importing ${syncioAccounts.length} accounts, ${skipped} skipped.` })
                 }
             }
 

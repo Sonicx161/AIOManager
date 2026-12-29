@@ -128,8 +128,17 @@ export function maskProfileLevel(profileName: string, level: number, count?: num
   return '****'
 }
 
-export function getStremioLink(url: string): string {
-  return url.replace(/^https?:\/\//, 'stremio://')
+export function getStremioLink(url: string): string | null {
+  const trimmed = url.trim()
+  if (/^https?:\/\//i.test(trimmed)) {
+    try { if (!new URL(trimmed).host) return null } catch { return null }
+    return trimmed.replace(/^https?:\/\//i, 'stremio://')
+  }
+  if (/^stremio:\/\//i.test(trimmed)) {
+    try { new URL(trimmed) } catch { return null }
+    return trimmed
+  }
+  return null
 }
 
 let stremioFallbackTimer: ReturnType<typeof setTimeout> | null = null
@@ -138,9 +147,10 @@ let stremioFallbackTimer: ReturnType<typeof setTimeout> | null = null
  * Robustly opens a Stremio detail page.
  * Tries deep link first, then falls back to web.stremio.com for a better web/mobile experience.
  */
-export function openStremioDetail(type: string, id: string) {
+export function openStremioDetail(type: string, id: string): boolean {
   const deepLink = stremioAppLink(type, id)
   const webLink = stremioWebLink(type, id)
+  if (deepLink === null || webLink === null) return false
 
   const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
   let leftPage = false
@@ -172,10 +182,11 @@ export function openStremioDetail(type: string, id: string) {
     if (isMobile) window.location.href = webLink
     else window.open(webLink, '_blank', 'noopener,noreferrer')
   }, isMobile ? 1200 : 500)
+  return true
 }
 
 export function getAddonConfigureUrl(installUrl: string): string {
-  try { return addonEndpointUrl(installUrl, 'configure') } catch { return installUrl }
+  try { return addonEndpointUrl(installUrl, 'configure') } catch { return '#' }
 }
 
 /**
@@ -298,12 +309,12 @@ export function hasFallbackAddonIdentity(addon: Pick<AddonDescriptor, 'transport
  * Helper: Merge remote addons with local addons, preserving order and flags.
  * Source of Truth: Remote presence determines "enabled" status, but local flags and metadata are preserved.
  *
- * Destination policy: both rows' policies combine via `mergeDestinationsPolicy` — LWW
- * on the policy revision with a deterministic content tie — so a deliberate clear on
+ * Destination policy: both rows' policies combine via `mergeDestinationsPolicy` - LWW
+ * on the policy revision with a deterministic content tie - so a deliberate clear on
  * one device propagates, while an absent remote side (platform reads, pre-revision
  * rows) still has no authority to touch local policy. `keepMissingLocalUrls` is the E4
  * read-side protection: URLs listed there survive even when `keepMissingLocal` is false
- * (their absence from the source is EXPECTED — the row is deliberately excluded from
+ * (their absence from the source is EXPECTED - the row is deliberately excluded from
  * that source).
  *
  * `keepLocalFlags` is the hub-authoritative flag mode: for matched rows the
@@ -341,7 +352,10 @@ export function mergeAddons(localAddons: AddonDescriptor[], remoteAddons: AddonD
     const remoteAddon = remoteAddonMap.get(normLocal)
     const instanceRemote = remoteAddon ? undefined : instanceClaims.get(localAddon)
 
-    const isRecentLocalChange = localAddon.metadata?.lastUpdated && (now - localAddon.metadata.lastUpdated < MANIFEST_GRACE_PERIOD)
+    // Skew-bounded recency: stamps beyond +5min in the future (or non-finite/junk)
+    // never pin the local manifest forever; honest recent stamps keep grace.
+    const lu = Number(localAddon.metadata?.lastUpdated)
+    const isRecentLocalChange = Number.isFinite(lu) && lu > 0 && lu <= now + 5 * 60 * 1000 && now - lu < MANIFEST_GRACE_PERIOD
 
     if (remoteAddon || instanceRemote) {
       const matchedRemote = remoteAddon || instanceRemote!
@@ -405,7 +419,9 @@ export function mergeAddons(localAddons: AddonDescriptor[], remoteAddons: AddonD
             }
           : {
               ...matchedRemote.flags,
-              protected: localAddon.flags?.protected,
+              // Only an explicitly-defined local protected flag wins; an absent one
+              // must not erase the remote's protected:true with undefined.
+              ...(localAddon.flags?.protected !== undefined ? { protected: localAddon.flags.protected } : {}),
               ...officialFlag(matchedRemote.flags?.official ?? localAddon.flags?.official),
               enabled: isRecentLocalChange ? (localAddon.flags?.enabled !== false) : (matchedRemote.flags?.enabled !== false),
             },
@@ -413,7 +429,7 @@ export function mergeAddons(localAddons: AddonDescriptor[], remoteAddons: AddonD
         catalogOverrides: localAddon.catalogOverrides,
         note: localAddon.note,
         // Destination policy: LWW merge on the policy revision (see
-        // mergeDestinationsPolicy) — stale sides lose, deliberate clears propagate.
+        // mergeDestinationsPolicy) - stale sides lose, deliberate clears propagate.
         destinations: mergeDestinationsPolicy(localAddon.destinations, matchedRemote.destinations),
       })
 
@@ -477,7 +493,7 @@ export function mergeAddons(localAddons: AddonDescriptor[], remoteAddons: AddonD
       deduped.push(addon)
       return
     }
-    const mergedFlags = { ...(addon.flags || {}), ...(deduped[existing].flags || {}) }
+    const mergedFlags = { ...(deduped[existing].flags || {}), ...(addon.flags || {}) }
     const mergedMetadata = { ...(deduped[existing].metadata || {}), ...(addon.metadata || {}) }
     deduped[existing] = {
       ...deduped[existing],
@@ -617,10 +633,19 @@ function replaceMarkdownLinksLine(html: string, render: (text: string, url: stri
 
 export function inlineFormat(text: string, options?: { wikilinks?: boolean }): string {
   let html = escapeHtml(text)
+  const spans: string[] = []
+  let sentinel = ''
   if (options?.wikilinks !== false) {
+    // Placeholder-protect wikilinks: render each to an inert token first so the
+    // emphasis/code/link passes below cannot rewrite inside data-wikilink="…".
+    // The sentinel is grown until absent from the (already escaped) input, so
+    // note content can never forge a token. Tokens contain no markdown chars.
+    sentinel = '\uE000aiom-wiki-'
+    while (html.includes(sentinel)) sentinel += '\uE000'
     html = replaceWikilinks(html, (title) => {
       const safeTitle = title.replace(/"/g, '&quot;')
-      return `<span class="text-primary underline underline-offset-2 decoration-primary/40 hover:decoration-primary cursor-pointer" data-wikilink="${safeTitle}">${title}</span>`
+      spans.push(`<span class="text-primary underline underline-offset-2 decoration-primary/40 hover:decoration-primary cursor-pointer" data-wikilink="${safeTitle}">${title}</span>`)
+      return `${sentinel}${spans.length - 1}\uE000`
     })
   }
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -628,6 +653,12 @@ export function inlineFormat(text: string, options?: { wikilinks?: boolean }): s
   html = html.replace(/~~(.+?)~~/g, '<del>$1</del>')
   html = html.replace(/`(.+?)`/g, '<code class="bg-destructive/10 text-destructive border border-destructive/15 px-1 py-0.5 rounded text-[0.8em] font-mono">$1</code>')
   html = replaceMarkdownLinks(html, (t, url) => `<a href="${safeHref(url)}" class="text-primary underline underline-offset-2 hover:opacity-80" target="_blank" rel="noopener noreferrer">${t}</a>`)
+  if (spans.length) {
+    const pattern = `${sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)\uE000`
+    // Function replacer is mandatory: titles may contain $&/$$ which a string
+    // replacement would reinterpret.
+    html = html.replace(new RegExp(pattern, 'g'), (m, idx: string) => spans[Number(idx)] ?? m)
+  }
   return html
 }
 
@@ -696,8 +727,9 @@ export function saveUnresolvedImdbIds(unresolved: Record<string, number>): void 
 }
 
 export function formatHoursAsDays(hours: number): string {
-    const whole = Math.floor(hours / 24)
-    const rest = hours % 24
+    const safe = Number.isFinite(hours) && hours > 0 ? hours : 0
+    const whole = Math.floor(safe / 24)
+    const rest = safe % 24
     if (whole === 0) return `${rest}h`
     if (rest === 0) return `${whole}d`
     return `${whole}d ${rest}h`

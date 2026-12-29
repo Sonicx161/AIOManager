@@ -2,7 +2,7 @@
 // with a fail-closed anchor checksum so we never log an episode the user did not watch.
 //
 // stremio-core indexes the bitfield against the series' videos sorted by (season, episode,
-// released) — Cinemeta returns them in arbitrary (and occasionally changing) order, so every
+// released) - Cinemeta returns them in arbitrary (and occasionally changing) order, so every
 // list this module hands out is sorted ONCE at fetch (sortMetaVideos) and every consumer
 // (anchor checks, index mapping, re-encode) sees the order stremio-core used.
 
@@ -24,15 +24,22 @@ const metaCache = new Map<string, { videos: MetaVideo[]; ts: number }>()
 
 // Mirrors stremio-core's LibraryItemState::watched_bitfield() ordering: (season, episode,
 // released). Sorting at the fetch boundary means cache, IndexedDB persistence and every
-// consumer agree on one index space — a raw-order list would mis-map every bit after the
+// consumer agree on one index space - a raw-order list would mis-map every bit after the
 // first out-of-order video.
 export function sortMetaVideos(videos: MetaVideo[]): MetaVideo[] {
+    // Total order: non-finite season/episode sanitize to 0 (preserves null->0),
+    // and id is the final tie-break so duplicate (season, episode, released)
+    // rows sort identically under every input permutation (positional bitfield
+    // remap otherwise flipped with input order).
+    const num = (v: number | null | undefined): number => Number.isFinite(v) ? (v as number) : 0
     return [...videos].sort((a, b) => {
-        const seasonDelta = (a.season ?? 0) - (b.season ?? 0)
+        const seasonDelta = num(a.season) - num(b.season)
         if (seasonDelta !== 0) return seasonDelta
-        const episodeDelta = (a.episode ?? 0) - (b.episode ?? 0)
+        const episodeDelta = num(a.episode) - num(b.episode)
         if (episodeDelta !== 0) return episodeDelta
-        return (a.released ?? '').localeCompare(b.released ?? '')
+        const releasedDelta = (a.released ?? '').localeCompare(b.released ?? '')
+        if (releasedDelta !== 0) return releasedDelta
+        return (a.id || '').localeCompare(b.id || '')
     })
 }
 

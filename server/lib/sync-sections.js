@@ -237,8 +237,17 @@ export function createSyncSections() {
         },
 
         // Only the named sections are read: a delta pull never touches the rest.
+        // Returns the assembled delta envelope string, mirroring
+        // loadEnvelope's concatenation: stored plaintext is canonical
+        // sectionJson output, so splicing it raw is byte-identical to the
+        // former parse+re-stringify for every row storeMany can write.
+        // Precondition: names unique, subset of SECTION_NAMES, caller order.
+        // A corrupt non-JSON row splices invalid inner JSON instead of throwing
+        // here; the client fails closed and retries a full pull (same exposure
+        // loadEnvelope already ships). Undecryptable/missing rows still throw
+        // SYNC_SECTION_MISSING.
         async loadDeltaSections(conn, workspace, manifest, names) {
-            if (names.length === 0) return {}
+            if (names.length === 0) return `{"v":3,"format":"sectioned-delta","sections":{}}`
             const clauses = names.map((_, i) => `(name = $${i * 2 + 2} AND revision = $${i * 2 + 3})`)
             const params = [workspace]
             for (const name of names) params.push(name, manifest.sections[name].revision)
@@ -246,16 +255,16 @@ export function createSyncSections() {
                 `SELECT name, revision, value FROM sync_workspace_sections WHERE workspace = $1 AND (${clauses.join(' OR ')})`,
                 params,
             )
-            recordDbRead({ table: 'sync_workspace_sections', op: 'load-delta', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.value), 0) })
+            recordDbRead({ table: 'sync_workspace_sections', op: 'load_delta', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.value), 0) })
             const found = new Map(rows.map(row => [sectionPairKey(row.name, row.revision), row.value]))
-            const sections = {}
+            const parts = []
             for (const name of names) {
                 const value = found.get(sectionPairKey(name, manifest.sections[name].revision))
                 const json = typeof value === 'string' ? decrypt(value, FALLBACK_KEYS) : null
                 if (typeof json !== 'string') throw Object.assign(new Error('Stored sync section unavailable'), { code: 'SYNC_SECTION_MISSING' })
-                sections[name] = JSON.parse(json)
+                parts.push(`${JSON.stringify(name)}:${json}`)
             }
-            return sections
+            return `{"v":3,"format":"sectioned-delta","sections":{${parts.join(',')}}}`
         },
 
         async prune(tx, workspace) {

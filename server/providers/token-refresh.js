@@ -96,6 +96,27 @@ function markRenewalFailed(key, bundle) {
     failedRenewals.set(key, hashRejectedToken(bundle.accessToken))
 }
 
+// A refresh token the upstream rejected as dead (auth error) is never retried:
+// the entry is keyed by connection but valued by refresh-token hash, so a
+// reconnect sealing a new refresh token deletes the stale entry and proceeds.
+const deadRefreshTokens = new Map()
+const DEAD_REFRESH_MAX_ENTRIES = 20000
+function markRefreshDead(key, bundle) {
+    if (!bundle?.refreshToken) return
+    deadRefreshTokens.delete(key)
+    if (deadRefreshTokens.size >= DEAD_REFRESH_MAX_ENTRIES) deadRefreshTokens.delete(deadRefreshTokens.keys().next().value)
+    deadRefreshTokens.set(key, hashRejectedToken(bundle.refreshToken))
+}
+function refreshIsDead(key, bundle) {
+    const stored = deadRefreshTokens.get(key)
+    if (stored === undefined) return false
+    if (!bundle?.refreshToken || stored !== hashRejectedToken(bundle.refreshToken)) {
+        deadRefreshTokens.delete(key)
+        return false
+    }
+    return true
+}
+
 // Only the stored token the caller saw rejected may be force-renewed, at most once per
 // cooldown. A rejected token is never re-vended: inside the cooldown, and to plain callers
 // after a failed renewal, the route answers re-authenticate instead of reading as a guest.
@@ -278,6 +299,10 @@ async function refreshNuvioTokenInner(connectionId, accountId, syncUser, key, re
         return bundle
     }
 
+    if (refreshIsDead(key, bundle)) {
+        trace('tokenRefresh', 'nuvio.skip', { connectionId, accountId, reason: 'dead-refresh-token' })
+        return null
+    }
     const plan = forcedRefreshPlan(key, bundle, rejectedTokenHash)
     const expiring = !!bundle.expiresAt && bundle.expiresAt - Date.now() <= REFRESH_BUFFER_MS
     // Near or past a known expiry a rejected token still gets a normal refresh, so it can rotate.
@@ -306,9 +331,11 @@ async function refreshNuvioTokenInner(connectionId, accountId, syncUser, key, re
         }
 
         const persisted = await persistRotatedToken(connectionId, 'nuvio', newBundle, accountId, syncUser, bundle, newest.rowId)
+        deadRefreshTokens.delete(key)
         trace('tokenRefresh', 'nuvio.success', { connectionId, accountId, timing: Date.now() - start })
         return persisted
     } catch (err) {
+        if (err.isAuthError) markRefreshDead(key, bundle)
         if (plan === 'force' && err.isAuthError) markRenewalFailed(key, bundle)
         if (err.isAuthError) {
             err._authExpired = true

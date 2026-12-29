@@ -122,6 +122,7 @@ interface FailoverStore {
     removeUrlFromRules: (accountId: string, url: string) => Promise<void>
     replaceUrlInRules: (oldUrl: string, newUrl: string, accountId?: string) => Promise<void>
     toggleAllRulesForAccount: (accountId: string, isActive: boolean) => Promise<void>
+    restoreRuleActiveStates: (accountId: string, snapshot: Array<{ id: string; isActive: boolean }>) => Promise<{ failed: string[] }>
     mirrorRulesToAccounts: (sourceAccountId: string, targetAccountIds: string[]) => Promise<{ mirrored: number; skipped: number }>
     deleteProfileRules: (accountId: string, profileId: string) => Promise<void>
     awakenProfileRules: (accountId: string, rules: FailoverRule[]) => Promise<void>
@@ -162,6 +163,7 @@ const markRuleEdited = (ruleId: string) => _ruleEditSeq.set(ruleId, (_ruleEditSe
 const _updateRuleSeq = new Map<string, number>()
 const _updateRuleFieldSeq = new Map<string, Map<string, number>>()
 const _updateRuleCommitted = new Set<string>()
+const pruneRuleSeqs = (ruleId: string) => { _ruleEditSeq.delete(ruleId); _updateRuleSeq.delete(ruleId); _updateRuleFieldSeq.delete(ruleId); for (const c of [..._updateRuleCommitted]) if (c.startsWith(`${ruleId}:`)) _updateRuleCommitted.delete(c) }
 // Session-scoped: one automatic restore per rule, with backoff, and a 429 stops all restores until the server's retry time.
 let _restoreSession = createRestoreSession()
 let _restoreRateLimitedUntil = 0
@@ -326,7 +328,7 @@ const normalizeCustomChecks = (checks: Array<CustomCheckEntry | string> | undefi
 }
 
 // localOnly (consumer mode): flip the local flags without pushing the local list back
-// to the platform/connections (toggleAddonEnabled runs silent — no backgroundSync, no
+// to the platform/connections (toggleAddonEnabled runs silent - no backgroundSync, no
 // pushToConnections). Used whenever the source of truth is the server's enforced rule
 // state: the engine already enforced it on the platform, so pushing our copy is at best
 // redundant and at worst re-clobbers managed chains with an intermediate state.
@@ -626,8 +628,10 @@ function trackRuleSubmission(rules: readonly FailoverRule[], sameOwner: () => bo
         const latest = useFailoverStore.getState().rules
         const remaining = withoutReviewedCopies(latest, snapshot, ids)
         if (remaining.length === latest.length) return
+        const purgedIds = latest.filter(r => !remaining.includes(r)).map(r => r.id)
         useFailoverStore.setState({ rules: remaining })
         await localforage.setItem(STORAGE_KEY, remaining)
+        for (const purgedId of purgedIds) pruneRuleSeqs(purgedId)
         if (!current()) return
         toast({ title: 'Autopilot updated', description: 'A rule deleted on this server was removed from this device.' })
         triggerSync()
@@ -882,7 +886,7 @@ const writeScopeBackup = async (ruleId: string, checks: CustomCheckEntry[]) => {
         const merged = existing
             ? existing.checks.filter(c => !checks.some(n => n.url === c.url)).concat(checks)
             : checks
-        const next: Record<string, FailoverScopeBackup> = { ...backups, [ruleId]: { checks: merged.slice(0, 5), savedAt: Date.now() } }
+        const next: Record<string, FailoverScopeBackup> = { ...backups, [ruleId]: { checks: merged.slice(-5), savedAt: Date.now() } }
         const ruleIds = Object.keys(next)
         if (ruleIds.length > SCOPE_BACKUP_MAX_RULES) {
             for (const id of ruleIds.slice(0, ruleIds.length - SCOPE_BACKUP_MAX_RULES)) delete next[id]
@@ -914,7 +918,7 @@ export const recordScopeDecision = async (ruleId: string) => {
     } catch (e) { if (import.meta.env.DEV) console.error(e) }
 }
 
-// Invariant: snapshot-only — the merge below must proceed unaltered (background syncs never block).
+// Invariant: snapshot-only - the merge below must proceed unaltered (background syncs never block).
 const preserveScopedChecksAtRisk = (localRule: FailoverRule, incomingChecks: CustomCheckEntry[] | undefined) => {
     const atRisk = findScopedChecksAtRisk(localRule.customCheckUrls, incomingChecks)
     if (atRisk.length > 0) void writeScopeBackup(localRule.id, atRisk)
@@ -1341,7 +1345,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                         if (nextRule !== localRule) hasUpdates = true
 
                         // Consumer mode: the server already enforced this state on the
-                        // platform, so reconciling must only APPLY it locally — never push
+                        // platform, so reconciling must only APPLY it locally - never push
                         // the local list back out (backgroundSync/pushToConnections), which
                         // would resurrect the Swap & Hide clobber one level down the stack.
                         // It can wait on a sync lock or a provider read, so it is queued and
@@ -1524,6 +1528,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         }
         const rules = get().rules.filter(r => r.id !== ruleId)
         await commitRules(rules)
+        pruneRuleSeqs(ruleId)
         if (strict && get().rules.some(r => r.id === ruleId)) {
             throw new Error('The rule is still present after deletion, so the login was not removed.')
         }
@@ -1669,6 +1674,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         for (const rule of bound) await trackDeletedRule(rule.id)
         const remaining = get().rules.filter(r => r.accountId !== accountId || r.connectionId !== connectionId)
         set({ rules: remaining })
+        for (const rule of bound) pruneRuleSeqs(rule.id)
         resetPollCadence()
         await localforage.setItem(STORAGE_KEY, remaining)
         triggerSync()
@@ -2165,6 +2171,7 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 const rules = withoutReviewedCopies(get().rules, reviewed, new Set([rule.id]))
                 if (rules.length === get().rules.length) continue
                 await commitRules(rules)
+                pruneRuleSeqs(rule.id)
             } else {
                 const activeUrl = normalizeAddonUrl(rule.activeUrl || '') === normUrl ? priorityChain[0] : rule.activeUrl
                 const updated: FailoverRule = {
@@ -2284,6 +2291,33 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         triggerSync()
     },
 
+    restoreRuleActiveStates: async (accountId, snapshot) => {
+        const byId = new Map(snapshot.map(s => [s.id, s.isActive]))
+        const rules = get().rules.map(r =>
+            r.accountId === accountId && byId.has(r.id) ? { ...r, isActive: byId.get(r.id)! } : r
+        )
+        try {
+            await commitRules(rules)
+            const accountRules = rules.filter(rule => rule.accountId === accountId)
+            const outcome = await syncRulesToServerBatch(accountRules)
+            triggerSync()
+            return { failed: Object.keys(outcome.failed) }
+        } catch (err) {
+            if (import.meta.env.DEV) console.error('[Autopilot] restoreRuleActiveStates failed, reconciling:', err)
+            const preHash = JSON.stringify(get().rules.map(r => `${r.id}:${r.isActive}`))
+            try {
+                await get().pullServerState()
+                const serverRules = get().rules
+                if (serverRules.length !== rules.length || JSON.stringify(serverRules.map(r => `${r.id}:${r.isActive}`)) !== preHash) {
+                    await localforage.setItem(STORAGE_KEY, serverRules)
+                }
+            } catch {
+                // Reconcile is best-effort; every snapshot id is reported failed below.
+            }
+            return { failed: snapshot.map(s => s.id) }
+        }
+    },
+
     mirrorRulesToAccounts: async (sourceAccountId, targetAccountIds) => {
         const accounts = useAccountStore.getState().accounts
         const sourceRules = get().rules.filter(r =>
@@ -2345,11 +2379,13 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const account = useAccountStore.getState().accounts.find(a => a.id === accountId)
         if (account && !account.profiles?.length) {
             const remaining = get().rules.filter(r => r.accountId !== accountId)
-            for (const rule of get().rules.filter(r => r.accountId === accountId)) {
+            const deletedRules = get().rules.filter(r => r.accountId === accountId)
+            for (const rule of deletedRules) {
                 await deleteRuleFromServer(rule.id).catch(e => { if (import.meta.env.DEV) console.error('[Failover] Failed to delete server rule:', rule.id, e) })
                 await trackDeletedRule(rule.id)
             }
             await commitRules(remaining)
+            for (const rule of deletedRules) pruneRuleSeqs(rule.id)
 
             triggerSync()
         }
@@ -2373,6 +2409,8 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         const updatedRules = [...remainingRules, ...rules]
 
         await commitRules(updatedRules)
+        const incomingIds = new Set(rules.map(r => r.id))
+        for (const rule of existingRules) if (!incomingIds.has(rule.id)) pruneRuleSeqs(rule.id)
 
         for (const rule of rules) {
             await syncRuleToServer(rule)
@@ -2415,6 +2453,9 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
         _lastFlagReadAt = 0
         _pendingRuleUpdates.clear()
         _ruleEditSeq.clear()
+        _updateRuleSeq.clear()
+        _updateRuleFieldSeq.clear()
+        _updateRuleCommitted.clear()
         _cadence.reset()
         set({ rules: [], webhook: { url: '', enabled: false, updatedAt: 0 }, isMonitoring: false, lastWorkerRun: undefined, lastCycle: undefined, safeMode: null, statePullFailed: false, statePullPartial: false, pulseUnreachable: false, workerEnabled: true, lastCompletePullAt: 0, sessionGeneration: get().sessionGeneration + 1, restoreIssues: {} })
         _restoreSession = createRestoreSession()

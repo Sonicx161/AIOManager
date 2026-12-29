@@ -559,8 +559,7 @@ export function CustomThemeEditor({ editingTheme, onClose }: CustomThemeEditorPr
                         </Tooltip>
                     </div>
                     <div className="w-px h-4 bg-border shrink-0" />
-                    {/* @ts-expect-error Radix Select secretly accepts modal false */}
-                    <Select modal={false} onValueChange={(val) => {
+                    <Select onValueChange={(val) => {
                         const opt = presetOptions.find(o => o.id === val)
                         if (opt) applyPreset(opt)
                     }}>

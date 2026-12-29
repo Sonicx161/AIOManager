@@ -135,9 +135,13 @@ export async function fetchAIOStreamsUser(
         headers,
         body: JSON.stringify({ baseUrl, uuid, password, raw: options.raw === true }),
     })
-    const json = await res.json()
-    if (!json.success) throw new Error(json.error?.message || 'Failed to fetch user')
-    return json.data
+    const json = await proxyJson(res)
+    if (!res.ok || json.success === false) throw new Error(proxyError(json) || `Failed to fetch user (HTTP ${res.status})`)
+    const data = json.data as { userData?: unknown; encryptedPassword?: unknown } | null | undefined
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !data.userData || typeof data.userData !== 'object' || Array.isArray(data.userData) || typeof data.encryptedPassword !== 'string') {
+        throw new Error('AIOStreams returned an incomplete user response')
+    }
+    return data as { userData: Record<string, unknown>; encryptedPassword: string }
 }
 
 function withAccessKey(config: Record<string, unknown>, accessKey: string): Record<string, unknown> {
@@ -177,9 +181,12 @@ export async function updateAIOStreamsUser(
             config: withAccessKey(config, options.instanceAccessKey ?? password),
         }),
     })
-    const json = await res.json()
-    const failure = interpretAIOStreamsWriteFailure(json)
-    if (failure) throw failure
+    const json = await proxyJson(res)
+    if (!res.ok || json.success === false) {
+        const failure = interpretAIOStreamsWriteFailure(json)
+        if (failure) throw failure
+        throw new Error(proxyError(json) || `Failed to update user (HTTP ${res.status})`)
+    }
 }
 
 export async function createAIOStreamsUser(
@@ -204,10 +211,15 @@ export async function createAIOStreamsUser(
             config: withAccessKey(config, options.instanceAccessKey ?? createPassword),
         }),
     })
-    const json = await res.json()
+    const json = await proxyJson(res)
     const failure = interpretAIOStreamsWriteFailure(json)
     if (failure) throw failure
-    return json.data
+    if (!res.ok) throw new Error(proxyError(json) || `Failed to create user (HTTP ${res.status})`)
+    const data = json.data as { uuid?: unknown; encryptedPassword?: unknown } | null | undefined
+    if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.uuid !== 'string' || !data.uuid || typeof data.encryptedPassword !== 'string') {
+        throw new Error('AIOStreams returned an incomplete creation response (the user may already have been created upstream)')
+    }
+    return data as { uuid: string; encryptedPassword: string }
 }
 
 export async function deleteAIOStreamsUser(
@@ -226,8 +238,8 @@ export async function deleteAIOStreamsUser(
         headers,
         body: JSON.stringify({ baseUrl, uuid, password }),
     })
-    const json = await res.json()
-    if (!json.success) throw new Error(json.error?.message || 'Failed to delete user')
+    const json = await proxyJson(res)
+    if (!res.ok || json.success === false) throw new Error(proxyError(json) || `Failed to delete user (HTTP ${res.status})`)
 }
 
 export async function fetchAIOStreamsStatus(
@@ -391,33 +403,39 @@ export function getSectionSummary(key: string, data: unknown): string {
     switch (key) {
         case 'formatter': {
             const f = data as { id?: string; definition?: { name?: string } } | null
-            if (!f?.id) return 'Not configured'
+            if (typeof f?.id !== 'string' || !f.id) return 'Not configured'
             if (f.id === 'custom' && f.definition?.name) return 'Custom'
             return f.id.charAt(0).toUpperCase() + f.id.slice(1)
         }
         case 'sortCriteria': {
             const s = data as { global?: { key: string; direction: string }[] } | null
-            if (!s?.global?.length) return 'Not configured'
+            const entries = Array.isArray(s?.global)
+                ? s.global.filter(c => typeof c?.key === 'string')
+                : []
+            if (!entries.length) return 'Not configured'
             const arrows: Record<string, string> = { asc: '↑', desc: '↓' }
-            return s.global.map(c => `${formatKey(c.key)} ${arrows[c.direction] || ''}`).join(', ')
+            return entries.map(c => `${formatKey(c.key)} ${arrows[c.direction] || ''}`).join(', ')
         }
         case 'groups': {
             const g = data as { enabled?: boolean; groupings?: unknown[]; behaviour?: string } | null
             if (!g) return 'Not configured'
-            const count = g.groupings?.length ?? 0
+            const count = Array.isArray(g.groupings) ? g.groupings.length : 0
             if (!count) return g.enabled === false ? 'Disabled' : 'No groups'
-            return `${count} group${count !== 1 ? 's' : ''}${g.behaviour ? ` (${g.behaviour})` : ''}`
+            const behaviour = typeof g.behaviour === 'string' && g.behaviour ? ` (${g.behaviour})` : ''
+            return `${count} group${count !== 1 ? 's' : ''}${behaviour}`
         }
         case 'services': {
             const svcs = data as { id: string; enabled?: boolean }[] | null
-            if (!Array.isArray(svcs) || svcs.length === 0) return 'Not configured'
-            return svcs.map(s => formatKey(s.id)).join(', ')
+            if (!Array.isArray(svcs)) return 'Not configured'
+            const valid = svcs.filter(s => typeof s?.id === 'string')
+            if (!valid.length) return 'Not configured'
+            return valid.map(s => formatKey(s.id)).join(', ')
         }
         case 'deduplicator': {
             const d = data as { enabled?: boolean; cached?: string; uncached?: string } | null
             if (!d) return 'Not configured'
             if (d.enabled === false) return 'Disabled'
-            const modes: string[] = [d.cached, d.uncached].filter((m): m is string => !!m)
+            const modes: string[] = [d.cached, d.uncached].filter((m): m is string => typeof m === 'string' && !!m)
             if (modes.length) return modes.map(formatKey).join(', ')
             return 'Enabled'
         }
@@ -426,13 +444,19 @@ export function getSectionSummary(key: string, data: unknown): string {
             if (!p) return 'Not configured'
             if (p.enabled === false) return 'Disabled'
             if (p.url) return 'Custom proxy'
-            if (p.id) return formatKey(p.id)
+            if (typeof p.id === 'string' && p.id) return formatKey(p.id)
             return p.enabled ? 'Enabled' : 'Not configured'
         }
         case 'presets': {
             const presets = data as { type: string; name?: string; enabled?: boolean }[] | null
             if (!Array.isArray(presets) || presets.length === 0) return 'Not configured'
-            const names = presets.map(p => p.name || formatKey(p.type))
+            const names: string[] = []
+            for (const p of presets) {
+                if (!p || typeof p !== 'object') continue
+                if (typeof p.name === 'string' && p.name) names.push(p.name)
+                else if (typeof p.type === 'string') names.push(formatKey(p.type))
+            }
+            if (!names.length) return 'Not configured'
             if (names.length <= 3) return names.join(', ')
             return `${names.slice(0, 3).join(', ')} +${names.length - 3} more`
         }
@@ -622,7 +646,8 @@ export function getStoredAIOStreamsAccessKey(baseUrl: string, uuid: string): str
 
 export async function saveAIOStreamsAccessKey(baseUrl: string, uuid: string, accessKey: string): Promise<void> {
     const name = accessKeyEntryName(baseUrl, uuid)
-    const { keys } = useVaultStore.getState()
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
     const existing = findAIOStreamsAccessKeyEntry(keys, baseUrl, uuid)
     if (existing) {
         await useVaultStore.getState().updateKey(existing.id, { value: accessKey, serverUrl: baseUrl })
@@ -632,6 +657,8 @@ export async function saveAIOStreamsAccessKey(baseUrl: string, uuid: string, acc
 }
 
 export async function removeAIOStreamsAccessKey(baseUrl: string, uuid: string): Promise<void> {
-    const existing = findAIOStreamsAccessKeyEntry(useVaultStore.getState().keys, baseUrl, uuid)
+    const { keys, isLocked, loading } = useVaultStore.getState()
+    if (isLocked || loading) throw new Error('Vault unavailable')
+    const existing = findAIOStreamsAccessKeyEntry(keys, baseUrl, uuid)
     if (existing) await useVaultStore.getState().removeKey(existing.id)
 }

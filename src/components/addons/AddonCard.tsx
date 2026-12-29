@@ -31,7 +31,7 @@ import { getLibraryActionSlot } from '@/lib/addon-library-action'
 import { isAIOMetadataAddon, parseAIOMetadataUrl } from '@/lib/aiometadata-utils'
 import { useNavigate } from 'react-router-dom'
 import { CinemetaManifest } from '@/types/cinemeta'
-import { cn, isNewerVersion, normalizeAddonUrl } from '@/lib/utils'
+import { cn, getAddonConfigureUrl, isNewerVersion, normalizeAddonUrl } from '@/lib/utils'
 import { useAccountStore } from '@/store/accountStore'
 import { isAddonConnection } from '@/types/connection'
 import { useAddonStore } from '@/store/addonStore'
@@ -789,8 +789,7 @@ export const AddonCard = React.memo(function AddonCard({
     if (bestCandidate) {
       openUrl(bestCandidate)
     } else {
-      const url = addon.transportUrl.replace('/manifest.json', '')
-      openUrl(url.endsWith('/') ? `${url}configure` : `${url}/configure`)
+      openUrl(getAddonConfigureUrl(addon.transportUrl))
     }
     setConfiguring(false)
   }, [isCinemeta, cinemetaNeedsStremio, isAIOStreams, isAIOMetadata, candidateUrls, addon.transportUrl, toast, navigate, accountId])

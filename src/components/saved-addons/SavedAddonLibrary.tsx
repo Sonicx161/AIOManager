@@ -351,10 +351,18 @@ export function SavedAddonLibrary() {
             ? `Refreshed ${addonName}: ${manifestChangeText}.`
             : `${addonName} is already current.`
 
-        toast({
-          title: result.libraryChanged ? 'Addon Updated' : 'Already Current',
-          description,
-        })
+        if (result.syncFailures.length) {
+          toast({
+            title: 'Addon Updated',
+            description: `${description} ${result.syncFailures.length} installed account(s) could not be synced and were kept retryable.`,
+            variant: 'destructive',
+          })
+        } else {
+          toast({
+            title: result.libraryChanged ? 'Addon Updated' : 'Already Current',
+            description,
+          })
+        }
       } catch (err) {
         toast({
           title: 'Update Failed',
@@ -383,13 +391,15 @@ export function SavedAddonLibrary() {
     let successCount = 0
     let failCount = 0
     let shapeChangeCount = 0
+    let partialSyncCount = 0
 
     for (let i = 0; i < addonsWithUpdates.length; i++) {
       const addon = addonsWithUpdates[i]
       try {
         const result = await updateSavedAddonManifest(addon.id)
         if (result.hasManifestShapeChange) shapeChangeCount++
-        successCount++
+        if (result.syncFailures.length) partialSyncCount++
+        else successCount++
       } catch (err) {
         if (import.meta.env.DEV) console.error(`Failed to update ${addon.name}:`, err)
         failCount++
@@ -403,7 +413,7 @@ export function SavedAddonLibrary() {
     if (isMounted.current) {
       toast({
         title: 'Bulk Update Complete',
-        description: `Successfully updated ${successCount} addon${successCount !== 1 ? 's' : ''}${shapeChangeCount > 0 ? `, including ${shapeChangeCount} manifest shape change${shapeChangeCount !== 1 ? 's' : ''}` : ''}. ${failCount > 0 ? `Failed: ${failCount}` : ''}`,
+        description: `Successfully updated ${successCount} addon${successCount !== 1 ? 's' : ''}${shapeChangeCount > 0 ? `, including ${shapeChangeCount} manifest shape change${shapeChangeCount !== 1 ? 's' : ''}` : ''}.${partialSyncCount > 0 ? ` ${partialSyncCount} not synced to all accounts.` : ''} ${failCount > 0 ? `Failed: ${failCount}` : ''}`,
       })
     }
   }, [savedAddons, latestVersions, manifestChangeHints, updateSavedAddonManifest, toast])

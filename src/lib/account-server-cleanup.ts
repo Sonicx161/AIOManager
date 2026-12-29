@@ -122,6 +122,55 @@ export interface AccountServerCleanupCall {
 
 let lastReconcileAt = 0
 
+// Single-flight raw-payload cache shared by the residue hook and the cleanup
+// reconcile above: both project the same { accounts, rules } payload, so one
+// boot fetch serves both. Keyed by [serverUrl, owner] only (the endpoint
+// ignores accountKey); failures evict so the next caller retries.
+export const SERVER_RESIDUE_CACHE_TTL_MS = 30_000
+export const SERVER_RESIDUE_CACHE_MAX_ENTRIES = 32
+
+interface ServerResidueCacheEntry {
+    at: number
+    promise: Promise<unknown>
+}
+
+const serverResidueCache = new Map<string, ServerResidueCacheEntry>()
+
+function serverResidueCacheKey(serverUrl: string, owner: string): string {
+    return JSON.stringify([serverUrl, owner])
+}
+
+export function fetchServerResidueShared(args: { serverUrl: string; owner: string; load: () => Promise<unknown> }): Promise<unknown> {
+    const key = serverResidueCacheKey(args.serverUrl, args.owner)
+    const now = Date.now()
+    const cached = serverResidueCache.get(key)
+    if (cached && now - cached.at < SERVER_RESIDUE_CACHE_TTL_MS) return cached.promise
+    if (cached) serverResidueCache.delete(key)
+    for (const [k, v] of serverResidueCache) {
+        if (now - v.at >= SERVER_RESIDUE_CACHE_TTL_MS) serverResidueCache.delete(k)
+    }
+    while (serverResidueCache.size >= SERVER_RESIDUE_CACHE_MAX_ENTRIES) {
+        const oldestKey = serverResidueCache.keys().next().value
+        if (oldestKey === undefined) break
+        serverResidueCache.delete(oldestKey)
+    }
+    let promise: Promise<unknown>
+    try {
+        promise = Promise.resolve(args.load())
+    } catch (err) {
+        promise = Promise.reject(err)
+    }
+    const entry: ServerResidueCacheEntry = { at: now, promise }
+    serverResidueCache.set(key, entry)
+    promise.catch(() => {
+        if (serverResidueCache.get(key) === entry) serverResidueCache.delete(key)
+    })
+    return promise
+}
+
+export function forgetServerResidue(serverUrl: string, owner: string): void {
+    serverResidueCache.delete(serverResidueCacheKey(serverUrl, owner))
+}
 
 export async function reconcileAccountServerCleanup(options: {
     call: AccountServerCleanupCall
@@ -131,6 +180,8 @@ export async function reconcileAccountServerCleanup(options: {
     restoredAccounts: Record<string, number>
     now?: number
     minIntervalMs?: number
+    serverUrl?: string
+    owner?: string
 }): Promise<number> {
     const now = options.now ?? Date.now()
     if (options.blobAccountIds === null) return 0
@@ -138,9 +189,24 @@ export async function reconcileAccountServerCleanup(options: {
     lastReconcileAt = now
     try {
         const pending = await pendingStore.load()
-        const res = await options.call('/accounts/server-residue')
-        if (!res.ok) return 0
-        const residue = await res.json()
+        let residue: unknown
+        if (typeof options.serverUrl === 'string' && options.owner) {
+            const serverUrl = options.serverUrl
+            const owner = options.owner
+            residue = await fetchServerResidueShared({
+                serverUrl,
+                owner,
+                load: async () => {
+                    const res = await options.call('/accounts/server-residue')
+                    if (!res.ok) throw new Error('server-residue fetch failed')
+                    return res.json()
+                },
+            })
+        } else {
+            const res = await options.call('/accounts/server-residue')
+            if (!res.ok) return 0
+            residue = await res.json()
+        }
         const targets = selectOrphanServerAccounts(residue, {
             presentIds: new Set(options.presentIds),
             blobAccountIds: new Set(options.blobAccountIds),
@@ -155,9 +221,11 @@ export async function reconcileAccountServerCleanup(options: {
             if (deleted.ok) cleared.add(accountId)
         }
         // A queued retry is done once its account has no residue left or its delete succeeded.
-        const residueIds = new Set((Array.isArray(residue?.accounts) ? residue.accounts : []).map((a: { accountId?: unknown }) => a?.accountId))
+        const residueAccounts = (residue as { accounts?: unknown } | null)?.accounts
+        const residueIds = new Set((Array.isArray(residueAccounts) ? residueAccounts : []).map((a: { accountId?: unknown }) => a?.accountId))
         const remaining = pending.filter(entry => residueIds.has(entry.id) && !cleared.has(entry.id))
         if (remaining.length !== pending.length) await pendingStore.save(remaining)
+        if (cleared.size > 0 && typeof options.serverUrl === 'string' && options.owner) forgetServerResidue(options.serverUrl, options.owner)
         if (targets.length > 0) trace('account', 'server-cleanup.applied', { count: targets.length })
         return targets.length
     } catch (err) {

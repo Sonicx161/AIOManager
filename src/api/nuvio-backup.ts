@@ -1,4 +1,4 @@
-import { readApiErrorMessage } from '@/api/error-message'
+import { captureProviderFence, providerErrorFor } from '@/api/hydra-providers'
 import { resilientFetch } from '@/lib/api-resilience'
 import { useSyncStore, getSyncApiPath } from '@/store/syncStore'
 import { getDeviceAwareAuthHeaders } from '@/lib/device-session'
@@ -9,6 +9,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 
 export async function downloadNuvioBackup(accountId: string, connectionId: string): Promise<void> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/nuvio/backup-export`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -16,7 +17,7 @@ export async function downloadNuvioBackup(accountId: string, connectionId: strin
         timeout: 30000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
 
     const blob = await res.blob()

@@ -391,10 +391,10 @@ export async function registerAdminRoutes(fastify, { limits = ADMIN_LIMITS, log 
             storedHash = hash
             storedUser = username
             setupToken = null
-            await appendAudit({ ...auditCtx(request), event: 'setup.complete' })
+            await auditBestEffort(request, { event: 'setup.complete' })
             const remember = body.remember === true
             const issued = await issueSession(request, reply, { remember })
-            await appendAudit({ ...auditCtx(request), event: 'login.success', details: { via: 'setup', ...(remember ? { remembered: true } : {}) } })
+            await auditBestEffort(request, { event: 'login.success', details: { via: 'setup', ...(remember ? { remembered: true } : {}) } })
             return issued
         })
 

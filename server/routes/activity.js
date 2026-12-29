@@ -140,8 +140,10 @@ export function registerActivityRoutes(fastify, activityEngine) {
             return { events: [], hasMore: false, disabled: true }
         }
 
-        const limit = Math.min(Math.max(parseInt(request.query.limit || '500', 10), 1), 5000)
-        const offset = Math.max(parseInt(request.query.offset || '0', 10), 0)
+        const rawLimit = parseInt(request.query.limit || '500', 10)
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 5000) : 500
+        const rawOffset = parseInt(request.query.offset || '0', 10)
+        const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0
         const since = parseInt(request.query.since || '0', 10)
         const accountId = request.query.accountId
         const eventType = request.query.type
@@ -344,7 +346,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
         if (!syncUser) return { error: 'Invalid credentials' }
         assertWritablePrimary()
 
-        const eventId = decodeURIComponent(request.params.eventId || '')
+        const eventId = request.params.eventId || ''
         if (!eventId || eventId.length > 512) {
             reply.status(400)
             return { error: 'Invalid event id' }
@@ -427,10 +429,10 @@ export function registerActivityRoutes(fastify, activityEngine) {
         // above stay engine-gated.
         //
         // Multiplicity: `accounts` keeps the CANONICAL login in the legacy account-level
-        // row (no connection id) — the exact shape every existing server reader pins.
+        // row (no connection id) - the exact shape every existing server reader pins.
         // `connections` registers SECONDARY logins, one row per connection id. The
         // reported live set drives connection-scoped pruning: unlinking one login prunes
-        // exactly its row and its scoped events/snapshots — never a sibling's, never the
+        // exactly its row and its scoped events/snapshots - never a sibling's, never the
         // canonical account-level row or the canonical history.
         // Deleted accounts take no new credential rows; their entries are skipped, not refused.
         const requestedAccountIds = [
@@ -894,7 +896,7 @@ export function registerActivityRoutes(fastify, activityEngine) {
                         await deleteAccountActivity(tx, syncUser, accountId, knownIds)
                         continue
                     }
-                    // Deliberate last-login removal: the account-level row AND the bare-scope
+                    // Deliberate last-login removal: the account-level row D the bare-scope
                     // history are pruned on this explicit signal only ; never on a decrypt
                     // failure or a disabled login, which cannot produce it.
                     if (removedAccounts.has(accountId) && !reportedStremioAccounts.has(accountId)) {

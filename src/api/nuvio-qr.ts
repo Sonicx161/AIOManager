@@ -1,4 +1,4 @@
-import { readApiErrorMessage } from '@/api/error-message'
+import { captureProviderFence, providerErrorFor } from '@/api/hydra-providers'
 import type { QRSession, QRPollOutcome } from '@/lib/qr-device-link'
 import { mapNuvioPollErrorStatus, mapNuvioPollStatus, parseExpiry } from '@/lib/qr-device-link'
 import { useSyncStore, getSyncApiPath } from '@/store/syncStore'
@@ -30,15 +30,14 @@ function platformDataOf(session: QRSession): { deviceNonce?: string; anonToken?:
 async function postQr<T>(path: string, payload: Record<string, unknown>): Promise<T> {
     const { serverUrl } = useSyncStore.getState()
     const headers = await getDeviceAwareAuthHeaders()
+    const fence = captureProviderFence(getSyncApiPath(serverUrl))
     const res = await fetch(`${getSyncApiPath(serverUrl)}/providers/nuvio/qr/${path}`, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
     })
     if (!res.ok) {
-        const err = new Error(await readApiErrorMessage(res)) as Error & { status: number }
-        err.status = res.status
-        throw err
+        throw await providerErrorFor(res, fence)
     }
     return res.json()
 }

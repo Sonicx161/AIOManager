@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, Trash2, Loader2, Copy, Link } from 'lucide-react'
 import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
@@ -57,21 +57,30 @@ export function NuvioPluginsPanel({ accountId, connection }: { accountId: string
         })
     }
 
+    const loadGen = useRef(0)
+
     const load = useCallback(async () => {
+        const gen = ++loadGen.current
         setLoading(true)
         setError(null)
         try {
             const rows = await readNuvioPlugins(accountId, connection)
+            if (loadGen.current !== gen) return
             setPlugins(rows)
             setBaseline(rows)
         } catch (err) {
+            if (loadGen.current !== gen) return
             setError(err instanceof Error ? err.message : 'Could not load plugins. Try re-authenticating this connection.')
         } finally {
-            setLoading(false)
+            if (loadGen.current === gen) setLoading(false)
         }
     }, [accountId, connection])
 
-    useEffect(() => { load() }, [load])
+    useEffect(() => {
+        load()
+        const genRef = loadGen
+        return () => { genRef.current++ }
+    }, [load])
 
     const addPlugin = () => {
         const url = newUrl.trim()

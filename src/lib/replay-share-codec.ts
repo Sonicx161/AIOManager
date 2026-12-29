@@ -1,4 +1,4 @@
-import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
+import { deflateSync, Inflate, strFromU8, strToU8 } from 'fflate'
 import type { ReplayData, RankedTitle, Milestone } from '@/types/ReplayTypes'
 import { bytesToBase64 } from './base64.ts'
 
@@ -116,9 +116,43 @@ export interface DecodedReplayShare {
 
 type Row = unknown[]
 
+// A crafted share link must not force unbounded allocation. Real v7
+// shares are a few KB; cap the token, stream-inflate with a cumulative
+// output cap that aborts the instant it is exceeded (a fixed-size out buffer
+// would only bound memory - fflate would still decode every symbol), and
+// cap every decoded array length.
+const MAX_TOKEN_LENGTH = 262144
+const MAX_INFLATED_BYTES = 1024 * 1024
+const MAX_DECODED_ITEMS = 10000
+const INFLATE_CHUNK_BYTES = 1024
+
+function inflateBounded(data: Uint8Array): Uint8Array {
+    const parts: Uint8Array[] = []
+    let total = 0
+    const stream = new Inflate(chunk => {
+        total += chunk.length
+        if (total > MAX_INFLATED_BYTES) throw new Error('inflated size exceeds cap')
+        parts.push(chunk)
+    })
+    for (let offset = 0; offset < data.length; offset += INFLATE_CHUNK_BYTES) {
+        const end = Math.min(offset + INFLATE_CHUNK_BYTES, data.length)
+        stream.push(data.subarray(offset, end), end === data.length)
+    }
+    const inflated = new Uint8Array(total)
+    let at = 0
+    for (const part of parts) {
+        inflated.set(part, at)
+        at += part.length
+    }
+    return inflated
+}
+
 export function decodeReplayShare(token: string): DecodedReplayShare | null {
     try {
-        const json = strFromU8(inflateSync(fromBase64Url(token)))
+        if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_LENGTH) return null
+        const inflated = inflateBounded(fromBase64Url(token))
+        if (inflated.length > MAX_INFLATED_BYTES) return null
+        const json = strFromU8(inflated)
         if (!json) return null
         const payload = JSON.parse(json)
         if (!Array.isArray(payload)) return null
@@ -131,15 +165,32 @@ export function decodeReplayShare(token: string): DecodedReplayShare | null {
     }
 }
 
+const cappedArray = (value: unknown, max: number = MAX_DECODED_ITEMS): unknown[] =>
+    (Array.isArray(value) ? value.slice(0, max) : [])
+const asRow = (value: unknown): Row => (Array.isArray(value) ? value : [])
+// Finite numbers only; wrong-typed entries become 0 instead of poisoning
+// rendering with strings/NaN/Infinity. Count-like fields also reject negatives.
+const finiteNum = (value: unknown): number =>
+    (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+const nonNegativeNum = (value: unknown): number => {
+    const n = finiteNum(value)
+    return n >= 0 ? n : 0
+}
+const asString = (value: unknown): string => (typeof value === 'string' ? value : '')
+
 // Legacy pools stored any id with a stripped tt prefix; only real IMDb digits ever reach metahub.
 function buildPool(tp: unknown): RankedTitle[] {
-    return ((tp || []) as Row[]).map((arr, idx) => {
+    // Malformed entries become index-stable placeholders: skipping them
+    // would shift every later index and forge wrong titles, while throwing
+    // would nuke an otherwise valid share over one bad row.
+    return cappedArray(tp).map((entry, idx) => {
+        const arr = asRow(entry)
         const raw = arr[0]
         const digits = typeof raw === 'string' && /^\d+$/.test(raw) ? raw : null
         const id = digits ? `tt${digits}` : `share:${idx}`
         return {
             itemId: id,
-            name: String(arr[1] ?? ''),
+            name: asString(arr[1]),
             type: arr[2] === 1 ? 'series' : 'movie',
             poster: digits ? metahubPoster(digits) : '',
             id,
@@ -156,90 +207,105 @@ function common(pool: RankedTitle[], o: {
     t: unknown; ds: unknown; mt: unknown; hg: unknown; g: unknown; hpa: unknown; mb: unknown; hd: unknown; dd: unknown; yoy: unknown; ph: unknown; pdb: unknown
     full: boolean
 }): Omit<ReplayData, 'milestones'> {
-    const y = o.y as ReplayData['year']
-    const pick = (idx: unknown) => pool[idx as number]
-    const yoy = o.yoy as Row | null
+    // year is number | string ('all-time', '2026-01') in ReplayData; anything
+    // else falls back to the current year rather than leaking an object.
+    const y: ReplayData['year'] = typeof o.y === 'number' && Number.isFinite(o.y)
+        ? o.y
+        : typeof o.y === 'string'
+            ? o.y
+            : new Date().getFullYear()
+    // Integer bounds check: "__proto__"/"constructor"/"length"/99 must
+    // never resolve through the array's prototype chain or past its end.
+    const pick = (idx: unknown): RankedTitle | undefined =>
+        (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < pool.length ? pool[idx] : undefined)
+    const yoyRaw = asRow(o.yoy)
+    const yoy = Array.isArray(o.yoy) ? yoyRaw : null
     return {
         year: y,
-        totalTitles: o.tt as number,
-        totalHours: o.th as number,
-        totalGenres: o.tg as number,
-        longestStreak: o.ls as number,
-        avgTitlesPerMonth: o.apm as number,
-        topTitles: ((o.t || []) as Row[]).map((arr, i) => {
+        totalTitles: nonNegativeNum(o.tt),
+        totalHours: nonNegativeNum(o.th),
+        totalGenres: nonNegativeNum(o.tg),
+        longestStreak: nonNegativeNum(o.ls),
+        avgTitlesPerMonth: nonNegativeNum(o.apm),
+        topTitles: cappedArray(o.t).map((entry, i) => {
+            const arr = asRow(entry)
             const base = pick(arr[0])
-            return base ? { ...base, totalHours: arr[1] as number, watchCount: o.full ? arr[2] as number : 0, rank: i + 1 } : null
+            return base ? { ...base, totalHours: nonNegativeNum(arr[1]), watchCount: o.full ? nonNegativeNum(arr[2]) : 0, rank: i + 1 } : null
         }).filter((t): t is RankedTitle => !!t),
-        topGenres: ((o.g || []) as Row[]).map(arr => ({
-            genre: String(arr[0] ?? ''),
-            count: arr[1] as number,
-            percentage: arr[2] as number,
-            color: typeof arr[3] === 'string' && HEX_COLOR.test(arr[3]) ? arr[3] : '#6366f1',
-        })),
-        monthlyBreakdown: ((o.mb || []) as Row[]).map((arr, i) => {
+        topGenres: cappedArray(o.g).map(entry => {
+            const arr = asRow(entry)
+            return {
+                genre: asString(arr[0]),
+                count: nonNegativeNum(arr[1]),
+                percentage: nonNegativeNum(arr[2]),
+                color: typeof arr[3] === 'string' && HEX_COLOR.test(arr[3]) ? arr[3] : '#6366f1',
+            }
+        }),
+        monthlyBreakdown: cappedArray(o.mb).map((entry, i) => {
+            const arr = asRow(entry)
             const year = typeof y === 'number' ? y : Number(String(y).split('-')[0]) || new Date().getFullYear()
-            const mTitles = ((arr[2] || []) as unknown[]).map((idx, r) => {
+            const mTitles = cappedArray(arr[2]).map((idx, r) => {
                 const base = pick(idx)
                 return base ? { ...base, rank: r + 1 } : null
             }).filter((t): t is RankedTitle => !!t)
             return {
                 month: MONTH_NAMES[i] || 'Unknown',
                 monthKey: `${year}-${String(i + 1).padStart(2, '0')}`,
-                totalTitles: arr[0] as number,
-                totalHours: arr[1] as number,
+                totalTitles: nonNegativeNum(arr[0]),
+                totalHours: nonNegativeNum(arr[1]),
                 topTitle: mTitles[0],
                 top3Titles: mTitles,
                 isHighActivity: arr[3] === 1,
             }
         }),
-        discoveries: ((o.ds || []) as unknown[]).map(pick).filter(Boolean),
-        marathonTitles: ((o.mt || []) as unknown[]).map(pick).filter(Boolean),
-        hiddenGems: ((o.hg || []) as unknown[]).map(pick).filter(Boolean),
+        discoveries: cappedArray(o.ds).map(pick).filter(Boolean) as RankedTitle[],
+        marathonTitles: cappedArray(o.mt).map(pick).filter(Boolean) as RankedTitle[],
+        hiddenGems: cappedArray(o.hg).map(pick).filter(Boolean) as RankedTitle[],
         availableYears: [],
         availableMonths: [],
-        heroPosterArt: ((o.hpa || []) as unknown[])
+        heroPosterArt: cappedArray(o.hpa)
             .filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id))
             .map(metahubPoster),
-        persona: (o.pers as string) ?? '',
-        personaDescription: (o.pd as string) ?? '',
-        hourlyDistribution: ((o.hd || []) as Array<Row | number>).map((item, h) => ({
+        persona: asString(o.pers),
+        personaDescription: asString(o.pd),
+        hourlyDistribution: cappedArray(o.hd).map((item, h) => ({
             hour: h,
-            percentage: o.full ? (item as Row)[0] as number : item as number,
-            count: o.full ? (item as Row)[1] as number : 0,
+            percentage: o.full ? nonNegativeNum(asRow(item)[0]) : nonNegativeNum(item),
+            count: o.full ? nonNegativeNum(asRow(item)[1]) : 0,
         })),
-        dailyDistribution: ((o.dd || []) as Array<Row | number>).map((item, d) => ({
+        dailyDistribution: cappedArray(o.dd).map((item, d) => ({
             day: d,
             dayName: DAY_NAMES[d],
-            percentage: o.full ? (item as Row)[0] as number : item as number,
-            count: o.full ? (item as Row)[1] as number : 0,
-            hours: o.full ? (item as Row)[2] as number : 0,
+            percentage: o.full ? nonNegativeNum(asRow(item)[0]) : nonNegativeNum(item),
+            count: o.full ? nonNegativeNum(asRow(item)[1]) : 0,
+            hours: o.full ? nonNegativeNum(asRow(item)[2]) : 0,
         })),
         yearOverYear: yoy ? {
-            prevYear: yoy[0] as number,
-            currentYear: yoy[1] as number,
-            titlesDelta: yoy[2] as number,
-            hoursDelta: yoy[3] as number,
-            loyaltyDelta: yoy[4] as number,
-            streakDelta: yoy[5] as number,
-            prevTitles: o.full ? yoy[6] as number : 0,
-            prevHours: o.full ? yoy[7] as number : 0,
-            currentTitles: o.full ? yoy[8] as number : 0,
-            currentHours: o.full ? yoy[9] as number : 0,
+            prevYear: finiteNum(yoy[0]),
+            currentYear: finiteNum(yoy[1]),
+            titlesDelta: finiteNum(yoy[2]),
+            hoursDelta: finiteNum(yoy[3]),
+            loyaltyDelta: finiteNum(yoy[4]),
+            streakDelta: finiteNum(yoy[5]),
+            prevTitles: o.full ? nonNegativeNum(yoy[6]) : 0,
+            prevHours: o.full ? finiteNum(yoy[7]) : 0,
+            currentTitles: o.full ? nonNegativeNum(yoy[8]) : 0,
+            currentHours: o.full ? finiteNum(yoy[9]) : 0,
         } : null,
-        peakHour: (o.ph as number) ?? 0,
-        peakDay: (o.pdb as string) ?? '',
-        discoveryPercentage: (o.dp as number) ?? 0,
-        totalUniqueDiscoveries: (o.tud as number) ?? 0,
+        peakHour: nonNegativeNum(o.ph),
+        peakDay: asString(o.pdb),
+        discoveryPercentage: nonNegativeNum(o.dp),
+        totalUniqueDiscoveries: nonNegativeNum(o.tud),
     }
 }
 
 function decodeV7(p: Row): DecodedReplayShare {
     const [, y, tt, th, tg, ls, apm, dp, tud, pers, pd, tp, t, ds, mt, hg, g, hpa, mb, m, hd, dd, yoy, ph, pdb] = p
     const pool = buildPool(tp)
-    const byId = new Map(((m || []) as Row[]).map(row => [String(row[0]), row]))
+    const byId = new Map(cappedArray(m).filter(Array.isArray).map(row => [String((row as Row)[0]), row as Row]))
     const milestones = MILESTONE_TEMPLATES.map(tmpl => {
         const row = byId.get(tmpl.id)
-        return { ...tmpl, unlocked: row?.[1] === 1, value: (row?.[2] as number) ?? 0 }
+        return { ...tmpl, unlocked: row?.[1] === 1, value: finiteNum(row?.[2]) }
     })
     const rest = common(pool, { y, tt, th, tg, ls, apm, dp, tud, pers, pd, t, ds, mt, hg, g, hpa, mb, hd, dd, yoy, ph, pdb, full: true })
     return { data: { ...rest, milestones } }
@@ -250,10 +316,10 @@ function decodeLegacy(p: Row, isV6: boolean): DecodedReplayShare {
     const pool = buildPool(tp)
     const milestones = isV6
         ? MILESTONE_TEMPLATES.map((tmpl, i) => {
-            const row = ((m || []) as Row[])[i]
-            return { ...tmpl, unlocked: row?.[0] === 1, value: (row?.[1] as number) ?? 0 }
+            const row = asRow(cappedArray(m)[i])
+            return { ...tmpl, unlocked: row[0] === 1, value: finiteNum(row[1]) }
         })
-        : V5_TEMPLATES.map(tmpl => ({ ...tmpl, unlocked: ((m || []) as unknown[]).includes(tmpl.id), value: 0 }))
+        : V5_TEMPLATES.map(tmpl => ({ ...tmpl, unlocked: cappedArray(m).includes(tmpl.id), value: 0 }))
     const rest = common(pool, { y, tt, th, tg, ls, apm, dp, tud, pers, pd, t, ds, mt, hg, g, hpa, mb, hd, dd, yoy, ph, pdb, full: isV6 })
     return { data: { ...rest, milestones }, userName: typeof u === 'string' ? u : undefined }
 }

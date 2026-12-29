@@ -1,5 +1,10 @@
 export function normalizeManifestUrl(url: string): string {
-    return url.toLowerCase().replace(/\/+$/, '')
+    try {
+        const u = new URL(url)
+        return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}${u.hash}`
+    } catch {
+        return url.trim().replace(/\/+$/, '')
+    }
 }
 
 export function generateInstanceId(existingPresets: unknown[]): string {
@@ -21,7 +26,11 @@ export function generateInstanceId(existingPresets: unknown[]): string {
         }
     }
     
-    return Math.floor(Math.random() * 4096).toString(16).padStart(3, '0').slice(-3)
+    for (let n = 0; n < 4096; n++) {
+        const id = n.toString(16).padStart(3, '0')
+        if (!existingIds.has(id)) return id
+    }
+    throw new Error('No free AIOStreams instance id available')
 }
 
 export function buildCustomPreset(name: string, manifestUrl: string, instanceId: string) {

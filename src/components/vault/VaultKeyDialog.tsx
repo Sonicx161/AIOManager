@@ -31,7 +31,7 @@ import { PROVIDERS, deriveGroup, getKeyAbbr, resolveVaultGroup, VAULT_GROUPS } f
 import { PICKER_PROVIDERS, registryForKey, RegistryProvider } from '@/lib/provider-registry'
 import { toast } from '@/hooks/use-toast'
 import { VaultKey } from '@/types/vault'
-import { cn, getTimeAgo } from '@/lib/utils'
+import { cn, getTimeAgo, safeHref } from '@/lib/utils'
 import { providerAbbr, expiryDateError } from '@/components/vault/vault-key-fields'
 import { ProviderLogo } from '@/components/vault/ProviderLogo'
 import { ExpiryState, defaultEntryName, expiryLabel, nameForProviderPick, nameTypedAfterEdit, firstMissingField, maskedKeyDisplay, resolveExpiry, statusLine } from '@/components/vault/vault-key-sheet'
@@ -459,6 +459,7 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
     const abbr = getKeyAbbr({ customAbbr, provider: selected.vaultProvider, name: selected.name })
     const expiry = resolveExpiry(health, customExpiry)
     const dashboardUrl = (isOther ? customDashboardUrl.trim() : '') || PROVIDERS.find(p => p.value === selected.vaultProvider)?.url
+    const safeDashboardUrl = dashboardUrl ? safeHref(dashboardUrl) : '#'
     const entryName = name || selected.name
     const healthState = health && health.status !== 'none' ? health.status : null
     const dotClass = (() => {
@@ -730,9 +731,10 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                         )}
                         {dashboardUrl && (
                             <SheetGroup>
+                                {safeDashboardUrl !== '#' ? (
                                 <a
                                     data-theme-part="button"
-                                    href={dashboardUrl}
+                                    href={safeDashboardUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="flex min-h-[44px] items-center gap-3 px-4 py-2 transition-colors hover:bg-muted/30"
@@ -743,6 +745,15 @@ export function VaultKeyDialog({ open, onOpenChange, editingKey, defaultGroup }:
                                     </span>
                                     <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground" />
                                 </a>
+                                ) : (
+                                <div className="flex min-h-[44px] items-center gap-3 px-4 py-2">
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block text-sm font-semibold text-primary">Open dashboard</span>
+                                        <span className="block truncate text-xs text-muted-foreground select-all">{dashboardUrl}</span>
+                                    </span>
+                                    <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground" />
+                                </div>
+                                )}
                             </SheetGroup>
                         )}
                     </>

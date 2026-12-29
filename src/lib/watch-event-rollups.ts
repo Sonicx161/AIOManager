@@ -17,6 +17,12 @@ export function emptyRollups(): EventRollups {
     return { byMonth: {}, daysByAccount: {}, foldedThrough: {} }
 }
 
+// Poison guard: a non-numeric time_watched ('abc') used to fold to NaN minutes and
+// then propagate forever via Math.max(NaN, ...) across devices. Junk/negative/infinite
+// values count as zero; numeric strings keep counting via Number() coercion as before.
+const saneMinutes = (tw: unknown): number => { const n = Number(tw); return Number.isFinite(n) && n > 0 ? n / 60000 : 0 }
+const saneAmount = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0 }
+
 const DAY_MS = 86_400_000
 const DATE_RANGE_MS = 8.64e15
 const DAY_CACHE_MAX = 8192
@@ -111,11 +117,11 @@ function foldEvicted(events: WatchEvent[], rollups: EventRollups): EventRollups 
         let entry = foldedByMonth.get(key)
         if (entry === undefined) {
             const existing = rollups.byMonth[key]
-            entry = existing ? { count: existing.count, minutes: existing.minutes } : { count: 0, minutes: 0 }
+            entry = existing ? { count: saneAmount(existing.count), minutes: saneAmount(existing.minutes) } : { count: 0, minutes: 0 }
             foldedByMonth.set(key, entry)
         }
         entry.count++
-        entry.minutes += (event.time_watched || 0) / 60000
+        entry.minutes += saneMinutes(event.time_watched)
 
         let days = daysByAccount[event.accountId]
         if (!days) {
@@ -129,7 +135,10 @@ function foldEvicted(events: WatchEvent[], rollups: EventRollups): EventRollups 
         }
     }
 
-    const byMonth = { ...rollups.byMonth }
+    const byMonth: Record<string, { count: number; minutes: number }> = {}
+    for (const [key, entry] of Object.entries(rollups.byMonth)) {
+        byMonth[key] = { count: saneAmount(entry?.count), minutes: saneAmount(entry?.minutes) }
+    }
     for (const [key, entry] of foldedByMonth) byMonth[key] = entry
 
     for (const [accountId, ts] of Object.entries(newWatermark)) {
@@ -161,15 +170,21 @@ export function mergeRollups(local: EventRollups, remote: EventRollups): EventRo
         return local
     }
 
-    const byMonth: Record<string, { count: number; minutes: number }> = { ...local.byMonth }
+    // Sanitize both sides before maxing so a poisoned persisted peer self-heals
+    // instead of NaN-ing the month on every device forever.
+    const byMonth: Record<string, { count: number; minutes: number }> = {}
+    for (const [key, entry] of Object.entries(local.byMonth)) {
+        byMonth[key] = { count: saneAmount(entry?.count), minutes: saneAmount(entry?.minutes) }
+    }
     for (const [key, entry] of Object.entries(remote.byMonth)) {
+        const clean = { count: saneAmount(entry?.count), minutes: saneAmount(entry?.minutes) }
         const existing = byMonth[key]
         if (!existing) {
-            byMonth[key] = { ...entry }
+            byMonth[key] = clean
         } else {
             byMonth[key] = {
-                count: Math.max(existing.count, entry.count),
-                minutes: Math.max(existing.minutes, entry.minutes),
+                count: Math.max(existing.count, clean.count),
+                minutes: Math.max(existing.minutes, clean.minutes),
             }
         }
     }

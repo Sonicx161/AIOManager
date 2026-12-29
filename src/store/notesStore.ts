@@ -45,9 +45,14 @@ async function readNoteFromStorage(id: string): Promise<Note | null> {
 }
 
 export function extractTags(content: string): string[] {
-    const matches = content.match(/(?:^|\s)#([a-zA-Z0-9_-]{2,30})/g)
-    if (!matches) return []
-    return [...new Set(matches.map(m => m.trim().slice(1)))]
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const m of content.matchAll(/(?:^|[\s(])#([\p{L}\p{N}\p{M}_-]{2,30})(?![\p{L}\p{N}\p{M}_-])/gu)) {
+        const tag = m[1]
+        const key = tag.toLowerCase()
+        if (!seen.has(key)) { seen.add(key); out.push(tag) }
+    }
+    return out
 }
 
 export function extractWikilinks(content: string): string[] {
@@ -97,17 +102,28 @@ function toMeta(note: Note): NoteMeta {
     }
 }
 
+const EPOCH_ISO = '1970-01-01T00:00:00.000Z'
+
+function validDate(v: unknown): string | null {
+    return typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null
+}
+
+function strArr(v: unknown): string[] | null {
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null
+}
+
 function sanitizeNote(raw: Record<string, unknown>): Note {
     const content = String(raw.content || '').slice(0, MAX_NOTE_CONTENT)
+    const updatedAt = validDate(raw.updatedAt) ?? EPOCH_ISO
     return {
         id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
-        title: String(raw.title || 'Untitled').slice(0, MAX_NOTE_TITLE),
+        title: (String(raw.title || 'Untitled').trim() || 'Untitled').slice(0, MAX_NOTE_TITLE),
         content,
-        createdAt: (raw.createdAt as string) || new Date().toISOString(),
-        updatedAt: (raw.updatedAt as string) || new Date().toISOString(),
+        createdAt: validDate(raw.createdAt) ?? validDate(raw.updatedAt) ?? EPOCH_ISO,
+        updatedAt,
         pinned: Boolean(raw.pinned),
-        tags: raw.tags && Array.isArray(raw.tags) ? raw.tags : extractTags(content),
-        wikilinks: raw.wikilinks && Array.isArray(raw.wikilinks) ? raw.wikilinks : extractWikilinks(content),
+        tags: strArr(raw.tags) ?? extractTags(content),
+        wikilinks: strArr(raw.wikilinks) ?? extractWikilinks(content),
     }
 }
 
@@ -154,10 +170,10 @@ async function migrateFromOldFormat(): Promise<{ metas: NoteMeta[]; notes: Note[
         const content = String(raw.content || '').slice(0, MAX_NOTE_CONTENT)
         const note: Note = {
             id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
-            title: String(raw.title || 'Untitled').slice(0, MAX_NOTE_TITLE),
+            title: (String(raw.title || 'Untitled').trim() || 'Untitled').slice(0, MAX_NOTE_TITLE),
             content,
-            createdAt: raw.createdAt || new Date().toISOString(),
-            updatedAt: raw.updatedAt || new Date().toISOString(),
+            createdAt: validDate(raw.createdAt) ?? validDate(raw.updatedAt) ?? EPOCH_ISO,
+            updatedAt: validDate(raw.updatedAt) ?? EPOCH_ISO,
             pinned: Boolean(raw.pinned),
             tags: extractTags(content),
             wikilinks: extractWikilinks(content),
@@ -287,6 +303,61 @@ async function flushPendingPersist(ownership?: SyncOwnership) {
     await persistIndex(pending.notes, ownership)
 }
 
+// a debounced persist scheduled before a delete must never resurrect
+// the deleted note. Drop the pending write when it is for the deleted note;
+// when it is for another note, keep that write but strip the deleted id from
+// its index snapshot so the deleted note stays deleted.
+function cancelPendingPersistFor(id: string) {
+    if (!pendingPersist) return
+    if (pendingPersist.note.id === id) {
+        if (persistTimer) {
+            clearTimeout(persistTimer)
+            persistTimer = null
+        }
+        pendingPersist = null
+    } else {
+        pendingPersist = { ...pendingPersist, notes: pendingPersist.notes.filter(n => n.id !== id) }
+    }
+}
+
+function cancelPendingPersist() {
+    if (persistTimer) {
+        clearTimeout(persistTimer)
+        persistTimer = null
+    }
+    pendingPersist = null
+}
+
+// rewrite [[old]] / [[old|alias]] (alias preserved) to the new title.
+// Title-part matching is case-insensitive, exact otherwise; titles may contain
+// regex metacharacters, so scan wikilinks manually instead of using RegExp.
+function rewriteWikilinkTitle(content: string, oldLower: string, newTitle: string): string {
+    let out = ''
+    let i = 0
+    while (i < content.length) {
+        const open = content.indexOf('[[', i)
+        if (open < 0) { out += content.slice(i); break }
+        const close = content.indexOf(']]', open + 2)
+        if (close < 0) { out += content.slice(i); break }
+        const inner = content.slice(open + 2, close)
+        if (inner.indexOf(']') >= 0) {
+            out += content.slice(i, open + 2)
+            i = open + 2
+            continue
+        }
+        const pipe = inner.indexOf('|')
+        const titlePart = pipe >= 0 ? inner.slice(0, pipe) : inner
+        out += content.slice(i, open)
+        if (titlePart.toLowerCase() === oldLower) {
+            out += '[[' + newTitle + (pipe >= 0 ? inner.slice(pipe) : '') + ']]'
+        } else {
+            out += content.slice(open, close + 2)
+        }
+        i = close + 2
+    }
+    return out
+}
+
 function schedulePersist(note: Note, notes: NoteMeta[]) {
     pendingPersist = { note, notes }
     if (persistTimer) clearTimeout(persistTimer)
@@ -327,7 +398,14 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
                 metas = migrated.metas
             } else {
                 const stored = await localforage.getItem<NoteMeta[]>(NOTES_INDEX_KEY)
-                metas = stored && Array.isArray(stored) ? stored : []
+                // Self-heal an already-poisoned index: route stored metas through
+                // the same boundary sanitization as imports so junk tags/dates
+                // from before the fix cannot keep crashing the Notes page.
+                metas = stored && Array.isArray(stored)
+                    ? stored
+                        .filter((m): m is NoteMeta => !!m && typeof m === 'object')
+                        .map(m => toMeta(sanitizeNote(m as unknown as Record<string, unknown>)))
+                    : []
             }
             if (bootEpoch !== cacheEpoch) return
             set({ notes: metas })
@@ -352,8 +430,11 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
             const storedTrash = await localforage.getItem<Note[]>(NOTES_TRASH_KEY)
             if (bootEpoch !== cacheEpoch) return
             if (storedTrash && Array.isArray(storedTrash)) {
+                const healed = storedTrash
+                    .filter((n): n is Note => !!n && typeof n === 'object')
+                    .map(n => sanitizeNote(n as unknown as Record<string, unknown>))
                 const now = Date.now()
-                const pruned = storedTrash.filter(n => now - new Date(n.updatedAt).getTime() < TRASH_TTL)
+                const pruned = healed.filter(n => now - new Date(n.updatedAt).getTime() < TRASH_TTL)
                 set({ trash: pruned })
                 if (pruned.length !== storedTrash.length) await persistTrash(pruned)
             }
@@ -429,7 +510,46 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
         }
 
         const meta = toMeta(updated)
-        const notes = get().notes.map(n => n.id === id ? meta : n)
+        let notes = get().notes.map(n => n.id === id ? meta : n)
+
+        // title is the wikilink identity, so a rename must rewrite
+        // [[oldTitle]] (and [[oldTitle|alias]], preserving the alias) in every
+        // other note - but only when the old title uniquely identified this
+        // note (case-insensitive). With a duplicate title the links are
+        // ambiguous and are left untouched.
+        if (data.title !== undefined) {
+            const oldTitle = current.title.trim()
+            const newTitle = updated.title.trim()
+            if (newTitle && oldTitle && newTitle !== oldTitle) {
+                const oldLower = oldTitle.toLowerCase()
+                const holders = get().notes.filter(n => n.title.trim().toLowerCase() === oldLower)
+                if (holders.length === 1 && holders[0].id === id) {
+                    for (const otherMeta of get().notes) {
+                        if (otherMeta.id === id) continue
+                        const linked = otherMeta.wikilinks.some(w => {
+                            const pipe = w.indexOf('|')
+                            return (pipe >= 0 ? w.slice(0, pipe) : w).toLowerCase() === oldLower
+                        })
+                        if (!linked) continue
+                        const wasCached = cacheGet(otherMeta.id)
+                        const full = wasCached ?? await readNoteFromStorage(otherMeta.id)
+                        if (!full) continue
+                        const rewritten = rewriteWikilinkTitle(full.content, oldLower, newTitle)
+                        if (rewritten === full.content) continue
+                        const rewrittenNote: Note = {
+                            ...full,
+                            content: rewritten,
+                            wikilinks: extractWikilinks(rewritten),
+                            updatedAt: new Date().toISOString(),
+                        }
+                        await persistNote(rewrittenNote)
+                        if (wasCached) cachePut(rewrittenNote)
+                        notes = notes.map(n => n.id === otherMeta.id ? toMeta(rewrittenNote) : n)
+                    }
+                }
+            }
+        }
+
         cachePut(updated)
         set({ notes, activeNote: updated })
         schedulePersist(updated, notes)
@@ -437,6 +557,9 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     },
 
     deleteNote: async (id) => {
+        // retire any debounced persist for this note before our writes,
+        // so the stale timer cannot resurrect it in storage afterwards.
+        cancelPendingPersistFor(id)
         // Scope the trailing invalidation to this operation's epoch: the deletes
         // below span awaits, and a stale one must not evict the next session's
         // live entry.
@@ -480,6 +603,9 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     },
 
     trashAllNotes: async () => {
+        // retire any pending debounced persist so it cannot resurrect
+        // trashed notes in storage after this operation's writes.
+        cancelPendingPersist()
         const notes = get().notes
         if (notes.length === 0) return
         // Same epoch scoping as deleteNote: the removals below span awaits.

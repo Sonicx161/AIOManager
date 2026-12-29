@@ -236,7 +236,11 @@ export function createSessionHub(environment: SessionHubEnvironment = {}): Sessi
     return {
         subscribeResource(key, factory) {
             ensureWorkspaceReset()
-            let entry = entries.get(key) as ResourceEntry | undefined
+            const existing = entries.get(key)
+            if (existing && existing.kind !== 'resource') {
+                throw new TypeError(`Session hub key "${key}" already has a ${existing.kind} transport`)
+            }
+            let entry = existing as ResourceEntry | undefined
             if (!entry) {
                 entry = { kind: 'resource', key, subscribers: new Map() }
                 entries.set(key, entry)
@@ -245,7 +249,15 @@ export function createSessionHub(environment: SessionHubEnvironment = {}): Sessi
             entry.subscribers.set(id, { factory })
             if (!entry.resource) {
                 entry.ownerId = id
-                entry.resource = factory()
+                try {
+                    entry.resource = factory()
+                } catch (error) {
+                    // Roll back fully: no orphan subscriber pinning a dead entry.
+                    entry.subscribers.delete(id)
+                    if (entry.ownerId === id) entry.ownerId = undefined
+                    if (entry.subscribers.size === 0) entries.delete(key)
+                    throw error
+                }
             }
             let active = true
             return () => {
@@ -260,19 +272,36 @@ export function createSessionHub(environment: SessionHubEnvironment = {}): Sessi
                     return
                 }
                 if (current.ownerId !== id) return
-                // The owner left: hand the transport to the next subscriber.
+                // The owner left: hand the transport to the next subscriber. A
+                // successor whose factory throws is dropped, never thrown through
+                // the departing owner's disposer.
                 current.resource?.close()
                 current.resource = undefined
-                const next = current.subscribers.entries().next().value as [number, ResourceSubscriber] | undefined
-                if (!next) return
-                current.ownerId = next[0]
-                current.resource = next[1].factory()
+                current.ownerId = undefined
+                for (const [nextId, nextSubscriber] of [...current.subscribers]) {
+                    if (typeof nextSubscriber.factory !== 'function') {
+                        current.subscribers.delete(nextId)
+                        continue
+                    }
+                    try {
+                        current.resource = nextSubscriber.factory()
+                        current.ownerId = nextId
+                        break
+                    } catch {
+                        current.subscribers.delete(nextId)
+                    }
+                }
+                if (!current.resource) entries.delete(key)
             }
         },
 
         subscribePoll<T>(options: SessionPollOptions<T>) {
             ensureWorkspaceReset()
-            let entry = entries.get(options.key) as PollEntry | undefined
+            const existing = entries.get(options.key)
+            if (existing && existing.kind !== 'poll') {
+                throw new TypeError(`Session hub key "${options.key}" already has a ${existing.kind} transport`)
+            }
+            let entry = existing as PollEntry | undefined
             const first = !entry
             if (!entry) {
                 entry = { kind: 'poll', key: options.key, subscribers: new Map(), idleStreak: 0, failures: 0, retryAfterMs: 0 }
@@ -286,9 +315,20 @@ export function createSessionHub(environment: SessionHubEnvironment = {}): Sessi
                 onSnapshot: options.onSnapshot as PollSubscriber['onSnapshot'],
                 onError: options.onError,
             })
-            if (entry.snapshot) {
-                const snapshot = entry.snapshot
-                options.onSnapshot?.(snapshot.value as T, snapshot.at)
+            try {
+                if (entry.snapshot) {
+                    const snapshot = entry.snapshot
+                    options.onSnapshot?.(snapshot.value as T, snapshot.at)
+                }
+            } catch (error) {
+                // Roll back fully: the caller never received a disposer for this
+                // subscriber, so it must not strand the poll entry.
+                entry.subscribers.delete(id)
+                if (entry.subscribers.size === 0) {
+                    stopPoll(entry)
+                    entries.delete(options.key)
+                }
+                throw error
             }
             if (first) schedule(entry, 0)
             let active = true

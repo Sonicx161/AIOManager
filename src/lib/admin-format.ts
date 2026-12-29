@@ -7,12 +7,12 @@
  */
 
 export function formatCount(n: number | null | undefined): string {
-    if (n === null || n === undefined || Number.isNaN(n)) return '0'
+    if (n === null || n === undefined || !Number.isFinite(n)) return '0'
     return Number(n).toLocaleString('en-US')
 }
 
 export function formatBytes(n: number | null | undefined): string {
-    if (n === null || n === undefined || Number.isNaN(n)) return 'unknown'
+    if (n === null || n === undefined || !Number.isFinite(n) || n < 0) return 'unknown'
     if (n < 1024) return `${Math.round(n)} B`
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
     if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
@@ -20,7 +20,7 @@ export function formatBytes(n: number | null | undefined): string {
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
-    if (ms === null || ms === undefined || Number.isNaN(ms)) return 'unknown'
+    if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return 'unknown'
     if (ms < 1000) return `${Math.round(ms)} ms`
     if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`
     let m = Math.floor(ms / 60_000)
@@ -33,7 +33,7 @@ export function formatDurationMs(ms: number | null | undefined): string {
 export function relTime(value: number | string | null | undefined): string {
     if (value === null || value === undefined || value === '') return 'never'
     const t = typeof value === 'number' ? value : Date.parse(value)
-    if (Number.isNaN(t)) return 'unknown'
+    if (!Number.isFinite(t)) return 'unknown'
     const seconds = Math.floor((Date.now() - t) / 1000)
     if (seconds < 0) {
         const s = -seconds
@@ -88,7 +88,7 @@ export function formatMonth(month: string | null | undefined): string {
 
 /** Interval milliseconds into a schedule label; null reads as "not configured". */
 export function formatIntervalMs(ms: number | null | undefined): string {
-    if (ms === null || ms === undefined || ms <= 0) return 'not configured'
+    if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return 'not configured'
     if (ms < 60_000) return `every ${Math.round(ms / 1000)} s`
     if (ms < 3_600_000) {
         const m = Math.round(ms / 60_000)
@@ -99,7 +99,7 @@ export function formatIntervalMs(ms: number | null | undefined): string {
 }
 
 export function formatUptime(sec: number | null | undefined): string {
-    if (sec === null || sec === undefined || Number.isNaN(sec)) return 'unknown'
+    if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return 'unknown'
     const d = Math.floor(sec / 86_400)
     const h = Math.floor((sec % 86_400) / 3600)
     const m = Math.floor((sec % 3600) / 60)

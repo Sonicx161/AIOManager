@@ -64,7 +64,7 @@ function normalizeProvider(raw) {
     return lower
 }
 
-function buildTmdbRequest(pathParts, query, key, keyFormat) {
+export function buildTmdbRequest(pathParts, query, key, keyFormat) {
     const cleanPath = pathParts
         .filter(Boolean)
         .map(encodeURIComponent)
@@ -86,8 +86,8 @@ function buildTmdbRequest(pathParts, query, key, keyFormat) {
         }
     }
     const url = query
-        ? `${TMDB_V3_API_BASE}/${cleanPath}?api_key=${key}&${query}`
-        : `${TMDB_V3_API_BASE}/${cleanPath}?api_key=${key}`
+        ? `${TMDB_V3_API_BASE}/${cleanPath}?api_key=${encodeURIComponent(key)}&${query}`
+        : `${TMDB_V3_API_BASE}/${cleanPath}?api_key=${encodeURIComponent(key)}`
     return {
         url,
         init: {
@@ -271,9 +271,11 @@ export function detailCacheKey(type, parsed) {
     return `detail:${normalizeDetailType(type)}:${parsed.canonical || 'unknown'}`
 }
 
+const YOUTUBE_KEY_RE = /^[A-Za-z0-9_-]{6,20}$/
+
 export function pickOfficialTrailer(videos) {
     if (!Array.isArray(videos)) return null
-    const youtube = videos.filter(v => v && typeof v.key === 'string' && v.key && (!v.site || v.site.toLowerCase() === 'youtube'))
+    const youtube = videos.filter(v => v && typeof v.key === 'string' && YOUTUBE_KEY_RE.test(v.key.trim()) && (!v.site || v.site.toLowerCase() === 'youtube'))
     if (!youtube.length) return null
     const rank = (v) => {
         let score = 0
@@ -283,13 +285,14 @@ export function pickOfficialTrailer(videos) {
         return score
     }
     const best = [...youtube].sort((a, b) => rank(b) - rank(a))[0]
-    return { key: best.key, name: best.name || '', site: best.site || 'YouTube', url: `https://www.youtube.com/watch?v=${encodeURIComponent(best.key)}` }
+    const key = best.key.trim()
+    return { key, name: best.name || '', site: best.site || 'YouTube', url: `https://www.youtube.com/watch?v=${encodeURIComponent(key)}` }
 }
 
 export function extractMdbRatings(mdb) {
     const ratings = Array.isArray(mdb?.ratings) ? mdb.ratings : []
     const find = (sources) => ratings.find(r => sources.includes(String(r?.source || '').toLowerCase()))
-    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null))
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null))
     const lb = find(['letterboxd'])
     const letterboxd = lb ? {
         score: num(lb.value ?? lb.score ?? lb.rating),
@@ -302,7 +305,7 @@ export function extractMdbRatings(mdb) {
     const rt = find(['tomatoes', 'rottentomatoes', 'rotten_tomatoes'])
     const mc = find(['metacritic'])
     return {
-        rottenTomatoes: rt ? (num(rt.value ?? rt.score) ?? (rt.value ?? null)) : null,
+        rottenTomatoes: rt ? num(rt.value ?? rt.score) : null,
         metacritic: mc ? num(mc.value ?? mc.score) : null,
         letterboxd,
     }
@@ -599,7 +602,10 @@ export function traktClientId() {
     return String(process.env.TRAKT_CLIENT_ID || process.env.TRAKT_API_KEY || '').trim() || null
 }
 
-export function registerMetadataProxyRoutes(fastify) {
+export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
+    const fetchTmdbUpstream = (descriptor) => injectedFetchers.fetchTmdbUpstream
+        ? injectedFetchers.fetchTmdbUpstream(descriptor)
+        : fetchUpstream(descriptor)
     metadataCache.startCleanupJob()
     fastify.addHook('onClose', async () => { metadataCache.stopCleanupJob() })
     metadataCache.cleanupPoisonedFindRows().catch(() => {})
@@ -976,18 +982,21 @@ export function registerMetadataProxyRoutes(fastify) {
         const cacheKey = buildCacheKey(provider, pathParts, sortedQuery, keyRecord.key)
 
         const peeked = await metadataCache.peek(cacheKey)
-        if (peeked && !metadataProxyFreshBypass(fresh, classification.kind, peeked.value)) return (peeked.value !== undefined) ? peeked.value : null
+        if (peeked && !metadataProxyFreshBypass(fresh, classification.kind, peeked.value)) {
+            if (isMetadataProxyNotFound(peeked.value)) { reply.status(404); return { error: 'upstream status 404' } }
+            return (peeked.value !== undefined) ? peeked.value : null
+        }
 
         const requestDescriptor = buildTmdbRequest(pathParts, sortedQuery, keyRecord.key, keyRecord.format)
 
         const bypass = fresh ? value => metadataProxyFreshBypass(fresh, classification.kind, value) : null
         const options = classification.kind === 'find'
             ? { ttl: classification.ttl, ttlFromValue: findTtlFromValue, ...(bypass ? { bypass } : {}) }
-            : { ttl: classification.ttl, ...(bypass ? { bypass } : {}) }
+            : { ttl: classification.ttl, staleOnError: (err) => err?.status !== 404, ...(bypass ? { bypass } : {}) }
 
         let result
         try {
-            result = await metadataCache.get(cacheKey, () => fetchUpstream(requestDescriptor), options)
+            result = await metadataCache.get(cacheKey, () => fetchTmdbUpstream(requestDescriptor), options)
         } catch (err) {
             const status = err && err.status ? err.status : 502
             if (status === 404 && NEGATIVE_CACHE_KINDS.has(classification.kind)) {
@@ -1001,6 +1010,7 @@ export function registerMetadataProxyRoutes(fastify) {
             return { error: safeMessage }
         }
 
+        if (result && isMetadataProxyNotFound(result.value)) { reply.status(404); return { error: 'upstream status 404' } }
         return (result && result.value !== undefined) ? result.value : null
     }))
 
@@ -1285,11 +1295,11 @@ export function registerMetadataProxyRoutes(fastify) {
         let url
         if (pathParts[0] === 'i' && pathParts[1]) {
             queryParts.push(`i=${encodeURIComponent(pathParts[1])}`)
-            queryParts.push(`apikey=${keyRecord.key}`)
+            queryParts.push(`apikey=${encodeURIComponent(keyRecord.key)}`)
             url = `${MDBLIST_BASE}/?${queryParts.join('&')}`
         } else {
             const cleanPath = pathParts.map(encodeURIComponent).join('/')
-            queryParts.push(`apikey=${keyRecord.key}`)
+            queryParts.push(`apikey=${encodeURIComponent(keyRecord.key)}`)
             url = `${MDBLIST_BASE}/${cleanPath}?${queryParts.join('&')}`
         }
 
@@ -1361,7 +1371,7 @@ export function registerMetadataProxyRoutes(fastify) {
                 const text = await response.text()
                 if (!response.ok) throw makeUpstreamError('TVDB', response.status)
                 return text
-            })
+            }, AUX_CACHE_TTL_DEFAULT, { id: authUser, password: binding })
             reply.header('Content-Type', 'application/json')
             if (hit) reply.header('X-Cache', 'HIT')
             return value
@@ -1390,7 +1400,7 @@ export function registerMetadataProxyRoutes(fastify) {
         if (pathParts.length === 0) { reply.status(400); return { error: 'Missing path' } }
 
         const cleanPath = pathParts.map(encodeURIComponent).join('/')
-        const url = `${FANART_BASE}/${cleanPath}?api_key=${keyRecord.key}`
+        const url = `${FANART_BASE}/${cleanPath}?api_key=${encodeURIComponent(keyRecord.key)}`
 
         try {
             const { value, hit } = await auxMetadataGet('fanart', JSON.stringify(['fanart', String(authUser), cleanPath, credentialFingerprint(keyRecord.key)]), async () => {
@@ -1403,7 +1413,7 @@ export function registerMetadataProxyRoutes(fastify) {
                 const text = await response.text()
                 if (!response.ok) throw makeUpstreamError('Fanart', response.status)
                 return text
-            })
+            }, AUX_CACHE_TTL_DEFAULT, { id: authUser, password: binding })
             reply.header('Content-Type', 'application/json')
             if (hit) reply.header('X-Cache', 'HIT')
             return value
@@ -1414,7 +1424,7 @@ export function registerMetadataProxyRoutes(fastify) {
         }
     })
 
-    // ── AUDIENCE REVIEWS & COMMENTS AGGREGATOR ENDPOINT ──────────────────────
+    // ── AUDIENCE REVIEWS & COMMENTS GREGATOR ENDPOINT ──────────────────────
     fastify.get('/api/metadata/comments', {
         config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
     }, async (request, reply) => {
@@ -1437,6 +1447,7 @@ export function registerMetadataProxyRoutes(fastify) {
 
         const buildComments = async () => {
             const comments = []
+            let failed = false
             const targetTmdbId = tmdbId || (imdbId && !imdbId.startsWith('tt') ? imdbId : null)
             let tmdbNumericId = targetTmdbId
 
@@ -1445,13 +1456,13 @@ export function registerMetadataProxyRoutes(fastify) {
                     const findReq = buildTmdbRequest(['find', imdbId], 'external_source=imdb_id', tmdbKeyRecord.key, tmdbKeyRecord.format)
                     const findResult = await metadataCache.get(
                         buildCacheKey('tmdb', ['find', imdbId], 'external_source=imdb_id', tmdbCredential),
-                        () => fetchUpstream(findReq),
+                        () => fetchTmdbUpstream(findReq),
                         { ttl: DEFAULT_TTL_FIND_MS, ttlFromValue: findTtlFromValue }
                     )
                     const findData = findResult.value
                     const found = (findData.movie_results && findData.movie_results[0]) || (findData.tv_results && findData.tv_results[0])
                     if (found) tmdbNumericId = found.id
-                } catch (err) {}
+                } catch (err) { failed = true }
             }
 
             if (tmdbNumericId && tmdbKeyRecord) {
@@ -1460,7 +1471,7 @@ export function registerMetadataProxyRoutes(fastify) {
                     const reviewsReq = buildTmdbRequest([tmdbType, String(tmdbNumericId), 'reviews'], '', tmdbKeyRecord.key, tmdbKeyRecord.format)
                     const reviewsResult = await metadataCache.get(
                         buildCacheKey('tmdb', [tmdbType, String(tmdbNumericId), 'reviews'], '', tmdbCredential),
-                        () => fetchUpstream(reviewsReq),
+                        () => fetchTmdbUpstream(reviewsReq),
                         { ttl: DEFAULT_TTL_DETAILS_MS }
                     )
                     const tmdbData = reviewsResult.value
@@ -1483,9 +1494,10 @@ export function registerMetadataProxyRoutes(fastify) {
                             }
                         }
                     }
-                } catch (err) {}
+                } catch (err) { failed = true }
             }
 
+            if (failed && comments.length === 0) throw new Error('comments upstream failed')
             return comments
         }
 

@@ -603,7 +603,7 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
         const ids = target.syncAccountIds
         // Tri-state: an explicit [] means "sync to NO accounts" (routed to the '__none__' branch
         // below); null/undefined means "no explicit targeting" = ALL accounts. Do NOT change this
-        // to a `length > 0` check — that would silently convert "sync to nobody" into "sync to everyone".
+        // to a `length > 0` check - that would silently convert "sync to nobody" into "sync to everyone".
         return Array.isArray(ids) ? ids : null
       }
 
@@ -872,6 +872,7 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
   },
 
   bulkUpdateSavedAddons: async (ids, updates) => {
+    const { tagsRemove: _tagsRemove, tags: _tags, ...rest } = updates
     const { library } = get()
     const updatedLibrary = { ...library }
 
@@ -879,23 +880,38 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     ids.forEach((id) => {
       const addon = updatedLibrary[id]
       if (addon) {
-        let newTags = addon.tags
-        const existingTags = new Set(addon.tags)
+        // stored tags are kept in canonical form (normalizeTagName,
+        // empties dropped, deduped by normalized identity) so bulk add/remove
+        // can never create duplicate case/whitespace tag identities, and
+        // legacy raw-stored tags stay removable via their normalized form.
+        const existingTags = new Set<string>()
+        for (const t of Array.isArray(addon.tags) ? addon.tags : []) {
+          if (typeof t !== 'string') continue
+          const normalized = normalizeTagName(t)
+          if (normalized) existingTags.add(normalized)
+        }
 
         if (updates.tags) {
-          updates.tags.forEach((t) => existingTags.add(t))
+          for (const t of updates.tags as unknown[]) {
+            if (typeof t !== 'string') continue
+            const normalized = normalizeTagName(t)
+            if (normalized) existingTags.add(normalized)
+          }
         }
 
         if ('tagsRemove' in updates && (updates as Record<string, unknown>).tagsRemove) {
-          const tagsToRemove = new Set((updates as Record<string, unknown>).tagsRemove as string[])
-          tagsToRemove.forEach(t => existingTags.delete(t as string))
+          const rawRemove = (updates as Record<string, unknown>).tagsRemove as unknown[]
+          for (const t of Array.isArray(rawRemove) ? rawRemove : []) {
+            if (typeof t !== 'string') continue
+            existingTags.delete(normalizeTagName(t))
+          }
         }
 
-        newTags = Array.from(existingTags)
+        const newTags = Array.from(existingTags)
 
         updatedLibrary[id] = {
           ...addon,
-          ...updates,
+          ...rest,
           tags: newTags,
           updatedAt: new Date(),
         }
@@ -921,7 +937,11 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
   getAllTags: () => {
     const seen = new Map<string, string>()
     Object.values(get().library).forEach((savedAddon) => {
-      savedAddon.tags.forEach((tag) => {
+      // (defense in depth): a poisoned legacy entry with non-string
+      // tags must not crash every library render.
+      const tags = Array.isArray(savedAddon.tags) ? savedAddon.tags : []
+      tags.forEach((tag) => {
+        if (typeof tag !== 'string') return
         const key = tag.toLowerCase().trim()
         if (key && !seen.has(key)) seen.set(key, tag)
       })
@@ -941,10 +961,15 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     let hasChanges = false
 
     for (const savedAddon of Object.values(library)) {
-      const tags = [...savedAddon.tags]
-      const tagIndex = tags.findIndex((t) => normalizeTagName(t) === normalizedOld)
-      if (tagIndex >= 0) {
-        tags[tagIndex] = normalizedNew
+      const mapped = savedAddon.tags.map((t) => (normalizeTagName(t) === normalizedOld ? normalizedNew : t))
+      const seen = new Set<string>()
+      const tags = mapped.filter((t) => {
+        const key = normalizeTagName(t)
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      if (tags.join('\0') !== savedAddon.tags.join('\0')) {
         library[savedAddon.id] = { ...savedAddon, tags, updatedAt: new Date() }
         hasChanges = true
       }
@@ -1119,6 +1144,11 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
       const currentLibrary: Record<string, SavedAddon> = merge ? { ...get().library } : {}
 
       for (const item of savedAddons) {
+        // one null/non-object entry must never abort the whole import.
+        if (!item || typeof item !== 'object') {
+          if (import.meta.env.DEV) console.warn('Skipping invalid library import entry (not an object):', item)
+          continue
+        }
         const newItem = item as Record<string, unknown>
         if (!newItem.id || !newItem.installUrl) {
           if (import.meta.env.DEV) console.warn('Skipping invalid item (Missing ID or URL):', newItem)
@@ -1207,7 +1237,16 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
           createdAt: newItem.createdAt ? new Date(newItem.createdAt as string | number) : new Date(),
           updatedAt: new Date(),
           ...(lastUsed && !Number.isNaN(lastUsed.getTime()) && { lastUsed }),
-          tags: Array.isArray(newItem.tags) ? newItem.tags : [],
+          // strings only -> normalizeTagName -> drop empties -> dedupe
+          // (first-seen order), same canonical form as create/update.
+          tags: Array.isArray(newItem.tags)
+            ? [...new Set(
+              (newItem.tags as unknown[])
+                .filter((t): t is string => typeof t === 'string')
+                .map(normalizeTagName)
+                .filter(Boolean)
+            )]
+            : [],
           profileId: newItem.profileId as string | undefined,
           ...(typeof newItem.sortOrder === 'number' && { sortOrder: newItem.sortOrder }),
           ...(metadata && { metadata }),

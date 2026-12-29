@@ -1,4 +1,4 @@
-import { readApiErrorMessage } from '@/api/error-message'
+import { captureProviderFence, providerErrorFor, throwIfAiomanagerSessionExpired } from '@/api/hydra-providers'
 import { resilientFetch } from '@/lib/api-resilience'
 import { useSyncStore, getSyncApiPath } from '@/store/syncStore'
 import { useAuthStore } from '@/store/authStore'
@@ -48,6 +48,7 @@ export async function triggerReconciliation(
     const addonPrimary = connections && !sanitizedConnections?.some(c => c.id === primaryConnectionId)
         ? sanitizedConnections?.find(c => c.enabled)?.id
         : primaryConnectionId
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/sync/${accountId}`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -55,7 +56,7 @@ export async function triggerReconciliation(
         timeout: 30000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
     return res.json()
 }
@@ -133,6 +134,7 @@ async function reRegisterCredentialAndRefetchToken(
         // sign-in-era copy and must not be overwritten.
         await storeConnectionCredential(accountId, connectionId, bundle, connection.platform, connection.generation, { createOnly: true })
         const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+        const fence = captureProviderFence(base, accountId)
         const res = await resilientFetch(`${base}/providers/connections/${connectionId}/token`, {
             method: 'POST',
             headers: await getAuthHeaders(),
@@ -140,7 +142,12 @@ async function reRegisterCredentialAndRefetchToken(
             timeout: 10000,
         })
         assertTokenNotRedirected(res)
-        if (!res.ok) return null
+        if (!res.ok) {
+            // Classify an AIOManager session expiry under the pre-dispatch fence
+            // (sets needsReauth in place); every other failure keeps the null heal outcome.
+            await providerErrorFor(res, fence)
+            return null
+        }
         return res.json()
     } catch (error) {
         if (error instanceof Error && error.message === TOKEN_REDIRECT_MESSAGE) throw error
@@ -182,6 +189,7 @@ async function fetchConnectionTokenUnshared(
         ? options.rejectedTokenHash
         : undefined
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/connections/${connectionId}/token`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -189,13 +197,19 @@ async function fetchConnectionTokenUnshared(
         timeout: 10000,
     })
     assertTokenNotRedirected(res)
+    try {
+        await throwIfAiomanagerSessionExpired(res, fence)
+    } catch (err) {
+        const authErr = err as Error & { isAuthError?: boolean }
+        authErr.isAuthError = true
+        throw err
+    }
     if (res.status === 404) {
         const healed = await reRegisterCredentialAndRefetchToken(accountId, connectionId, baseUrl, rejectedTokenHash)
         if (healed) return healed
     }
     if (!res.ok) {
-        const err = new Error(res.status === 401 ? 'Session expired, re-authenticate this connection' : `Token fetch failed (${res.status})`)
-        ;(err as { isAuthError?: boolean }).isAuthError = res.status === 401
+        const err = Object.assign(new Error(res.status === 401 ? 'Session expired, re-authenticate this connection' : `Token fetch failed (${res.status})`), { isAuthError: res.status === 401 })
         throw err
     }
     return res.json()
@@ -206,6 +220,7 @@ export async function setConnectionProfile(
     profileId: string,
 ): Promise<void> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/connections/${connectionId}/profile`, {
         method: 'POST',
         headers: await getAuthHeaders(),
@@ -213,19 +228,28 @@ export async function setConnectionProfile(
         timeout: 15000,
     })
     if (!res.ok) {
-        throw new Error(await readApiErrorMessage(res))
+        throw await providerErrorFor(res, fence)
     }
 }
 
 export async function getConnectionStates(accountId: string): Promise<Record<string, ConnectionState>> {
     const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
     const res = await resilientFetch(`${base}/providers/status/${accountId}`, {
         headers: await getAuthHeaders(),
         timeout: 10000,
     })
+    try {
+        await throwIfAiomanagerSessionExpired(res, fence)
+    } catch (err) {
+        const authErr = err as Error & { isAuthError?: boolean }
+        authErr.isAuthError = true
+        throw err
+    }
     if (res.status === 401) {
         const err = new Error('Session expired')
-        ;(err as { isAuthError?: boolean }).isAuthError = true
+        const authErr = err as Error & { isAuthError?: boolean }
+        authErr.isAuthError = true
         throw err
     }
     if (!res.ok) return {}

@@ -26,7 +26,8 @@ import localforage from 'localforage'
 import { loadAccounts, setAccountStorageCorruptRead } from '@/lib/account-storage'
 import { triggerSync } from '@/lib/sync-trigger'
 import { toast } from '@/hooks/use-toast'
-import { applySyncedSettings } from '@/lib/synced-settings'
+import { applySyncedSettings, removeSyncedSettingsStorageKeys, snapshotSyncedSettingsPresence } from '@/lib/synced-settings'
+import { stripWebhookCredentials } from '@/lib/webhook-redaction'
 import {
     getEncryptionKey,
     sanitizeAddonManifest,
@@ -52,6 +53,7 @@ async function getStore(): Promise<StoreRef> {
     const { useAccountStore } = await import('../accountStore')
     return useAccountStore
 }
+
 
 // Decide whether the stored authKey ciphertext can be kept byte for byte during
 // a no-change import instead of re-encrypting. authKey is a legacy mirror:
@@ -285,7 +287,7 @@ export function shapeExportAddon(    addon: AddonDescriptor,
         catalogOverrides: exportAddon.catalogOverrides,
         syncToLibrary: exportAddon.syncToLibrary,
         note: exportAddon.note,
-        // Destination policy must survive export/import and the cloud-sync blob —
+        // Destination policy must survive export/import and the cloud-sync blob -
         // without this the policy silently dies on every sync push (design §4.5.13).
         destinations: exportAddon.destinations,
     }
@@ -448,7 +450,7 @@ async function buildExportData(
             emoji: acc.emoji,
             avatar: exportAvatar(acc),
             note: acc.note,
-            profiles: acc.profiles,
+            profiles: includeCredentialsValue ? acc.profiles : stripWebhookCredentials(acc.profiles),
             activeProfileId: acc.activeProfileId,
             deletedAddons: acc.deletedAddons,
             restoredAddons: acc.restoredAddons,
@@ -563,17 +565,28 @@ async function buildExportData(
             accountStates: useAddonStore.getState().accountStates,
         } : {}),
         ...(wants('failover') ? {
-            failover: {
-                rules: (await import('@/store/failoverStore')).useFailoverStore.getState().rules,
-                webhook: (await import('@/store/failoverStore')).useFailoverStore.getState().webhook
-            },
+            failover: await (async () => {
+                const failoverState = (await import('@/store/failoverStore')).useFailoverStore.getState()
+                return {
+                    // Credential-stripped exports carry no webhook URLs; the
+                    // global webhook keeps its metadata with an emptied url.
+                    rules: includeCredentialsValue
+                        ? failoverState.rules
+                        : stripWebhookCredentials(failoverState.rules),
+                    webhook: includeCredentialsValue
+                        ? failoverState.webhook
+                        : { ...failoverState.webhook, url: '' }
+                }
+            })(),
         } : {}),
         ...(wants('settings') ? {
             settings: readSyncedSettings(),
             changelog: store.getState().changelog.slice(0, 100),
         } : {}),
         ...(useVaultStore ? {
-            vault: useVaultStore.getState().keys,
+            // Credential-stripped exports omit vault key values entirely;
+            // tombstones still ride so deletion markers converge.
+            ...(includeCredentialsValue ? { vault: useVaultStore.getState().keys } : {}),
             vaultTombstones: useVaultStore.getState().tombstones,
         } : {}),
         ...(useWatchEventStore ? {
@@ -644,7 +657,9 @@ async function liftImportedAccountTombstones(ids: string[]) {
 // An incoming record from a locked exporter carries no account-level secrets, so the
 // importing device's working key wins exactly as before; an incoming secret still
 // overrides. The exporter drops what it cannot unlock, so a still-sealed string can
-// never arrive here posing as plaintext.
+// never arrive here posing as plaintext. An incoming empty string is a genuinely
+// cleared credential and wins for both fields; only `undefined` (locked exporter)
+// falls back.
 export function resolveMergedAccountSecrets(
     incomingKey: string | undefined,
     incomingPassword: string | undefined,
@@ -652,7 +667,7 @@ export function resolveMergedAccountSecrets(
     localPassword: string | undefined,
 ): { authKey: string | null | undefined; password: string | undefined } {
     return {
-        authKey: incomingKey || localKey,
+        authKey: incomingKey !== undefined ? incomingKey : localKey,
         password: incomingPassword !== undefined ? incomingPassword : localPassword,
     }
 }
@@ -723,9 +738,31 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             || (!!data.deletedWatchEvents && typeof data.deletedWatchEvents === 'object' && Object.keys(data.deletedWatchEvents).length > 0)
         const willImportVault = Array.isArray(data.vault) || Array.isArray(data.vaultTombstones)
         const willImportNotes = Array.isArray(data.notes) && (data.notes as unknown[]).length > 0
+        // Deletion stores ride outside zustand state (localforage keys the
+        // failover/profile imports read and write). Snapshot them so a failed
+        // import rolls them back too, not just the in-memory slices.
+        type DeletedSnapshot = { present: true; value: string[] } | { present: false }
+        const readDeletedSnapshot = async (key: string): Promise<DeletedSnapshot> => {
+            const value = await localforage.getItem<string[]>(key)
+            return value === null || value === undefined ? { present: false } : { present: true, value }
+        }
+        const willImportProfiles = data.profiles !== undefined || data['stremio-manager:profiles'] !== undefined
+        let preDeletedRuleIds: DeletedSnapshot
+        let preDeletedProfileIds: DeletedSnapshot
+        try {
+            preDeletedRuleIds = await readDeletedSnapshot('aioman:failover-deleted')
+            preDeletedProfileIds = await readDeletedSnapshot('aioman:deleted-profiles')
+        } catch {
+            // A failed snapshot read is not a confirmed absent key: aborting
+            // before any mutation keeps rollback from erasing deletion history.
+            throw new Error('Import was not applied: local deletion history could not be read for a safe rollback snapshot.')
+        }
         const preImport = {
             accounts: willImportAccounts ? store.getState().accounts : null,
-            membership: willImportAccounts ? mergeAccountMembership(store.getState()) : null,
+            // Membership is snapshotted unconditionally: a deletion-only
+            // payload (markers without an accounts array) still merges and
+            // persists membership, so its rollback needs the snapshot too.
+            membership: mergeAccountMembership(store.getState()),
             changelog: willImportAccounts ? store.getState().changelog : null,
             addonLibrary: useAddonStore.getState().library,
             addonAccountStates: useAddonStore.getState().accountStates,
@@ -740,24 +777,29 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             notesIndex: willImportNotes ? useNotesStore.getState().notes : null,
             notesTrash: willImportNotes ? useNotesStore.getState().trash : null,
             settings: readSyncedSettings(),
+            settingsPresence: snapshotSyncedSettingsPresence(),
+            deletedRuleIds: preDeletedRuleIds,
+            deletedProfileIds: preDeletedProfileIds,
         }
         // Restore memory first, then re-persist under the same ownership fence.
         restorePreImport = async () => {
             if (preImport.accounts !== null) store.setState({ accounts: reuseUnchanged(store.getState().accounts, preImport.accounts), ...preImport.membership, changelog: preImport.changelog ?? undefined })
+            else if (preImport.membership !== null) store.setState({ ...preImport.membership })
             useAddonStore.setState({ library: preImport.addonLibrary, accountStates: preImport.addonAccountStates })
             useFailoverStore.setState({ rules: preImport.failoverRules, webhook: preImport.failoverWebhook })
             useProfileStore.setState({ profiles: preImport.profiles })
             if (preImport.vaultKeys !== null) useVaultStore.setState({ keys: preImport.vaultKeys ?? undefined, tombstones: preImport.vaultTombstones ?? undefined })
             if (preImport.watchEvents !== null) useWatchEventStore.setState({ events: preImport.watchEvents ?? undefined, snapshot: preImport.watchSnapshot ?? undefined, deletedEventKeys: preImport.watchDeleted ?? undefined })
             if (preImport.notesIndex !== null) useNotesStore.setState({ notes: preImport.notesIndex ?? undefined, trash: preImport.notesTrash ?? undefined })
-            applySyncedSettings(preImport.settings, true)
+            applySyncedSettings(preImport.settings, true, { replaceCustomThemes: true })
+            removeSyncedSettingsStorageKeys(Object.entries(preImport.settingsPresence).filter(([, present]) => !present).map(([key]) => key))
             await (async () => {
                 try {
                     const { default: localforage } = await import('localforage')
                     const notesModule = await import('@/store/notesStore')
                     own.assert()
                     const results = await Promise.allSettled([
-                        preImport.accounts !== null && preImport.membership !== null ? persistAccountMembership(preImport.accounts, preImport.membership, own) : Promise.resolve(),
+                        preImport.membership !== null ? persistAccountMembership(preImport.accounts ?? store.getState().accounts, preImport.membership, own) : Promise.resolve(),
                         // Roll back through the chunked library storage: a raw
                         // legacy write would be ignored by the v2 index.
                         (async () => { const { saveAddonLibrary } = await import('@/lib/addon-storage'); await saveAddonLibrary(useAddonStore.getState().library) })(),
@@ -773,6 +815,10 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                         preImport.changelog !== null ? localforage.setItem(CHANGELOG_KEY, store.getState().changelog) : Promise.resolve(),
                         preImport.notesIndex !== null ? localforage.setItem(notesModule.NOTES_INDEX_KEY, useNotesStore.getState().notes) : Promise.resolve(),
                         preImport.notesTrash !== null ? localforage.setItem(notesModule.NOTES_TRASH_KEY, useNotesStore.getState().trash) : Promise.resolve(),
+                        preImport.deletedRuleIds.present ? localforage.setItem('aioman:failover-deleted', preImport.deletedRuleIds.value) : localforage.removeItem('aioman:failover-deleted'),
+                        willImportProfiles
+                            ? (preImport.deletedProfileIds.present ? localforage.setItem('aioman:deleted-profiles', preImport.deletedProfileIds.value) : localforage.removeItem('aioman:deleted-profiles'))
+                            : Promise.resolve(),
                         (async () => {
                             const { useAuthStore } = await import('@/store/authStore')
                             const { encrypt } = await import('@/lib/crypto')
@@ -780,13 +826,22 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                             if (!key) return
                             // Capture rollback ciphertexts before awaiting writes; fence every subsequent dispatch.
                             const vaultCiphertext = await encrypt(JSON.stringify(useVaultStore.getState().keys), key)
-                            const webhookCiphertext = await encrypt(JSON.stringify(useFailoverStore.getState().webhook), key)
+                            // Same codec failoverStore persists with: a config
+                            // object whose url field alone is encrypted, never
+                            // an encrypted whole-object string (initialize()
+                            // reads an object back and decrypts only the url).
+                            const currentWebhook = useFailoverStore.getState().webhook
+                            let webhookToStore = currentWebhook
+                            if (currentWebhook.url) {
+                                const encryptedUrl = await encrypt(currentWebhook.url, key)
+                                webhookToStore = { ...currentWebhook, url: encryptedUrl, isEncrypted: true }
+                            }
                             own.assert()
                             await localforage.setItem('aioman:key-vault', vaultCiphertext)
                             own.assert()
                             await localforage.setItem('aioman:key-vault:tombstones', useVaultStore.getState().tombstones)
                             own.assert()
-                            await localforage.setItem('aioman:failover-rules:webhook', webhookCiphertext)
+                            await localforage.setItem('aioman:failover-rules:webhook', webhookToStore)
                         })(),
                     ])
                     const failed = results.filter(r => r.status === 'rejected').length
@@ -1151,7 +1206,11 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
                         else {
                             const byId = new Map(localProfiles.map(p => [p.id, p]))
                             for (const p of incomingProfiles) {
-                                if (!byId.has(p.id)) byId.set(p.id, p)
+                                // An explicit restore is authoritative: the backup's
+                                // sub-profile replaces the local object for the same
+                                // id. Other flows keep local-first convergence.
+                                if (accountList === 'restore' && ra.profiles !== undefined) byId.set(p.id, p)
+                                else if (!byId.has(p.id)) byId.set(p.id, p)
                             }
                             merged = Array.from(byId.values())
                         }
@@ -1350,6 +1409,16 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             }
             finalAccounts = ordered
         }
+
+        // repair dangling activeProfileId at the merge boundary. After
+        // merging, the active id must be undefined or present in profiles[];
+        // a ghost id (deleted on the sending device / hand-edited backup)
+        // would otherwise make switchProfile drop the current collection.
+        finalAccounts = finalAccounts.map(acc => (
+            acc.activeProfileId && !(acc.profiles || []).some(p => p.id === acc.activeProfileId)
+                ? { ...acc, activeProfileId: undefined }
+                : acc
+        ))
 
         if (finalAccounts.length > 0) {
             const diskData = await loadAccounts(localforage)

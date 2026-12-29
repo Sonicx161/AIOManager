@@ -45,15 +45,28 @@ export function mergeCustomThemes(incoming: unknown[], existing: unknown[]): Cus
     for (const ct of incoming) {
         if (!ct || typeof ct !== 'object') continue
         const candidate = ct as Record<string, unknown>
-        if (typeof candidate.id !== 'string' || typeof candidate.label !== 'string') continue
+        // Same bar as the file-import validator (ThemeSection.validatePayload):
+        // this merge is the ingress for synced settings, so NaN/Infinity (which
+        // slip past `<`/`>` range checks), empty id/label, out-of-range
+        // saturation, and palette-less themes must be rejected here:
+        // a palette-less theme otherwise crashes themeVariables at apply time.
+        if (typeof candidate.id !== 'string' || candidate.id.trim() === '') continue
+        if (typeof candidate.label !== 'string' || candidate.label.trim() === '') continue
         if (!VALID_BASES.includes(candidate.base as string)) continue
-        if (typeof candidate.hue !== 'number' || candidate.hue < 0 || candidate.hue > 360) continue
-        if (typeof candidate.saturation !== 'number') continue
+        if (typeof candidate.hue !== 'number' || !Number.isFinite(candidate.hue) || candidate.hue < 0 || candidate.hue > 360) continue
+        if (typeof candidate.saturation !== 'number' || !Number.isFinite(candidate.saturation) || candidate.saturation < 0 || candidate.saturation > 100) continue
+        const palette = parseThemePalette(candidate.palette)
+        if (!palette) continue
+        // Store the parsed/normalized palette. customCss is a supported
+        // user feature (editor + import validator accept any string), so a
+        // string value passes through verbatim; a non-string is dropped.
+        const clean: CustomTheme = { ...candidate, palette } as unknown as CustomTheme
+        if (typeof clean.customCss !== 'string') delete clean.customCss
         const existingIdx = merged.findIndex((t) => t.id === candidate.id)
         if (existingIdx >= 0) {
-            merged[existingIdx] = ct as CustomTheme
+            merged[existingIdx] = clean
         } else {
-            merged.push(ct as CustomTheme)
+            merged.push(clean)
         }
     }
     return merged
@@ -93,7 +106,7 @@ export function sanitizeStoredCustomThemes(value: unknown): CustomTheme[] {
     return clean
 }
 
-// A third-party theme import bearing customCss must not auto-activate —
+// A third-party theme import bearing customCss must not auto-activate -
 // its CSS runs app-wide the moment it applies. CSS-less imports keep the
 // auto-activate behavior. (Sync ingress and the editor are unchanged.)
 export function shouldActivateThemeImport(theme: { customCss?: unknown } | null | undefined): boolean {

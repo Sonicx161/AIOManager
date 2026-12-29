@@ -3,7 +3,11 @@
 // out of the lazy theme chunk. themes.ts re-exports everything from here.
 
 export function hslToHex(hsl: string): string {
+    // Defense in depth: stored/synced palettes are runtime-untrusted, so a
+    // missing or non-HSL entry degrades to black instead of throwing on .split.
+    if (typeof hsl !== 'string') return '#000000'
     const [h, s, l] = hsl.split(' ').map(v => parseFloat(v))
+    if (!Number.isFinite(h) || !Number.isFinite(s) || !Number.isFinite(l)) return '#000000'
     const sl = s / 100, ll = l / 100
     const c = (1 - Math.abs(2 * ll - 1)) * sl
     const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
@@ -280,11 +284,12 @@ export function expand(c: CompactPalette): ThemePalette {
 }
 
 export function derivePreview(p: ThemePalette): ThemePreview {
+    const palette = (p && typeof p === 'object' ? p : {}) as Partial<ThemePalette>
     return {
-        background: hslToHex(p.background),
-        surface: hslToHex(p.card),
-        accent: hslToHex(p.primary),
-        text: hslToHex(p.cardForeground),
-        textMuted: hslToHex(p.mutedForeground),
+        background: hslToHex(palette.background as string),
+        surface: hslToHex(palette.card as string),
+        accent: hslToHex(palette.primary as string),
+        text: hslToHex(palette.cardForeground as string),
+        textMuted: hslToHex(palette.mutedForeground as string),
     }
 }

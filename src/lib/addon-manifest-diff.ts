@@ -1,6 +1,7 @@
 import type { AddonManifest, CatalogOverrides } from '@/types/addon'
 import type { SavedAddonManifestChangeSummary } from '@/types/saved-addon'
 import { stableStringify } from './stable-stringify-seen.ts'
+import { catalogRemovalKey, parseCatalogRemovalEntry } from './catalog-removal.ts'
 
 interface PreservedCatalogOverrides {
   catalogOverrides?: CatalogOverrides
@@ -116,8 +117,25 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
   }
 
   const nextCatalogs = asArray(nextManifest?.catalogs).filter(Boolean)
-  const nextIds = new Set(nextCatalogs.map(catalogId))
-  const exactPreservedRemovedIds = new Set(previousRemovedIds.filter(removedId => nextIds.has(removedId)))
+  const nextKeys = new Set(nextCatalogs.map(catalog => catalogRemovalKey(asRecord(catalog))))
+  const nextTypesById = new Map<string, Set<string>>()
+  for (const catalog of nextCatalogs) {
+    const id = catalogId(catalog)
+    const types = nextTypesById.get(id)
+    if (types) types.add(normalizeText(asRecord(catalog).type))
+    else nextTypesById.set(id, new Set([normalizeText(asRecord(catalog).type)]))
+  }
+  // Typed keys that survive verbatim in the next manifest; semantic remapping
+  // must not steal a catalog already removed by an exact entry.
+  const exactPreservedRemovedKeys = new Set<string>()
+  for (const entry of previousRemovedIds) {
+    const parsed = parseCatalogRemovalEntry(entry)
+    if (!parsed) continue
+    if (parsed.kind === 'typed' && nextKeys.has(parsed.key)) exactPreservedRemovedKeys.add(parsed.key)
+    else if (parsed.kind === 'bare' && (nextTypesById.get(parsed.id)?.size ?? 0) === 1) {
+      exactPreservedRemovedKeys.add(`${[...nextTypesById.get(parsed.id) as Set<string>][0]}:${parsed.id}`)
+    }
+  }
   const nextBySemanticKey = new Map<string, unknown[]>()
 
   for (const catalog of nextCatalogs) {
@@ -131,46 +149,74 @@ export function preserveCatalogOverridesAcrossManifestUpdate(
     candidates.sort((a, b) => getCatalogKey(a).localeCompare(getCatalogKey(b)))
   }
 
-  const removedIds = new Set<string>()
+  const removed = new Set<string>()
   const nextSemanticCursorByKey = new Map<string, number>()
   let preservedRemovedCatalogs = 0
   let remappedRemovedCatalogs = 0
 
-  for (const removedId of previousRemovedIds) {
-    removedIds.add(removedId)
-    if (nextIds.has(removedId)) {
-      preservedRemovedCatalogs++
-      continue
-    }
-
-    const oldRemovedCatalogs = asArray(previousManifest?.catalogs).filter(catalog => catalogId(catalog) === removedId)
-    let remappedCurrentId = false
-    for (const oldCatalog of oldRemovedCatalogs) {
-      if (remappedCurrentId) break
+  const trySemanticRemap = (oldCatalogs: unknown[]): boolean => {
+    for (const oldCatalog of oldCatalogs) {
       const semanticKey = getCatalogSemanticKey(oldCatalog)
       if (!semanticKey) continue
       const candidates = nextBySemanticKey.get(semanticKey) || []
       let cursor = nextSemanticCursorByKey.get(semanticKey) || 0
       while (
         cursor < candidates.length &&
-        (removedIds.has(catalogId(candidates[cursor])) || exactPreservedRemovedIds.has(catalogId(candidates[cursor])))
+        (removed.has(catalogRemovalKey(asRecord(candidates[cursor]))) || exactPreservedRemovedKeys.has(catalogRemovalKey(asRecord(candidates[cursor]))))
       ) {
         cursor += 1
       }
       const match = candidates[cursor]
       if (match) {
-        removedIds.add(catalogId(match))
+        removed.add(catalogRemovalKey(asRecord(match)))
         nextSemanticCursorByKey.set(semanticKey, cursor + 1)
         remappedRemovedCatalogs++
-        remappedCurrentId = true
+        return true
       }
+    }
+    return false
+  }
+
+  const previousCatalogs = asArray(previousManifest?.catalogs).filter(Boolean)
+  for (const entry of previousRemovedIds) {
+    const parsed = parseCatalogRemovalEntry(entry)
+    if (!parsed) continue
+    if (parsed.kind === 'typed') {
+      removed.add(parsed.key)
+      if (nextKeys.has(parsed.key)) {
+        preservedRemovedCatalogs++
+        continue
+      }
+      const oldRemovedCatalogs = previousCatalogs.filter(catalog => catalogRemovalKey(asRecord(catalog)) === parsed.key)
+      trySemanticRemap(oldRemovedCatalogs)
+      continue
+    }
+    // Legacy bare id: propagate only when unambiguous in the next manifest,
+    // upgrading the written entry to `type:id`. An ambiguous bare id matches
+    // nothing there (fail-visible) and must not be propagated.
+    const nextTypes = nextTypesById.get(parsed.id)
+    if (nextTypes && nextTypes.size === 1) {
+      removed.add(`${[...nextTypes][0]}:${parsed.id}`)
+      preservedRemovedCatalogs++
+      continue
+    }
+    if (nextTypes && nextTypes.size > 1) continue
+    const oldRemovedCatalogs = previousCatalogs.filter(catalog => catalogId(catalog) === parsed.id)
+    if (oldRemovedCatalogs.length === 0) {
+      removed.add(parsed.id)
+      continue
+    }
+    if (!trySemanticRemap(oldRemovedCatalogs)) {
+      // No next-manifest match to judge ambiguity against: keep the bare id
+      // (it matches nothing until an unambiguous catalog reappears).
+      removed.add(parsed.id)
     }
   }
 
   return {
     catalogOverrides: {
       ...(previousOverrides && typeof previousOverrides === 'object' ? previousOverrides : {}),
-      removed: Array.from(removedIds),
+      removed: Array.from(removed),
     },
     preservedRemovedCatalogs,
     remappedRemovedCatalogs,

@@ -61,6 +61,7 @@ export async function runBudgetedScan({
         else snapshotsReserved -= n
     }
 
+    concurrency = Number.isFinite(concurrency) ? Math.max(1, Math.floor(concurrency)) : 1
     const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
         while (true) {
             if (halted) return
@@ -110,8 +111,8 @@ export async function runBudgetedScan({
 
             // Every reservation leaves the pool: the used part becomes the summary,
             // the unused part is immediately available to the next account.
-            const usedEvents = Math.min(result?.eventsWritten ?? 0, claimedEvents)
-            const usedSnapshots = Math.min(result?.snapshotWrites ?? 0, claimedSnapshots)
+            const usedEvents = Math.min(Number.isFinite(result?.eventsWritten) ? result.eventsWritten : 0, claimedEvents)
+            const usedSnapshots = Math.min(Number.isFinite(result?.snapshotWrites) ? result.snapshotWrites : 0, claimedSnapshots)
             release('events', claimedEvents)
             release('snapshots', claimedSnapshots)
             inFlight--
@@ -122,7 +123,7 @@ export async function runBudgetedScan({
             summary.scanned++
             summary.eventsWritten += usedEvents
             summary.snapshotWrites += usedSnapshots
-            summary.snapshotDeletes += result.snapshotDeletes ?? 0
+            summary.snapshotDeletes += Number.isFinite(result.snapshotDeletes) ? result.snapshotDeletes : 0
 
             if (result.complete === false) {
                 // An incomplete scan halts new dispatches for this cycle.

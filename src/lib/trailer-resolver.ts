@@ -1,4 +1,5 @@
 import { tmdbAdapter } from '../api/metadata/adapters/tmdb.ts'
+import { validYouTubeKey } from './youtube-key.ts'
 
 export interface TrailerResult {
     youTubeId: string
@@ -15,13 +16,13 @@ interface TrailerResolverInput {
 function resolveTrailer(input: TrailerResolverInput): TrailerResult | null {
     const trailers = Array.isArray(input?.cinemetaTrailers) ? input.cinemetaTrailers : null
     if (trailers && trailers.length > 0) {
-        const source = trailers[0]?.source
-        if (typeof source === 'string' && source.trim().length > 0) {
-            return { youTubeId: source, source: 'cinemeta' }
+        for (const trailer of trailers) {
+            const valid = validYouTubeKey(trailer?.source)
+            if (valid !== null) return { youTubeId: valid, source: 'cinemeta' }
         }
     }
-    const tmdbTrailer = input?.tmdbDetails?.trailerYouTubeId
-    if (typeof tmdbTrailer === 'string' && tmdbTrailer.trim().length > 0) {
+    const tmdbTrailer = validYouTubeKey(input?.tmdbDetails?.trailerYouTubeId)
+    if (tmdbTrailer !== null) {
         return { youTubeId: tmdbTrailer, source: 'tmdb' }
     }
     return null

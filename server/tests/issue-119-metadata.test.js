@@ -52,7 +52,8 @@ before(async () => {
         /import \{ waitFor \} from '\.\/abortable-wait\.ts'\n/,
         "const waitFor = (ms) => new Promise(resolve => setTimeout(resolve, Math.min(Math.max(0, ms || 0), 60000)));\n",
     ))
-    cinemetaMod = await loadStripped('src/lib/cinemeta-cache.ts', 'cinemeta-cache.mjs', js => js
+    await loadStripped('src/lib/youtube-key.ts', 'youtube-key.mjs', js => js)
+    cinemetaMod = await loadStripped('src/lib/cinemeta-cache.ts', 'cinemeta-cache.mjs', js => js.replace(/from '\.\/youtube-key\.ts'/, `from './youtube-key.mjs'`)
         .replace(
             /import \{ cinemetaMediaTypes \} from '\.\/activity-artwork\.ts'\n/,
             "const cinemetaMediaTypes = (type) => type === 'movie' ? ['movie'] : (type === 'series' || type === 'anime' || type === 'episode' || type === 'tv') ? ['series'] : ['series', 'movie'];\n",
@@ -74,6 +75,10 @@ before(async () => {
         .replace(
             /import \{ fetchWithTmdbRetry, isAbortError \} from '\.\/tmdb-retry\.ts'\n/,
             "const isAbortError = (err) => !!err && err.name === 'AbortError'; const fetchWithTmdbRetry = async (fn) => { try { return await fn() } catch { return null } };\n",
+        )
+        .replace(
+            /from '@\/lib\/youtube-key'/,
+            `from './youtube-key.mjs'`,
         )
         .split("await import('@/store/syncStore')").join("await Promise.resolve({ useSyncStore: { getState: () => ({ auth: { isAuthenticated: false, id: null } }) } })")
         .split("await import('@/lib/sync-auth')").join("await Promise.resolve({ getSyncPasswordHeader: async () => '' })"))
@@ -251,6 +256,6 @@ test('server metadata-proxy details honors fresh=1 over a cached not-found marke
     const cacheKey = `tmdb:details:movie:987654::cred=${credentialFingerprint(TMDB_KEY)}`
     await metadataCache.get(cacheKey, async () => marker, { ttl: 60_000 })
     const res = await app.inject({ method: 'GET', url: '/api/metadata/tmdb/movie/987654', headers: authHeaders })
-    assert.equal(res.statusCode, 200, res.body)
-    assert.deepEqual(res.json(), marker)
+    assert.equal(res.statusCode, 404, res.body)
+    assert.deepEqual(res.json(), { error: 'upstream status 404' })
 })

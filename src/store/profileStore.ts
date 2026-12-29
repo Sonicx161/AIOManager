@@ -7,6 +7,22 @@ import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
 const STORAGE_KEY = 'aioman:profiles'
 const DELETED_KEY = 'aioman:deleted-profiles'
 
+let _profileQueue: Promise<void> = Promise.resolve()
+const enqueue = <T,>(op: () => Promise<T>): Promise<T> => {
+    const p = _profileQueue.then(op)
+    _profileQueue = p.then(() => {}, () => {})
+    return p
+}
+
+function profileTs(p: Profile): number {
+    const t = new Date(p.updatedAt as unknown as string).getTime()
+    return Number.isFinite(t) ? t : 0
+}
+
+function coerceProfile(p: Profile): Profile {
+    return { ...p, createdAt: new Date(p.createdAt), updatedAt: new Date(p.updatedAt) }
+}
+
 interface ProfileState {
     profiles: Profile[]
     loading: boolean
@@ -26,7 +42,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     loading: false,
     error: null,
 
-    initialize: async () => {
+    initialize: () => enqueue(async () => {
         set({ loading: true })
         try {
             const stored = await localforage.getItem<Profile[]>(STORAGE_KEY)
@@ -44,9 +60,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         } finally {
             set({ loading: false })
         }
-    },
+    }),
 
-    createProfile: async (name: string, description?: string, color?: string) => {
+    createProfile: (name: string, description?: string, color?: string) => enqueue(async () => {
         const newProfile: Profile = {
             id: crypto.randomUUID(),
             name,
@@ -67,9 +83,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         triggerSync()
 
         return newProfile
-    },
+    }),
 
-    updateProfile: async (id: string, updates: Partial<Omit<Profile, 'id' | 'createdAt'>>) => {
+    updateProfile: (id: string, updates: Partial<Omit<Profile, 'id' | 'createdAt'>>) => enqueue(async () => {
         const updated = get().profiles.map(p =>
             p.id === id
                 ? { ...p, ...updates, updatedAt: new Date() }
@@ -83,9 +99,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         }
         set({ profiles: updated, error: null })
         triggerSync()
-    },
+    }),
 
-    deleteProfile: async (id: string) => {
+    deleteProfile: (id: string) => enqueue(async () => {
         const updated = get().profiles.filter(p => p.id !== id)
         try {
             await localforage.setItem(STORAGE_KEY, updated)
@@ -100,9 +116,12 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         }
         set({ profiles: updated, error: null })
         triggerSync()
-    },
+    }),
 
-    reorderProfiles: async (newOrder: Profile[]) => {
+    // Publishes the caller's array by design; the queue only guarantees it
+    // cannot clobber a concurrent create's persistence order (the caller's
+    // array remains its own snapshot - no merge is invented here).
+    reorderProfiles: (newOrder: Profile[]) => enqueue(async () => {
         try {
             await localforage.setItem(STORAGE_KEY, newOrder)
         } catch (err) {
@@ -111,33 +130,64 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         }
         set({ profiles: newOrder, error: null })
         triggerSync()
-    },
+    }),
 
-    importProfiles: async (profilesToImport: Profile[], ownership?: SyncOwnership) => {
+    importProfiles: (profilesToImport: Profile[], ownership?: SyncOwnership) => {
         const own = ownership ?? captureSyncOwnership()
-        const existingIds = new Set(get().profiles.map(p => p.id))
-        let deletedIds: string[] = []
-        try {
-            deletedIds = await localforage.getItem<string[]>(DELETED_KEY) || []
-        } catch {}
-        // The tombstone read and the write both span awaits: re-verify before the
-        // dispatch and after it, so a mid-import switch writes and publishes nothing.
-        own.assert()
-        const deletedSet = new Set(deletedIds)
-        const newProfiles = profilesToImport.filter(p => !existingIds.has(p.id) && !deletedSet.has(p.id))
+        return enqueue(async () => {
+            let deletedIds: string[] = []
+            try {
+                deletedIds = await localforage.getItem<string[]>(DELETED_KEY) || []
+            } catch (err) {
+                if (import.meta.env.DEV) console.error('[ProfileStore] Failed to read deleted profiles:', err)
+                throw new Error('Failed to import profiles. Please try again.')
+            }
+            // The tombstone read and the write both span awaits: re-verify before the
+            // dispatch and after it, so a mid-import switch writes and publishes nothing.
+            own.assert()
+            const deletedSet = new Set(deletedIds)
 
-        if (newProfiles.length === 0) return
+            // Dedupe batch by id: first-occurrence order, greater ts wins, tie later wins.
+            const deduped = new Map<string, Profile>()
+            if (Array.isArray(profilesToImport)) {
+                for (const p of profilesToImport) {
+                    if (!p || typeof p.id !== 'string' || !p.id) continue
+                    const existing = deduped.get(p.id)
+                    if (!existing || profileTs(p) >= profileTs(existing)) deduped.set(p.id, p)
+                }
+            }
 
-        const updated = [...get().profiles, ...newProfiles]
-        try {
-            await localforage.setItem(STORAGE_KEY, updated)
-        } catch (err) {
-            if (import.meta.env.DEV) console.error('[ProfileStore] Failed to persist importProfiles:', err)
-            throw new Error('Failed to import profiles. Please try again.')
-        }
-        own.assert()
-        set({ profiles: updated, error: null })
-        triggerSync()
+            const merged = [...get().profiles]
+            const indexById = new Map(merged.map((p, i) => [p.id, i]))
+            let changed = false
+            for (const incoming of deduped.values()) {
+                if (deletedSet.has(incoming.id)) continue // tombstones are absolute
+                const idx = indexById.get(incoming.id)
+                if (idx !== undefined) {
+                    if (profileTs(incoming) > profileTs(merged[idx])) {
+                        merged[idx] = coerceProfile(incoming)
+                        changed = true
+                    }
+                } else {
+                    indexById.set(incoming.id, merged.length)
+                    merged.push(coerceProfile(incoming))
+                    changed = true
+                }
+            }
+
+            if (!changed) return
+
+            own.assert()
+            try {
+                await localforage.setItem(STORAGE_KEY, merged)
+            } catch (err) {
+                if (import.meta.env.DEV) console.error('[ProfileStore] Failed to persist importProfiles:', err)
+                throw new Error('Failed to import profiles. Please try again.')
+            }
+            own.assert()
+            set({ profiles: merged, error: null })
+            triggerSync()
+        })
     },
 
     reset: () => {

@@ -61,7 +61,7 @@ export function useProfileOperations(accountId: string) {
       toast({ title: 'Setup Renamed', description: `Renamed to ${profileEditName}` })
       setProfileToEdit(null)
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Failed to rename setup', description: `Could not rename setup` })
+      toast({ variant: 'destructive', title: 'Failed to rename setup', description: err instanceof Error ? err.message : 'Could not rename setup' })
     } finally {
       setProfileEditLoading(false)
     }
@@ -75,7 +75,7 @@ export function useProfileOperations(accountId: string) {
       confetti.fire({ particleCount: 80, spread: 70, origin: { x: 0.5, y: 0.4 } })
       toast({ title: 'Setup Created', description: `Created and switched to ${name}` })
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Failed to create setup', description: `Could not create setup` })
+      toast({ variant: 'destructive', title: 'Failed to create setup', description: err instanceof Error ? err.message : 'Could not create setup' })
     }
   }, [accountId, confetti, toast])
 

@@ -5,7 +5,7 @@ import {
     getAddons,
 } from '@/api/addons'
 import { getAddonVersionKey, normalizeAddonUrl, mergeAddons } from '@/lib/utils'
-import { addTombstones, restoreAddonDeletions, filterResurrected } from '@/lib/addon-tombstones'
+import { addTombstones, restoreAddonDeletions, filterResurrected, tombstoneActive } from '@/lib/addon-tombstones'
 import { queueAddonActionDeletes, addonDeleteAcks, InstallAbortedError, makeInstallGuard, liftBlockedByInstance, acquireInstallMutex } from './addonActions'
 import { effectiveAddonsFor, normalizeDestinations } from '@/lib/addon-destinations'
 import { AddonDescriptor } from '@/types/addon'
@@ -51,6 +51,22 @@ type StoreRef = { getState: () => AccountStore; setState: (partial: Partial<Acco
 async function getStore(): Promise<StoreRef> {
     const { useAccountStore } = await import('../accountStore')
     return useAccountStore
+}
+
+// Index + URL targeting (a caller-captured index is only a hint. When
+// both are supplied, validate the row at the index against the expected URL
+// and fall back to the URL-matched row (same rule as resolveRemovalIndex);
+// -1 means no row matches and the op must no-op rather than write to a
+// different addon. Returns null for the legacy URL-only mode (target every
+// row whose URL matches).
+function resolveAddonTargetIndex(
+    addons: ReadonlyArray<{ transportUrl: string }>,
+    transportUrl: string,
+    targetIndex: number | undefined,
+): number | null {
+    if (targetIndex === undefined) return null
+    if (!transportUrl) return addons[targetIndex] ? targetIndex : -1
+    return resolveRemovalIndex(addons, targetIndex, transportUrl)
 }
 
 export { InstallAbortedError }
@@ -110,7 +126,7 @@ async function pushNuvio(conn: Connection, addons: AddonDescriptor[], accountId:
     const { resolveNuvioPushProfile } = await import('@/lib/nuvio-profile-resolve')
     assertLive(ownership, signal)
     let profileId = resolveNuvioPushProfile(conn, activeProfileId, token.profileId ?? creds.profileIndex ?? creds.profileId)
-    // R9: the provider wire carries projected provider data only — internal
+    // The provider wire carries projected provider data only - internal
     // destination policy is stripped before the driver. The plugin mirror below is
     // a separate per-connection list and never carries addon policy.
     // A rejected session heals only through a server-side forced revalidation: one retry, never more.
@@ -259,7 +275,7 @@ export async function pushToConnections(accountId: string, options: { addons?: A
     // Per-connection destination projection: each eligible connection receives its
     // own effective list (hub minus that login's exclusions). The hub stays the
     // superset; a row excluded for one target is simply absent from that target's
-    // write — including an EMPTY write when every row is excluded there (policy-
+    // write - including an EMPTY write when every row is excluded there (policy-
     // authorized clear, R2). The global empty-guard below still applies to the
     // whole hub: a fully-empty canonical list is only pushed with explicit
     // allowCollectionShrink, never because of policy. The payload is exactly what
@@ -749,6 +765,14 @@ export async function removeAddonFromAccount(accountId: string, transportUrl: st
         const account = getAccountById(store.getState().accounts, accountId)
         if (!account) throw new Error('Account not found')
 
+        const removedAddon = account.addons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(transportUrl))
+
+        if (removedAddon?.flags?.protected) {
+            throw new Error(
+                `Addon "${removedAddon.manifest.name}" is protected and cannot be removed.`
+            )
+        }
+
         syncManager.addPendingRemoval(accountId, transportUrl)
 
         try {
@@ -757,8 +781,6 @@ export async function removeAddonFromAccount(accountId: string, transportUrl: st
         } catch (e) {
             if (import.meta.env.DEV) console.warn('[RemoveAddon] Failover chain cleanup failed:', e)
         }
-
-        const removedAddon = account.addons.find(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(transportUrl))
         const updatedAddons = account.addons.filter(
             (a) => normalizeAddonUrl(a.transportUrl) !== normalizeAddonUrl(transportUrl)
         )
@@ -814,14 +836,6 @@ export async function removeAddonByIndexFromAccount(accountId: string, index: nu
         const addonToRemove = account.addons[resolvedIndex]
 
         transportUrl = addonToRemove.transportUrl
-        syncManager.addPendingRemoval(accountId, transportUrl)
-
-        try {
-            const { useFailoverStore } = await import('@/store/failoverStore')
-            await useFailoverStore.getState().removeUrlFromRules(accountId, transportUrl)
-        } catch (e) {
-            if (import.meta.env.DEV) console.warn('[RemoveByIndex] Failover chain cleanup failed:', e)
-        }
 
         if (addonToRemove.flags?.protected) {
             throw new Error(
@@ -829,15 +843,30 @@ export async function removeAddonByIndexFromAccount(accountId: string, index: nu
             )
         }
 
+        syncManager.addPendingRemoval(accountId, transportUrl)
+
         const updatedAddons = [...account.addons]
         updatedAddons.splice(resolvedIndex, 1)
+        // Duplicate-URL survivor: removing one occurrence must not emit a
+        // URL-wide tombstone or strip the survivor's failover rules.
+        const hasSurvivor = updatedAddons.some(a => normalizeAddonUrl(a.transportUrl) === normalizeAddonUrl(transportUrl))
+        const destructiveUrls = hasSurvivor ? [] : [transportUrl]
 
-        let updatedAccount: Account = { ...account, addons: updatedAddons, deletedAddons: addTombstones(account.deletedAddons, [transportUrl], Date.now(), account.restoredAddons), lastSync: new Date() }
+        if (!hasSurvivor) {
+            try {
+                const { useFailoverStore } = await import('@/store/failoverStore')
+                await useFailoverStore.getState().removeUrlFromRules(accountId, transportUrl)
+            } catch (e) {
+                if (import.meta.env.DEV) console.warn('[RemoveByIndex] Failover chain cleanup failed:', e)
+            }
+        }
+
+        let updatedAccount: Account = { ...account, addons: updatedAddons, deletedAddons: addTombstones(account.deletedAddons, destructiveUrls, Date.now(), account.restoredAddons), lastSync: new Date() }
         updatedAccount = updateActiveProfile(updatedAccount, updatedAddons)
         const accounts = store.getState().accounts.map((acc) => (acc.id === accountId ? updatedAccount : acc))
         store.setState({ accounts })
         persistAccounts(accounts)
-        queueAddonActionDeletes(accountId, addonDeleteAcks(updatedAccount.deletedAddons, [transportUrl]), captureSyncOwnership())
+        queueAddonActionDeletes(accountId, addonDeleteAcks(updatedAccount.deletedAddons, destructiveUrls), captureSyncOwnership())
 
         await store.getState().addChangelogEntry({
             accountId,
@@ -863,35 +892,11 @@ export async function removeAddonByIndexFromAccount(accountId: string, index: nu
 
 export async function reorderAddons(accountId: string, newOrder: AddonDescriptor[], options: { explicitInstallUrls?: string[] } = {}) {
     const store = await getStore()
-    // Reorder is also a repair boundary: stale platform reads can hand us the
-    // same URL more than once. Preserve the first occurrence's position so a
-    // save cannot make the duplicate permanent or shuffle the user's order.
-    const seenUrls = new Map<string, number>()
-    const uniqueOrder: AddonDescriptor[] = []
-    newOrder.forEach(addon => {
-        const key = normalizeAddonUrl(addon.transportUrl)
-        if (!key) {
-            uniqueOrder.push(addon)
-            return
-        }
-        const existingIndex = seenUrls.get(key)
-        if (existingIndex === undefined) {
-            seenUrls.set(key, uniqueOrder.length)
-            uniqueOrder.push(addon)
-            return
-        }
-        const existing = uniqueOrder[existingIndex]
-        uniqueOrder[existingIndex] = {
-            ...existing,
-            ...addon,
-            transportUrl: addon.transportUrl || existing.transportUrl,
-            flags: { ...(addon.flags || {}), ...(existing.flags || {}) },
-            metadata: { ...(existing.metadata || {}), ...(addon.metadata || {}) },
-            catalogOverrides: addon.catalogOverrides || existing.catalogOverrides,
-            note: addon.note ?? existing.note,
-        }
-    })
-    const timestampedOrder = uniqueOrder.map(addon => ({
+    // Duplicate transportUrls are legitimate distinct rows (callers select by
+    // url::index), so every occurrence the caller lists is kept as its own
+    // row; the mutex reconciliation below matches them occurrence-by-
+    // occurrence (FIFO per normalized URL) instead of merging duplicates.
+    const timestampedOrder = newOrder.map(addon => ({
         ...addon,
         metadata: {
             ...addon.metadata,
@@ -911,14 +916,55 @@ export async function reorderAddons(accountId: string, newOrder: AddonDescriptor
         const explicitUrls = new Set((options.explicitInstallUrls || []).map(normalizeAddonUrl))
         const explicitAddons = timestampedOrder.filter(addon => explicitUrls.has(normalizeAddonUrl(addon.transportUrl)))
         const deletionState = restoreAddonDeletions(account.deletedAddons, account.restoredAddons, explicitAddons)
-        const finalOrder = filterResurrected(timestampedOrder, [], deletionState.deletedAddons)
+        let finalOrder: AddonDescriptor[] = filterResurrected(timestampedOrder, [], deletionState.deletedAddons)
         if (options.explicitInstallUrls !== undefined) {
+            // Explicit collection replacement (clone/clear-all): the caller
+            // deliberately replaces the account collection, so live rows it
+            // drops are tombstoned exactly as before.
             const keptUrls = new Set(finalOrder.map(addon => normalizeAddonUrl(addon.transportUrl)))
             const removedUrls = account.addons
                 .filter(addon => !keptUrls.has(normalizeAddonUrl(addon.transportUrl)))
                 .map(addon => addon.transportUrl)
             deletionState.deletedAddons = addTombstones(deletionState.deletedAddons, removedUrls, Date.now(), deletionState.restoredAddons)
             queueAddonActionDeletes(accountId, addonDeleteAcks(deletionState.deletedAddons, removedUrls), captureSyncOwnership())
+        } else {
+            // Ordinary reorder: the caller's list is a snapshot taken before
+            // the mutex. Reconcile against the live account so an addon added
+            // concurrently is never silently dropped (and pushed upstream as
+            // a shrink), and a snapshot row removed concurrently is not
+            // resurrected.
+            // Occurrence-aware (multiset) reconciliation: bucket the live
+            // rows into FIFO queues per normalized URL. Each snapshotted
+            // occurrence consumes the next live row of its URL, so duplicate
+            // rows are neither collapsed nor lost, a concurrently removed
+            // occurrence is skipped cleanly, and every unconsumed live row
+            // (a concurrently added URL, or an extra occurrence of a
+            // snapshotted URL) survives appended in live order.
+            const liveQueues = new Map<string, AddonDescriptor[]>()
+            for (const addon of account.addons) {
+                const key = normalizeAddonUrl(addon.transportUrl)
+                const queue = liveQueues.get(key)
+                if (queue) queue.push(addon)
+                else liveQueues.set(key, [addon])
+            }
+            const consumedLive = new Set<AddonDescriptor>()
+            const mentioned: AddonDescriptor[] = []
+            for (const addon of finalOrder) {
+                const key = normalizeAddonUrl(addon.transportUrl)
+                const queue = liveQueues.get(key)
+                const liveRow = queue && queue.length > 0 ? queue.shift() : undefined
+                if (liveRow) {
+                    consumedLive.add(liveRow)
+                    mentioned.push(addon)
+                } else if (!key) {
+                    mentioned.push(addon)
+                }
+                // Otherwise the row was removed concurrently: skip it rather
+                // than resurrecting it from the stale snapshot.
+            }
+            const preserved = account.addons.filter(addon =>
+                !consumedLive.has(addon) && !tombstoneActive(deletionState.deletedAddons, addon.transportUrl))
+            finalOrder = [...mentioned, ...preserved]
         }
         let updatedAccount: Account = { ...account, addons: finalOrder, ...deletionState, lastSync: new Date() }
         updatedAccount = updateActiveProfile(updatedAccount, finalOrder)
@@ -948,17 +994,69 @@ export async function bulkDeleteAddons(accountId: string, keptAddons: AddonDescr
         const account = getAccountById(store.getState().accounts, accountId)
         if (!account) throw new Error('Account not found')
 
-        const timestamped = keptAddons.map(addon => ({ ...addon, metadata: { ...addon.metadata, lastUpdated: Date.now() } }))
-        let updatedAccount: Account = { ...account, addons: timestamped, deletedAddons: addTombstones(account.deletedAddons, removedUrls, Date.now(), account.restoredAddons), lastSync: new Date() }
+        // (tombstone/ack/failover derivations below are computed from the final
+        // live collection, after occurrence reconciliation)
+        // Reconcile against the live account: kept rows removed concurrently
+        // are not resurrected, and rows the caller never mentioned (neither
+        // kept nor removed) survive at the end carrying their current account
+        // row data instead of being silently dropped by the kept-snapshot
+        // wholesale replace. Occurrence-aware (multiset) reconciliation:
+        // bucket the live rows into FIFO queues per normalized URL. Each kept
+        // occurrence consumes the next live row of its URL, then each removed
+        // occurrence consumes and drops the next live row of its URL. Every
+        // unconsumed live row survives, including the survivor when only 1
+        // of 2 duplicate rows was deleted.
+        const liveQueues = new Map<string, AddonDescriptor[]>()
+        for (const addon of account.addons) {
+            const key = normalizeAddonUrl(addon.transportUrl)
+            const queue = liveQueues.get(key)
+            if (queue) queue.push(addon)
+            else liveQueues.set(key, [addon])
+        }
+        const consumedLive = new Set<AddonDescriptor>()
+        const consumeNextLive = (key: string): boolean => {
+            const queue = liveQueues.get(key)
+            const liveRow = queue && queue.length > 0 ? queue.shift() : undefined
+            if (!liveRow) return false
+            consumedLive.add(liveRow)
+            return true
+        }
+        const liveKept: AddonDescriptor[] = []
+        for (const addon of keptAddons) {
+            const key = normalizeAddonUrl(addon.transportUrl)
+            if (consumeNextLive(key) || !key) liveKept.push(addon)
+            // Otherwise the kept row was removed concurrently: do not
+            // resurrect it from the stale snapshot.
+        }
+        for (const url of removedUrls) {
+            consumeNextLive(normalizeAddonUrl(url))
+        }
+        const preserved = account.addons.filter(addon => !consumedLive.has(addon))
+        const timestamped = [...liveKept, ...preserved].map(addon => ({ ...addon, metadata: { ...addon.metadata, lastUpdated: Date.now() } }))
+        // URL-wide destructive actions (tombstones, delete acks, failover
+        // cleanup) may only fire for URLs with no occurrence left in the
+        // final live collection. Deleting 1 of 2 duplicate-URL rows leaves
+        // a survivor: emitting a URL-wide tombstone would resurrect-fight
+        // that survivor on sync and strip its failover rules locally.
+        const finalLiveKeys = new Set(timestamped.map(addon => normalizeAddonUrl(addon.transportUrl)))
+        const destructiveUrls: string[] = []
+        const destructiveSeen = new Set<string>()
+        for (const url of removedUrls) {
+            const key = normalizeAddonUrl(url)
+            if (!key || finalLiveKeys.has(key) || destructiveSeen.has(key)) continue
+            destructiveSeen.add(key)
+            destructiveUrls.push(url)
+        }
+        let updatedAccount: Account = { ...account, addons: timestamped, deletedAddons: addTombstones(account.deletedAddons, destructiveUrls, Date.now(), account.restoredAddons), lastSync: new Date() }
         updatedAccount = updateActiveProfile(updatedAccount, timestamped)
         const accounts = store.getState().accounts.map((acc) => (acc.id === accountId ? updatedAccount : acc))
         store.setState({ accounts })
         persistAccounts(accounts)
-        queueAddonActionDeletes(accountId, addonDeleteAcks(updatedAccount.deletedAddons, removedUrls), captureSyncOwnership())
+        queueAddonActionDeletes(accountId, addonDeleteAcks(updatedAccount.deletedAddons, destructiveUrls), captureSyncOwnership())
 
         try {
             const { useFailoverStore } = await import('@/store/failoverStore')
-            for (const url of removedUrls) {
+            for (const url of destructiveUrls) {
                 await useFailoverStore.getState().removeUrlFromRules(accountId, url)
             }
         } catch (e) {
@@ -983,8 +1081,10 @@ export async function toggleAddonProtection(accountId: string, transportUrl: str
     if (!account) { releaseMutex(); return }
     const prevAccounts = store.getState().accounts
     try {
+        const resolvedIndex = resolveAddonTargetIndex(account.addons, transportUrl, targetIndex)
+        if (resolvedIndex !== null && resolvedIndex < 0) return
         const updatedAddons = account.addons.map((addon, index) =>
-            (targetIndex !== undefined ? index === targetIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl))
+            (resolvedIndex !== null ? index === resolvedIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl))
                 ? { ...addon, flags: { ...addon.flags, protected: isProtected } }
                 : addon
         )
@@ -1010,8 +1110,10 @@ export async function toggleAddonEnabled(accountId: string, transportUrl: string
     try {
         const account = getAccountById(store.getState().accounts, accountId)
         if (!account) return
+        const resolvedIndex = resolveAddonTargetIndex(account.addons, transportUrl, targetIndex)
+        if (resolvedIndex !== null && resolvedIndex < 0) return
         const updatedAddons = account.addons.map((addon, index) =>
-            (targetIndex !== undefined ? index === targetIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl))
+            (resolvedIndex !== null ? index === resolvedIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl))
                 ? {
                     ...addon,
                     flags: { ...addon.flags, enabled: isEnabled },
@@ -1309,8 +1411,10 @@ export async function updateAddonSettings(
         if (!ownerIsCurrent()) return
         const account = getAccountById(store.getState().accounts, accountId)
         if (!account) return
+        const resolvedIndex = resolveAddonTargetIndex(account.addons, transportUrl, targetIndex)
+        if (resolvedIndex !== null && resolvedIndex < 0) return
         const updatedAddons = await Promise.all(account.addons.map(async (addon, index) => {
-            if (targetIndex !== undefined ? index === targetIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl)) {
+            if (resolvedIndex !== null ? index === resolvedIndex : normalizeAddonUrl(addon.transportUrl) === normalizeAddonUrl(transportUrl)) {
                 const newAddon = { ...addon }
 
                 if ('note' in settings) {
@@ -1318,7 +1422,7 @@ export async function updateAddonSettings(
                 }
 
                 if ('destinations' in settings) {
-                    // Absent/empty/cleared policy collapses to "sync everywhere" —
+                    // Absent/empty/cleared policy collapses to "sync everywhere" -
                     // the field disappears rather than lingering as an empty object.
                     const normalized = normalizeDestinations(settings.destinations)
                     if (normalized) newAddon.destinations = normalized
@@ -1514,7 +1618,7 @@ export async function replaceTransportUrl(oldUrl: string, newUrl: string, accoun
             // re-check against fresh state, never resurrect the stale snapshot.
             if (!account) return null
             // A serialized predecessor (sync, removal, another replacement) may
-            // already have removed or replaced the old URL — follow existing
+            // already have removed or replaced the old URL - follow existing
             // semantics and skip rather than force anything.
             if (!account.addons.some(a => normalizeAddonUrl(a.transportUrl) === normOld)) return null
 

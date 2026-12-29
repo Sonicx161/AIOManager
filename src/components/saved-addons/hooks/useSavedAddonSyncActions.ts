@@ -29,6 +29,7 @@ export function useSavedAddonSyncActions({
   const handlePushAllSyncUpdates = useCallback(async () => {
     setPushingUpdates(true)
     let updated = 0
+    let syncFailures = 0
     try {
       const toUpdate = syncOverviewData.filter(({ addon }) => {
         const latest = getLatestAddonVersion(latestVersions, {
@@ -38,10 +39,15 @@ export function useSavedAddonSyncActions({
         return (latest && isNewerVersion(addon.manifest.version, latest)) || manifestChangeHints[addon.id]?.hasManifestShapeChange
       })
       for (const { addon } of toUpdate) {
-        await updateSavedAddonManifest(addon.id)
-        updated++
+        const result = await updateSavedAddonManifest(addon.id)
+        if (result.syncFailures.length) syncFailures++
+        else updated++
       }
-      toast({ title: 'Updates Pushed', description: `Pushed ${updated} addon update${updated !== 1 ? 's' : ''} to all deployed accounts.` })
+      if (syncFailures > 0) {
+        toast({ variant: 'destructive', title: 'Push Incomplete', description: `Pushed ${updated} addon update${updated !== 1 ? 's' : ''}; ${syncFailures} could not be synced to all accounts and were kept retryable.` })
+      } else {
+        toast({ title: 'Updates Pushed', description: `Pushed ${updated} addon update${updated !== 1 ? 's' : ''} to all deployed accounts.` })
+      }
     } catch {
       toast({ variant: 'destructive', title: 'Push Failed', description: 'Some updates could not be pushed.' })
     } finally {
@@ -52,8 +58,12 @@ export function useSavedAddonSyncActions({
   const handlePushSyncAddonUpdate = useCallback(async (addon: SavedAddon) => {
     setPushingUpdates(true)
     try {
-      await updateSavedAddonManifest(addon.id)
-      toast({ title: 'Update Pushed' })
+      const result = await updateSavedAddonManifest(addon.id)
+      if (result.syncFailures.length) {
+        toast({ variant: 'destructive', title: 'Push Incomplete', description: `${addon.name} was updated but not synced to all accounts; it was kept retryable.` })
+      } else {
+        toast({ title: 'Update Pushed' })
+      }
     } catch {
       toast({ variant: 'destructive', title: 'Push Failed' })
     } finally {

@@ -71,6 +71,7 @@ export const SavedAddonListRow = memo(function SavedAddonListRow({
     const handleOpenConfiguration = (e: React.MouseEvent) => {
         e.stopPropagation()
         const configUrl = getAddonConfigureUrl(savedAddon.installUrl)
+        if (configUrl === '#') return
         window.open(configUrl, '_blank', 'noopener,noreferrer')
     }
 

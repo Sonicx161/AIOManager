@@ -101,7 +101,10 @@ function normalizeUrl(url) {
     if (cached !== undefined) return cached
     let normalized = key.trim()
     normalized = normalized.replace(/^stremio:\/\//i, 'https://')
-    normalized = stripManifestSuffix(normalized).trimEnd()
+    const suffixAt = normalized.search(/[?#]/)
+    const head = suffixAt >= 0 ? normalized.slice(0, suffixAt) : normalized
+    const suffix = suffixAt >= 0 ? normalized.slice(suffixAt) : ''
+    normalized = `${stripManifestSuffix(head).trimEnd()}${suffix}`
     normalized = normalized.toLowerCase()
     if (urlMemo.size >= 5000) urlMemo.clear()
     urlMemo.set(key, normalized)
@@ -143,7 +146,7 @@ async function resolveConnectionsUncached(accountId, syncUser) {
 
     const connections = []
     // Multiplicity: every DISTINCT connection id resolves to its own connection (its own
-    // sealed credential row). Only rows of the SAME connection dedupe — legacy per-device
+    // sealed credential row). Only rows of the SAME connection dedupe - legacy per-device
     // duplicates of one login collapse to the newest row (ORDER BY updated_at DESC), so
     // the pre-multiplicity "one login per platform" shape survives for legacy data while
     // several logins on one platform never collapse into the most recent one.
@@ -565,7 +568,7 @@ async function reconcileForeignChains(driver, connection, canonical, requiredUrl
         // removal); re-adding it would resurrect a deletion the write must land.
         if (!url || !foreign.has(url)) continue
         // Destination policy: a member this connection deliberately excludes is
-        // intentionally absent — the mirror must not resurrect it.
+        // intentionally absent - the mirror must not resurrect it.
         if (excluded && excluded.has(url)) continue
         if (present.has(url)) continue
         if ((row.flags?.enabled ?? row.enabled) === false) continue
@@ -910,7 +913,7 @@ export function createReconciler(fastify) {
                 .map(a => [normalizeUrl(a.transportUrl), a.metadata.customName])
         )
         // Destination policy (per connection): every target projects its OWN effective
-        // list from the canonical descriptors — the hub stays the single superset, a
+        // list from the canonical descriptors - the hub stays the single superset, a
         // row excluded for this login is simply absent from its write, including an
         // EMPTY write when every row is excluded there (policy-authorized clear, R2).
         // The global empty-canonical guard above is unchanged: a fully-empty
@@ -1066,7 +1069,7 @@ export function createReconciler(fastify) {
 
         // Chain guard (spec F2): an enforced list that would drop every managed
         // chain member (all disabled -> "neither installed") or lose the active
-        // tier must never reach a platform — EXCEPT when the dropped member is a
+        // tier must never reach a platform - EXCEPT when the dropped member is a
         // deliberate destination exclusion for THAT connection: the tolerant twin
         // (chainGuardFailureWithExclusions) waives exactly those, never globally
         // disabling the chain and never demanding a backup be enabled to
@@ -1098,7 +1101,7 @@ export function createReconciler(fastify) {
                 // Per-connection destination projection: the enforced write carries
                 // this login's effective list (canon minus its exclusions). Canon
                 // non-empty with an EMPTY effective list is a policy-authorized
-                // clear — the write removes the target's excluded copies (E2).
+                // clear - the write removes the target's excluded copies.
                 // The guard's PRE list is the unfiltered canon: the exclusion
                 // explanation ("every canon-carried member was deliberately
                 // excluded HERE") is only derivable against the pre-projection set.
@@ -1279,7 +1282,7 @@ export function createReconciler(fastify) {
     // Deep-audit read path for connection-only rules: returns each connection's live
     // collection via the same driver/read machinery as reconcileAccount, without
     // writing. A connection in backoff is skipped, never fought. Read errors surface as
-    // skipped entries with no recordFailure — the audit observes, it does not punish.
+    // skipped entries with no recordFailure - the audit observes, it does not punish.
     const auditConnections = async (accountId, connections, opts = {}) => {
         const targets = (connections || []).filter(c => c.enabled && c.platform !== 'realstream')
         // Strictly read-only per connection, so a bounded fan-out only shortens the

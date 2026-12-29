@@ -42,6 +42,7 @@ export function SourceUrlBox({
   const replaceTransportUrl = useAccountStore((state) => state.replaceTransportUrl)
   const privacyLevelUrls = useUIStore((state) => state.privacyLevelUrls)
   const sourceUrl = addon?.transportUrl || url || ''
+  const stremioLink = getStremioLink(sourceUrl)
   const sourceManifest = addon?.manifest || manifest
   const [isEditing, setIsEditing] = useState(false)
   const [newUrl, setNewUrl] = useState(sourceUrl)
@@ -187,7 +188,7 @@ export function SourceUrlBox({
           <div className="flex shrink-0 items-center gap-1 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/url:opacity-100 [@media(hover:hover)]:focus-within:opacity-100">
             <CopyButton value={sourceUrl} variant="inline" iconSize={12} className="phone-target phone-target-square h-6 w-6 flex items-center justify-center rounded-md text-muted-foreground hover:bg-background/70 hover:text-foreground" />
             <Tooltip content="Open in Stremio">
-              <Button type="button" variant="ghost" size="icon" className="phone-target phone-target-square h-6 w-6 flex items-center justify-center text-muted-foreground hover:bg-background/70 hover:text-foreground" onClick={() => { window.location.href = getStremioLink(sourceUrl) }} aria-label="Open in Stremio">
+              <Button type="button" variant="ghost" size="icon" className="phone-target phone-target-square h-6 w-6 flex items-center justify-center text-muted-foreground hover:bg-background/70 hover:text-foreground" disabled={!stremioLink} onClick={() => { if (stremioLink) window.location.href = stremioLink }} aria-label="Open in Stremio">
                 <ExternalLink className="h-3.5 w-3.5" />
               </Button>
             </Tooltip>

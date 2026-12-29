@@ -169,7 +169,7 @@ export const flushPendingAccountPersist = (): boolean => {
 if (typeof window !== 'undefined') {
     window.addEventListener('beforeunload', flushPendingAccountPersist)
     // Phones suspend straight from pagehide or a hidden visibility change; the
-    // deferred 300 ms timer would otherwise never fire (Sol P1-SYNC-01).
+    // deferred 300 ms timer would otherwise never fire.
     window.addEventListener('pagehide', flushPendingAccountPersist)
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushPendingAccountPersist()
@@ -272,15 +272,19 @@ const populateAuthKeyHashes = async (): Promise<void> => {
             const encKey = useAuthStore.getState().encryptionKey
             if (!encKey) return
             const accounts = useAccountStore.getState().accounts
+            let failed = false
             await Promise.all(accounts.map(async (a) => {
                 const encrypted = getStremioAuthKey(a)
                 if (!encrypted) return
                 try {
                     const decrypted = await decrypt(encrypted, encKey)
                     await upsertAuthKeyHash(a.id, decrypted)
-                } catch {}
+                } catch (err) {
+                    failed = true
+                    if (import.meta.env.DEV) console.error('[AccountStore] Failed to populate auth key hash:', err)
+                }
             }))
-            _authKeyHashesPopulated = true
+            if (!failed) _authKeyHashesPopulated = true
         } finally {
             _authKeyHashesPopulatePromise = null
         }
@@ -743,7 +747,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   // One-time heal: oversized stored avatar data URIs shrink in the
                   // background (worker), but only after an authenticated session has
                   // completed its initial sync; local hydration alone (pre-login)
-                  // never arms it (Sol P1-AVATAR-01).
+                  // never arms it.
                   void armAvatarHealAfterSession()
             } catch (error) {
                   if (!ownership.current()) return
@@ -1105,19 +1109,24 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   if (account) {
                         const connIds = (account.connections || []).map(c => c.id)
                         if (connIds.length > 0) {
-                              const { useSyncStore } = await import('./syncStore')
+                              const { useSyncStore, getSyncApiPath } = await import('./syncStore')
                               const { auth, serverUrl } = useSyncStore.getState()
                               if (auth.isAuthenticated) {
                                     const baseUrl = serverUrl || ''
                                     const credApiPath = baseUrl.startsWith('http') ? `${baseUrl.replace(/\/$/, '')}/api` : '/api'
                                     const { getSyncPasswordHeader } = await import('@/lib/sync-auth')
+                                    const { captureProviderFence, providerErrorFor } = await import('@/api/hydra-providers')
+                                    const credFence = captureProviderFence(getSyncApiPath(serverUrl), auth.id)
                                     const syncToken = await getSyncPasswordHeader(auth)
                                     for (const connId of connIds) {
                                           ownership.assert()
-                                          await fetch(`${credApiPath}/providers/connections/${connId}/credentials`, {
+                                          const credRes = await fetch(`${credApiPath}/providers/connections/${connId}/credentials`, {
                                                 method: 'DELETE',
                                                 headers: { 'x-sync-password': syncToken, 'x-sync-user': auth.id }
-                                          }).catch(() => {})
+                                          }).catch(() => null)
+                                          if (credRes?.status === 401) {
+                                                await providerErrorFor(credRes, credFence)
+                                          }
                                     }
                               }
                         }
@@ -1489,7 +1498,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
 // One-time heal per valid session: shrink stored oversized avatar data URIs. The shrink
 // runs in the avatar GIF worker (never the main thread) and is armed only once an
 // authenticated, unlocked session has completed its initial sync; local hydration
-// before login never arms it (Sol P1-AVATAR-01). Before every await and every write
+// before login never arms it. Before every await and every write
 // the session gates are re-checked (authenticated, vault unlocked, no re-auth needed,
 // accounts-hydration marker still set, same session id and sync-ownership
 // generation); a cancelled run releases the
@@ -1598,7 +1607,7 @@ async function healOversizedAvatars(): Promise<void> {
                     acc.id === heal.id && acc.avatar === heal.from ? { ...acc, avatar: heal.to } : acc)
                 useAccountStore.setState({ accounts })
                 // The 300 ms delayed write stays fenced to this exact session
-                // and workspace (Sol P1-AVATAR-01 recheck).
+                // and workspace recheck.
                 persistAccounts(accounts, { current: () => getActiveWorkspaceId() === workspace && !cancelled() })
                 trace('account', 'avatar.healed', { accountId: heal.id })
             } finally {

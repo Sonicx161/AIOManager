@@ -221,7 +221,7 @@ export function ConnectionPicturesSection({ accountId }: ConnectionPicturesSecti
         setFacadeAccess(prev => (prev[row.id] ? { ...prev, [row.id]: { secret: '', none: false, verified: false, saved: false } } : prev))
         if (row.platform === 'aiostreams' && accessKeyRejected) {
             const target = facadeRowTarget(row)
-            if (target) void removeAIOStreamsAccessKey(target.baseUrl, target.uuid)
+            if (target) void removeAIOStreamsAccessKey(target.baseUrl, target.uuid).catch(() => {})
         }
     }, [])
 
@@ -443,8 +443,14 @@ export function ConnectionPicturesSection({ accountId }: ConnectionPicturesSecti
         const target = facadeRowTarget(row)
         if (!target) return
         if (row.platform === 'aiostreams') {
-            if (none) await removeAIOStreamsAccessKey(target.baseUrl, target.uuid)
-            else await saveAIOStreamsAccessKey(target.baseUrl, target.uuid, secret)
+            if (none) {
+                try { await removeAIOStreamsAccessKey(target.baseUrl, target.uuid) }
+                catch { setKeyDialogError('Could not remove the saved key. Please try again.'); return }
+            }
+            else {
+                try { await saveAIOStreamsAccessKey(target.baseUrl, target.uuid, secret) }
+                catch { setKeyDialogError('Vault unavailable. Unlock the vault and try again.'); return }
+            }
             setFacadeAccess(prev => ({ ...prev, [row.id]: { secret, none, verified: false, saved: !none } }))
             setKeyDialogFor(null)
             setKeyDialogValue('')
@@ -464,8 +470,14 @@ export function ConnectionPicturesSection({ accountId }: ConnectionPicturesSecti
                 setKeyDialogError(outcome.message || 'The instance rejected this password.')
                 return
             }
-            if (none) await removeAIOMetadataAddonPassword(target.baseUrl, target.uuid)
-            else await saveAIOMetadataAddonPassword(target.baseUrl, target.uuid, secret)
+            if (none) {
+                try { await removeAIOMetadataAddonPassword(target.baseUrl, target.uuid) }
+                catch { setKeyDialogError('Could not remove the saved key. Please try again.'); return }
+            }
+            else {
+                try { await saveAIOMetadataAddonPassword(target.baseUrl, target.uuid, secret) }
+                catch { setKeyDialogError('Vault unavailable. Unlock the vault and try again.'); return }
+            }
             setFacadeAccess(prev => ({ ...prev, [row.id]: { secret, none, verified: true, saved: !none } }))
             setKeyDialogFor(null)
             setKeyDialogValue('')
@@ -479,8 +491,10 @@ export function ConnectionPicturesSection({ accountId }: ConnectionPicturesSecti
     const forgetFacadeKey = useCallback(async (row: PictureRow) => {
         const target = facadeRowTarget(row)
         if (!target) return
-        if (row.platform === 'aiostreams') await removeAIOStreamsAccessKey(target.baseUrl, target.uuid)
-        else await removeAIOMetadataAddonPassword(target.baseUrl, target.uuid)
+        try {
+            if (row.platform === 'aiostreams') await removeAIOStreamsAccessKey(target.baseUrl, target.uuid)
+            else await removeAIOMetadataAddonPassword(target.baseUrl, target.uuid)
+        } catch { return } // leave facadeAccess unchanged (row stays, retryable), swallow
         probedAddonPasswords.current.delete(row.id)
         setFacadeAccess(prev => {
             const next = { ...prev }

@@ -1,6 +1,7 @@
 // Share metadata results and in-flight requests across episode rows.
 
 import { cinemetaMediaTypes } from './activity-artwork.ts'
+import { dedupeVideoKeys, validYouTubeKey } from './youtube-key.ts'
 import { setBounded } from './jellyfin/media-cache.ts'
 import type { SlimCinemeta, SlimLookup } from './cinemeta-slim-store.ts'
 
@@ -500,7 +501,7 @@ async function fetchCinemetaUncached(imdbId: string, mediaType: string, interact
         }
 
         const trailers = Array.isArray(raw.trailers) ? raw.trailers : []
-        const videoList: CinemetaVideo[] = trailers
+        const videoList: CinemetaVideo[] = dedupeVideoKeys(trailers
             .filter((t): t is Record<string, unknown> => t && typeof t === 'object')
             .filter(t => t.type === 'Trailer' || t.type === 'Teaser')
             .map(t => ({
@@ -508,7 +509,7 @@ async function fetchCinemetaUncached(imdbId: string, mediaType: string, interact
                 name: String(t.name ?? t.type ?? 'Trailer'),
                 type: String(t.type ?? 'Trailer'),
             }))
-            .filter(v => v.key)
+            .filter(v => validYouTubeKey(v.key) !== null))
 
         const rawRelated = Array.isArray(raw.related) ? raw.related : []
         const relatedList: CinemetaRelatedItem[] = rawRelated

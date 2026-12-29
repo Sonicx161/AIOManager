@@ -30,7 +30,23 @@ export async function mergeAddons(
 
   const updatedAddons = [...currentAddons]
 
-  await mapConcurrent(savedAddons, 5, async (savedAddon) => {
+  // Collapse duplicate URLs in this batch (keep-last = today's dedupe
+  // survivor) before planning, so result counts agree with the descriptors
+  // that actually exist. An explicitly passed library is left untouched;
+  // the default library IS this batch, so it follows the collapse.
+  const collapsedSavedAddons: SavedAddon[] = []
+  {
+    const lastIndexByUrl = new Map<string, number>()
+    savedAddons.forEach((savedAddon, index) => {
+      lastIndexByUrl.set(normalizeAddonUrl(savedAddon.installUrl), index)
+    })
+    savedAddons.forEach((savedAddon, index) => {
+      if (lastIndexByUrl.get(normalizeAddonUrl(savedAddon.installUrl)) === index) collapsedSavedAddons.push(savedAddon)
+    })
+  }
+  const effectiveLibrary = library === savedAddons ? collapsedSavedAddons : library
+
+  await mapConcurrent(collapsedSavedAddons, 5, async (savedAddon) => {
     const installUrl = savedAddon.installUrl
     // mergeAddons runs once per target account; without this guard a deploy to A
     // accounts re-fetches every manifest A times and exhausts the meta-proxy rate
@@ -44,9 +60,9 @@ export async function mergeAddons(
     } catch {}
   })
 
-  const targets = planDeployTargets(currentAddons, savedAddons, library)
+  const targets = planDeployTargets(currentAddons, collapsedSavedAddons, effectiveLibrary)
 
-  savedAddons.forEach((savedAddon, savedIndex) => {
+  collapsedSavedAddons.forEach((savedAddon, savedIndex) => {
     const addonId = savedAddon.manifest.id
     const installUrl = savedAddon.installUrl
 
@@ -55,6 +71,14 @@ export async function mergeAddons(
     const effectiveMetadata = { ...savedAddon.metadata }
     if (!effectiveMetadata.customName && savedAddon.name && savedAddon.name !== savedAddon.manifest.name) {
       effectiveMetadata.customName = savedAddon.name
+    }
+    // Undefined-valued saved metadata must never erase existing values
+    // on update (or leak into append descriptors); strip the keys here.
+    // Intentional clear-by-undefined routes through dedicated delete paths,
+    // never through mergeAddons.
+    const metadataRecord = effectiveMetadata as Record<string, unknown>
+    for (const k of Object.keys(metadataRecord)) {
+      if (metadataRecord[k] === undefined) delete metadataRecord[k]
     }
 
     const target = targets[savedIndex]

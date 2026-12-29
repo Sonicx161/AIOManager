@@ -1,10 +1,10 @@
 // Per-addon destination policy: a deny-list on the hub row. Absent/empty policy means
-// "sync everywhere" — bit-for-bit the pre-feature behavior. The hub stays the single
+// "sync everywhere" - bit-for-bit the pre-feature behavior. The hub stays the single
 // superset; destinations only decide per-target membership at every fan-out point.
 //
 // Pure leaf module (type import + addon-url normalizer only) so it stays importable
 // under the node:test runner and from every sync path without cycles. The server twin
-// lives at server/utils/addon-destinations.js — its PROJECTION semantics (membership
+// lives at server/utils/addon-destinations.js - its PROJECTION semantics (membership
 // decisions and wire stripping) must stay identical; it does not carry `revision`
 // (harmless: revision never affects membership, and a `{ revision }` clear tombstone
 // projects to "no exclusions" on both sides).
@@ -35,9 +35,9 @@ const cleanRevision = (value: unknown): number | undefined => {
 /**
  * Sanitize stored/imported policy: trim, drop empties, dedupe, sort (stable
  * serialization for fingerprints and cloud round-trips). Returns undefined when no
- * effective exclusion remains AND no valid revision is carried, so "no policy" stays
+ * effective exclusion remains D no valid revision is carried, so "no policy" stays
  * representable as an absent field. A cleared policy that carries a revision survives
- * as the tombstone `{ revision }` — the clear must be able to propagate to other
+ * as the tombstone `{ revision }` - the clear must be able to propagate to other
  * devices, and behaviorally it is identical to an absent policy.
  */
 export function normalizeDestinations(destinations?: AddonDescriptor['destinations'] | null): AddonDescriptor['destinations'] | undefined {
@@ -55,7 +55,7 @@ export function normalizeDestinations(destinations?: AddonDescriptor['destinatio
 
 /**
  * Next revision for a deliberate policy write (set or clear): wall clock, but never
- * less than one past the current value — a device with a skewed/stale clock, or one that
+ * less than one past the current value - a device with a skewed/stale clock, or one that
  * adopted a future-dated remote revision, still produces a strictly greater revision so
  * the write wins the LWW merge instead of silently losing to the value it replaced.
  */
@@ -64,7 +64,7 @@ export function nextPolicyRevision(currentRevision?: number): number {
     return Number.isFinite(next) ? Math.min(next, Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER
 }
 
-/** Canonical string of the exclusion lists only (revision excluded) — the LWW tie-break key. */
+/** Canonical string of the exclusion lists only (revision excluded) - the LWW tie-break key. */
 const policyContentKey = (d: NonNullable<AddonDescriptor['destinations']>): string =>
     JSON.stringify({
         // Platform entries are lowercased for the comparison only: matching at read
@@ -77,7 +77,7 @@ const policyContentKey = (d: NonNullable<AddonDescriptor['destinations']>): stri
         excludedConnections: d.excludedConnections || [],
     })
 
-/** Case-sensitive canonical content key — the byte-stability tie-break inside an equal-content tie. */
+/** Case-sensitive canonical content key - the byte-stability tie-break inside an equal-content tie. */
 const rawPolicyContentKey = (d: NonNullable<AddonDescriptor['destinations']>): string =>
     JSON.stringify({ excludedPlatforms: d.excludedPlatforms || [], excludedConnections: d.excludedConnections || [] })
 
@@ -88,9 +88,9 @@ const rawPolicyContentKey = (d: NonNullable<AddonDescriptor['destinations']>): s
  * - Neither side carries policy → undefined (default allow stays absent).
  * - Exactly one side carries it → that side wins VERBATIM. An absent side has no
  *   authority: platform/provider reads never carry policy, and pre-revision rows carry
- *   no clock — neither may erase or alter an existing policy.
+ *   no clock - neither may erase or alter an existing policy.
  * - Both carry one → higher `revision` wins verbatim (LWW). Equal revisions tie-break on
- *   the canonical content key (greater wins) — a content comparison is device-independent,
+ *   the canonical content key (greater wins) - a content comparison is device-independent,
  *   so both devices pick the same winner and converge. Behaviorally-identical contents
  *   (platform-case-only differences) tie, then tie-break again on the RAW spelling so the
  *   convergence is byte-stable too; identical content keeps the value with the max
@@ -120,7 +120,7 @@ export function mergeDestinationsPolicy(
  * the same id later (connection-merge builds from the inbound list), and the retained
  * exclusion is exactly what keeps that resurrection excluded instead of silently
  * default-allow. Dead ids are invisible in the picker (it renders live connections
- * only) and never reach provider wires (stripDestinationsForWire) — physical pruning
+ * only) and never reach provider wires (stripDestinationsForWire) - physical pruning
  * stays deferred until connection-merge can guarantee an id never returns.
  */
 
@@ -128,17 +128,17 @@ export function mergeDestinationsPolicy(
  * Pure membership decision. Platform entries are case-insensitive (they are registry
  * ids); connection ids are exact stable ids. Liveness (paused/disabled connection)
  * is deliberately irrelevant: policy attaches to the login identity, never its
- * current state — exclusions must not be "forgiven" while a connection is paused.
+ * current state - exclusions must not be "forgiven" while a connection is paused.
  */
 export function isExcludedFromDestinations(
     destinations: AddonDescriptor['destinations'] | null | undefined,
     target: DestinationTarget,
 ): boolean {
     if (!destinations || typeof destinations !== 'object') return false
-    const platform = (target.platform || '').toLowerCase()
+    const platform = String(target?.platform || '').toLowerCase()
     const platforms = Array.isArray(destinations.excludedPlatforms) ? destinations.excludedPlatforms : []
-    if (platform && platforms.some(p => (p || '').trim().toLowerCase() === platform)) return true
-    const connId = target.connectionId
+    if (platform && platforms.some(p => String(p || '').trim().toLowerCase() === platform)) return true
+    const connId = target?.connectionId
     const connections = Array.isArray(destinations.excludedConnections) ? destinations.excludedConnections : []
     if (connId && connections.includes(connId)) return true
     return false
@@ -150,7 +150,7 @@ export function isAddonExcludedFrom(addon: Pick<AddonDescriptor, 'destinations'>
 
 /**
  * The policy-only projection of a list for one target: excluded rows are removed,
- * everything else passes through untouched (order, object identity, enabled flags —
+ * everything else passes through untouched (order, object identity, enabled flags -
  * enabled filtering stays with the callers that already own it).
  */
 export function effectiveAddonsFor<T extends Pick<AddonDescriptor, 'transportUrl' | 'destinations'>>(addons: T[], target: DestinationTarget): T[] {
@@ -174,7 +174,7 @@ export function excludedUrlsFor(addons: Pick<AddonDescriptor, 'transportUrl' | '
 }
 
 /**
- * Provider-wire projection (R9): drivers receive projected provider data only —
+ * Provider-wire projection: drivers receive projected provider data only -
  * strip the internal destination policy before any direct driver call. The
  * AIOManager-internal wires (client→server reconcile, cloud sync, export) keep
  * destinations; provider drivers never do.

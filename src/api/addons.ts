@@ -40,7 +40,7 @@ interface UpdateAddonOptions {
   /**
    * Normalized transport URLs that destination policy deliberately removes from
    * THIS write target. A blocked shrink (or empty) is allowed to proceed only when
-   * every removed URL is in this set — a policy-authorized clear, never a blanket
+   * every removed URL is in this set - a policy-authorized clear, never a blanket
    * shrink bypass (R2). Fail closed: without a previousCollection to diff against,
    * removals cannot be verified and the anti-wipe guard stands.
    */
@@ -126,8 +126,8 @@ function prepareAddonForStremio(addon: AddonDescriptor): AddonDescriptor {
     name: identifiedManifest.name || fallbackName || 'Unknown Addon',
     version: identifiedManifest.version || '0.0.0',
     description: identifiedManifest.description || '',
-    types: identifiedManifest.types || [],
-    resources: identifiedManifest.resources || [],
+    types: Array.isArray(identifiedManifest.types) ? identifiedManifest.types : [],
+    resources: Array.isArray(identifiedManifest.resources) ? identifiedManifest.resources : [],
   }
 
   if (effectiveManifest.behaviorHints) {
@@ -138,11 +138,17 @@ function prepareAddonForStremio(addon: AddonDescriptor): AddonDescriptor {
     manifest.behaviorHints = { ...manifest.behaviorHints, configurable: false }
   }
 
-  if (effectiveManifest.catalogs) {
-    manifest.catalogs = effectiveManifest.catalogs.map(catalog => ({
-      ...catalog,
-      extra: catalog.extra?.map(extra => ({ ...extra })),
-    }))
+  if (Array.isArray(effectiveManifest.catalogs)) {
+    // getEffectiveManifest already normalizes, but identifyAddon output is
+    // re-checked here so a malformed catalog/extra can never crash a push.
+    manifest.catalogs = effectiveManifest.catalogs
+      .filter(catalog => catalog && typeof catalog === 'object')
+      .map(catalog => ({
+        ...catalog,
+        extra: Array.isArray(catalog.extra)
+          ? catalog.extra.filter(extra => extra && typeof extra === 'object').map(extra => ({ ...extra }))
+          : undefined,
+      }))
   }
 
   const prepared: AddonDescriptor = {

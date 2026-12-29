@@ -84,6 +84,7 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
   const handleOpenConfiguration = (e: React.MouseEvent) => {
     e.stopPropagation()
     const configUrl = getAddonConfigureUrl(savedAddon.installUrl)
+    if (configUrl === '#') return
     window.open(configUrl, '_blank', 'noopener,noreferrer')
   }
 
@@ -315,7 +316,7 @@ export const SavedAddonCard = React.memo(function SavedAddonCard({
                 )}
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                {/* Platforms the accounts that contain this addon sync it to — derived
+                {/* Platforms the accounts that contain this addon sync it to - derived
                     only from the deployment summary's matching configured URLs. */}
                 <PlatformSourceChip accounts={deployedAccounts} addon={{ transportUrl: savedAddon.installUrl }} scope="addon" />
                 <SavedAddonDeploymentBadge accounts={deployedAccounts} />

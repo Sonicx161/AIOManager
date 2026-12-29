@@ -50,6 +50,8 @@ export function computeReplayData(
 ): ReplayDataWithEstimate {
     const canonical = options?.canonicalConnections
     const isSpecificMonth = typeof targetYear === 'string' && targetYear !== 'all-time' && targetYear.includes('-')
+    const numericYear = typeof targetYear === 'number' ? targetYear : (typeof targetYear === 'string' && /^\d+$/.test(targetYear) ? Number(targetYear) : null)
+    const datedCeiling = (options?.now ?? new Date()).getTime() + 86_400_000
     const rowCount = rawHistory.length
 
     // One metadata pass. Every later stage reads these dense arrays by row index
@@ -76,7 +78,7 @@ export function computeReplayData(
         const date = new Date(item.timestamp)
         const time = date.getTime()
         timestamps[i] = time
-        dated[i] = isPlausibleWatchMs(time) ? 1 : 0
+        dated[i] = isPlausibleWatchMs(time) && time <= datedCeiling ? 1 : 0
         if (feeds) {
             hoursHistory.push(item)
             hoursRows.push(hoursRowFromItem(item, cumulativeWatchKey(item, canonical)))
@@ -105,18 +107,18 @@ export function computeReplayData(
     }
 
     const inPeriod = (i: number) => targetYear === 'all-time'
-        || (dated[i] === 1 && (isSpecificMonth ? monthKeys[i] === targetYear : years[i] === targetYear))
+        || (dated[i] === 1 && (isSpecificMonth ? monthKeys[i] === targetYear : years[i] === numericYear))
 
     const monthMap = new Map<string, {
         titles: Set<string>,
         hours: number,
-        titleCounts: Map<string, { item: ActivityItem, count: number }>
+        titleCounts: Map<string, { item: ActivityItem, count: number, hours: number }>
     }>()
     const dayCounts = new Array(7).fill(0)
     const dayHours = new Array(7).fill(0)
     const availableYears = new Set<number>()
     const availableMonths = new Set<string>()
-    const prevYearNum = typeof targetYear === 'number' ? targetYear - 1 : null
+    const prevYearNum = numericYear !== null ? numericYear - 1 : null
     let periodMs = 0
     let periodEstimatedMs = 0
     let prevHoursMs = 0
@@ -150,8 +152,9 @@ export function computeReplayData(
         if (!countsAsPlay[i]) continue
         mData.titles.add(item.itemId)
         dayCounts[weekday]++
-        const mTitleData = mData.titleCounts.get(item.itemId) || { item, count: 0 }
+        const mTitleData = mData.titleCounts.get(item.itemId) || { item, count: 0, hours: 0 }
         mTitleData.count++
+        mTitleData.hours += itemHours
         mData.titleCounts.set(item.itemId, mTitleData)
     }
 
@@ -220,7 +223,7 @@ export function computeReplayData(
         .sort((a, b) => b.count - a.count)
 
     const months: MonthStat[] = []
-    if (targetYear !== 'all-time' && !isSpecificMonth) {
+    if (targetYear !== 'all-time' && !isSpecificMonth && numericYear !== null) {
         const now = options?.now ?? new Date()
         const lastMonth = Number(targetYear) === now.getFullYear() ? now.getMonth() + 1 : 12
         for (let m = 0; m < lastMonth; m++) {
@@ -240,11 +243,12 @@ export function computeReplayData(
                         type: tData.item.type,
                         poster: tData.item.poster,
                         watchCount: tData.count,
-                        totalHours: 0,
+                        totalHours: tData.hours,
                         rank: 0
                     }))
-                    .sort((a, b) => b.watchCount - a.watchCount)
+                    .sort((a, b) => b.totalHours - a.totalHours || b.watchCount - a.watchCount)
                     .slice(0, 3)
+                    .map((t, i) => ({ ...t, rank: i + 1 }))
             }
 
             months.push({
@@ -274,7 +278,7 @@ export function computeReplayData(
             }
         } else {
             for (let i = 0; i < rowCount; i++) {
-                if (countsAsPlay[i] && dated[i] && years[i] < (targetYear as number)) beforeTargetIds.add(rawHistory[i].itemId)
+                if (countsAsPlay[i] && dated[i] && numericYear !== null && years[i] < numericYear) beforeTargetIds.add(rawHistory[i].itemId)
             }
         }
     }
@@ -377,8 +381,8 @@ export function computeReplayData(
     const peakDay = dayNames[peakDayIndex]
 
     let yearOverYear: YearOverYearDelta | null = null
-    if (typeof targetYear === 'number') {
-        const prevYear = targetYear - 1
+    if (numericYear !== null) {
+        const prevYear = numericYear - 1
         const prevTitles = new Set<string>()
         const prevSeries = new Set<string>()
         const prevStreakDays = new Set<number>()
@@ -405,7 +409,7 @@ export function computeReplayData(
 
             yearOverYear = {
                 prevYear: prevYear,
-                currentYear: targetYear,
+                currentYear: numericYear,
                 titlesDelta: pctDelta(titleMap.size, prevTitlesCount),
                 hoursDelta: pctDelta(totalHoursComputed, prevHours),
                 loyaltyDelta: currentLoyalty - prevLoyalty,
@@ -454,12 +458,14 @@ export function computeReplayData(
 
 // Year/month picker options from one scan, so choosing a period never needs
 // the full all-time report. Matches the options computeReplayData returns.
-export function replayPeriodOptions(rawHistory: ActivityItem[]): { years: number[]; months: string[] } {
+export function replayPeriodOptions(rawHistory: ActivityItem[], options?: { now?: Date }): { years: number[]; months: string[] } {
     const years = new Set<number>()
     const months = new Set<string>()
+    const datedCeiling = (options?.now ?? new Date()).getTime() + 86_400_000
     for (const item of rawHistory) {
         if (!(!item.marked || !!item.mediaSources?.length || item.watched > 0)) continue
         if (!isDatedWatchTimestamp(item.timestamp)) continue
+        if (new Date(item.timestamp).getTime() > datedCeiling) continue
         const date = new Date(item.timestamp)
         years.add(date.getFullYear())
         months.add(localMonthKey(date))

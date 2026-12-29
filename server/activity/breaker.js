@@ -43,11 +43,6 @@ export function createFailureBreaker({
             return { skip: false, failures: entry.failures, until: entry.until }
         },
 
-        isTripped(key) {
-            const s = this.shouldSkip(key)
-            return Boolean(s?.skip)
-        },
-
         size() {
             return entries.size
         },
@@ -56,14 +51,14 @@ export function createFailureBreaker({
         // the raw key string, callers parse their own key convention.
         inspectMatching(fn) {
             const out = []
-            for (const [key, entry] of entries.entries()) if (fn(key, entry)) out.push({ key, ...entry })
+            for (const [key, entry] of entries.entries()) if (fn(key, { ...entry })) out.push({ key, ...entry })
             return out
         },
 
         clearMatching(fn) {
             let cleared = 0
             for (const key of [...entries.keys()]) {
-                if (fn(key, entries.get(key))) {
+                if (fn(key, { ...entries.get(key) })) {
                     entries.delete(key)
                     cleared++
                 }

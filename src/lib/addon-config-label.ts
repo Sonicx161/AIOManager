@@ -16,8 +16,11 @@ function decodeSafe(part: string): string {
 function base64Text(part: string): string {
   if (part.length < 16 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(part)) return ''
   try {
-    const text = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
-    return /^[\x20-\x7e\s]*$/.test(text) ? text : ''
+    const bin = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0))
+    // Fatal UTF-8 decode: valid non-ASCII configs keep their label, while
+    // malformed UTF-8 throws and fails closed to '' (no U+FFFD matches).
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
     return ''
   }

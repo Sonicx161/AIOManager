@@ -38,6 +38,11 @@ class MetadataCache {
         this.l1Bytes = 0
         this.pendingRequests = new Map()
         this.ownerGenerations = new Map()
+        // Per-owner in-flight get() refcount (A generation entry may
+        // only be swept when no in-flight fetch captured it; deleting one
+        // early would reset get(owner.id) || 0 to 0 and let a pre-invalidation
+        // fetch pass its current() guard and resurrect stale data.
+        this.ownerInFlight = new Map()
         this.cleanupTimer = null
         this.stats = {
             l1_evictions_total: 0,
@@ -229,9 +234,9 @@ class MetadataCache {
             return { value: l1Hit, source: 'l1' }
         }
         const pending = this.pendingRequests.get(key)
-        if (pending) {
+        if (pending && !pending.ownerId) {
             try {
-                return { value: await pending, source: 'dedup' }
+                return { value: await pending.promise, source: 'dedup' }
             } catch {
                 return null
             }
@@ -245,6 +250,28 @@ class MetadataCache {
         return null
     }
 
+    _incOwnerInFlight(ownerId) {
+        this.ownerInFlight.set(ownerId, (this.ownerInFlight.get(ownerId) || 0) + 1)
+    }
+
+    _decOwnerInFlight(ownerId) {
+        const next = (this.ownerInFlight.get(ownerId) || 0) - 1
+        if (next <= 0) this.ownerInFlight.delete(ownerId)
+        else this.ownerInFlight.set(ownerId, next)
+        this._sweepOwnerGenerations()
+    }
+
+    // Drop generation entries with no in-flight fetch that captured them.
+    // `keepOwnerId` (the just-invalidated owner) survives the sweep at
+    // invalidateOwner time and is dropped when its captured fetches settle
+    // (or by a later sweep once its in-flight count reaches zero).
+    _sweepOwnerGenerations(keepOwnerId, hasKeepOwner = false) {
+        for (const ownerId of this.ownerGenerations.keys()) {
+            if (hasKeepOwner && ownerId === keepOwnerId) continue
+            if (!this.ownerInFlight.has(ownerId)) this.ownerGenerations.delete(ownerId)
+        }
+    }
+
     async get(key, fetcher, options = {}) {
         if (typeof key !== 'string' || !key) {
             throw new Error('MetadataCache.get requires a non-empty string key')
@@ -253,14 +280,27 @@ class MetadataCache {
             throw new Error('MetadataCache.get requires a fetcher function')
         }
         const owner = options.owner || null
+        // Capture + refcount increment are synchronous (no await between),
+        // so invalidateOwner can never interleave a generation bump with a
+        // fetch that has not yet registered as in-flight.
         const generation = owner ? (this.ownerGenerations.get(owner.id) || 0) : 0
         const current = () => !owner || (this.ownerGenerations.get(owner.id) || 0) === generation
+        if (owner) this._incOwnerInFlight(owner.id)
+        try {
+            return await this._getInner(key, fetcher, options, owner, current)
+        } finally {
+            if (owner) this._decOwnerInFlight(owner.id)
+        }
+    }
+
+    async _getInner(key, fetcher, options = {}, owner = null, current = null) {
         const now = this._now()
         const ttl = Number.isFinite(options.ttl) && options.ttl > 0 ? options.ttl : 0
         const permanent = options.permanent === true
         const baseTtl = permanent ? PERMANENT_TTL : ttl
         const expiresAt = baseTtl > 0 ? now + jitteredTtl(baseTtl) : 0
         const ttlFromValue = typeof options.ttlFromValue === 'function' ? options.ttlFromValue : null
+        const staleOnError = typeof options.staleOnError === 'function' ? options.staleOnError : null
         // Explicit refresh: a cached value matching this predicate is treated as a
         // miss, so the live fetcher result replaces it in L1 and L2.
         const bypass = typeof options.bypass === 'function' ? options.bypass : null
@@ -271,12 +311,18 @@ class MetadataCache {
             return { value: l1Hit, source: 'l1', stale: false }
         }
 
+        const pendingMatches = (entry) => !!entry && entry.ownerId === (owner ? owner.id : null)
+            && entry.generation === (owner ? (this.ownerGenerations.get(owner.id) || 0) : 0)
+            && entry.binding === (owner ? String(owner.password ?? '') : '')
         let pending = this.pendingRequests.get(key)
-        if (pending) {
-            return this._awaitPending(pending, key)
+        if (pendingMatches(pending)) {
+            return this._awaitPending(pending.promise, key, staleOnError)
         }
 
         const l2Result = await this._getL2(key, now, options.label)
+        // The owner fence is rechecked after the L2 await (pendingMatches
+        // above and the registration guard below), so a recreated owner never
+        // receives an old owner's in-flight response through dedup.
         if (l2Result && !l2Result.expired && !(bypass && bypass(l2Result.value))) {
             this.stats.l2_hits_total++
             if (current()) this._setL1(key, l2Result.value, l2Result.expiresAt || (now + jitteredTtl(baseTtl)))
@@ -284,8 +330,8 @@ class MetadataCache {
         }
 
         pending = this.pendingRequests.get(key)
-        if (pending) {
-            return this._awaitPending(pending, key)
+        if (pendingMatches(pending)) {
+            return this._awaitPending(pending.promise, key, staleOnError)
         }
 
         this.stats.misses_total++
@@ -315,29 +361,43 @@ class MetadataCache {
             return storedValue
         })()
 
-        this.pendingRequests.set(key, promise)
+        const pendingEntry = {
+            promise,
+            ownerId: owner ? owner.id : null,
+            generation: owner ? (this.ownerGenerations.get(owner.id) || 0) : 0,
+            binding: owner ? String(owner.password ?? '') : '',
+        }
+        // Register only while this owner generation is still current; an
+        // invalidated caller fetches privately and cannot be joined later.
+        const registerPending = !owner || current()
+        if (registerPending) this.pendingRequests.set(key, pendingEntry)
         try {
             const value = await promise
             return { value, source: 'miss', stale: false }
         } catch (err) {
-            if (l2Result && l2Result.expired && l2Result.value !== undefined) {
+            if (l2Result && l2Result.expired && l2Result.value !== undefined && this._shouldServeStale(staleOnError, err)) {
                 this.stats.stale_served_total++
                 return { value: l2Result.value, source: 'stale', stale: true }
             }
             throw err
         } finally {
-            if (this.pendingRequests.get(key) === promise) this.pendingRequests.delete(key)
+            if (this.pendingRequests.get(key) === pendingEntry) this.pendingRequests.delete(key)
         }
     }
 
-    async _awaitPending(promise, key) {
+    _shouldServeStale(staleOnError, err) {
+        if (!staleOnError) return true
+        try { return !!staleOnError(err) } catch { return false }
+    }
+
+    async _awaitPending(promise, key, staleOnError = null) {
         this.stats.dedup_hits_total++
         try {
             const value = await promise
             return { value, source: 'dedup', stale: false }
         } catch (err) {
             const l2Fallback = await this._getL2(key, this._now())
-            if (l2Fallback && l2Fallback.value !== undefined) {
+            if (l2Fallback && l2Fallback.value !== undefined && this._shouldServeStale(staleOnError, err)) {
                 this.stats.stale_served_total++
                 return { value: l2Fallback.value, source: 'stale', stale: true }
             }
@@ -462,7 +522,9 @@ class MetadataCache {
     invalidateOwner(ownerId) {
         this.ownerGenerations.set(ownerId, (this.ownerGenerations.get(ownerId) || 0) + 1)
         const prefix = JSON.stringify(['private-v2', ownerId]).slice(0, -1) + ','
-        const prefixes = [prefix, `pmdb:${ownerId}:`, `mdblist:${ownerId}:`]
+        const tvdbPrefix = JSON.stringify(['tvdb', ownerId]).slice(0, -1) + ','
+        const fanartPrefix = JSON.stringify(['fanart', ownerId]).slice(0, -1) + ','
+        const prefixes = [prefix, tvdbPrefix, fanartPrefix, `pmdb:${ownerId}:`, `mdblist:${ownerId}:`]
         for (const [key, entry] of this.l1) {
             if (prefixes.some(value => key.startsWith(value))) {
                 this.l1Bytes -= entry.bytes
@@ -472,12 +534,18 @@ class MetadataCache {
         for (const key of this.pendingRequests.keys()) {
             if (prefixes.some(value => key.startsWith(value))) this.pendingRequests.delete(key)
         }
+        // Sweep stale generations of OTHER owners now; the just-invalidated
+        // owner's entry survives until its captured fetches settle (their
+        // finally path sweeps it), keeping ownerGenerations bounded by
+        // owners with fetches in flight plus at most the latest invalidate.
+        this._sweepOwnerGenerations(ownerId, true)
         return prefixes
     }
 
     clearL1() {
         this.l1.clear()
         this.l1Bytes = 0
+        this._sweepOwnerGenerations()
     }
 
     async countL2Expired(now = this._now()) {

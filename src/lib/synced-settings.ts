@@ -133,6 +133,17 @@ function hasStorageItem(key: string): boolean {
     return getStorageItem(key) !== null
 }
 
+export function snapshotSyncedSettingsPresence(): Record<string, boolean> {
+    return Object.fromEntries(settingsStorageKeys.map(key => [key, hasStorageItem(key)]))
+}
+
+export function removeSyncedSettingsStorageKeys(keys: string[]): void {
+    if (!isBrowser()) return
+    for (const key of keys) {
+        try { window.localStorage.removeItem(key) } catch {}
+    }
+}
+
 function setStorageItem(key: string, value: string): void {
     if (!isBrowser()) return
     try {
@@ -372,13 +383,19 @@ function incomingStoredValues(settings: SyncedSettings): Array<[string, string]>
     return pairs
 }
 
-export function applySyncedSettings(settings: SyncedSettings | undefined, overwrite = true, options: { protectLocalEdits?: boolean } = {}): void {
+export function applySyncedSettings(settings: SyncedSettings | undefined, overwrite = true, options: { protectLocalEdits?: boolean; replaceCustomThemes?: boolean } = {}): void {
     if (!settings) return
     const applied: SyncedSettings = {}
     const shouldWrite = (key: string) => (overwrite || !hasStorageItem(key)) && !(options.protectLocalEdits && isUnsyncedLocalEdit(key))
 
     const themesEditedLocally = !!options.protectLocalEdits && isUnsyncedLocalEdit(STORAGE_KEYS.customThemes)
-    if (Array.isArray(settings.customThemes) && settings.customThemes.length > 0) {
+    if (options.replaceCustomThemes && Array.isArray(settings.customThemes)) {
+        // Exact rollback: the snapshot list is the whole truth, sanitized
+        // through the same merge ingress; ids added since the snapshot go.
+        const exact = mergeCustomThemes(settings.customThemes as unknown[], [])
+        persistCustomThemes(exact)
+        applied.customThemes = exact
+    } else if (Array.isArray(settings.customThemes) && settings.customThemes.length > 0) {
         const existing = readJsonArray(STORAGE_KEYS.customThemes)
         // A locally edited theme list keeps its same-ID winners: local becomes the merge priority.
         const merged = themesEditedLocally

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { VAULT_GROUPS, getKeyAbbr, PROVIDERS, resolveVaultGroup } from '@/lib/constants'
-import { cn, getTimeAgo } from '@/lib/utils'
+import { cn, getTimeAgo, safeHref } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 import { copyToClipboard } from '@/lib/clipboard'
 import { scheduleUndoable, usePendingUndoIds } from '@/lib/undo-action'
@@ -190,6 +190,8 @@ function KeyDetailPanel({
 
     const providerLabel = getProviderLabel(keyData)
     const dashboardUrl = keyData.customDashboardUrl || PROVIDERS.find(p => p.value === keyData.provider)?.url
+    const safeServerUrl = keyData.serverUrl ? safeHref(keyData.serverUrl) : '#'
+    const safeDashboardUrl = dashboardUrl ? safeHref(dashboardUrl) : '#'
     const group = resolveVaultGroup(keyData.provider, keyData.group)
 
     const isActive = health?.status === 'active'
@@ -295,9 +297,10 @@ function KeyDetailPanel({
                 <div data-theme-part="field" className="surface-card rounded-2xl overflow-hidden mb-5">
                     <div className="px-5 pt-4 pb-2 flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Server</span>
+                        {safeServerUrl !== '#' && (
                         <a
                             data-theme-part="button"
-                            href={keyData.serverUrl}
+                            href={safeServerUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="surface-raised flex min-h-11 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary hover:brightness-110 sm:h-7 sm:min-h-0"
@@ -305,6 +308,7 @@ function KeyDetailPanel({
                             <ExternalLink className="w-3 h-3 shrink-0" />
                             Open
                         </a>
+                        )}
                     </div>
                     <div className="px-5 pb-5 pt-2">
                         <div className="surface-well rounded-xl px-4 py-3">
@@ -441,9 +445,10 @@ function KeyDetailPanel({
 
             {dashboardUrl && (
                 <div data-theme-part="panel" className="surface-card rounded-2xl overflow-hidden mb-5">
+                    {safeDashboardUrl !== '#' ? (
                     <a
                         data-theme-part="button"
-                        href={dashboardUrl}
+                        href={safeDashboardUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-3 px-5 py-4 hover:bg-muted/40 transition-colors"
@@ -456,6 +461,17 @@ function KeyDetailPanel({
                             <div className="text-xs text-muted-foreground truncate">{dashboardUrl}</div>
                         </div>
                     </a>
+                    ) : (
+                    <div className="flex items-center gap-3 px-5 py-4">
+                        <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 bg-primary/12 text-primary">
+                            <ExternalLink className="w-3.5 h-3.5" />
+                        </span>
+                        <div className="flex-1 min-w-0">
+                            <div className="text-sm font-semibold">Open provider dashboard</div>
+                            <div className="text-xs text-muted-foreground truncate select-all">{dashboardUrl}</div>
+                        </div>
+                    </div>
+                    )}
                 </div>
             )}
 

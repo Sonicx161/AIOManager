@@ -24,14 +24,7 @@ import {
     summarizeReplaceRun,
 } from './url-replace-display'
 import type { AddonDescriptor } from '@/types/addon'
-
-function escapeRegExp(s: string) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function replaceAllCaseInsensitive(str: string, find: string, replace: string) {
-    return str.replace(new RegExp(escapeRegExp(find), 'gi'), replace)
-}
+import { escapeReplaceRegExp, replaceUrlFragment } from '@/lib/url-fragment'
 
 interface BulkUrlReplaceDialogProps {
     open: boolean
@@ -125,7 +118,7 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
 
         const movingKeys = new Set<string>()
         for (const source of rawMatches) {
-            const newUrl = replaceAllCaseInsensitive(source.url, findText, replaceText)
+            const newUrl = replaceUrlFragment(source.url, findText, replaceText)
             const oldKey = normalizeAddonUrl(source.url)
             const newKey = normalizeAddonUrl(newUrl)
             if (oldKey === newKey) continue
@@ -134,7 +127,7 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
 
         const claimedTargetKeys = new Set<string>()
         return rawMatches.map(source => {
-            const newUrl = replaceAllCaseInsensitive(source.url, findText, replaceText)
+            const newUrl = replaceUrlFragment(source.url, findText, replaceText)
             const oldKey = normalizeAddonUrl(source.url)
             const newKey = normalizeAddonUrl(newUrl)
             const existingTargetKeys = existingKeysByUrl.get(newKey)?.filter(key => key !== source.key && !movingKeys.has(key)) ?? []
@@ -224,7 +217,7 @@ export function BulkUrlReplaceDialog({ open, onOpenChange, accountId, accountAdd
 
     const renderUrlWithHighlight = (url: string, fragment: string) => {
         if (!fragment) return url
-        const parts = url.split(new RegExp(`(${escapeRegExp(fragment)})`, 'gi'))
+        const parts = url.split(new RegExp(`(${escapeReplaceRegExp(fragment)})`, 'gi'))
         return (
             <span className="break-all font-mono text-xs leading-tight">
                 {parts.map((part, i) => (

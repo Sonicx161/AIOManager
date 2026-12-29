@@ -232,7 +232,9 @@ before(async () => {
     M.discover = await loadRel('src/api/discover.ts', 'discover.mjs', [
         [/import type \{ AddonManifest \} from '[^']*'\n/, ''],
     ])
+    M.youtubeKey = await loadRel('src/lib/youtube-key.ts', 'youtube-key.mjs')
     M.cinemeta = await loadRel('src/lib/cinemeta-cache.ts', 'cinemeta-cache.mjs', [
+        [/from '\.\/youtube-key\.ts'/, `from './youtube-key.mjs'`],
         [/import \{ cinemetaMediaTypes \} from '[^']*'\n/, "const cinemetaMediaTypes = (t) => t === 'movie' ? ['movie'] : t === 'series' ? ['series'] : ['series', 'movie'];\n"],
         [/import \{ setBounded \} from '[^']*'\n/, "const setBounded = (map, k, v) => { map.set(k, v); };\n"],
         [/import type \{ SlimCinemeta, SlimLookup \} from '[^']*'\n/, ''],
@@ -674,7 +676,7 @@ test('property: skewed future credentialsUpdatedAt never outranks a stamped loca
 // 7. Backup section filter strips credentials sidecar ----------------------------
 
 test('property: accounts-off backup filter strips deletedWatchEvents and credential sidecars', async () => {
-    const settings = readSrc('src/pages/SettingsPage.tsx')
+    const settings = readSrc('src/lib/export-section-filter.ts')
     const start = settings.indexOf('function applySectionFilter')
     assert.ok(start >= 0)
     const end = settings.indexOf('\n}\n', start) + 3

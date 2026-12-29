@@ -35,9 +35,9 @@ import {
 import { apiFetch } from '@/lib/http-client'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { chooseSessionAuthKey, getSessionGeneration, dropSessionAuthKey, getSessionAuthKey, getSessionSyncCredential, hasSessionSyncCredential, saveSessionAuthKey } from '@/lib/session-sync-token'
+import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { trace } from '@/lib/trace'
 import { loadCurrentRecord, resolveBootReactivation, type BootReactivationOutcome } from '@/lib/device-session-boot'
-import { resolveDeviceAuthFailureOutcome } from '@/lib/device-auth-failure'
 import { useAuthStore } from '@/store/authStore'
 import { getSyncApiPath, readIdentityProfile, useSyncStore } from '@/store/syncStore'
 
@@ -120,6 +120,145 @@ export function activateDeviceAuth(state: DeviceAuthState): void {
 
 export function deactivateDeviceAuth(): void {
     deviceSessionRuntime.activeDeviceAuth = null
+    reactivationEpoch++
+}
+
+let reactivationInFlight: Promise<void> | null = null
+let reactivationInFlightGeneration = -1
+let reactivationEpoch = 0
+
+/** Invalidate any pending reactivation; call on logout or account switch. */
+export function invalidatePendingReactivations(): void {
+    reactivationEpoch++
+}
+
+function readActiveDeviceAuth(): DeviceAuthState | null {
+    return deviceSessionRuntime.activeDeviceAuth
+}
+
+function isDeviceManagementRest(rest: string): boolean {
+    return rest === '/devices' || rest.startsWith('/devices/')
+}
+
+function matchesConfiguredApiBase(url: URL, apiBase: string): boolean {
+    try {
+        const baseUrl = new URL(apiBase, window.location.href)
+        if (url.origin !== baseUrl.origin) return false
+        const basePath = baseUrl.pathname.replace(/\/+$/, '') || '/'
+        if (basePath === '/') return !isDeviceManagementRest(url.pathname)
+        if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) return false
+        return !isDeviceManagementRest(url.pathname.slice(basePath.length))
+    } catch {
+        return false
+    }
+}
+
+function isOwnApiRequest(input: RequestInfo | URL, apiBase?: string): boolean {
+    try {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const url = new URL(raw, window.location.href)
+        return matchesConfiguredApiBase(url, apiBase ?? getSyncApiPath(useSyncStore.getState().serverUrl))
+    } catch {
+        return false
+    }
+}
+
+interface SessionFence {
+    generation: number
+    workspace: string
+    accountId: string
+    apiBase: string
+}
+
+function captureSessionFence(accountId: string): SessionFence {
+    return {
+        generation: getSessionGeneration(),
+        workspace: getActiveWorkspaceId(),
+        accountId,
+        apiBase: getSyncApiPath(useSyncStore.getState().serverUrl),
+    }
+}
+
+function fenceCurrent(fence: SessionFence): boolean {
+    if (fence.generation !== getSessionGeneration()) return false
+    if (fence.workspace !== getActiveWorkspaceId()) return false
+    const state = useSyncStore.getState()
+    return !!state.auth.isAuthenticated && state.auth.id === fence.accountId
+        && getSyncApiPath(state.serverUrl) === fence.apiBase
+}
+
+// Silent self-heal: an authenticated tab whose in-memory device session has
+// not activated yet (boot race, second tab) sends requests that carry no
+// usable device credential and gets our own bare 401 { error: 'Unauthorized' }.
+// Reactivate the remembered device once and replay the original request
+// exactly once with the device credential. The session fence (generation,
+// workspace, account, API base, effective headers) is captured before the
+// first dispatch and rechecked after every async boundary, so a request can
+// never be replayed under a different account. Concurrent eligible requests
+// await the same generation-scoped activation instead of surfacing their 401.
+async function fetchWithSelfHeal(originalFetch: typeof window.fetch, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    // Build the effective request once (init overrides applied), then clone it
+    // before dispatch so the replay carries the bytes actually sent first.
+    let effective: Request | null = null
+    let replayRequest: Request | null = null
+    let replayable = true
+    if (input instanceof Request) {
+        try {
+            effective = new Request(input, init)
+            replayRequest = effective.clone()
+        } catch {
+            replayable = false
+            effective = null
+            replayRequest = null
+        }
+    } else if (typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream) {
+        replayable = false
+    }
+    if (effective?.signal?.aborted || effective?.bodyUsed) replayable = false
+    const effectiveHeaders = new Headers(effective?.headers ?? init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const capturedUser = effectiveHeaders.get('x-sync-user')
+    const fence = captureSessionFence(capturedUser ?? '')
+    const eligible = !!capturedUser && (effectiveHeaders.has('x-sync-password') || effectiveHeaders.has('x-sync-user'))
+    const res = effective
+        ? await fetchWithSessionAuthKey(originalFetch, effective)
+        : await fetchWithSessionAuthKey(originalFetch, input, init)
+    if (!replayable || res.status !== 401 || !eligible) return res
+    if (!fenceCurrent(fence)) return res
+    if (!isOwnApiRequest(input, fence.apiBase)) return res
+    let ownUnauthorized = false
+    try {
+        const body = await res.clone().json() as { error?: unknown }
+        ownUnauthorized = body?.error === 'Unauthorized'
+    } catch {}
+    if (!ownUnauthorized || !fenceCurrent(fence)) return res
+    await reactivateDeviceSessionIfNeeded(fence.generation)
+    if (!fenceCurrent(fence) || effective?.signal?.aborted) return res
+    const session = readActiveDeviceAuth()
+    if (!session || session.accountUUID !== fence.accountId) return res
+    trace('auth', 'deviceSession.selfHealReplay', { account: fence.accountId })
+    const headers = new Headers(replayRequest?.headers ?? effectiveHeaders)
+    headers.set('x-sync-user', session.accountUUID)
+    headers.set('x-sync-password', session.deviceToken)
+    headers.set('x-sync-device', session.deviceId)
+    // Device credentials must never follow a redirect to another destination:
+    // an ordinary request defaults to redirect 'follow', so pin 'error' unless
+    // the caller explicitly chose 'manual' or 'error'.
+    const replayRedirect = replayRequest?.redirect
+    const effectiveRedirect: RequestRedirect = replayRedirect === 'manual' || replayRedirect === 'error'
+        ? replayRedirect
+        : init?.redirect === 'manual' || init?.redirect === 'error' ? init.redirect : 'error'
+    const replayRes = replayRequest
+        ? await originalFetch(new Request(replayRequest, { headers, redirect: effectiveRedirect }))
+        : await originalFetch(input, { ...init, headers, redirect: effectiveRedirect })
+    if (replayRes.status === 401) {
+        void maybeWipeOnDeviceAuthFailure(replayRes, {
+            generation: fence.generation,
+            workspace: fence.workspace,
+            accountUUID: session.accountUUID,
+            deviceId: session.deviceId,
+        })
+    }
+    return replayRes
 }
 
 export function installDeviceAuthInterceptor(): void {
@@ -129,20 +268,41 @@ export function installDeviceAuthInterceptor(): void {
     deviceSessionRuntime.originalFetch = originalFetch
     window.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const session = deviceSessionRuntime.activeDeviceAuth
-        if (!session) return fetchWithSessionAuthKey(originalFetch, input, init)
+        if (!session) return fetchWithSelfHeal(originalFetch, input, init)
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
         if (!headers.has('x-sync-user') && !headers.has('x-sync-password')) {
+            return originalFetch(input, init)
+        }
+        // Device credentials only ever go to the configured API base (exact
+        // origin + path segment, device-management excluded) and only for the
+        // account they belong to; anything else passes through untouched.
+        if (!isOwnApiRequest(input) || headers.get('x-sync-user') !== session.accountUUID) {
             return originalFetch(input, init)
         }
         headers.set('x-sync-user', session.accountUUID)
         headers.set('x-sync-password', session.deviceToken)
         headers.set('x-sync-device', session.deviceId)
+        // Capture the rejected-credential fence BEFORE dispatch: a delayed 401
+        // from this account must never be attributed to a replacement session.
+        const fence: DeviceCredentialFence = {
+            generation: getSessionGeneration(),
+            workspace: getActiveWorkspaceId(),
+            accountUUID: session.accountUUID,
+            deviceId: session.deviceId,
+        }
+        // Build the effective Request exactly once: a single construction from
+        // the caller's Request with the merged init (headers above already
+        // follow Fetch replacement semantics: init.headers when init carries
+        // them, else the caller's own), so a body-bearing Request is never
+        // constructed twice. Credentials never follow redirects.
+        const baseRedirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined)
+        const effectiveRedirect: RequestRedirect = baseRedirect === 'manual' || baseRedirect === 'error' ? baseRedirect : 'error'
         const [nextInput, nextInit] = input instanceof Request
-            ? [new Request(new Request(input, init), { headers }), undefined]
-            : [input, { ...init, headers }]
+            ? [new Request(input, { ...init, headers, redirect: effectiveRedirect }), undefined]
+            : [input, { ...init, headers, redirect: effectiveRedirect }]
         const responsePromise = originalFetch(nextInput, nextInit)
         void responsePromise.then(
-            (res) => { if (res?.status === 401) void maybeWipeOnDeviceAuthFailure(res) },
+            (res) => { if (res?.status === 401) void maybeWipeOnDeviceAuthFailure(res, fence) },
             () => {}
         )
         return responsePromise
@@ -260,8 +420,73 @@ function renewSessionAuthKey(): void {
     }, wait)
 }
 
-async function maybeWipeOnDeviceAuthFailure(res: Response): Promise<void> {
-    if (!deviceSessionRuntime.activeDeviceAuth || deviceSessionRuntime.suppressAutoWipe || deviceSessionRuntime.wipeRedirectInFlight) return
+export interface DeviceRejectionFence {
+    generation: number
+    workspace: string
+    accountId: string
+}
+
+/**
+ * The one generation-scoped dead-device cleanup. Ownership is checked before
+ * any mutation; only the rejected remembered credential is removed (so an
+ * `unknown` device cannot keep reactivating), a newer replacement session is
+ * never deactivated, local account and vault data are retained, and the
+ * still-current session gets an in-place re-auth prompt instead of a forced
+ * sign-out/reload.
+ */
+export async function handleRejectedDeviceCredential(
+    rejected: { accountUUID: string; deviceId: string },
+    fence: DeviceRejectionFence,
+): Promise<boolean> {
+    const fenceStillCurrent = () => fence.generation === getSessionGeneration()
+        && fence.workspace === getActiveWorkspaceId()
+        && useSyncStore.getState().auth.isAuthenticated
+        && useSyncStore.getState().auth.id === fence.accountId
+    if (!fenceStillCurrent()) return false
+    const active = readActiveDeviceAuth()
+    const rejectedIsActive = !!active && active.accountUUID === rejected.accountUUID && active.deviceId === rejected.deviceId
+    if (rejectedIsActive) deactivateDeviceAuth()
+    try {
+        const record = await getAnyRecord().catch(() => null)
+        if (record && record.accountUUID === rejected.accountUUID && record.deviceId === rejected.deviceId) {
+            await deleteRecord(record.accountUUID)
+        }
+    } catch {}
+    if (!fenceStillCurrent()) return rejectedIsActive
+    if (rejectedIsActive) clearSyncKeyCache()
+    useSyncStore.setState((s) => (s.needsReauth || s.auth.id !== fence.accountId ? {} : { needsReauth: true }))
+    trace('auth', 'deviceSession.credentialRejected', { account: fence.accountId, deviceId: rejected.deviceId })
+    return true
+}
+
+export interface DeviceCredentialFence {
+    generation: number
+    workspace: string
+    accountUUID: string
+    deviceId: string
+}
+
+async function maybeWipeOnDeviceAuthFailure(res: Response, fence: DeviceCredentialFence): Promise<void> {
+    // The fence is captured before dispatch; ownership is rechecked before and
+    // after every await so a delayed 401 from a previous account can never
+    // delete or deactivate a replacement session's record.
+    const fenceStillMine = () => {
+        const active = readActiveDeviceAuth()
+        return fence.generation === getSessionGeneration()
+            && fence.workspace === getActiveWorkspaceId()
+            && useSyncStore.getState().auth.isAuthenticated
+            && useSyncStore.getState().auth.id === fence.accountUUID
+            && !!active
+            && active.accountUUID === fence.accountUUID
+            && active.deviceId === fence.deviceId
+    }
+    if (!fenceStillMine() || deviceSessionRuntime.suppressAutoWipe || deviceSessionRuntime.wipeRedirectInFlight) return
+    const rejected = { accountUUID: fence.accountUUID, deviceId: fence.deviceId }
+    const rejectionFence: DeviceRejectionFence = {
+        generation: fence.generation,
+        workspace: fence.workspace,
+        accountId: fence.accountUUID,
+    }
     let reason = ''
     try {
         const body = await res.clone().json() as { reason?: unknown }
@@ -269,29 +494,14 @@ async function maybeWipeOnDeviceAuthFailure(res: Response): Promise<void> {
     } catch {
         return
     }
-    if (!isTerminalAuthReason(reason)) return
-    const { auth } = useSyncStore.getState()
-    const passwordBacked = !!auth.password || hasSessionSyncCredential(auth.id)
-    const outcome = resolveDeviceAuthFailureOutcome({ hasPasswordCredential: passwordBacked, reason })
-    if (outcome === 'ignore') return
+    if (!fenceStillMine()) return
+    if (!isTerminalAuthReason(reason) && reason !== 'unknown') return
     deviceSessionRuntime.wipeRedirectInFlight = true
     try {
-        if (outcome === 'discard-record') {
-            const deviceId = deviceSessionRuntime.activeDeviceAuth?.deviceId ?? ''
-            deactivateDeviceAuth()
-            await wipeDeviceRecords()
-            clearSyncKeyCache()
-            trace('auth', 'deviceSession.staleDiscard', { account: auth.id, deviceId })
-        } else {
-            await forgetRememberedDevice()
-            const profile = readIdentityProfile()
-            useSyncStore.setState({
-                auth: { id: '', password: '', name: profile.name, avatar: profile.avatar, isAuthenticated: false },
-                isInitialSyncCompleted: false,
-            })
-        }
-    } catch {}
-    if (outcome === 'wipe-session') window.location.reload()
+        await handleRejectedDeviceCredential(rejected, rejectionFence)
+    } catch {} finally {
+        deviceSessionRuntime.wipeRedirectInFlight = false
+    }
 }
 
 export async function forgetRememberedDevice(): Promise<void> {
@@ -657,6 +867,7 @@ export async function unlockWithDevice(): Promise<DeviceUnlockResult> {
             return { ok: false, reason: 'auth-failed', message: (e as Error).message }
         }
         if (reason === 'unknown') {
+            await deleteRecord(record.accountUUID).catch(() => {})
             return { ok: false, reason: 'auth-failed', message: (e as Error).message }
         }
         return { ok: false, reason: 'unavailable', message: 'Could not reach the server. Check your connection and try again, or use a different sign-in.' }
@@ -668,8 +879,25 @@ export async function unlockWithDevice(): Promise<DeviceUnlockResult> {
     return { ok: true }
 }
 
-export async function reactivateDeviceSessionIfNeeded(): Promise<void> {
+export async function reactivateDeviceSessionIfNeeded(expectedGeneration?: number): Promise<void> {
     if (deviceSessionRuntime.activeDeviceAuth) return
+    const generation = expectedGeneration ?? getSessionGeneration()
+    // Concurrent callers (a burst of 401s self-healing at once) share one
+    // generation-scoped reactivation instead of racing several unlock attempts.
+    if (reactivationInFlight && reactivationInFlightGeneration === generation) return reactivationInFlight
+    if (reactivationInFlight) return
+    reactivationInFlightGeneration = generation
+    const epoch = reactivationEpoch
+    reactivationInFlight = reactivateDeviceSessionInner(epoch, generation).finally(() => {
+        reactivationInFlight = null
+        reactivationInFlightGeneration = -1
+    })
+    return reactivationInFlight
+}
+
+async function reactivateDeviceSessionInner(epoch: number, generation: number): Promise<void> {
+    if (deviceSessionRuntime.activeDeviceAuth) return
+    const fence = captureSessionFence(useSyncStore.getState().auth.id)
     // Guard + unwrap logic lives in device-session-boot.ts (alias-free, store-injected) so
     // the boot race is unit-tested; this wrapper owns module state and the follow-up pull.
     let outcome: BootReactivationOutcome
@@ -687,8 +915,14 @@ export async function reactivateDeviceSessionIfNeeded(): Promise<void> {
     const { record, secret, bundle } = outcome
     const syncKeyRaw = bundle.syncKey
     if (!syncKeyRaw) return
+    // Never install an unwrapped credential into a session that has moved on
+    // (logout, account switch, or a newer activation since dispatch).
+    if (epoch !== reactivationEpoch || generation !== getSessionGeneration() || !fenceCurrent(fence)) return
+    if (deviceSessionRuntime.activeDeviceAuth) return
     trace('auth', 'deviceSession.reactivate.activated', { account: record.accountUUID, deviceId: record.deviceId })
     const syncKey = await importSyncKey(syncKeyRaw)
+    if (epoch !== reactivationEpoch || generation !== getSessionGeneration() || !fenceCurrent(fence)) return
+    if (deviceSessionRuntime.activeDeviceAuth) return
     activateDeviceAuth({ accountUUID: record.accountUUID, deviceId: record.deviceId, deviceToken: bundle.deviceToken, syncKey })
     useSyncStore.setState((s) => (s.needsReauth ? { needsReauth: false } : {}))
     useSyncStore.getState().refreshFromCloud().catch(() => {})

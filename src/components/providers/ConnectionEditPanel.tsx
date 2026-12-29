@@ -169,7 +169,7 @@ function ReauthCard({ title, description, methods, headerAction, footer }: {
     )
 }
 
-// Resolves the login THIS panel edits — never the account-level canonical key: a
+// Resolves the login THIS panel edits - never the account-level canonical key: a
 // secondary card's verify/delete/re-auth must act on its own sealed session, or the
 // action would land on (or destroy) the canonical login's remote account.
 function stremioConnectionAuthKey(connection: Connection): string | undefined {
@@ -178,7 +178,7 @@ function stremioConnectionAuthKey(connection: Connection): string | undefined {
 
 // Verified re-auth capture: a fresh session must resolve to the SAME remote user this
 // connection is bound to. With a stored verified userId that is the authority; without
-// one (legacy rows) the verified email must corroborate the stored email — and with
+// one (legacy rows) the verified email must corroborate the stored email - and with
 // neither, the update is refused rather than silently rebinding the connection. A
 // sibling connection already binding the verified user (double-bind) is rejected too.
 async function verifyStremioReconnect(authKey: string, connection: Connection, account?: { connections?: Connection[] }): Promise<{ email?: string; userId?: string }> {
@@ -1075,11 +1075,13 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const selfUserId = useRef('')
+    const loadGen = useRef(0)
 
     const claims = useMemo(() => getProfileClaims(accounts), [accounts])
 
     const loadProfiles = useCallback(async () => {
         if (!account) return
+        const gen = ++loadGen.current
         setLoading(true)
         setError(null)
         try {
@@ -1091,6 +1093,7 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
             if (!encryptedKey) throw new Error('No auth key stored for this connection')
             const authKey = await getCachedAuthKey(encryptedKey, getEncryptionKey())
             const user = await getUserCached(authKey, key => stremioClient.getUser(key))
+            if (loadGen.current !== gen) return
             selfUserId.current = user._id || ''
             const userProfiles = user.premiumPrefs?.userProfiles
             if (userProfiles) {
@@ -1102,9 +1105,10 @@ function StremioProfilesRoster({ accountId, connection }: { accountId: string; c
                 setProfiles([])
             }
         } catch (err) {
+            if (loadGen.current !== gen) return
             setError(err instanceof Error ? err.message : 'Could not load Stremio profiles')
         } finally {
-            setLoading(false)
+            if (loadGen.current === gen) setLoading(false)
         }
     }, [account, connection])
 
@@ -1469,9 +1473,14 @@ function hydraAuthLabel(connection: Connection): string {
 // The server owns Nuvio token refresh, so the copy saved here goes stale.
 // Mirror the server's current token so the workspace never shows a refreshed session as expired.
 async function mirrorServerToken(accountId: string, connection: Connection, token: { accessToken: string; expiresAt: number }): Promise<void> {
-    if (!token.accessToken || String(token.expiresAt) === String(connection.credentials?.expiresAt)) return
-    await useConnectionStore.getState().updateConnection(accountId, connection.id, {
-        credentials: { ...connection.credentials, accessToken: token.accessToken, expiresAt: String(token.expiresAt) },
+    if (!token.accessToken) return
+    const current = useAccountStore.getState().accounts
+        .find(a => a.id === accountId)?.connections?.find(c => c.id === connection.id)
+    if (!current) return
+    if (current.credentials?.expiresAt !== connection.credentials?.expiresAt || current.generation !== connection.generation) return
+    if (String(token.expiresAt) === String(current.credentials?.expiresAt)) return
+    await useConnectionStore.getState().updateConnection(accountId, current.id, {
+        credentials: { ...current.credentials, accessToken: token.accessToken, expiresAt: String(token.expiresAt) },
     })
 }
 
@@ -1481,9 +1490,13 @@ function useServerTokenMirror(accountId: string, connection: Connection, active:
     useEffect(() => {
         if (!active || !expired || checked.current === connection.id) return
         checked.current = connection.id
+        let cancelled = false
         fetchConnectionToken(accountId, connection.id, 'nuvio', connection.credentials?.baseUrl)
-            .then(token => mirrorServerToken(accountId, connection, token))
-            .catch(() => {})
+            .then(token => { if (!cancelled) return mirrorServerToken(accountId, connection, token) })
+            .catch(() => {
+                if (checked.current === connection.id) checked.current = null
+            })
+        return () => { cancelled = true }
     }, [accountId, connection, active, expired])
 }
 

@@ -1,4 +1,7 @@
 import { normalizeAddonUrl } from './utils.ts'
+import { normalizeDestinations } from './addon-destinations.ts'
+import { dedupeAddonsByUrl } from './addon-dedupe.ts'
+import { stableStringify } from './stable-stringify.ts'
 import type { AddonDescriptor } from '@/types/addon'
 
 export type AddonCollectionDiffAction = 'install' | 'remove' | 'update'
@@ -43,17 +46,30 @@ function getStableAddonMetadata(metadata: AddonDescriptor['metadata']) {
 }
 
 function getStableAddonFingerprint(addon: AddonDescriptor) {
-  return JSON.stringify({
+  // Membership projection only: a `{ revision }`-only tombstone and absent
+  // policy are behaviourally identical, so both project to null (no phantom
+  // write); platform casing never affects membership either.
+  const destinations = normalizeDestinations(addon.destinations)
+  const destinationProjection = destinations && (destinations.excludedPlatforms || destinations.excludedConnections)
+    ? {
+        excludedPlatforms: (destinations.excludedPlatforms || []).map(p => p.toLowerCase()).sort(),
+        excludedConnections: destinations.excludedConnections || [],
+      }
+    : null
+  return stableStringify({
     transportUrl: getAddonCollectionKey(addon),
     manifest: {
       id: addon.manifest.id,
       name: addon.manifest.name,
       version: addon.manifest.version,
+      logo: addon.manifest.logo || null,
     },
     flags: addon.flags || null,
     metadata: getStableAddonMetadata(addon.metadata),
     catalogOverrides: addon.catalogOverrides || null,
     note: addon.note || null,
+    syncToLibrary: addon.syncToLibrary ?? false,
+    destinations: destinationProjection,
   })
 }
 
@@ -78,8 +94,12 @@ export function buildAddonCollectionDiff(
   targetAddons: AddonDescriptor[],
   options?: { fullRows?: boolean },
 ): AddonCollectionDiff {
-  const currentByUrl = new Map(currentAddons.map(addon => [getAddonCollectionKey(addon), addon]))
-  const targetByUrl = new Map(targetAddons.map(addon => [getAddonCollectionKey(addon), addon]))
+  // Duplicates are one merged row, per dedupe semantics (the collection-write
+  // doctrine): preview rows stay key-unique and multiplicity alone is no diff.
+  const dedupedCurrent = dedupeAddonsByUrl(currentAddons)
+  const dedupedTarget = dedupeAddonsByUrl(targetAddons)
+  const currentByUrl = new Map(dedupedCurrent.map(addon => [getAddonCollectionKey(addon), addon]))
+  const targetByUrl = new Map(dedupedTarget.map(addon => [getAddonCollectionKey(addon), addon]))
   const previewRows: AddonCollectionDiff['previewRows'] = []
   const unchangedRows: AddonCollectionDiff['unchangedRows'] = []
   let installs = 0
@@ -138,7 +158,7 @@ export function buildAddonCollectionDiff(
     })
   })
 
-  const orderChanged = installs === 0 && removals === 0 && hasOrderChanged(currentAddons, targetAddons)
+  const orderChanged = installs === 0 && removals === 0 && hasOrderChanged(dedupedCurrent, dedupedTarget)
   const hasChanges = installs > 0 || removals > 0 || updates > 0 || orderChanged
 
   return {

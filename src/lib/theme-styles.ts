@@ -1,5 +1,41 @@
 import { hslToHex, type ThemePalette } from '@/data/theme-core'
 
+// Defense in depth: a corrupt/palette-less stored theme must degrade to
+// a safe dark palette per-key instead of crashing theme application. Valid
+// entries are kept verbatim.
+const FALLBACK_PALETTE: ThemePalette = {
+    background: '222 47% 11%',
+    card: '217 33% 17%',
+    cardForeground: '210 40% 98%',
+    primary: '217 91% 60%',
+    mutedForeground: '215 20% 65%',
+    muted: '217 33% 17%',
+    destructive: '0 63% 31%',
+    border: '217 33% 17%',
+    input: '217 33% 17%',
+    ring: '217 91% 60%',
+}
+
+function safePalette(palette: ThemePalette): ThemePalette {
+    const source = (palette && typeof palette === 'object' ? palette : {}) as Partial<ThemePalette>
+    const pick = (key: keyof ThemePalette): string =>
+        (typeof source[key] === 'string' && source[key] ? (source[key] as string) : FALLBACK_PALETTE[key] as string)
+    return {
+        background: pick('background'),
+        card: pick('card'),
+        cardForeground: pick('cardForeground'),
+        primary: pick('primary'),
+        primaryForeground: typeof source.primaryForeground === 'string' && source.primaryForeground ? source.primaryForeground : undefined,
+        mutedForeground: pick('mutedForeground'),
+        muted: pick('muted'),
+        destructive: pick('destructive'),
+        destructiveForeground: typeof source.destructiveForeground === 'string' && source.destructiveForeground ? source.destructiveForeground : undefined,
+        border: pick('border'),
+        input: pick('input'),
+        ring: pick('ring'),
+    }
+}
+
 function luminanceFor(background: string): number {
     const hex = hslToHex(background)
     const channels = [1, 3, 5].map(offset => {
@@ -10,7 +46,7 @@ function luminanceFor(background: string): number {
 }
 
 export function isLightPalette(palette: ThemePalette): boolean {
-    return luminanceFor(palette.background) > 0.18
+    return luminanceFor(safePalette(palette).background) > 0.18
 }
 
 function foregroundFor(background: string): string {
@@ -18,7 +54,8 @@ function foregroundFor(background: string): string {
 }
 
 // Shared by the app and the isolated editor preview so both use identical tokens.
-export function themeVariables(palette: ThemePalette): Record<string, string> {
+export function themeVariables(rawPalette: ThemePalette): Record<string, string> {
+    const palette = safePalette(rawPalette)
     const lightSurface = luminanceFor(palette.card) > 0.18
     return {
         '--background': palette.background,

@@ -491,8 +491,11 @@ export function sortRemoteDevices<T extends JellyfinRemoteDevice>(
 ): T[] {
     const rank = (device: JellyfinRemoteDevice): number => {
         if (lastUsed !== undefined) {
-            if (lastUsed.deviceId !== undefined && device.deviceId === lastUsed.deviceId) return 0
-            if (lastUsed.deviceId === undefined && lastUsed.deviceName === device.deviceName) return 0
+            if (lastUsed.deviceId !== undefined) {
+                const hintId = normalizeGuid(lastUsed.deviceId)
+                const deviceId = typeof device.deviceId === 'string' ? normalizeGuid(device.deviceId) : ''
+                if (hintId !== '' && deviceId !== '' && hintId === deviceId) return 0
+            } else if (lastUsed.deviceName === device.deviceName) return 0
         }
         if (device.isPlaying) return 1
         const weight = bestCapabilityWeight(device)
@@ -564,21 +567,26 @@ export async function waitForRemoteStart(
     signal: AbortSignal,
     options: RemoteStartPollOptions = {},
 ): Promise<boolean> {
-    const timeoutMs = options.timeoutMs ?? REMOTE_START_TIMEOUT_MS
-    const intervalMs = options.intervalMs ?? REMOTE_START_INTERVAL_MS
-    const initialDelayMs = options.initialDelayMs ?? REMOTE_START_INITIAL_DELAY_MS
+    // Junk timings fall back to the defaults instead of busy-polling on NaN.
+    const positiveOr = (value: number | undefined, fallback: number): number =>
+        typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+    const nonNegativeOr = (value: number | undefined, fallback: number): number =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
+    const timeoutMs = positiveOr(options.timeoutMs, REMOTE_START_TIMEOUT_MS)
+    const intervalMs = positiveOr(options.intervalMs, REMOTE_START_INTERVAL_MS)
+    const initialDelayMs = nonNegativeOr(options.initialDelayMs, REMOTE_START_INITIAL_DELAY_MS)
     const now = options.now ?? Date.now
     const sleep = options.sleep ?? abortableSleep
     const deadline = now() + timeoutMs
     if (initialDelayMs > 0 && !signal.aborted) {
-        await sleep(Math.min(initialDelayMs, Math.max(0, deadline - now())), signal)
+        await sleep(Math.max(0, Math.min(initialDelayMs, Math.max(0, deadline - now()))), signal)
     }
     while (!signal.aborted) {
         const nowPlaying = await readNowPlaying(signal)
         if (nowPlayingMatches(nowPlaying, expected.itemId, expected.itemType)) return true
         const remaining = deadline - now()
         if (remaining <= 0) return false
-        await sleep(Math.min(intervalMs, remaining), signal)
+        await sleep(Math.max(0, Math.min(intervalMs, remaining)), signal)
     }
     return false
 }
