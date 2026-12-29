@@ -32,7 +32,7 @@ const healthy = () => ({
     endProbeCycle() { },
 })
 
-test('write tripwire: steady heartbeats never trip it, a rewrite loop still does', async () => {
+test('write tripwire: heartbeats and two outages an hour never trip it, a rewrite loop still does', async () => {
     const { setupTestEnv, cleanupTestEnv, encryptForTest } = await import('./helpers.js')
     const { createAutopilotEngine } = await import('../autopilot/engine.js')
     const { autopilotDb, autopilotTripwire, resetAutopilotTripwire } = await import('../autopilot/write-tripwire.js')
@@ -70,17 +70,27 @@ test('write tripwire: steady heartbeats never trip it, a rewrite loop still does
         assert.equal(steady.activeRules, RULES, 'every rule that writes a heartbeat sizes the limit')
         assert.ok(steady.totals.statements > RULES * 5, 'heartbeats were written during the run')
 
-        let minutes = 0
-        while (!autopilotTripwire.isSafeMode() && minutes < 60) {
-            clock += MINUTE
-            minutes++
+        const rewriteEveryRule = async () => {
             for (let i = 0; i < RULES; i++) {
                 autopilotTripwire.noteRule(ruleId(i))
                 await autopilotDb.run('UPDATE autopilot_rules SET updated_at = $1 WHERE id = $2', [clock, ruleId(i)]).catch(() => { })
             }
         }
+
+        // Two failovers and recoveries of every rule are about 12 writes per rule.
+        for (let i = 0; i < 12; i++) await rewriteEveryRule()
+        const busy = autopilotTripwire.snapshot()
+        assert.equal(busy.safeMode, null, `two outages of every rule tripped it: ${busy.safeMode?.statements} writes, limit ${busy.limits.statements}`)
+
+        clock += 2 * 60 * MINUTE
+        let minutes = 0
+        while (!autopilotTripwire.isSafeMode() && minutes < 60) {
+            clock += MINUTE
+            minutes++
+            await rewriteEveryRule()
+        }
         assert.ok(autopilotTripwire.isSafeMode(), 'a loop rewriting every rule each cycle must trip')
-        assert.ok(minutes <= 20, `tripped after ${minutes} minutes`)
+        assert.ok(minutes <= 35, `tripped after ${minutes} minutes`)
     } finally {
         resetAutopilotTripwire()
         cleanupTestEnv()

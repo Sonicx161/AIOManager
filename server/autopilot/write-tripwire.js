@@ -16,7 +16,7 @@ const MB = 1024 * 1024
 // Derivation behind the 0 (auto) defaults; the arithmetic is documented on the env vars in lib/env.js.
 const TRIPWIRE_DEFAULTS = Object.freeze({
     statementFloor: 600,
-    statementsPerRule: 20,
+    statementsPerRule: 32,
     byteFloor: 50 * MB,
     bytesPerRule: 1 * MB,
 })
