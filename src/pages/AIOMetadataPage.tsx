@@ -7,7 +7,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { CopyButton } from '@/components/ui/copy-button'
 import { TabsContent } from '@/components/ui/tabs'
-import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { AddonIcon } from '@/components/ui/addon-icon'
 import { EmptyState } from '@/components/common/EmptyState'
 import { AddonCredentialsGate } from '@/components/addons/shared/addon-workspace-ui'
@@ -234,12 +233,10 @@ export function AIOMetadataPage() {
 
     return (
         <div className="w-full mx-auto py-6 px-4 md:px-8 lg:px-12 xl:px-16 space-y-4 max-w-[1800px]">
-            <ToolbarShell className="w-fit max-w-full p-2" contentClassName="gap-2">
-                <Button variant="ghost" size="sm" className="mt-0.5 h-8 shrink-0 gap-1.5 rounded-xl border border-border/40 bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground"
-                    onClick={() => navigate(`/account/${accountId}`)}>
-                    <ArrowLeft className="h-4 w-4" /> Back
-                </Button>
-            </ToolbarShell>
+            <Button variant="ghost" size="sm" className="surface-raised h-11 shrink-0 gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground shadow-sm hover:brightness-110 sm:h-8"
+                onClick={() => navigate(`/account/${accountId}`)}>
+                <ArrowLeft className="h-4 w-4" /> Back
+            </Button>
 
             {!connected ? (
                 <>

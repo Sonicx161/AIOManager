@@ -285,8 +285,8 @@ function KeyDetailPanel({
                     </div>
                 </div>
                 <div className="px-5 pb-5 pt-2">
-                    <div className="surface-well rounded-xl px-4 py-4">
-                        <div className="font-mono text-sm break-all tracking-wide select-all">
+                    <div className="surface-well min-w-0 overflow-hidden rounded-xl px-4 py-4">
+                        <div className={cn('min-w-0 font-mono text-sm tracking-wide select-all', reveal ? 'break-all' : 'overflow-hidden text-ellipsis whitespace-nowrap')}>
                             {reveal ? keyData.value : '•'.repeat(Math.min(keyData.value.length, 40))}
                         </div>
                     </div>
@@ -1000,10 +1000,10 @@ export function VaultPage() {
                                                 <button
                                                     data-theme-part="button"
                                                     onClick={() => setCategorySort(s => s === 'default' ? 'alpha' : s === 'alpha' ? 'count' : 'default')}
-                                                    className="text-muted-foreground hover:text-foreground transition-colors"
+                                                    className="-my-2 inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-muted-foreground hover:text-foreground transition-colors sm:min-h-[28px] sm:min-w-[28px]"
                                                     aria-label="Toggle category sort"
                                                 >
-                                                    {categorySort === 'default' ? <ArrowUpDown className="h-3 w-3" /> : categorySort === 'alpha' ? <ArrowDownAZ className="h-3 w-3" /> : <Hash className="h-3 w-3" />}
+                                                    {categorySort === 'default' ? <ArrowUpDown className="h-3.5 w-3.5" /> : categorySort === 'alpha' ? <ArrowDownAZ className="h-3.5 w-3.5" /> : <Hash className="h-3.5 w-3.5" />}
                                                 </button>
                                             </Tooltip>
                                         </div>
@@ -1048,7 +1048,7 @@ export function VaultPage() {
                                 <Button
                                     variant="outline"
                                     size="sm"
-                                    className="surface-raised h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:brightness-110"
+                                    className="surface-raised h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium hover:brightness-110"
                                     onClick={() => {
                                         setDesktopFilterOpen(true)
                                         setSelectedId(null)
@@ -1146,6 +1146,7 @@ export function VaultPage() {
                 <section data-theme-part="card" className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/40 bg-card shadow-sm">
                     {selected ? (
                         <KeyDetailPanel
+                            key={selected.id}
                             keyData={selected}
                             health={health[selected.id]}
                             onEdit={() => handleOpenEdit(selected)}
@@ -1177,7 +1178,7 @@ export function VaultPage() {
                         <Button
                             variant="outline"
                             size="sm"
-                            className="surface-raised h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:brightness-110"
+                            className="surface-raised h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium hover:brightness-110"
                             onClick={() => {
                                 if (mobileDetailId) {
                                     setMobileDetailId(null)
@@ -1238,9 +1239,21 @@ export function VaultPage() {
                                 {mobileSmartFilters.map(renderMobileMenuItem)}
                             </div>
                             <div className="space-y-1 border-t border-border/35 pt-4">
-                                <Tooltip content="Filter by provider type" side="top">
-                                    <div className="px-1 pb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground cursor-help">Categories</div>
-                                </Tooltip>
+                                <div className="flex items-center justify-between px-1 pb-1">
+                                    <Tooltip content="Filter by provider type" side="top">
+                                        <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground cursor-help">Categories</span>
+                                    </Tooltip>
+                                    <Tooltip content={categorySort === 'default' ? 'Default order' : categorySort === 'alpha' ? 'Alphabetical' : 'By count'} side="top">
+                                        <button
+                                            data-theme-part="button"
+                                            onClick={() => setCategorySort(s => s === 'default' ? 'alpha' : s === 'alpha' ? 'count' : 'default')}
+                                            className="-my-2 inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-muted-foreground hover:text-foreground transition-colors sm:min-h-[28px] sm:min-w-[28px]"
+                                            aria-label="Toggle category sort"
+                                        >
+                                            {categorySort === 'default' ? <ArrowUpDown className="h-3.5 w-3.5" /> : categorySort === 'alpha' ? <ArrowDownAZ className="h-3.5 w-3.5" /> : <Hash className="h-3.5 w-3.5" />}
+                                        </button>
+                                    </Tooltip>
+                                </div>
                                 {mobileGroupFilters.map(renderMobileMenuItem)}
                             </div>
                             <Tooltip content="Sync subscription status from all providers" side="top">
@@ -1275,6 +1288,7 @@ export function VaultPage() {
                                 if (!k) return null
                                 return (
                                     <KeyDetailPanel
+                                        key={k.id}
                                         keyData={k}
                                         health={health[k.id]}
                                         onEdit={() => { handleOpenEdit(k); setMobileDetailId(null) }}
@@ -1325,7 +1339,7 @@ export function VaultPage() {
                                                     </>
                                                 )}
                                                 <span className={cn("shrink-0", providerLabel ? "hidden min-[380px]:inline" : "inline")}>{getTimeAgo(new Date(k.updatedAt))}</span>
-                                                {isExpiring && <span className="shrink-0 text-warning font-semibold">· Rotate</span>}
+                                                {isExpiring && <span className="shrink-0 text-warning font-semibold">· Rotate soon</span>}
                                             </div>
                                         </div>
                                     </button>

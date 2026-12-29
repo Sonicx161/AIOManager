@@ -15,7 +15,7 @@ import { useAccountStore } from '@/store/accountStore'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import type { Account } from '@/types/account'
-import { crossLinkWatcherIndex, type WatcherItemIdentity } from '@/lib/watcher-identity'
+import { canonicalItemIdentities, canonicalItemIdentitiesForTargets, canonicalItemKey, crossLinkWatcherIndex, type CanonicalItemIdentity, type WatcherItemIdentity } from '@/lib/watcher-identity'
 import {
     Activity,
     Flame,
@@ -115,7 +115,7 @@ const AWARD_TONES = {
     success: { icon: 'bg-success/10 text-success', badge: 'surface-pill text-xs text-success [--rx-fill:hsl(var(--success)/0.12)]' },
 } as const
 
-function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }: {
+function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName, accountsById }: {
     icon: ReactNode
     tone: keyof typeof AWARD_TONES
     title: string
@@ -123,6 +123,7 @@ function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }:
     emptyTitle: string
     emptyText: string
     maskName: (name: string) => string
+    accountsById: ReadonlyMap<string, Account>
 }) {
     return (
         <Card className="rounded-2xl border-border/40 bg-muted/20 shadow-none">
@@ -139,6 +140,7 @@ function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }:
                     <div key={u.id} data-theme-part="panel" className="flex items-center justify-between gap-3 rounded-xl border border-border/30 bg-background/35 px-3 py-2">
                         <div className="flex min-w-0 items-center gap-2">
                             <span className="text-xs font-bold text-muted-foreground/70">#{i + 1}</span>
+                            <AccountAvatar account={accountsById.get(u.id) ?? { name: u.name }} size="xs" showStatus={false} className="shrink-0 rounded-full" />
                             <span className="truncate text-sm font-bold" title={u.name}>{maskName(u.name)}</span>
                         </div>
                         <Badge variant="outline" className={`shrink-0 ${AWARD_TONES[tone].badge}`}>
@@ -161,36 +163,30 @@ function AwardCard({ icon, tone, title, rows, emptyTitle, emptyText, maskName }:
 // small strip only, never the ~1,500-component Metrics page.
 const MetricsLoadProgress = memo(function MetricsLoadProgress({ cacheLoading, skeleton }: { cacheLoading: boolean; skeleton: boolean }) {
     const progress = useLibraryCache(s => s.loadingProgress)
+    const indeterminate = !cacheLoading || progress.total <= 0
     return (
         <OperationProgress
             status="running"
-            current={cacheLoading ? progress.current : 100}
-            total={cacheLoading ? progress.total : 100}
+            indeterminate={indeterminate}
+            current={indeterminate ? undefined : progress.current}
+            total={indeterminate ? undefined : progress.total}
             label={cacheLoading
                 ? (progress.current > 0 ? `Syncing ${progress.current} of ${progress.total} accounts` : 'Connecting...')
                 : 'Crunching numbers...'}
             detail={cacheLoading
-                ? (progress.current > 0 ? `${progress.total - progress.current} remaining` : 'Fetching watch history')
+                ? (progress.current > 0 && progress.total > 0 ? `${progress.total - progress.current} remaining` : 'Fetching watch history')
                 : skeleton ? 'Processing metrics data' : ''}
             className="mt-2"
         />
     )
 })
 
-function WatcherBadges({ accounts: watchAccs, maskName }: { accounts: Account[]; maskName?: (name: string) => string }) {
+function WatcherBadges({ accounts: watchAccs }: { accounts: Account[] }) {
     if (!watchAccs || watchAccs.length === 0) return null
     return (
         <div className="absolute bottom-2 right-2 z-10 flex items-center -space-x-1.5">
             {watchAccs.slice(0, 3).map(acc => (
-                <div key={acc.id} className="h-5 w-5 rounded-full border border-background overflow-hidden bg-card shadow-sm flex items-center justify-center">
-                    {acc.avatar ? (
-                        <img src={acc.avatar} alt="" className="h-full w-full object-cover" loading="lazy" />
-                    ) : acc.emoji ? (
-                        <span className="text-[9px]">{acc.emoji}</span>
-                    ) : (
-                        <span className="text-[8px] font-bold text-muted-foreground">{((maskName ? maskName(acc.name || '?') : (acc.name || '?'))[0] || '?').toUpperCase()}</span>
-                    )}
-                </div>
+                <AccountAvatar key={acc.id} account={acc} size="xs" showStatus={false} className="rounded-full border border-background shadow-sm" />
             ))}
             {watchAccs.length > 3 && (
                 <div className="h-5 w-5 rounded-full border border-background bg-card shadow-sm flex items-center justify-center">
@@ -200,6 +196,8 @@ function WatcherBadges({ accounts: watchAccs, maskName }: { accounts: Account[];
         </div>
     )
 }
+
+const EMPTY_WATCHERS_BY_ITEM_ID = new Map<string, Account[]>()
 
 export function MetricsPage() {
     useDocumentTitle('Metrics')
@@ -222,14 +220,15 @@ export function MetricsPage() {
 
     const [selectedAccountId, setSelectedAccountId] = useState<string>('all')
     const [selectedPeriod, setSelectedPeriod] = useState<MetricPeriodId>('all')
+    const [activeMetricsTab, setActiveMetricsTab] = useState('overview')
     const [detailItem, setDetailItem] = useState<DetailItem | null>(null)
     const [detailModalSeen, setDetailModalSeen] = useState(false)
     useEffect(() => { if (detailItem) setDetailModalSeen(true) }, [detailItem])
     useDropStaleDetailParam(detailItem !== null)
 
-    const openDetail = useCallback((type?: string, itemId?: string, name?: string, poster?: string) => {
+    const openDetail = useCallback((type?: string, itemId?: string, name?: string, poster?: string, tmdbId?: number) => {
         if (!itemId) return
-        setDetailItem({ itemId, type: type || 'movie', name, poster })
+        setDetailItem({ itemId, type: type || 'movie', name, poster, tmdbId: typeof tmdbId === 'number' && tmdbId > 0 ? tmdbId : undefined })
     }, [])
 
     const activeAccounts = useMemo(() => {
@@ -259,6 +258,9 @@ export function MetricsPage() {
     }, [accountFilteredHistory, periodStart])
 
     const watchersByItemId = useMemo(() => {
+        // Only the Collection tab reads watcher badges; Overview never pays
+        // the full-history cross-link scan.
+        if (activeMetricsTab !== 'collection') return EMPTY_WATCHERS_BY_ITEM_ID
         const map = new Map<string, Account[]>()
         const identityByKey = new Map<string, WatcherItemIdentity>()
         for (const item of filteredHistory) {
@@ -277,7 +279,7 @@ export function MetricsPage() {
         // platform-scoped); share watchers so shared titles stop showing "1 person".
         crossLinkWatcherIndex(map, identityByKey)
         return map
-    }, [filteredHistory, accountsById])
+    }, [filteredHistory, accountsById, activeMetricsTab])
 
     // Rollups are month-granular all-time aggregates, so they only apply to the unbounded period.
     const scopedRollups = useMemo(() => {
@@ -330,6 +332,35 @@ export function MetricsPage() {
     const entrance = entranceRef.current
     // Numbers tick only while they still equal their first-revealed values; any later change swaps instantly.
     const ticked = useCallback((value: number, first: number | undefined) => entrance !== null && first !== undefined && value === first, [entrance])
+
+    // Cross-source canonical identities, scoped to the active tab: Collection
+    // pays the full-history scan (gated like the watcher badges), while
+    // Overview/Community resolve only their visible cards through one
+    // targeted pass, so the initial Overview mount never scans all history.
+    const canonicalByItemId = useMemo(() => {
+        if (activeMetricsTab === 'collection') return canonicalItemIdentities(filteredHistory)
+        if (!stats || stats._error) return new Map<string, CanonicalItemIdentity>()
+        const visible: Array<{ itemId?: string; id?: string; name?: string; type?: string; poster?: string; tmdbId?: number }> = []
+        if (activeMetricsTab === 'overview') {
+            visible.push(...(stats.topTrending ?? []))
+            visible.push(...(stats.bingeMasters?.[0]?.bingeItems?.slice(0, 5) ?? []))
+            if (stats.firstWatch?.item) visible.push(stats.firstWatch.item)
+        } else if (activeMetricsTab === 'community') {
+            for (const user of stats.leaderboard ?? []) visible.push(...(user.recentHistory ?? []))
+        }
+        if (visible.length === 0) return new Map<string, CanonicalItemIdentity>()
+        return canonicalItemIdentitiesForTargets(filteredHistory, visible)
+    }, [activeMetricsTab, filteredHistory, stats])
+    const resolveCanon = useCallback((item: { itemId?: string; id?: string; poster?: string; tmdbId?: number; type?: string }) => {
+        const ownId = item.itemId || item.id
+        const key = ownId ? canonicalItemKey({ itemId: ownId, type: item.type }) : null
+        const canon = key ? canonicalByItemId.get(key) : undefined
+        return {
+            itemId: canon?.itemId || ownId,
+            poster: item.poster?.trim() ? item.poster : canon?.poster,
+            tmdbId: typeof item.tmdbId === 'number' && item.tmdbId > 0 ? item.tmdbId : canon?.tmdbId,
+        }
+    }, [canonicalByItemId])
 
     useEffect(() => {
         if (accounts.length > 0) {
@@ -432,11 +463,12 @@ export function MetricsPage() {
                                     <ContentRailCard
                                         key={item.id}
                                         rank={i + 1}
-                                        poster={item.poster}
+                                        poster={resolveCanon(item).poster}
                                         title={item.name}
-                                        itemId={item.itemId || item.id}
+                                        itemId={resolveCanon(item).itemId}
                                         itemType={item.type}
-                                        onClick={() => openDetail(item.type, item.itemId || item.id, item.name, item.poster)}
+                                        tmdbId={resolveCanon(item).tmdbId}
+                                        onClick={() => openDetail(item.type, resolveCanon(item).itemId, item.name, resolveCanon(item).poster, resolveCanon(item).tmdbId)}
                                     />
                                 ))
                             ) : (
@@ -465,7 +497,7 @@ export function MetricsPage() {
                                         <div className="text-xs font-medium text-muted-foreground uppercase">Titles in one session</div>
                                         <p className="text-sm mt-3 text-muted-foreground">
                                             {stats.bingeMasters?.[0]?.bingeDuration
-                                                ? <><span className="font-bold text-primary">{maskAccountName(stats.bingeMasters[0].name)}</span> had the longest session.</>
+                                                ? <><span className="inline-flex items-center gap-1.5 align-middle"><AccountAvatar account={accountsById.get(stats.bingeMasters[0].id) ?? { name: stats.bingeMasters[0].name }} size="xs" showStatus={false} className="rounded-full" /><span className="font-bold text-primary">{maskAccountName(stats.bingeMasters[0].name)}</span></span> had the longest session.</>
                                                 : 'No sessions with reliable watch times in this period.'}
                                         </p>
                                     </div>
@@ -475,14 +507,16 @@ export function MetricsPage() {
                                             return (
                                                 <div
                                                     key={item.id}
-                                                    {...pressable(() => openDetail(item.type, item.itemId || item.id, item.name, item.poster), item.name)}
+                                                    {...pressable(() => openDetail(item.type, resolveCanon(item).itemId, item.name, resolveCanon(item).poster, resolveCanon(item).tmdbId), item.name)}
                                                     className={cn("content-auto-poster relative w-16 h-24 rounded-xl border-2 border-background overflow-hidden shadow-lg transition-transform hover:-translate-y-2 cursor-pointer", PRESSABLE_FOCUS)}
                                                     style={{ zIndex: 5 - i }}
                                                 >
                                                     <Poster
-                                                        src={item.poster}
-                                                        itemId={item.itemId || item.id}
+                                                        src={resolveCanon(item).poster}
+                                                        itemId={resolveCanon(item).itemId}
                                                         itemType={item.type}
+                                                        tmdbId={resolveCanon(item).tmdbId}
+                                                        name={item.name}
                                                         className="w-full h-full object-cover"
                                                     />
                                                     {episodeLabel && (
@@ -520,6 +554,7 @@ export function MetricsPage() {
                                     emptyTitle="No night owls yet"
                                     emptyText="Late-night watches will appear here."
                                     maskName={maskAccountName}
+                                    accountsById={accountsById}
                                 />
 
                                 <AwardCard
@@ -530,6 +565,7 @@ export function MetricsPage() {
                                     emptyTitle="No weekend streaks yet"
                                     emptyText="Weekend watches will appear here."
                                     maskName={maskAccountName}
+                                    accountsById={accountsById}
                                 />
 
                                 <AwardCard
@@ -540,6 +576,7 @@ export function MetricsPage() {
                                     emptyTitle="No finishers yet"
                                     emptyText="High completion rates will appear here."
                                     maskName={maskAccountName}
+                                    accountsById={accountsById}
                                 />
                             </div>
                         </div>
@@ -561,7 +598,8 @@ export function MetricsPage() {
                                         <CardContent className="p-4 flex min-w-0 items-center justify-between gap-3">
                                             <div className="flex min-w-0 items-center gap-4">
                                                 <div className="font-semibold text-sm text-muted-foreground/70">#{i + 1}</div>
-                                                <div>
+                                                <AccountAvatar account={accountsById.get(u.id) ?? { name: u.name }} size="sm" showStatus={false} className="shrink-0 rounded-full" />
+                                                <div className="min-w-0">
                                                     <div className="truncate font-semibold" title={maskAccountName(u.name)}>{maskAccountName(u.name)}</div>
                                                     <div className="text-xs text-muted-foreground">{u.currentStreak > 0 ? "Active now" : "Inactive"}</div>
                                                 </div>
@@ -628,7 +666,7 @@ export function MetricsPage() {
                                         return (
                                         <m.div
                                             data-theme-part="panel"
-                                            {...pressable(() => openDetail(fw.item.type, fw.item.itemId, fw.item.name, fw.item.poster))}
+                                            {...pressable(() => openDetail(fw.item.type, resolveCanon(fw.item).itemId, fw.item.name, resolveCanon(fw.item).poster, resolveCanon(fw.item).tmdbId))}
                                             className={cn("group relative flex cursor-pointer items-stretch gap-0 overflow-hidden rounded-2xl border border-border/35 bg-muted/15", PRESSABLE_FOCUS)}
                                             initial={{ opacity: 0, y: 8 }}
                                             animate={{ opacity: 1, y: 0 }}
@@ -637,9 +675,11 @@ export function MetricsPage() {
                                         >
                                             <div className="relative h-20 w-14 shrink-0 overflow-hidden">
                                                 <Poster
-                                                    src={fw.item.poster}
-                                                    itemId={fw.item.itemId || fw.item.id}
+                                                    src={resolveCanon(fw.item).poster}
+                                                    itemId={resolveCanon(fw.item).itemId}
                                                     itemType={fw.item.type}
+                                                    tmdbId={resolveCanon(fw.item).tmdbId}
+                                                    name={fw.item.name}
                                                     alt={fw.item.name || ""}
                                                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-110"
                                                 />
@@ -673,11 +713,11 @@ export function MetricsPage() {
                         )}
                     </TabsContent >
         )
-    }, [stats, entrance, ticked, maskAccountName, openDetail, selectedPeriodLabel])
+    }, [stats, entrance, ticked, maskAccountName, openDetail, resolveCanon, selectedPeriodLabel, accountsById])
 
     return (
         <div className="min-w-0 space-y-4 overflow-x-clip">
-            <Tabs defaultValue="overview" className="w-full" aria-busy={isRefreshing}>
+            <Tabs value={activeMetricsTab} onValueChange={setActiveMetricsTab} className="w-full" aria-busy={isRefreshing}>
                 <div className="relative mb-4 space-y-3">
                     <ToolbarShell contentClassName="gap-2 sm:gap-3">
                         <TabsList className="w-full justify-start bg-muted/35 shadow-none sm:w-auto sm:overflow-x-auto">
@@ -907,12 +947,7 @@ export function MetricsPage() {
                                                         user.rank === 1 ? "text-primary" : "text-muted-foreground/35"
                                                     )}>#{user.rank}</div>
                                                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-border/40 bg-muted/35 text-sm font-bold text-muted-foreground shadow-inner overflow-hidden">
-                                                        {(() => {
-                                                            const acc = accountsById.get(user.id)
-                                                            if (acc?.avatar) return <img src={acc.avatar} alt="" className="h-full w-full object-cover" loading="lazy" />
-                                                            if (acc?.emoji) return <span className="text-lg">{acc.emoji}</span>
-                                                            return user.avatarChar
-                                                        })()}
+                                                        <AccountAvatar account={accountsById.get(user.id) ?? { name: user.name }} size="lg" showStatus={false} className="h-full w-full rounded-2xl" />
                                                     </div>
                                                     <div className="min-w-0 flex-1">
                                                         <div className="flex items-center gap-2">
@@ -953,13 +988,15 @@ export function MetricsPage() {
                                                         return (
                                                             <div
                                                                 key={h.id}
-                                                                {...pressable(() => openDetail(h.type, h.itemId, h.name, h.poster), h.name)}
+                                                                {...pressable(() => openDetail(h.type, resolveCanon(h).itemId, h.name, resolveCanon(h).poster, resolveCanon(h).tmdbId), h.name)}
                                                                 className={cn("content-auto-poster flex-none w-20 sm:w-24 aspect-[2/3] relative group/poster transition-transform hover:-translate-y-1 cursor-pointer rounded-xl", PRESSABLE_FOCUS)}
                                                             >
                                                                 <Poster
-                                                                    src={h.poster}
-                                                                    itemId={h.itemId || h.id}
+                                                                    src={resolveCanon(h).poster}
+                                                                    itemId={resolveCanon(h).itemId}
                                                                     itemType={h.type}
+                                                                    tmdbId={resolveCanon(h).tmdbId}
+                                                                    name={h.name}
                                                                     className="w-full h-full object-cover rounded-xl shadow-md"
                                                                 />
                                                                 <div className="absolute inset-0 bg-black/20 group-hover/poster:bg-transparent transition-colors rounded-md" />
@@ -1041,31 +1078,25 @@ export function MetricsPage() {
                                 return (
                                     <div
                                         key={i}
-                                        {...pressable(() => openDetail(c.item.type, c.item.itemId, c.item.name, c.item.poster), c.item.name)}
+                                        {...pressable(() => openDetail(c.item.type, resolveCanon(c.item).itemId, c.item.name, resolveCanon(c.item).poster, resolveCanon(c.item).tmdbId), c.item.name)}
                                         className={cn("content-auto-poster relative aspect-[2/3] group cursor-pointer overflow-hidden rounded-2xl border border-border/40 shadow-sm", PRESSABLE_FOCUS)}
                                     >
                                         <div className="absolute top-2 left-2 z-20 rounded-full bg-black/55 px-2 py-0.5 text-xs font-semibold uppercase text-white backdrop-blur-sm">
                                             Shared
                                         </div>
                                         <Poster
-                                            src={c.item.poster}
-                                            itemId={c.item.itemId || c.item.id}
+                                            src={resolveCanon(c.item).poster}
+                                            itemId={resolveCanon(c.item).itemId}
                                             itemType={c.item.type}
+                                            tmdbId={resolveCanon(c.item).tmdbId}
+                                            name={c.item.name}
                                             alt={c.item.name || ""}
                                             className="w-full h-full object-cover transition-transform group-hover:scale-105"
                                         />
                                         {sharedAccs.length > 0 && (
                                             <div className="absolute bottom-2 right-2 z-10 flex items-center -space-x-1.5">
                                                 {sharedAccs.slice(0, 3).map((acc) => (
-                                                    <div key={acc.id} className="h-5 w-5 rounded-full border border-background overflow-hidden bg-card shadow-sm flex items-center justify-center">
-                                                        {acc.avatar ? (
-                                                            <img src={acc.avatar} alt="" className="h-full w-full object-cover" loading="lazy" />
-                                                        ) : acc.emoji ? (
-                                                            <span className="text-[9px]">{acc.emoji}</span>
-                                                        ) : (
-                                                            <span className="text-[8px] font-bold text-muted-foreground">{(maskAccountName(acc.name || '?')[0] || '?').toUpperCase()}</span>
-                                                        )}
-                                                    </div>
+                                                    <AccountAvatar key={acc.id} account={acc} size="xs" showStatus={false} className="rounded-full border border-background shadow-sm" />
                                                 ))}
                                                 {sharedAccs.length > 3 && (
                                                     <div className="h-5 w-5 rounded-full border border-background bg-card shadow-sm flex items-center justify-center">
@@ -1098,15 +1129,17 @@ export function MetricsPage() {
                                 {stats.topAllTime?.map((stat, i: number) => {
                                     const watchAccs = watchersByItemId.get(stat.item.itemId) ?? []
                                     return (
-                                    <div key={stat.item.id} {...pressable(() => openDetail(stat.item.type, stat.item.itemId, stat.item.name, stat.item.poster), stat.item.name)} className={cn("content-auto-poster group relative aspect-[2/3] rounded-2xl overflow-hidden border border-border/40 bg-muted shadow-sm cursor-pointer transition-transform hover:-translate-y-1", PRESSABLE_FOCUS)}>
+                                    <div key={stat.item.id} {...pressable(() => openDetail(stat.item.type, resolveCanon(stat.item).itemId, stat.item.name, resolveCanon(stat.item).poster, resolveCanon(stat.item).tmdbId), stat.item.name)} className={cn("content-auto-poster group relative aspect-[2/3] rounded-2xl overflow-hidden border border-border/40 bg-muted shadow-sm cursor-pointer transition-transform hover:-translate-y-1", PRESSABLE_FOCUS)}>
                                         <Poster
-                                            src={stat.item.poster}
-                                            itemId={stat.item.itemId || stat.item.id}
+                                            src={resolveCanon(stat.item).poster}
+                                            itemId={resolveCanon(stat.item).itemId}
                                             itemType={stat.item.type}
+                                            tmdbId={resolveCanon(stat.item).tmdbId}
+                                            name={stat.item.name}
                                             alt={stat.item.name || ""}
                                             className="w-full h-full object-cover"
                                         />
-                                        <WatcherBadges accounts={watchAccs} maskName={maskAccountName} />
+                                        <WatcherBadges accounts={watchAccs} />
                                         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent flex flex-col justify-end p-4 opacity-0 group-hover:opacity-100 transition-opacity">
                                             <div className="text-4xl font-bold text-white mb-1">#{i + 1}</div>
                                             <div className="text-xs font-medium text-white/80 uppercase">{stat.count} Plays</div>
@@ -1137,17 +1170,19 @@ export function MetricsPage() {
                                 return (
                                 <div
                                     key={item.itemId}
-                                    {...pressable(() => openDetail(item.type, item.itemId, item.name, item.poster), item.name)}
+                                    {...pressable(() => openDetail(item.type, resolveCanon(item).itemId, item.name, resolveCanon(item).poster, resolveCanon(item).tmdbId), item.name)}
                                     className={cn("content-auto-poster group relative w-28 aspect-[2/3] rounded-xl overflow-hidden border border-border/40 shadow-sm transition-transform hover:-translate-y-1 cursor-pointer", PRESSABLE_FOCUS)}
                                 >
                                     <Poster
-                                        src={item.poster}
-                                        itemId={item.itemId || item.id}
+                                        src={resolveCanon(item).poster}
+                                        itemId={resolveCanon(item).itemId}
                                         itemType={item.type}
+                                        tmdbId={resolveCanon(item).tmdbId}
+                                        name={item.name}
                                         alt={item.name || ""}
                                         className="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-[transform,opacity,box-shadow] duration-500"
                                     />
-                                    <WatcherBadges accounts={watchAccs} maskName={maskAccountName} />
+                                    <WatcherBadges accounts={watchAccs} />
                                     <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
                                         <div className="text-xs font-medium text-white">{maskAccountName(item.accountName)}'s Choice</div>
                                     </div>

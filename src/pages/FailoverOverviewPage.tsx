@@ -227,7 +227,7 @@ export function FailoverOverviewPage() {
                 </button>
               )}
             </div>
-            <div role="group" aria-label="Filter by state" data-theme-part="tabs-list" className="flex flex-wrap items-center gap-0.5 rounded-lg border border-border/40 bg-muted/50 p-0.5">
+            <div role="group" aria-label="Filter by state" data-theme-part="tabs-list" className="surface-well flex flex-wrap items-center gap-0.5 rounded-2xl sm:rounded-full p-0.5">
               {OVERVIEW_STATES.map(state => (
                 <Button
                   key={state}
@@ -238,7 +238,7 @@ export function FailoverOverviewPage() {
                   data-theme-part="tab"
                   data-state={filter === state ? 'active' : 'inactive'}
                   onClick={() => setPicked(state)}
-                  className={cn('h-8 gap-1.5 rounded-lg px-3', filter === state ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+                  className={cn('phone-target h-8 gap-1.5 rounded-full px-3', filter === state ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 >
                   {OVERVIEW_STATE_LABEL[state]}
                   <span className="tabular-nums">{counts[state]}</span>

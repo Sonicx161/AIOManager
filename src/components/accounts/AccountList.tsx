@@ -7,7 +7,7 @@ import { useUIStore } from '@/store/uiStore'
 import { useFailoverStore } from '@/store/failoverStore'
 import { AlertCircle, Search, Trash2, RefreshCcw, Users, GripHorizontal, ArrowLeftRight, X, Layers, Check, ChevronDown, ArrowUpCircle, Loader2, LayoutGrid, List, Plus, History } from 'lucide-react'
 import { Input } from '@/components/ui/input'
-import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { useState, useRef, useMemo, useCallback, lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
 import { defaultRangeExtractor, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
 import { useSearchParams } from 'react-router-dom'
@@ -29,7 +29,19 @@ import { useToast } from '@/hooks/use-toast'
 import { EmptyState } from '@/components/common/EmptyState'
 import { FloatingActionBar } from '@/components/ui/floating-action-bar'
 import { ToolbarShell } from '@/components/ui/toolbar-shell'
-import { OperationProgress, type OperationStatus } from '@/components/ui/operation-progress'
+import { OperationProgress } from '@/components/ui/operation-progress'
+import {
+  beginBatchProgress,
+  settleStoredBatchItem,
+  clearBatchProgress,
+  subscribeBatchProgress,
+  getBatchProgressSnapshot,
+  subscribeAccountUpdateProgress,
+  getAccountUpdateProgressSnapshot,
+  setAccountUpdateProgress,
+  beginAccountUpdateProgress,
+  scheduleAccountUpdateClear,
+} from '@/lib/batch-progress'
 import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { checkAddonUpdates } from '@/api/addons'
 import { useAddonStore } from '@/store/addonStore'
@@ -123,6 +135,56 @@ function WindowedAccountGrid<T extends { id: string }>({
   )
 }
 
+// Isolated progress subscription: per-account loading ticks re-render only
+// this capsule, never the whole list or every account card. The batch
+// itself lives in the subscribable store in batch-progress.ts, so settle
+// ticks never call setState on AccountList at all.
+function AccountsSyncProgress() {
+  const batch = useSyncExternalStore(subscribeBatchProgress, getBatchProgressSnapshot, getBatchProgressSnapshot)
+  const loadingCount = useAccountStore(state => state.loadingAccounts.size)
+  if (batch) {
+    return (
+      <OperationProgress
+        status="running"
+        current={batch.completed}
+        total={batch.total}
+        label={batch.label}
+        className="mt-2"
+      />
+    )
+  }
+  if (loadingCount === 0) return null
+  return (
+    <OperationProgress
+      status="running"
+      current={0}
+      total={0}
+      label="Syncing accounts"
+      className="mt-2"
+    />
+  )
+}
+
+// Same isolation for the update-check / update-all progress: its ticks
+// subscribe only here, so bulk reinstall callbacks never re-render the list.
+function AccountsUpdateProgress() {
+  const updateProgress = useSyncExternalStore(
+    subscribeAccountUpdateProgress,
+    getAccountUpdateProgressSnapshot,
+    getAccountUpdateProgressSnapshot,
+  )
+  return (
+    <OperationProgress
+      status={updateProgress.status}
+      current={updateProgress.current}
+      total={updateProgress.total}
+      label={updateProgress.label}
+      detail={updateProgress.detail}
+      className="mt-2"
+    />
+  )
+}
+
 function initialAccountCardLimit(view: string): number {
   try {
     if (Number(sessionStorage.getItem('scroll:accounts') || 0) > 0) return Number.POSITIVE_INFINITY
@@ -159,14 +221,12 @@ export function AccountList() {
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [accounts, encryptionKey, liveActivity, ensureActivityLoaded])
-  const loadingCount = useAccountStore(state => state.loadingAccounts.size)
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [updateProgress, setUpdateProgress] = useState<{ status: OperationStatus; current: number; total: number; label: string; detail?: string }>({ status: 'idle', current: 0, total: 0, label: '' })
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
   const [syncingAll, setSyncingAll] = useState(false)
   const { toast } = useToast()
@@ -181,11 +241,9 @@ export function AccountList() {
       return true
     })
 
-    setUpdateProgress({ status: 'running', current: 0, total: allAddons.length, label: 'Checking for updates', detail: `Scanning ${allAddons.length} addons across ${accounts.length} accounts...` })
+    const operation = beginAccountUpdateProgress({ status: 'running', current: 0, total: 0, label: 'Checking for updates' })
     try {
-            const updateInfoList = await checkAddonUpdates(allAddons, ACCOUNT_CONTEXT_ALL_ACCOUNTS_UPDATE, (current, total) => {
-        setUpdateProgress({ status: 'running', current, total, label: 'Checking for updates', detail: `${current} of ${total} addons checked` })
-      })
+      const updateInfoList = await checkAddonUpdates(allAddons, ACCOUNT_CONTEXT_ALL_ACCOUNTS_UPDATE, () => {})
       const versions: Record<string, string> = {}
       const hints: Record<string, SavedAddonManifestChangeSummary> = {}
       updateInfoList.forEach((info) => {
@@ -200,12 +258,14 @@ export function AccountList() {
       useAddonStore.getState().updateManifestChangeHints(hints)
       const updatesCount = updateInfoList.filter((info) => info.hasUpdate).length
       const desc = updatesCount > 0 ? `${updatesCount} addon${updatesCount !== 1 ? 's have' : ' has'} updates available` : 'All addons are up to date'
-      setUpdateProgress({ status: 'complete', current: allAddons.length, total: allAddons.length, label: 'Update check complete', detail: desc })
-      setTimeout(() => setUpdateProgress({ status: 'idle', current: 0, total: 0, label: '' }), 3000)
+      if (setAccountUpdateProgress({ status: 'complete', current: 0, total: 0, label: 'Update check complete', detail: desc }, operation)) {
+        scheduleAccountUpdateClear(operation, 3000)
+      }
       toast({ title: 'Update Check Complete', description: 'All account addons have been checked for updates.' })
     } catch (err) {
-      setUpdateProgress({ status: 'error', current: 0, total: allAddons.length, label: 'Update check failed', detail: 'Failed to check for addon updates' })
-      setTimeout(() => setUpdateProgress({ status: 'idle', current: 0, total: 0, label: '' }), 5000)
+      if (setAccountUpdateProgress({ status: 'error', current: 0, total: 0, label: 'Update check failed', detail: 'Failed to check for addon updates' }, operation)) {
+        scheduleAccountUpdateClear(operation, 5000)
+      }
       toast({ title: 'Update Check Failed', variant: 'destructive' })
     } finally {
       setCheckingUpdates(false)
@@ -234,7 +294,7 @@ export function AccountList() {
   const handleUpdateAll = async () => {
     if (updatingAll) return
     setUpdatingAll(true)
-    setUpdateProgress({ status: 'running', current: 0, total: 0, label: 'Updating addons', detail: 'Collecting addons to update...' })
+    const operation = beginAccountUpdateProgress({ status: 'running', current: 0, total: 0, label: 'Updating addons', detail: 'Collecting addons to update...' })
     try {
       const updatableUrls = new Set<string>()
       const accountsWithUpdates: { id: string; authKey: string }[] = []
@@ -255,25 +315,27 @@ export function AccountList() {
         return
       }
 
-      setUpdateProgress({ status: 'running', current: 0, total: accountsWithUpdates.length, label: 'Updating addons', detail: `Reinstalling across ${accountsWithUpdates.length} account${accountsWithUpdates.length !== 1 ? 's' : ''}...` })
+      setAccountUpdateProgress({ status: 'running', current: 0, total: accountsWithUpdates.length, label: 'Updating addons', detail: `Reinstalling across ${accountsWithUpdates.length} account${accountsWithUpdates.length !== 1 ? 's' : ''}...` }, operation)
 
       const result = await useAddonStore.getState().bulkReinstallAddons(
         Array.from(updatableUrls),
         accountsWithUpdates,
         true,
-        (current, total) => setUpdateProgress({ status: 'running', current, total, label: 'Updating addons', detail: `${current} of ${total} accounts processed` })
+        (current, total) => { setAccountUpdateProgress({ status: 'running', current, total, label: 'Updating addons', detail: `${current} of ${total} accounts processed` }, operation) }
       )
 
-      setUpdateProgress({ status: 'complete', current: accountsWithUpdates.length, total: accountsWithUpdates.length, label: 'Updates complete', detail: `Updated ${result.success} account${result.success !== 1 ? 's' : ''}` })
-      setTimeout(() => setUpdateProgress({ status: 'idle', current: 0, total: 0, label: '' }), 3000)
+      if (setAccountUpdateProgress({ status: 'complete', current: accountsWithUpdates.length, total: accountsWithUpdates.length, label: 'Updates complete', detail: `Updated ${result.success} account${result.success !== 1 ? 's' : ''}` }, operation)) {
+        scheduleAccountUpdateClear(operation, 3000)
+      }
 
       toast({
         title: 'Updates Complete',
         description: `Updated ${result.success} account${result.success !== 1 ? 's' : ''}${result.failed > 0 ? ` (${result.failed} failed)` : ''}`,
       })
     } catch (err) {
-      setUpdateProgress({ status: 'error', current: 0, total: 0, label: 'Update failed', detail: 'Failed to update addons' })
-      setTimeout(() => setUpdateProgress({ status: 'idle', current: 0, total: 0, label: '' }), 5000)
+      if (setAccountUpdateProgress({ status: 'error', current: 0, total: 0, label: 'Update failed', detail: 'Failed to update addons' }, operation)) {
+        scheduleAccountUpdateClear(operation, 5000)
+      }
       toast({ title: 'Update Failed', variant: 'destructive' })
     } finally {
       setUpdatingAll(false)
@@ -475,13 +537,21 @@ export function AccountList() {
   }, [isSelectionActive])
 
   const handleRefreshAll = async () => {
-    await syncAllAccounts()
-    await checkRules()
+    // syncAllAccounts picks its own eligible subset internally, so the
+    // honest total is unknown: show indeterminate progress for the batch.
+    const operation = beginBatchProgress(0, 'Syncing accounts')
+    try {
+      await syncAllAccounts()
+      await checkRules()
+    } finally {
+      clearBatchProgress(operation)
+    }
   }
 
   const handleSyncAllAccounts = async () => {
     if (syncingAll || accounts.length === 0) return
     setSyncingAll(true)
+    const operation = beginBatchProgress(accounts.length, 'Syncing accounts')
     toast({ title: 'Syncing all accounts...', description: `Force syncing ${accounts.length} account${accounts.length !== 1 ? 's' : ''}` })
     let succeeded = 0
     let failed = 0
@@ -492,6 +562,8 @@ export function AccountList() {
           succeeded += 1
         } catch {
           failed += 1
+        } finally {
+          settleStoredBatchItem(operation)
         }
       })
       if (failed > 0) {
@@ -501,6 +573,7 @@ export function AccountList() {
       }
     } finally {
       setSyncingAll(false)
+      clearBatchProgress(operation)
     }
   }
 
@@ -633,7 +706,7 @@ export function AccountList() {
         <div className="flex w-full flex-wrap items-center gap-2 max-sm:paired-actions sm:ml-auto sm:w-auto shrink-0">
           {!isSelectionActive && (
             <>
-              <DropdownMenu open={refreshMenuOpen || checkingUpdates || syncingAll} onOpenChange={(o) => { if (!checkingUpdates && !syncingAll) setRefreshMenuOpen(o) }}>
+              <DropdownMenu open={refreshMenuOpen} onOpenChange={setRefreshMenuOpen}>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="outline"
@@ -648,7 +721,7 @@ export function AccountList() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" collisionPadding={16} className="w-64 max-w-[calc(100vw-2rem)] p-1.5">
                   <DropdownMenuItem
-                    onClick={handleRefreshAll}
+                    onClick={() => { setRefreshMenuOpen(false); void handleRefreshAll() }}
                     disabled={loading}
                     className="py-2.5 px-3 rounded-lg gap-2 text-sm font-medium"
                   >
@@ -656,9 +729,8 @@ export function AccountList() {
                     Refresh Addon Lists
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={handleSyncAllAccounts}
+                    onClick={() => { setRefreshMenuOpen(false); void handleSyncAllAccounts() }}
                     disabled={syncingAll || loading}
-                    keepOpen
                     className="py-2.5 px-3 rounded-lg gap-2 text-sm font-medium"
                   >
                     {syncingAll
@@ -668,9 +740,8 @@ export function AccountList() {
                     {syncingAll ? 'Syncing all accounts...' : 'Sync All Accounts'}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={handleCheckAllAddonUpdates}
+                    onClick={() => { setRefreshMenuOpen(false); void handleCheckAllAddonUpdates() }}
                     disabled={checkingUpdates}
-                    keepOpen
                     className="py-2.5 px-3 rounded-lg gap-2 text-sm font-medium"
                   >
                     {checkingUpdates
@@ -754,25 +825,9 @@ export function AccountList() {
         </div>
       </ToolbarShell>
 
-      {loading && accounts.length > 0 && (
-        <OperationProgress
-          status="running"
-          current={Math.max(0, accounts.length - loadingCount)}
-          total={accounts.length}
-          label={`Syncing ${Math.max(0, accounts.length - loadingCount)} of ${accounts.length} accounts`}
-          detail={loadingCount > 0 ? `${loadingCount} ${loadingCount === 1 ? 'account' : 'accounts'} remaining` : 'Finishing up...'}
-          className="mt-2"
-        />
-      )}
+      <AccountsSyncProgress />
 
-      <OperationProgress
-        status={updateProgress.status}
-        current={updateProgress.current}
-        total={updateProgress.total}
-        label={updateProgress.label}
-        detail={updateProgress.detail}
-        className="mt-2"
-      />
+      <AccountsUpdateProgress />
 
 
       <FloatingActionBar

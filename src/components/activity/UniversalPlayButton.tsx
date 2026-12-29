@@ -25,6 +25,7 @@ import { identifyClient } from '@/lib/jellyfin/client-identity'
 import {
     collectPlayPlatforms,
     findRememberedDevice,
+    formatPlayTargetLabel,
     isAppDeepLinkId,
     loadRememberedTarget,
     normalizePlayType,
@@ -157,7 +158,7 @@ async function loadDeviceEntry(connection: Connection, encryptionKey: CryptoKey,
         const read = await client.readRemoteDevices(secret.accessToken, secret.userId)
         const devices = read.devices.map(device => ({
             ...device,
-            picture: jellyfinProfileImageUrl(secret.baseUrl, device.userId, device.userPrimaryImageTag, connection.mediaServer?.version),
+            picture: device.userId ? jellyfinProfileImageUrl(secret.baseUrl, device.userId, device.userPrimaryImageTag, connection.mediaServer?.version) : undefined,
         }))
         const serverOrigin = (() => {
             try { return new URL(secret.baseUrl).origin } catch { return undefined }
@@ -596,17 +597,20 @@ export function UniversalPlayButton({
         return maskNameLevel(account?.name?.trim() || target.connection.mediaServer?.userName?.trim() || 'Me', namePrivacy)
     }
 
-    const isConnectionProfile = (target: PlayTarget, device: PlayDevice) =>
-        !!target.connection.mediaServer && normalizeGuid(device.userId) === normalizeGuid(target.connection.mediaServer.userId)
-
-    const accountServerLabel = (target: PlayTarget, device?: PlayDevice) => {
-        const accountName = profileName(target)
-        const serverName = connectionLabel(target.connection)
-        const label = accountName === serverName ? accountName : `${accountName} · ${serverName}`
-        if (!device || isConnectionProfile(target, device)) return label
-        const sessionName = device.userName ? maskNameLevel(device.userName, namePrivacy) : 'Other profile'
-        return `${sessionName} · ${label}`
+    const isConnectionProfile = (target: PlayTarget, device: PlayDevice) => {
+        const deviceUserId = device.userId?.trim() ?? ''
+        const connectionUserId = target.connection.mediaServer?.userId?.trim() ?? ''
+        return deviceUserId !== '' && connectionUserId !== '' && normalizeGuid(deviceUserId) === normalizeGuid(connectionUserId)
     }
+
+    const accountServerLabel = (target: PlayTarget, device?: PlayDevice) =>
+        formatPlayTargetLabel({
+            accountName: profileName(target),
+            serverName: connectionLabel(target.connection),
+            isOwnProfile: device !== undefined && isConnectionProfile(target, device),
+            deviceUserName: device?.userName ? maskNameLevel(device.userName, namePrivacy) : undefined,
+            hasDevice: device !== undefined,
+        })
 
     const parsed = parsePlayItemId(item.itemId)
     const remoteType = item.type.trim().toLowerCase() === 'tv' ? 'series' : item.type.trim().toLowerCase()
@@ -774,7 +778,7 @@ export function UniversalPlayButton({
                 }
                 return
             }
-            remember({ kind: 'jellyfin', connectionId: connection.id, deviceId: device.deviceId, deviceName: device.deviceName, client: device.client, mode: sendMode })
+            remember({ kind: 'jellyfin', connectionId: connection.id, deviceId: device.deviceId, ...(device.userId ? { userId: device.userId } : {}), deviceName: device.deviceName, client: device.client, mode: sendMode })
             if (modeRef.current !== sendMode) return
             // Play is confirmed by NowPlaying above; Open has no confirmation
             // poll, so its label says only that the command was sent.
@@ -1101,6 +1105,16 @@ export function UniversalPlayButton({
         requestAnimationFrame(() => panelRef.current?.querySelector<HTMLElement>(`[data-mode="${next}"]`)?.focus())
     }
 
+    const scopedRememberedFor = (connection: Connection): Extract<RememberedPlayTarget, { kind: 'jellyfin' }> | undefined => {
+        if (remembered?.kind !== 'jellyfin' || remembered.connectionId !== connection.id) return undefined
+        const explicitUserId = remembered.userId?.trim()
+        if (explicitUserId) return remembered
+        // Legacy remembered entries carry no userId: scope them to this connection's
+        // own profile so neither sorting nor badging promotes another profile's device.
+        const ownUserId = connection.mediaServer?.userId?.trim()
+        return ownUserId ? { ...remembered, userId: ownUserId } : undefined
+    }
+
     // O3 across every server: one hero, compact extras, empty servers collapsed.
     type ServerView = { target: PlayTarget; state: ConnectionDevices | undefined; devices: PlayDevice[]; onlineDevices: PlayDevice[] }
     const serverViews: ServerView[] = platforms.jellyfin.map(target => {
@@ -1109,24 +1123,27 @@ export function UniversalPlayButton({
         // across an error must never stay online or clickable.
         const ready = state?.status === 'ready'
         const rawDevices = ready ? state.devices : []
-        const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === target.connection.id ? remembered : undefined
+        const rememberedHere = scopedRememberedFor(target.connection)
         const devices = sortRemoteDevices(rawDevices, rememberedHere)
         return { target, state, devices, onlineDevices: ready ? devices.filter(device => device.online) : [] }
     })
     // The same physical player can answer under several household connections:
     // collapse those rows so it is offered once, preferring the best view.
     const flatOnline: DevicePair[] = dedupeRemoteDevicePairs(serverViews.flatMap(view => {
-        const rememberedHere = remembered?.kind === 'jellyfin' && remembered.connectionId === view.target.connection.id ? remembered : undefined
+        const rememberedHere = scopedRememberedFor(view.target.connection)
         const rememberedDevice = rememberedHere === undefined ? null : findRememberedDevice(rememberedHere, view.devices)
-        return view.onlineDevices.map(device => ({
-            target: view.target,
-            device,
-            lastUsed: rememberedDevice?.sessionId === device.sessionId,
-            isOwnProfile: isConnectionProfile(view.target, device),
-            serverId: view.target.connection.mediaServer?.serverId,
-            serverOrigin: view.state?.serverOrigin,
-            serverKey: view.target.connection.id,
-        }))
+        return view.onlineDevices.map(device => {
+            const isOwnProfile = isConnectionProfile(view.target, device)
+            return {
+                target: view.target,
+                device,
+                lastUsed: rememberedDevice?.sessionId === device.sessionId,
+                isOwnProfile,
+                serverId: view.target.connection.mediaServer?.serverId,
+                serverOrigin: view.state?.serverOrigin,
+                serverKey: view.target.connection.id,
+            }
+        })
     }))
     const capabilityScore = (capability: ReturnType<typeof remoteActionCapability>): number =>
         capability === 'supported' ? 2 : capability === 'unknown' ? 1 : 0

@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -10,7 +10,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { NotesGraph } from '@/components/notes/NotesGraph'
 import { NotesEmptyState } from '@/components/common/PageEmptyStates'
 import {
-    Plus, Trash2, Pin, StickyNote, Search, X, Network, ChevronLeft,
+    Plus, Trash2, Pin, StickyNote, Search, X, Network, ChevronLeft, ChevronDown,
     Undo2, Redo2, Bold, Italic, List, ListOrdered, SquareTerminal, Check, Copy,
     Hash, Type, Heading1, Heading2, Heading3, Code, Quote, Keyboard, RotateCcw, Trash,
     Table, Minus, Download, HelpCircle, ListChecks, PanelLeftClose, PanelLeftOpen, Upload, Link, Link2
@@ -601,6 +601,8 @@ function TableContextMenu({
     x: number; y: number; isHeader: boolean; onAction: (action: string) => void; onClose: () => void
 }) {
     const ref = useRef<HTMLDivElement>(null)
+    const [pos, setPos] = useState({ left: x, top: y })
+    const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined)
 
     useEffect(() => {
         const handler = (e: MouseEvent) => {
@@ -610,8 +612,44 @@ function TableContextMenu({
         return () => document.removeEventListener('mousedown', handler)
     }, [onClose])
 
+    useLayoutEffect(() => {
+        const el = ref.current
+        if (!el) return
+        const probe = document.createElement('div')
+        probe.style.cssText = 'position:absolute;visibility:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)'
+        document.body.appendChild(probe)
+        const inset = getComputedStyle(probe)
+        const toPx = (value: string) => Number.parseFloat(value) || 0
+        const topInset = toPx(inset.paddingTop)
+        const rightInset = toPx(inset.paddingRight)
+        const bottomInset = toPx(inset.paddingBottom)
+        const leftInset = toPx(inset.paddingLeft)
+        probe.remove()
+        const margin = 12
+        const minLeft = margin + leftInset
+        const minTop = margin + topInset
+        const maxLeft = Math.max(minLeft, window.innerWidth - el.offsetWidth - margin - rightInset)
+        // On phones the fixed bottom nav owns the strip below the scrollable
+        // main area, so the menu bottom edge must park above it (plus the
+        // safe-area inset), never behind the tab bar on short viewports.
+        const rootStyle = getComputedStyle(document.documentElement)
+        const navVarPx = (name: string) => Number.parseFloat(rootStyle.getPropertyValue(name)) || 0
+        const mobileNavHeight = window.innerWidth < 768
+            ? Math.max(navVarPx('--mobile-nav-height'), navVarPx('--mobile-tabbar-height'))
+            : 0
+        const bottomReserve = margin + bottomInset + mobileNavHeight
+        const maxTop = Math.max(minTop, window.innerHeight - el.offsetHeight - bottomReserve)
+        const left = Math.min(Math.max(x, minLeft), maxLeft)
+        const top = Math.min(Math.max(y, minTop), maxTop)
+        if (left !== pos.left || top !== pos.top) setPos({ left, top })
+        const nextMaxHeight = Math.max(0, window.innerHeight - minTop - bottomReserve)
+        setMaxHeight(prev => (prev === nextMaxHeight ? prev : nextMaxHeight))
+        // pos intentionally excluded: re-clamp only when the requested point changes.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [x, y])
+
     return (
-        <div ref={ref} data-theme-part="menu" data-theme-overlay="" className="fixed z-[100] min-w-[160px] bg-popover border border-border/40 rounded-lg shadow-xl overflow-hidden py-1" style={{ left: x, top: y }}>
+        <div ref={ref} data-theme-part="menu" data-theme-overlay="" className="fixed z-[100] min-w-[160px] overflow-y-auto bg-popover border border-border/40 rounded-lg shadow-xl py-1" style={{ left: pos.left, top: pos.top, maxHeight }}>
             {!isHeader && (
                 <button data-theme-part="menu-item" className="phone-target w-full px-3 py-1.5 text-xs hover:bg-muted/50 text-left" onClick={() => onAction('add-row-above')}>Add row above</button>
             )}
@@ -652,6 +690,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
     const [copied, setCopied] = useState(false)
     const [showExport, setShowExport] = useState(false)
     const [showFind, setShowFind] = useState(false)
+    const [formatOpen, setFormatOpen] = useState(false)
     const [findText, setFindText] = useState('')
     const [replaceText, setReplaceText] = useState('')
     const [showGridPicker, setShowGridPicker] = useState(false)
@@ -1050,7 +1089,12 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
         const row = parseInt(cell.dataset.row || '0')
         const col = parseInt(cell.dataset.col || '0')
         const isHeader = cell.tagName === 'TH'
-        setContextMenu({ x: e.clientX, y: e.clientY, tableStart, row, col, isHeader })
+        const margin = 12
+        const menuWidth = 180
+        const menuHeight = isHeader ? 160 : 220
+        const x = Math.min(Math.max(e.clientX, margin), Math.max(margin, window.innerWidth - menuWidth - margin))
+        const y = Math.min(Math.max(e.clientY, margin), Math.max(margin, window.innerHeight - menuHeight - margin))
+        setContextMenu({ x, y, tableStart, row, col, isHeader })
     }, [])
 
     const handleCellEditCommit = useCallback(() => {
@@ -1285,7 +1329,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 <Button
                     variant="outline"
                     onClick={onClose}
-                    className="phone-target h-8 gap-1.5 rounded-lg bg-background/80 px-3 text-xs font-medium shadow-sm md:hidden"
+                    className="phone-target surface-raised h-8 gap-1.5 rounded-full px-3 text-xs font-medium hover:brightness-110 md:hidden"
                 >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     Notes
@@ -1350,11 +1394,24 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 </div>
             </div>
 
-            {/* Toolbar - No background, simplified */}
-            <div data-theme-part="toolbar" data-theme-inset className="relative flex items-center gap-0.5 px-5 py-1 border-b border-border/40 shrink-0 flex-wrap">
+            {/* Toolbar - No background, simplified. Hidden in mobile Preview;
+                on mobile Edit the formatting group collapses behind Format. */}
+            <div data-theme-part="toolbar" data-theme-inset className={cn('relative flex items-center gap-0.5 px-5 py-1 border-b border-border/40 shrink-0 flex-wrap', viewMode === 'preview' && 'max-md:hidden')}>
+                <button
+                    type="button"
+                    data-theme-part="button"
+                    aria-expanded={formatOpen}
+                    aria-label="Toggle formatting tools"
+                    onClick={() => setFormatOpen(v => !v)}
+                    className={cn('phone-target inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors md:hidden', formatOpen ? 'surface-raised text-foreground' : 'border border-border/40 bg-muted/30 text-muted-foreground hover:text-foreground')}
+                >
+                    Format
+                    <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', formatOpen && 'rotate-180')} />
+                </button>
                 <TB label="Undo (Ctrl+Z)" icon={Undo2} onClick={handleUndo} disabled={historyIndex === 0} />
                 <TB label="Redo (Ctrl+Y)" icon={Redo2} onClick={handleRedo} disabled={historyIndex >= history.length - 1} />
-                <div className="w-px h-4 bg-border mx-1 shrink-0" />
+                <div className="w-px h-4 bg-border mx-1 shrink-0 max-md:hidden" />
+                <div className={cn('flex flex-wrap items-center gap-0.5 max-md:basis-full max-md:order-last', !formatOpen && 'max-md:hidden')}>
                 <TB label="Bold (Ctrl+B)" icon={Bold} onClick={() => wrapSel('**', '**')} />
                 <TB label="Italic (Ctrl+I)" icon={Italic} onClick={() => wrapSel('*', '*')} />
                 <TB label="Inline code (Ctrl+E)" icon={Code} onClick={() => wrapSel('`', '`')} />
@@ -1377,9 +1434,10 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 </div>
                 <TB label="Code block" icon={SquareTerminal} onClick={() => wrapSel('```\n', '\n```')} />
                 <TB label="Horizontal rule" icon={Minus} onClick={() => insertAt('\n---\n')} />
+                </div>
                 <div className="flex-1" />
 
-                <div className="w-px h-4 bg-border mx-1 shrink-0" />
+                <div className="w-px h-4 bg-border mx-1 shrink-0 max-md:hidden" />
                 <TB label="Find & Replace (Ctrl+H)" icon={Search} onClick={() => setShowFind(v => !v)} className={showFind ? 'bg-muted/60' : ''} />
                 <div ref={exportRef} className="relative">
                     <TB label="Export" icon={Download} onClick={() => setShowExport(v => !v)} className={showExport ? 'bg-muted/60' : ''} />
@@ -1404,8 +1462,8 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                         </div>
                     )}
                 </div>
-                <TB label="Copy all" icon={copied ? Check : Copy} onClick={handleCopyMd} />
-                <div ref={helpRef} className="relative">
+                <TB label="Copy all" icon={copied ? Check : Copy} onClick={handleCopyMd} className={cn(!formatOpen && 'max-md:hidden')} />
+                <div ref={helpRef} className={cn('relative', !formatOpen && 'max-md:hidden')}>
                     <Tooltip content="Syntax Help" side="top">
                         <Button variant="ghost" onClick={() => setShowHelp(v => !v)}
                             aria-label="Syntax help"
@@ -1485,7 +1543,7 @@ function NoteEditor({ note, onClose, onNavigateToNote, allNotes }: NoteEditorPro
                 <Tooltip content="Shortcuts" side="top">
                     <Button variant="ghost" onClick={() => setShowShortcuts(v => !v)}
                         aria-label="Keyboard shortcuts"
-                        className={cn('h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showShortcuts ? 'bg-muted/60' : 'hover:bg-muted/50')}>
+                        className={cn('h-7 w-7 max-md:min-h-11 max-md:min-w-11 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-md', showShortcuts ? 'bg-muted/60' : 'hover:bg-muted/50', !formatOpen && 'max-md:hidden')}>
                         <Keyboard className="h-3.5 w-3.5" />
                     </Button>
                 </Tooltip>
@@ -1925,14 +1983,14 @@ export function NotesPage() {
     }, [selectedIds])
 
     return (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-4 h-full md:h-auto">
             {saveFailed && (
                 <div data-theme-part="panel" data-theme-tone="status" className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm text-warning">
                     <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
                     <span>Failed to save changes. Your latest edits may not be persisted.</span>
                 </div>
             )}
-        <div className="flex flex-col md:flex-row gap-6 h-[calc(100vh-16rem)] min-h-[500px]">
+        <div className="flex flex-col md:flex-row gap-6 flex-1 min-h-0 md:flex-none md:h-[calc(100vh-16rem)] md:min-h-[500px]">
             <div data-theme-part="card" className={cn(
                 'flex flex-col w-full md:w-[300px] min-h-0 flex-1 md:flex-none md:shrink-0 bg-card border border-border/40 rounded-2xl shadow-sm overflow-hidden transition-[width] duration-200',
                 showEditor && selected ? 'hidden md:flex' : 'flex',
@@ -1989,12 +2047,12 @@ export function NotesPage() {
                 </div>
 
                 <div className="px-3 pb-2 shrink-0">
-                    <div data-theme-part="tabs-list" data-theme-inset className="grid grid-cols-2 gap-1.5 rounded-2xl border border-border/40 bg-card p-1.5 shadow-sm">
+                    <div data-theme-part="tabs-list" data-theme-inset className="surface-well grid grid-cols-2 gap-0.5 rounded-full p-0.5">
                         <Button variant="ghost" onClick={() => setView('notes')}
                             data-theme-part="tab"
                             data-theme-inset
                             data-state={view !== 'trash' ? 'active' : 'inactive'}
-                            className={cn('phone-target min-w-0 h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view !== 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
+                            className={cn('phone-target min-w-0 h-8 rounded-full text-xs font-semibold transition-colors', view !== 'trash' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>
                             <StickyNote className="h-3.5 w-3.5 shrink-0" />
                             <span className="min-w-0 truncate">Notes</span>
                             <span data-theme-part="badge" className="ml-auto shrink-0 rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{notes.length}</span>
@@ -2003,7 +2061,7 @@ export function NotesPage() {
                             data-theme-part="tab"
                             data-theme-inset
                             data-state={view === 'trash' ? 'active' : 'inactive'}
-                            className={cn('phone-target min-w-0 h-8 rounded-xl border border-transparent text-xs font-semibold transition-colors', view === 'trash' ? 'border-border/40 bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40')}>
+                            className={cn('phone-target min-w-0 h-8 rounded-full text-xs font-semibold transition-colors', view === 'trash' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground')}>
                             <Trash className="h-3.5 w-3.5 shrink-0" />
                             <span className="min-w-0 truncate">Deleted</span>
                             {trash.length > 0 && <span data-theme-part="badge" className="ml-auto shrink-0 rounded-md bg-muted/60 px-1.5 text-xs tabular-nums text-muted-foreground">{trash.length}</span>}

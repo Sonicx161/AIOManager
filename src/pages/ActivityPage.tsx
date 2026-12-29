@@ -477,15 +477,21 @@ export function ActivityPage() {
         return activitySearchHaystack(item, getCachedCinemetaName).includes(searchNeedle)
     }, [userFilter, searchTerm, searchNeedle])
 
+    // One account/search scan of dated history feeds both the visible feed
+    // (further narrowed by undo and time filters) and the hours scope below.
+    const accountSearchMatchedHistory = useMemo(
+        () => datedHistory.filter(matchesAccountAndSearch),
+        [datedHistory, matchesAccountAndSearch],
+    )
+
     const filteredHistory = useMemo(() => {
         const now = new Date().getTime()
         const oneDay = 24 * 60 * 60 * 1000
         const sevenDays = 7 * oneDay
         const thirtyDays = 30 * oneDay
 
-        return datedHistory.filter(item => {
+        return accountSearchMatchedHistory.filter(item => {
             if (pendingUndoIds.has(item.id)) return false
-            if (!matchesAccountAndSearch(item)) return false
             const itemTime = activityItemTimeMs(item)
             if (timeFilter === '24h' && now - itemTime > oneDay) return false
             if (timeFilter === '7d' && now - itemTime > sevenDays) return false
@@ -497,7 +503,7 @@ export function ActivityPage() {
 
             return true
         })
-    }, [datedHistory, matchesAccountAndSearch, timeFilter, customStartDate, pendingUndoIds])
+    }, [accountSearchMatchedHistory, timeFilter, customStartDate, pendingUndoIds])
 
     // The imported group follows the same account/search filters, but never the time filters:
     // those describe watch dates, and saved state deliberately has none.
@@ -528,10 +534,10 @@ export function ActivityPage() {
     const visibleUndatedHours = useMemo(() => undatedHoursRows.filter(matchesAccountAndSearch), [undatedHoursRows, matchesAccountAndSearch])
     const hoursScope = useMemo(
         () => userFilter === 'all' && !searchTerm.trim() ? undefined : new Set([
-            ...datedHistory.filter(matchesAccountAndSearch).map(item => item.id),
+            ...accountSearchMatchedHistory.map(item => item.id),
             ...visibleUndatedHours.map(item => item.id),
         ]),
-        [datedHistory, userFilter, searchTerm, matchesAccountAndSearch, visibleUndatedHours],
+        [accountSearchMatchedHistory, userFilter, searchTerm, visibleUndatedHours],
     )
 
     const rollups = useWatchEventStore(s => s.rollups)

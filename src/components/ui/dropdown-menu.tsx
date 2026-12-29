@@ -334,6 +334,7 @@ const DropdownMenuContentBody = React.forwardRef<HTMLDivElement, DropdownMenuCon
           open={context.open}
           onClose={dismissSheet}
           onExited={onExited}
+          zIndexClass="z-[90]"
           dataThemePart="menu-sheet"
           registerEscapeLayer
           sheetClassName="pb-[calc(env(safe-area-inset-bottom,0px)+12px)] text-card-foreground [--rx-dialog-shadow:0_-8px_32px_hsl(0_0%_0%/0.32)]"

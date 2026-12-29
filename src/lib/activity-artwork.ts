@@ -78,14 +78,41 @@ export function detailArtwork(input: DetailArtworkInput): DetailArtwork {
     }
 }
 
+/**
+ * Splits a trailing parenthesized year off a row title ("Acapulco (2021)" ->
+ * { title: "Acapulco", year: 2021 }). A bare year title ("1917") and titles that
+ * merely start with digits ("2001: A Space Odyssey") stay whole. An explicit
+ * valid year wins over the parsed one.
+ */
+export function splitTitleAndYear(rawName: string, explicitYear?: number): { title: string; year?: number } {
+    const raw = typeof rawName === 'string' ? rawName.trim() : ''
+    const validYear = (value: unknown): number | undefined =>
+        typeof value === 'number' && Number.isInteger(value) && value >= 1888 && value <= 2100 ? value : undefined
+    const explicit = validYear(explicitYear)
+    const match = /\s*\((\d{4})\)\s*$/.exec(raw)
+    if (match) {
+        const parsed = validYear(Number.parseInt(match[1], 10))
+        const stripped = raw.slice(0, match.index).trim()
+        if (parsed !== undefined && stripped) {
+            return { title: stripped, year: explicit ?? parsed }
+        }
+    }
+    return explicit !== undefined ? { title: raw, year: explicit } : { title: raw }
+}
+
 export interface TmdbTitleCandidate {
     id?: number
     title?: string
     name?: string
+    original_title?: string
+    original_name?: string
     release_date?: string
     first_air_date?: string
     poster_path?: string | null
     backdrop_path?: string | null
+    vote_count?: number
+    vote_average?: number
+    popularity?: number
 }
 
 export interface TmdbTitleMatch {
@@ -108,20 +135,41 @@ export function pickUniqueTmdbTitleMatch(
     results: TmdbTitleCandidate[] | null | undefined,
 ): TmdbTitleMatch | undefined {
     if (!Array.isArray(results)) return undefined
-    const wanted = rowName.trim().toLowerCase()
+    const split = splitTitleAndYear(rowName, year)
+    const wanted = split.title.trim().toLowerCase()
+    const wantedYear = split.year
     if (!wanted) return undefined
     const matches = results.filter(result => {
-        const title = (result.title ?? result.name ?? '').trim().toLowerCase()
-        if (!title || title !== wanted) return false
-        if (typeof year === 'number' && year > 0) {
+        const titles = [result.title, result.name, result.original_title, result.original_name]
+            .filter((value): value is string => typeof value === 'string')
+            .map(value => value.trim().toLowerCase())
+        if (!titles.includes(wanted)) return false
+        if (typeof wantedYear === 'number' && wantedYear > 0) {
             const date = result.release_date ?? result.first_air_date
             const releaseYear = typeof date === 'string' && date.length >= 4 ? Number.parseInt(date.slice(0, 4), 10) : Number.NaN
-            if (!Number.isFinite(releaseYear) || releaseYear !== year) return false
+            if (!Number.isFinite(releaseYear) || releaseYear !== wantedYear) return false
         }
         return true
     })
-    const [match] = matches
-    if (matches.length !== 1 || typeof match.id !== 'number' || match.id <= 0) return undefined
+    let match = matches[0]
+    if (matches.length !== 1) {
+        // Year-less rows can face several exact-title hits (a flagship show plus
+        // obscure same-name entries). Only an overwhelming vote-count lead with
+        // art attached may win; anything closer stays unresolved.
+        if (typeof wantedYear === 'number' && wantedYear > 0) return undefined
+        // Vote dominance is judged across ALL exact-title matches first,
+        // posterless competitors included; only a winner that strictly
+        // dominates every peer may then be accepted, and only with art.
+        const scored = matches
+            .map(candidate => ({ candidate, votes: typeof candidate.vote_count === 'number' && candidate.vote_count > 0 ? candidate.vote_count : 0 }))
+            .sort((a, b) => b.votes - a.votes)
+        const [best, runnerUp] = scored
+        if (!best || best.votes < 200) return undefined
+        if (runnerUp && best.votes < runnerUp.votes * 5) return undefined
+        if (!best.candidate.poster_path && !best.candidate.backdrop_path) return undefined
+        match = best.candidate
+    }
+    if (typeof match?.id !== 'number' || match.id <= 0) return undefined
     return {
         tmdbId: match.id,
         posterUrl: match.poster_path ? `${TMDB_TITLE_IMAGE_BASE}/w500${match.poster_path}` : undefined,

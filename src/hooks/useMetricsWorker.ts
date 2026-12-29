@@ -40,6 +40,7 @@ function toMetricsWorkerItem(item: ActivityItem, canonical?: ReadonlyMap<string,
         mediaServer: !!item.mediaObservation,
         mediaPlayed,
         mediaPositionMs: mediaPlayed ? 0 : mediaResumePositionMs(item),
+        tmdbId: typeof item.tmdbId === 'number' && item.tmdbId > 0 ? item.tmdbId : undefined,
     }
 }
 
@@ -154,7 +155,7 @@ export interface MetricsResult {
     dailyActivity: Record<string, number>
     sessionDepths: { label: string; count: number }[]
     weeklyRhythm: number[]
-    comebackTitles: { name: string; gap: number; poster: string }[]
+    comebackTitles: { name: string; gap: number; poster: string; itemId?: string; type?: string; year?: number; tmdbId?: number }[]
     dropOffAvg: number
     _error?: boolean
     _message?: string

@@ -8,8 +8,9 @@ export interface WorkspaceTabItem extends WorkspaceTabDef {
     disabled?: boolean
 }
 
-// One card: header, a single row of tabs that scrolls sideways on narrow
-// screens instead of wrapping, and the active tab's body.
+// One card: header, tabs on a single row on wider screens and stacked in a
+// two/three-column pill grid on phones (never a clipped sideways scroll
+// strip), and the active tab's body.
 export function WorkspaceTabs({ label, tabs, value, onValueChange, header, actions, children, className }: {
     label: string
     tabs: WorkspaceTabItem[]
@@ -23,10 +24,10 @@ export function WorkspaceTabs({ label, tabs, value, onValueChange, header, actio
     return (
         <Tabs value={value} onValueChange={onValueChange} data-theme-part="panel" data-workspace="tabs" className={cn('min-w-0 rounded-2xl border border-border/40 bg-card/30 shadow-sm', className)}>
             {header && <div className="rounded-t-2xl border-b border-border/40 bg-card/70">{header}</div>}
-            <div data-theme-part="tab-workspace-header" className={cn('flex min-w-0 items-center gap-2 border-b border-border/40 bg-card/70 px-2 py-2 sm:px-3', !header && 'rounded-t-2xl')}>
+            <div data-theme-part="tab-workspace-header" className={cn('flex min-w-0 flex-col items-stretch gap-2 border-b border-border/40 bg-card/70 px-2 py-2 sm:flex-row sm:items-center sm:px-3', !header && 'rounded-t-2xl')}>
                 <TabsList
                     aria-label={label}
-                    className="w-full min-w-0 flex-1 flex-nowrap overflow-x-auto justify-start [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[&>[role=tab]]:min-h-11"
+                    className={cn('w-full min-w-0 flex-1 justify-start [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[&>[role=tab]]:min-h-11', tabs.length === 3 ? 'max-sm:grid-cols-3' : 'max-sm:grid-cols-2')}
                 >
                     {tabs.map(tab => (
                         <TabsTrigger

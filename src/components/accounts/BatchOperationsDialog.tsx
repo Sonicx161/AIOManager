@@ -933,7 +933,7 @@ export function BatchOperationsDialog({
             detail={progress.accountName
               ? `Processing ${progress.accountName}`
               : `${progress.current} of ${progress.total} account${progress.total !== 1 ? 's' : ''} processed`}
-            variant="card"
+            variant="bare"
           />
           {progress.status !== 'cancelled' && (
             <p className="px-1 text-[11px] text-muted-foreground">
@@ -1170,12 +1170,12 @@ export function BatchOperationsDialog({
               <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
                 <div className="space-y-1.5 px-1">
                   <p className="text-xs font-medium uppercase text-muted-foreground">Installation Source</p>
-                  <div data-theme-part="tabs-list" className="flex bg-muted/50 p-1 rounded-xl gap-1 border border-border/40">
+                  <div data-theme-part="tabs-list" className="surface-well flex p-0.5 rounded-full gap-0.5">
                     <Button
-                      variant={installMode === 'profile' ? 'secondary' : 'ghost'}
+                      variant="ghost"
                       data-theme-part="tab"
                       data-state={installMode === 'profile' ? 'active' : 'inactive'}
-                      className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-lg gap-2 ${installMode === 'profile' ? 'shadow-sm bg-background hover:bg-background' : 'text-muted-foreground hover:text-foreground'}`}
+                      className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-full gap-2 ${installMode === 'profile' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                       onClick={() => setInstallMode('profile')}
                       type="button"
                     >
@@ -1183,10 +1183,10 @@ export function BatchOperationsDialog({
                       Profiles
                     </Button>
                     <Button
-                      variant={installMode === 'tag' ? 'secondary' : 'ghost'}
+                      variant="ghost"
                       data-theme-part="tab"
                       data-state={installMode === 'tag' ? 'active' : 'inactive'}
-                      className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-lg gap-2 ${installMode === 'tag' ? 'shadow-sm bg-background hover:bg-background' : 'text-muted-foreground hover:text-foreground'}`}
+                      className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-full gap-2 ${installMode === 'tag' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                       onClick={() => setInstallMode('tag')}
                       type="button"
                     >
@@ -1360,12 +1360,12 @@ export function BatchOperationsDialog({
                     <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
                       <div className="space-y-1.5 px-1">
                         <p className="text-xs font-medium uppercase text-muted-foreground">Clone Mode</p>
-                        <div data-theme-part="tabs-list" className="flex bg-muted/50 p-1 rounded-xl gap-1 border border-border/40">
+                        <div data-theme-part="tabs-list" className="surface-well grid grid-cols-1 sm:grid-cols-3 p-0.5 rounded-2xl sm:rounded-full gap-0.5">
                           <Button
-                            variant={cloneMode === 'addons-only' ? 'secondary' : 'ghost'}
+                            variant="ghost"
                             data-theme-part="tab"
                             data-state={cloneMode === 'addons-only' ? 'active' : 'inactive'}
-                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-lg gap-1.5 ${cloneMode === 'addons-only' ? 'shadow-sm bg-background hover:bg-background' : 'text-muted-foreground hover:text-foreground'}`}
+                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-xl sm:rounded-full gap-1.5 ${cloneMode === 'addons-only' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                             onClick={() => setCloneMode('addons-only')}
                             type="button"
                           >
@@ -1373,10 +1373,10 @@ export function BatchOperationsDialog({
                             Addons Only
                           </Button>
                           <Button
-                            variant={cloneMode === 'addons-settings' ? 'secondary' : 'ghost'}
+                            variant="ghost"
                             data-theme-part="tab"
                             data-state={cloneMode === 'addons-settings' ? 'active' : 'inactive'}
-                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-lg gap-1.5 ${cloneMode === 'addons-settings' ? 'shadow-sm bg-background hover:bg-background' : 'text-muted-foreground hover:text-foreground'}`}
+                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-xl sm:rounded-full gap-1.5 ${cloneMode === 'addons-settings' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                             onClick={() => setCloneMode('addons-settings')}
                             type="button"
                           >
@@ -1384,10 +1384,10 @@ export function BatchOperationsDialog({
                             Addons + Settings
                           </Button>
                           <Button
-                            variant={cloneMode === 'full-mirror' ? 'secondary' : 'ghost'}
+                            variant="ghost"
                             data-theme-part="tab"
                             data-state={cloneMode === 'full-mirror' ? 'active' : 'inactive'}
-                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-lg gap-1.5 ${cloneMode === 'full-mirror' ? 'shadow-sm bg-background hover:bg-background' : 'text-muted-foreground hover:text-foreground'}`}
+                            className={`flex-1 h-9 text-xs transition-[transform,opacity,box-shadow] duration-200 rounded-xl sm:rounded-full gap-1.5 ${cloneMode === 'full-mirror' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                             onClick={() => setCloneMode('full-mirror')}
                             type="button"
                           >

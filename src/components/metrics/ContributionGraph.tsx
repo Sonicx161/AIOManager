@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CHART_PALETTE } from '@/lib/chart-colors'
-import { CALENDAR_CELL as CELL, CALENDAR_GAP as GAP, weekColumnIntrinsicSize } from '@/components/metrics/calendar-grid'
+import { CALENDAR_CELL as CELL, CALENDAR_GAP as GAP, weekColumnIntrinsicSize, visibleWeekWindow, calendarTabStopIndex } from '@/components/metrics/calendar-grid'
 
 interface ContributionGraphProps {
     dailyActivity: Record<string, number>
@@ -11,6 +11,7 @@ interface ContributionGraphProps {
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 export const RICH_CELL_MAX_WEEKS = 27
+const OVERSCAN_WEEKS = 6
 
 const playsWord = (count: number) => (count === 1 ? 'play' : 'plays')
 
@@ -33,6 +34,8 @@ const INTENSITY_COLORS = [
 
 export function ContributionGraph({ dailyActivity, loading }: ContributionGraphProps) {
     const [selectedLabel, setSelectedLabel] = useState<string | null>(null)
+    const [focusedDayIndex, setFocusedDayIndex] = useState<number | null>(null)
+    const [viewport, setViewport] = useState({ scrollLeft: 0, clientWidth: 0 })
     const { weeks, monthBorders, maxVal, total } = useMemo(() => {
         const entries = Object.entries(dailyActivity)
         if (entries.length === 0) return { weeks: [] as { date: string; count: number }[][], monthBorders: [] as { label: string; weekIndex: number }[], maxVal: 0, total: 0 }
@@ -88,6 +91,11 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
         }
     }, [dailyActivity])
 
+    const totalDays = useMemo(() => weeks.reduce((sum, w) => sum + w.length, 0), [weeks])
+    const activeFocusedIndex = focusedDayIndex == null || totalDays === 0
+        ? Math.max(0, totalDays - 1)
+        : Math.min(Math.max(0, focusedDayIndex), totalDays - 1)
+
     // The current date is the right edge of the graph. Open the calendar there
     // instead of at the oldest week, and re-pin when the range changes (period
     // switch, new data), unless the user has scrolled it themselves.
@@ -97,7 +105,72 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
         const el = scrollRef.current
         if (!el || weeks.length === 0 || userScrolledRef.current) return
         el.scrollLeft = el.scrollWidth
+        setViewport({ scrollLeft: el.scrollLeft, clientWidth: el.clientWidth })
     }, [weeks.length])
+
+    // Measure the scroll viewport so only visible weeks (plus overscan) mount.
+    // Exact-width spacers keep total scroll width and positions identical.
+    useEffect(() => {
+        const el = scrollRef.current
+        if (!el) return
+        let raf = 0
+        const measure = () => {
+            raf = 0
+            setViewport(prev => (prev.scrollLeft === el.scrollLeft && prev.clientWidth === el.clientWidth)
+                ? prev
+                : { scrollLeft: el.scrollLeft, clientWidth: el.clientWidth })
+        }
+        const queue = () => { if (!raf) raf = window.requestAnimationFrame(measure) }
+        measure()
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(queue) : null
+        observer?.observe(el)
+        el.addEventListener('scroll', queue, { passive: true })
+        window.addEventListener('resize', queue)
+        return () => {
+            observer?.disconnect()
+            el.removeEventListener('scroll', queue)
+            window.removeEventListener('resize', queue)
+            if (raf) window.cancelAnimationFrame(raf)
+        }
+    }, [weeks.length])
+
+    const focusDay = useCallback((targetIndex: number) => {
+        if (totalDays === 0) return
+        const clamped = Math.min(Math.max(0, targetIndex), totalDays - 1)
+        setFocusedDayIndex(clamped)
+        const weekIndex = Math.floor(clamped / 7)
+        const day = weeks[weekIndex]?.[clamped % 7]
+        if (day) {
+            const label = day.count > 0 ? `${day.date}: ${day.count} ${playsWord(day.count)}` : `${day.date}: no activity`
+            setSelectedLabel(label)
+        }
+        const el = scrollRef.current
+        if (el) {
+            const weekWidth = CELL + GAP
+            const labelColWidth = 28
+            const weekLeft = labelColWidth + weekIndex * weekWidth
+            const viewLeft = el.scrollLeft + labelColWidth
+            const viewRight = el.scrollLeft + el.clientWidth
+            if (weekLeft < viewLeft || weekLeft + CELL > viewRight) {
+                el.scrollLeft = Math.max(0, weekLeft - el.clientWidth / 2)
+                setViewport({ scrollLeft: el.scrollLeft, clientWidth: el.clientWidth })
+            }
+        }
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+            scrollRef.current?.querySelector<HTMLElement>(`[data-day-index="${clamped}"]`)?.focus()
+        }))
+    }, [totalDays, weeks])
+
+    const handleDayKeyDown = useCallback((event: React.KeyboardEvent, dayIndex: number) => {
+        const delta = event.key === 'ArrowLeft' ? -7
+            : event.key === 'ArrowRight' ? 7
+            : event.key === 'ArrowUp' ? -1
+            : event.key === 'ArrowDown' ? 1
+            : null
+        if (delta == null) return
+        event.preventDefault()
+        focusDay(dayIndex + delta)
+    }, [focusDay])
 
     if (loading) {
         return <div className="h-[200px] animate-pulse rounded-xl bg-muted/30" />
@@ -110,8 +183,22 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
     const labelColWidth = 28
     const weekWidth = CELL + GAP
     // Labels within 24px of the content edge peek as a clipped tail when pinned right.
-    const visibleMonthBorders = monthBorders.filter(mb => mb.weekIndex * weekWidth >= 24)
+    const gridScrollLeft = Math.max(0, viewport.scrollLeft - labelColWidth)
+    const { start: windowStart, end: windowEnd } = visibleWeekWindow(
+        gridScrollLeft, viewport.clientWidth, weekWidth, weeks.length, OVERSCAN_WEEKS,
+    )
+    // Exactly one mounted day carries tabIndex={0}. If the focused day was
+    // scrolled out of the mounted window, fall back to the nearest mounted
+    // edge day so Tab can always reach the calendar.
+    const tabStopIndex = calendarTabStopIndex(activeFocusedIndex, totalDays, windowStart, windowEnd)
+    const visibleWeeks = weeks.slice(windowStart, windowEnd)
+    const visibleMonthBorders = monthBorders.filter(mb =>
+        mb.weekIndex * weekWidth >= 24 && mb.weekIndex >= windowStart - 1 && mb.weekIndex < windowEnd,
+    )
     const gridWidth = weeks.length * weekWidth
+    const leftSpacerWidth = windowStart > 0 ? Math.max(0, windowStart * weekWidth - GAP) : 0
+    const rightRemaining = weeks.length - windowEnd
+    const rightSpacerWidth = rightRemaining > 0 ? Math.max(0, rightRemaining * weekWidth - GAP) : 0
     // Long all-time histories can contain many years of empty days. Rendering a
     // Radix tooltip and a Framer Motion controller for every cell makes several
     // thousand live objects on a phone before the user can even scroll this
@@ -156,11 +243,15 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                             ))}
                         </div>
                         <div className="flex" style={{ gap: `${GAP}px` }}>
-                            {weeks.map((week, wi) => (
+                            {leftSpacerWidth > 0 && (
+                                <div aria-hidden="true" className="shrink-0" style={{ width: `${leftSpacerWidth}px` }} />
+                            )}
+                            {visibleWeeks.map((week, offset) => {
+                                const wi = windowStart + offset
+                                return (
                                 // Long all-time ranges render hundreds of week columns that
-                                // start scrolled out of view. Off-screen columns keep their
-                                // exact size but skip style, layout and paint, so the open
-                                // cost stays flat while the calendar looks and scrolls the same.
+                                // start scrolled out of view. Only visible weeks plus
+                                // overscan mount; spacers hold the exact scroll width.
                                 <div
                                     key={wi}
                                     className="flex flex-col"
@@ -173,19 +264,23 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                                     {Array.from({ length: 7 }, (_, di) => {
                                         const day = week[di]
                                         if (!day) return <div key={di} style={{ height: `${CELL}px`, width: `${CELL}px` }} />
+                                        const dayIndex = wi * 7 + di
                                         const intensity = getIntensity(day.count, maxVal)
                                         const label = day.count > 0 ? `${day.date}: ${day.count} ${playsWord(day.count)}` : `${day.date}: no activity`
                                         const isSelected = selectedLabel === label
+                                        const tabIndex = dayIndex === tabStopIndex ? 0 : -1
                                         const cell = useLightweightCells ? (
                                             <button
                                                 key={di}
                                                 type="button"
+                                                data-day-index={dayIndex}
                                                 title={label}
                                                 aria-label={label}
                                                 aria-pressed={isSelected}
-                                                tabIndex={-1}
-                                                onClick={() => setSelectedLabel(label)}
-                                                onFocus={() => setSelectedLabel(label)}
+                                                tabIndex={tabIndex}
+                                                onClick={() => { setSelectedLabel(label); setFocusedDayIndex(dayIndex) }}
+                                                onFocus={() => { setSelectedLabel(label); setFocusedDayIndex(dayIndex) }}
+                                                onKeyDown={(e) => handleDayKeyDown(e, dayIndex)}
                                                 className="shrink-0 cursor-pointer appearance-none border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                                 style={{
                                                     height: `${CELL}px`,
@@ -198,11 +293,14 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                                             <button
                                                 key={di}
                                                 type="button"
+                                                data-day-index={dayIndex}
                                                 aria-label={label}
                                                 aria-pressed={isSelected}
-                                                onClick={() => setSelectedLabel(label)}
-                                                onFocus={() => setSelectedLabel(label)}
+                                                tabIndex={tabIndex}
+                                                onClick={() => { setSelectedLabel(label); setFocusedDayIndex(dayIndex) }}
+                                                onFocus={() => { setSelectedLabel(label); setFocusedDayIndex(dayIndex) }}
                                                 onMouseEnter={() => setSelectedLabel(label)}
+                                                onKeyDown={(e) => handleDayKeyDown(e, dayIndex)}
                                                 // Compositor entrance (fade from 0, zoom from half) with the same
                                                 // per-cell stagger: hundreds of JS springs rewrite style every frame.
                                                 className="animate-in fade-in zoom-in-50 fill-mode-backwards duration-300 motion-reduce:animate-none shrink-0 cursor-pointer appearance-none border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -222,7 +320,11 @@ export function ContributionGraph({ dailyActivity, loading }: ContributionGraphP
                                         )
                                     })}
                                 </div>
-                            ))}
+                                )
+                            })}
+                            {rightSpacerWidth > 0 && (
+                                <div aria-hidden="true" className="shrink-0" style={{ width: `${rightSpacerWidth}px` }} />
+                            )}
                         </div>
                     </div>
                 </div>

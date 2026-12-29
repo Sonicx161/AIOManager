@@ -53,10 +53,13 @@ export function Step({ n, title, children }: { n: number; title: string; childre
 }
 
 
+// Anchor offset lives in kronorium.css ([id] scroll-margin-top): header
+// (base + safe-area inset, once) plus 1rem, and plus the sticky mobile
+// back bar height below the md breakpoint.
 export function SectionHeading({ id, level = 2, children }: { id: string; level?: 2 | 3; children: React.ReactNode }) {
     const Tag = `h${level}` as 'h2' | 'h3'
     return (
-        <Tag id={id} className={cn('scroll-mt-24 font-bold tracking-tight', level === 2 ? 'text-xl mt-10 mb-4' : 'text-base mt-6 mb-3')}>
+        <Tag id={id} className={cn('font-bold tracking-tight', level === 2 ? 'text-xl mt-10 mb-4' : 'text-base mt-6 mb-3')}>
             {children}
         </Tag>
     )

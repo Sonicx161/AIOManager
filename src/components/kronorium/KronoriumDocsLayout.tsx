@@ -2,7 +2,7 @@ import { type ReactNode, lazy, useEffect, useLayoutEffect, useMemo } from 'react
 import '@/styles/kronorium.css'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { DocsLayout } from 'fumadocs-ui/layouts/docs'
-import { Search, Github, Heart, Box } from 'lucide-react'
+import { Search, Github, Heart, Box, ArrowLeft } from 'lucide-react'
 import { RootProvider } from 'fumadocs-ui/provider/base'
 // Lazy so the search dialog + its markdown renderer (rehype-raw, unist-util-visit, etc.) split out
 // of the layout chunk. fumadocs mounts it inside Suspense and only on first open, and preloads it.
@@ -87,9 +87,13 @@ function KronoriumContent({ location, children }: { location: { pathname: string
     if (isHome) {
         return (
             <div className="flex flex-col min-h-screen">
-                <div className="h-14 border-b border-fd-border/50 bg-fd-background/95 sticky top-0 z-50">
-                    <div className="max-w-[1400px] mx-auto h-full flex items-center justify-between px-4 sm:px-6">
-                        <div className="flex items-center gap-2">
+                <div className="border-b border-fd-border/50 bg-fd-background/95 sticky top-0 z-50 pt-[env(safe-area-inset-top,0px)]">
+                    <div className="max-w-[1400px] mx-auto h-14 flex items-center justify-between px-4 sm:px-6">
+                        <div className="flex items-center gap-3">
+                            <Link to="/" aria-label="Back to app" className="flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground max-md:min-h-11 max-md:min-w-11">
+                                <ArrowLeft className="h-4 w-4" />
+                                <span className="hidden min-[400px]:inline">App</span>
+                            </Link>
                             {baseOptions().nav?.title as ReactNode}
                         </div>
                         <div className="flex items-center gap-3 sm:gap-5">
@@ -104,14 +108,14 @@ function KronoriumContent({ location, children }: { location: { pathname: string
                                     <span className="text-xs font-bold border border-fd-border px-1.5 rounded bg-fd-muted/50">K</span>
                                 </div>
                             </button>
-                            <div className="flex items-center h-9">
-                                <a aria-label="TorBox" href="https://torbox.app/subscription?referral=a7aecfd0-57c8-48fa-9e49-2904f09d57d2" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-foreground hover:bg-fd-accent/20 transition-all">
+                            <div className="flex items-center h-9 max-md:h-11">
+                                <a aria-label="TorBox" href="https://torbox.app/subscription?referral=a7aecfd0-57c8-48fa-9e49-2904f09d57d2" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-foreground hover:bg-fd-accent/20 transition-all max-md:min-h-11 max-md:min-w-11">
                                     <Box className="h-4.5 w-4.5" />
                                 </a>
-                                <a aria-label="Donate" href="https://ko-fi.com/sonicx161" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-primary hover:bg-fd-accent/20 transition-all">
+                                <a aria-label="Donate" href="https://ko-fi.com/sonicx161" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-primary hover:bg-fd-accent/20 transition-all max-md:min-h-11 max-md:min-w-11">
                                     <Heart className="h-4.5 w-4.5" />
                                 </a>
-                                <a aria-label="GitHub" href="https://github.com/sonicx161/AIOManager" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-foreground hover:bg-fd-accent/20 transition-all">
+                                <a aria-label="GitHub" href="https://github.com/sonicx161/AIOManager" target="_blank" rel="noopener noreferrer" className="h-9 w-9 flex items-center justify-center rounded-full text-fd-muted-foreground hover:text-fd-foreground hover:bg-fd-accent/20 transition-all max-md:min-h-11 max-md:min-w-11">
                                     <Github className="h-4.5 w-4.5" />
                                 </a>
                             </div>
@@ -125,14 +129,16 @@ function KronoriumContent({ location, children }: { location: { pathname: string
         );
     }
 
+    const layoutOptions = baseOptions();
+
+    // No navTitle slot override: the mobile drawer already carries the back
+    // link, so #nd-subnav stays the clean [brand] ... [search] [menu] bar.
     return (
-        <>
-            <DocsLayout
-                tree={source.pageTree}
-                {...baseOptions()}
-            >
-                {children}
-            </DocsLayout>
-        </>
+        <DocsLayout
+            tree={source.pageTree}
+            {...layoutOptions}
+        >
+            {children}
+        </DocsLayout>
     );
 }

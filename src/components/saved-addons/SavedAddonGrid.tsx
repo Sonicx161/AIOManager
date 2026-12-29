@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { defaultRangeExtractor, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer, type Range } from '@tanstack/react-virtual'
 import { StaggerContainer, StaggerItem } from '@/components/ui/stagger'
 import { Button } from '@/components/ui/button'
 import { StatusChip } from '@/components/ui/status-chip'
@@ -11,14 +11,12 @@ import { ChevronDown, GripVertical, Package, User } from 'lucide-react'
 import { SavedAddonCard } from './SavedAddonCard'
 import { SavedAddonListRow } from './SavedAddonListRow'
 import type { SavedAddonDeploymentSummary } from './hooks/useSavedAddonLibraryData'
-import { appendFocusedRow, rowCount, rowKey, rowSlice, showUnassignedGroup } from './grid-window'
-import { useGridScrollMargin } from '@/hooks/useGridScrollMargin'
+import { appendFocusedRow, gridColumnCount, rowCount, rowKey, rowSlice, showUnassignedGroup } from './grid-window'
 import { readPageScrollTop, scrollPageTo } from '@/lib/route-scroll'
 
 interface SavedAddonGridProps {
   addons: SavedAddon[]
   windowLargeGrid: boolean
-  fullGridAddons: SavedAddon[]
   hasSearch: boolean
   profiles: Profile[]
   selectedProfileId: string | null
@@ -44,28 +42,94 @@ const ESTIMATED_ROW_HEIGHT = 200
 const WindowedAddonRows = memo(function WindowedAddonRows({
   addons,
   renderAddon,
+  columns = 3,
+  layoutKey,
 }: {
   addons: SavedAddon[]
   renderAddon: (addon: SavedAddon) => ReactNode
+  columns?: number
+  /** Changes whenever surrounding layout shifts (e.g. a group collapses). */
+  layoutKey?: string
 }) {
   const gridRef = useRef<HTMLDivElement>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
   const [focusedRow, setFocusedRow] = useState<number | null>(null)
-  const totalRows = rowCount(addons.length)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  const totalRows = rowCount(addons.length, columns)
   const rangeExtractor = useCallback((range: Range) => {
     return appendFocusedRow(defaultRangeExtractor(range), focusedRow, totalRows)
   }, [focusedRow, totalRows])
-  const virtualizer = useWindowVirtualizer({
+  const estimateSize = useCallback(() => columns >= 2 ? ESTIMATED_ROW_HEIGHT : 120, [columns])
+  const getItemKey = useCallback((index: number) => rowKey(addons, index, columns), [addons, columns])
+  const elementVirtualizer = useVirtualizer({
     count: totalRows,
-    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    estimateSize,
     gap: GRID_GAP,
     overscan: 2,
     scrollMargin,
-    getItemKey: (index) => rowKey(addons, index),
+    getItemKey,
     rangeExtractor,
+    getScrollElement: () => scroller,
+    enabled: scroller != null,
   })
+  const windowVirtualizer = useWindowVirtualizer({
+    count: totalRows,
+    estimateSize,
+    gap: GRID_GAP,
+    overscan: 2,
+    scrollMargin,
+    getItemKey,
+    rangeExtractor,
+    enabled: scroller == null,
+  })
+  const virtualizer = scroller != null ? elementVirtualizer : windowVirtualizer
 
-  useGridScrollMargin(gridRef, setScrollMargin)
+  // The compact shell scrolls #main-content instead of the window; observe
+  // whichever element actually scrolls and measure the margin accordingly.
+  useLayoutEffect(() => {
+    const resolve = () => {
+      const main = document.getElementById('main-content')
+      if (!main) return null
+      const overflowY = getComputedStyle(main).overflowY
+      return (overflowY === 'auto' || overflowY === 'scroll') && main.scrollHeight > main.clientHeight + 1 ? main : null
+    }
+    const update = () => setScroller(resolve())
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  useLayoutEffect(() => {
+    let raf = 0
+    const measure = () => {
+      raf = 0
+      const el = gridRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const next = scroller
+        ? rect.top - scroller.getBoundingClientRect().top + scroller.scrollTop
+        : rect.top + window.scrollY
+      setScrollMargin(current => Math.abs(current - next) < 1 ? current : next)
+    }
+    const queueMeasure = () => { if (!raf) raf = requestAnimationFrame(measure) }
+    measure()
+    raf = requestAnimationFrame(measure)
+    window.addEventListener('resize', queueMeasure)
+    // Collapsing an earlier group (or any height change above this grid)
+    // moves this grid without resizing its immediate parent, so observe
+    // every ancestor up to the root content and re-measure on any shift.
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(queueMeasure) : null
+    let ancestor = gridRef.current?.parentElement ?? null
+    while (ancestor) {
+      observer?.observe(ancestor)
+      ancestor = ancestor.parentElement
+    }
+    if (scroller) observer?.observe(scroller)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', queueMeasure)
+      observer?.disconnect()
+    }
+  }, [scroller, columns, addons.length, layoutKey])
 
   return (
     <div ref={gridRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
@@ -74,15 +138,18 @@ const WindowedAddonRows = memo(function WindowedAddonRows({
           key={row.key}
           ref={virtualizer.measureElement}
           data-index={row.index}
-          className="absolute inset-x-0 top-0 grid grid-cols-3 gap-3"
-          style={{ transform: `translateY(${row.start - scrollMargin}px)` }}
+          className="absolute inset-x-0 top-0 grid gap-3"
+          style={{
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+            transform: `translateY(${row.start - scrollMargin}px)`,
+          }}
           onFocus={() => setFocusedRow(row.index)}
           onBlur={(event) => {
             if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
             setFocusedRow(current => current === row.index ? null : current)
           }}
         >
-          {rowSlice(addons, row.index).map(renderAddon)}
+          {rowSlice(addons, row.index, columns).map(renderAddon)}
         </div>
       ))}
     </div>
@@ -94,7 +161,6 @@ const EMPTY_DEPLOYED_ACCOUNTS: SavedAddonDeploymentSummary['deployedAccounts'] =
 export function SavedAddonGrid({
   addons,
   windowLargeGrid,
-  fullGridAddons,
   hasSearch,
   profiles,
   selectedProfileId,
@@ -138,14 +204,23 @@ export function SavedAddonGrid({
     return () => window.removeEventListener('scroll', record, { capture: true })
   }, [])
 
-  const [isWide, setIsWide] = useState(() => window.matchMedia('(min-width: 1024px)').matches)
+  const [gridColumns, setGridColumns] = useState(() => gridColumnCount(window.innerWidth))
   useLayoutEffect(() => {
-    const query = window.matchMedia('(min-width: 1024px)')
-    const update = () => setIsWide(query.matches)
-    query.addEventListener('change', update)
-    return () => query.removeEventListener('change', update)
+    const update = () => setGridColumns(gridColumnCount(window.innerWidth))
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
   }, [])
-  const useWindowedRows = isWide && windowLargeGrid && viewMode === 'grid' && selectedProfileId === null && profiles.length === 0
+  // Windowed rows on every viewport when the library is large: grouped
+  // sections and narrow 1/2 column layouts mount only nearby rows. List
+  // mode windows as single column rows. The focused row stays pinned via
+  // rangeExtractor, so keyboard focus and selection interactions never
+  // unmount mid-gesture.
+  const useWindowedRows = windowLargeGrid || addons.length >= 40
+  const effectiveColumns = viewMode === 'list' ? 1 : gridColumns
+  // Any collapse/expand above a windowed grid shifts its offset; passing
+  // this key makes every WindowedAddonRows re-measure in the same commit.
+  const layoutKey = [...collapsedProfiles].sort().join(',')
 
   const cardHighlight = selectedProfileId === null ? undefined : highlight
   const renderAddon = useCallback((addon: SavedAddon, profileName?: string, showHighlight = false) => {
@@ -218,6 +293,17 @@ export function SavedAddonGrid({
     ) : null
 
   if (selectedProfileId !== null) {
+    if (useWindowedRows && addons.length > 12) {
+      const profileNameById = new Map(profiles.map(p => [p.id, p.name]))
+      return (
+        <WindowedAddonRows
+          addons={addons}
+          columns={effectiveColumns}
+          layoutKey={layoutKey}
+          renderAddon={(addon) => renderAddon(addon, profileNameById.get(addon.profileId ?? '') ?? profiles.find(p => p.id === addon.profileId)?.name, true)}
+        />
+      )
+    }
     return (
       <StaggerContainer className={cn(
         viewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4' : 'w-full flex flex-col gap-2'
@@ -265,7 +351,14 @@ export function SavedAddonGrid({
               </div>
             </div>
 
-            {isExpanded && (
+            {isExpanded && useWindowedRows ? (
+              <WindowedAddonRows
+                addons={profileAddons}
+                columns={effectiveColumns}
+                layoutKey={layoutKey}
+                renderAddon={(addon) => renderAddon(addon, profile.name)}
+              />
+            ) : isExpanded && (
               <StaggerContainer className={cn(
                 viewMode === 'grid' ? 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3' : 'w-full flex flex-col gap-2'
               )}>
@@ -310,19 +403,7 @@ export function SavedAddonGrid({
             </div>
 
             {isExpanded && useWindowedRows && (
-              <>
-                <div
-                  inert={hasSearch}
-                  aria-hidden={hasSearch || undefined}
-                  className={hasSearch ? 'overflow-hidden h-0 pointer-events-none' : undefined}
-                >
-                  <WindowedAddonRows addons={fullGridAddons} renderAddon={renderUnassignedAddon} />
-                </div>
-                {hasSearch && (unassigned.length > 12
-                  ? <WindowedAddonRows addons={unassigned} renderAddon={renderUnassignedAddon} />
-                  : <div className="grid grid-cols-3 gap-3">{unassigned.map(renderUnassignedAddon)}</div>
-                )}
-              </>
+              <WindowedAddonRows addons={unassigned} columns={effectiveColumns} layoutKey={layoutKey} renderAddon={renderUnassignedAddon} />
             )}
             {isExpanded && !useWindowedRows && (
               <StaggerContainer className={cn(

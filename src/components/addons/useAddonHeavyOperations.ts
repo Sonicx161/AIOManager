@@ -12,7 +12,7 @@ const ADDON_REINSTALL_CONCURRENCY = 4
 const BULK_ACCOUNT_CONCURRENCY = 5
 const BULK_ADDON_FETCH_CONCURRENCY = 4
 
-type RefreshProgressState = { status: OperationStatus; current: number; total: number; label: string; detail?: string }
+type RefreshProgressState = { status: OperationStatus; current: number; total: number; percent?: number; label: string; detail?: string }
 
 interface AddonHeavyOperationsParams {
   accountId: string

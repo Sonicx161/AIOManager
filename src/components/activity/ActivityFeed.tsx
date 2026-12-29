@@ -471,7 +471,7 @@ export const ActivityFeed = memo(function ActivityFeed({
                 {renderFeedContent()}
             </WorkspaceTabs>
 
-            <div inert={!showScrollTop} className={`fixed bottom-[calc(var(--mobile-nav-height,calc(var(--aioman-tabbar-height,4.5rem)+env(safe-area-inset-bottom,0px)))+0.5rem)] right-5 md:bottom-8 md:right-8 z-40 transition-[transform,opacity,box-shadow] duration-300 ${showScrollTop ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}>
+            <div inert={!showScrollTop} className={`fixed bottom-[calc(var(--mobile-nav-height,var(--aioman-tabbar-height,calc(4.5rem+env(safe-area-inset-bottom,0px))))+0.5rem)] right-5 md:bottom-8 md:right-8 z-40 transition-[transform,opacity,box-shadow] duration-300 ${showScrollTop ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}>
                 <Button
                     size="icon"
                     variant="outline"

@@ -516,14 +516,14 @@ export function SettingsScreen() {
             )}
           </div>
 
-          <div className="-mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0 [&::-webkit-scrollbar]:hidden" role="group" aria-label="Jump to a group">
+          <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Jump to a group">
             {data.groups.map(g => (
               <button
                 key={g.id}
                 type="button"
                 onClick={() => jumpTo(g.id, g.chipLabel)}
                 className={cn(
-                  'inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium transition-colors',
+                  'inline-flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium transition-colors',
                   activeChip === g.chipLabel ? 'border-foreground/15 bg-foreground/[0.08] text-foreground' : 'border-border/40 bg-foreground/[0.03] text-muted-foreground hover:text-foreground',
                 )}
               >

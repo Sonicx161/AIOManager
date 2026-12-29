@@ -14,7 +14,7 @@ import { estimateRowHeight, SAVED_GROUP_DATE, type FeedRow, type FeedViewMode } 
 // head. Row geometry comes from feed-rows.ts; @tanstack/react-virtual supplies
 // the scroller machinery.
 
-const OVERSCAN_ROWS = 6
+const OVERSCAN_ROWS = 3
 /** Rows of extra runway kept mounted on both sides of the viewport. */
 const GRID_CLASSES = 'grid grid-cols-2 items-stretch sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4'
 

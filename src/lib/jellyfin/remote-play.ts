@@ -261,7 +261,6 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
     const sessionId = nonEmptyString(row.Id)
     if (sessionId === undefined) return null
     if (!ownsSession(row, userId, scoped)) return null
-    const targetUser = userId.trim()
     const rowUser = nonEmptyString(row.UserId)
     const supportsRemoteControl = row.SupportsRemoteControl === true
     const supportsMediaControl = triStateFlag(row.SupportsMediaControl)
@@ -332,7 +331,7 @@ function remoteDeviceFromSession(row: unknown, userId: string, options: RemoteDe
         deviceId,
         deviceName,
         client,
-        userId: rowUser ?? targetUser,
+        userId: rowUser ?? '',
         supportsRemoteControl,
         ...(supportsMediaControl !== undefined && { supportsMediaControl }),
         playCapability: actionCapabilities.play,
@@ -363,7 +362,7 @@ export function parseRemoteDevices(rows: unknown, userId: string, options: Remot
     // Prefer the session that is actually playing, then the target user's own, then a playable one.
     const deviceRank = (device: JellyfinRemoteDevice): number =>
         (device.isPlaying ? 8 : 0)
-        + (normalizeGuid(device.userId) === normalizeGuid(userId) ? 4 : 0)
+        + (device.userId !== '' && normalizeGuid(device.userId) === normalizeGuid(userId) ? 4 : 0)
         + bestCapabilityWeight(device)
     const byDevice = new Map<string, JellyfinRemoteDevice>()
     for (const row of rows) {
@@ -434,10 +433,10 @@ function serverIdentityKeys(pair: RemoteDevicePairCandidate, deviceKey: string):
     return keys
 }
 
-// Precedence: remembered target, own profile, then the most capable session.
+// Precedence: own profile, remembered target, then the most capable session.
 function pairRank(pair: RemoteDevicePairCandidate): number {
-    return (pair.lastUsed ? 32 : 0)
-        + (pair.isOwnProfile ? 16 : 0)
+    return (pair.isOwnProfile ? 32 : 0)
+        + (pair.lastUsed ? 16 : 0)
         + (pair.device.isPlaying ? 8 : 0)
         + bestCapabilityWeight(pair.device) * 2
 }
@@ -482,6 +481,7 @@ export function dedupeRemoteDevicePairs<T extends RemoteDevicePairCandidate>(pai
 interface LastUsedDeviceHint {
     deviceId?: string
     deviceName?: string
+    userId?: string
 }
 
 /** Last-used device first, then a playing session, then playable, then by name. */
@@ -491,11 +491,13 @@ export function sortRemoteDevices<T extends JellyfinRemoteDevice>(
 ): T[] {
     const rank = (device: JellyfinRemoteDevice): number => {
         if (lastUsed !== undefined) {
-            if (lastUsed.deviceId !== undefined) {
+            const hintUserId = lastUsed.userId?.trim() ?? ''
+            const userMatches = hintUserId === '' || (typeof device.userId === 'string' && device.userId.trim() !== '' && normalizeGuid(device.userId) === normalizeGuid(hintUserId))
+            if (userMatches && lastUsed.deviceId !== undefined) {
                 const hintId = normalizeGuid(lastUsed.deviceId)
                 const deviceId = typeof device.deviceId === 'string' ? normalizeGuid(device.deviceId) : ''
                 if (hintId !== '' && deviceId !== '' && hintId === deviceId) return 0
-            } else if (lastUsed.deviceName === device.deviceName) return 0
+            } else if (userMatches && lastUsed.deviceId === undefined && lastUsed.deviceName === device.deviceName) return 0
         }
         if (device.isPlaying) return 1
         const weight = bestCapabilityWeight(device)

@@ -151,7 +151,8 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
                     type="button"
                     data-theme-part="button"
                     onClick={(e) => { e.stopPropagation(); onNavigate(index - 1) }}
-                    className="absolute left-4 top-1/2 -translate-y-1/2 flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
+                    style={{ left: 'max(1rem, env(safe-area-inset-left, 0px))' }}
+                    className="absolute top-1/2 -translate-y-1/2 flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
                     aria-label="Previous image"
                 >
                     <ChevronLeft className="h-6 w-6" />
@@ -163,7 +164,8 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
                     type="button"
                     data-theme-part="button"
                     onClick={(e) => { e.stopPropagation(); onNavigate(index + 1) }}
-                    className="absolute right-4 top-1/2 -translate-y-1/2 flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
+                    style={{ right: 'max(1rem, env(safe-area-inset-right, 0px))' }}
+                    className="absolute top-1/2 -translate-y-1/2 flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
                     aria-label="Next image"
                 >
                     <ChevronRight className="h-6 w-6" />
@@ -173,12 +175,13 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
                 type="button"
                 data-theme-part="button"
                 onClick={(e) => { e.stopPropagation(); onToggleZoom() }}
-                className="absolute bottom-4 left-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
+                style={{ bottom: 'max(1rem, env(safe-area-inset-bottom, 0px))', left: 'max(1rem, env(safe-area-inset-left, 0px))' }}
+                className="absolute flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
                 aria-label={zoom ? 'Zoom out' : 'Zoom in'}
             >
                 <ZoomIn className="h-5 w-5" />
             </button>
-            <span className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white backdrop-blur-md">
+            <span style={{ bottom: 'max(1rem, env(safe-area-inset-bottom, 0px))' }} className="absolute left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white backdrop-blur-md">
                 {index + 1} / {images.length}
             </span>
             <button
@@ -186,7 +189,8 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
                 type="button"
                 data-theme-part="button"
                 onClick={onClose}
-                className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                style={{ top: 'max(1rem, env(safe-area-inset-top, 0px))', right: 'max(1rem, env(safe-area-inset-right, 0px))' }}
+                className="absolute flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                 aria-label="Close"
             >
                 <X className="h-5 w-5" />
@@ -198,7 +202,8 @@ function LightboxOpen({ images, index, zoom, onClose, onNavigate, onToggleZoom }
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute bottom-4 right-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
+                style={{ bottom: 'max(1rem, env(safe-area-inset-bottom, 0px))', right: 'max(1rem, env(safe-area-inset-right, 0px))' }}
+                className="absolute flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white shadow-lg backdrop-blur-md transition-all hover:bg-black/80 hover:scale-110"
                 aria-label="Open original"
             >
                 <ExternalLink className="h-5 w-5" />

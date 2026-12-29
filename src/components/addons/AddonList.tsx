@@ -7,6 +7,7 @@ import { checkAddonUpdates } from '@/api/addons'
 import { HealthStatus } from '@/lib/addon-health'
 import { Button } from '@/components/ui/button'
 import { OperationProgress, type OperationStatus } from '@/components/ui/operation-progress'
+import { weightedPhasePercent } from '@/lib/operation-progress-format'
 import { useToast } from '@/hooks/use-toast'
 import { useAccounts } from '@/hooks/useAccounts'
 import { useAddons } from '@/hooks/useAddons'
@@ -409,7 +410,7 @@ export function AddonList({ accountId }: AddonListProps) {
   }, [account, syncAccount, toast])
 
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [refreshProgress, setRefreshProgress] = useState<{ status: OperationStatus; current: number; total: number; label: string; detail?: string }>({ status: 'idle', current: 0, total: 0, label: '' })
+  const [refreshProgress, setRefreshProgress] = useState<{ status: OperationStatus; current: number; total: number; percent?: number; label: string; detail?: string }>({ status: 'idle', current: 0, total: 0, label: '' })
   const [healthStatus, setHealthStatus] = useState<Record<string, HealthStatus>>({})
   const latestVersions = useAddonStore((state) => state.latestVersions)
   const manifestChangeHints = useAddonStore((state) => state.manifestChangeHints)
@@ -522,18 +523,18 @@ export function AddonList({ accountId }: AddonListProps) {
     }
     const platformText = platforms.length > 0 ? platforms.join(', ') : 'Stremio'
 
-    setRefreshProgress({ status: 'running', current: 0, total: 3, label: 'Syncing addon list', detail: `Pulling from ${platformText}...` })
+    setRefreshProgress({ status: 'running', current: 0, total: 3, percent: 0, label: 'Syncing addon list', detail: `Pulling from ${platformText}...` })
     try {
       // Refresh is a force-read plus the same user push as Sync: additive merge, nothing removed by the read.
       await syncAccount(accountId, true, 'user')
-      setRefreshProgress({ status: 'running', current: 1, total: 3, label: 'Syncing server state', detail: 'Checking failover rules and connection health...' })
+      setRefreshProgress({ status: 'running', current: 1, total: 3, percent: weightedPhasePercent(1, 0, 0, 3), label: 'Syncing server state', detail: 'Checking failover rules and connection health...' })
 
       await pullServerState()
       await checkRules()
-      setRefreshProgress({ status: 'running', current: 2, total: 3, label: 'Checking for updates', detail: `Scanning ${addons.length} addons...` })
+      setRefreshProgress({ status: 'running', current: 2, total: 3, percent: weightedPhasePercent(2, 0, addons.length, 3), label: 'Checking for updates', detail: `Scanning ${addons.length} addons...` })
 
       const updateInfoList = await checkAddonUpdates(addons, accountId, (current, total) => {
-        setRefreshProgress(prev => ({ ...prev, current: 2 + (current / total), total: 3, label: 'Checking for updates', detail: `${current} of ${total} addons checked` }))
+        setRefreshProgress(prev => ({ ...prev, current: 2, total: 3, percent: weightedPhasePercent(2, current, total, 3), label: 'Checking for updates', detail: `${current} of ${total} addons checked` }))
       })
       const versions: Record<string, string> = {}
       const health: Record<string, HealthStatus> = {}
@@ -569,11 +570,11 @@ export function AddonList({ accountId }: AddonListProps) {
         title: 'Refresh Complete',
         description,
       })
-      setRefreshProgress({ status: 'complete', current: 3, total: 3, label: 'Refresh complete', detail: description })
-      setTimeout(() => setRefreshProgress({ status: 'idle', current: 0, total: 0, label: '' }), 3000)
+      setRefreshProgress({ status: 'complete', current: 3, total: 3, percent: 100, label: 'Refresh complete', detail: description })
+      setTimeout(() => setRefreshProgress({ status: 'idle', current: 0, total: 0, percent: undefined, label: '' }), 3000)
     } catch (error) {
-      setRefreshProgress({ status: 'error', current: 0, total: 0, label: 'Refresh failed', detail: 'Failed to refresh addons' })
-      setTimeout(() => setRefreshProgress({ status: 'idle', current: 0, total: 0, label: '' }), 5000)
+      setRefreshProgress({ status: 'error', current: 0, total: 0, percent: undefined, label: 'Refresh failed', detail: 'Failed to refresh addons' })
+      setTimeout(() => setRefreshProgress({ status: 'idle', current: 0, total: 0, percent: undefined, label: '' }), 5000)
       toast({
         title: 'Refresh Failed',
         description: 'Failed to refresh addons',
@@ -704,7 +705,7 @@ export function AddonList({ accountId }: AddonListProps) {
                 type="button"
                 onClick={() => navigate('/')}
                 aria-label="Back to accounts"
-                className="phone-target order-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground max-sm:order-1 max-sm:surface-well"
+                className="phone-target phone-target-square order-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground max-sm:order-1 max-sm:surface-well"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
@@ -858,7 +859,7 @@ export function AddonList({ accountId }: AddonListProps) {
                   </button>
                 )}
               </div>
-              <div data-theme-part="tabs-list" className="hidden items-center bg-muted/50 rounded-lg p-0.5 border border-border/40 gap-0.5 shrink-0 md:flex">
+              <div data-theme-part="tabs-list" className="surface-well hidden items-center rounded-full p-0.5 gap-0.5 shrink-0 md:flex">
                 <Button variant="ghost" size="sm" data-theme-part="tab" data-state={addonListView === 'grid' ? 'active' : 'inactive'} className={`h-8 w-8 rounded-full p-0 max-md:min-h-11 max-md:min-w-11 ${addonListView === 'grid' ? 'surface-raised text-foreground' : 'text-muted-foreground hover:text-foreground'}`} onClick={() => setAddonListView('grid')} aria-label="Grid view">
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </Button>
@@ -1055,6 +1056,7 @@ export function AddonList({ accountId }: AddonListProps) {
             status={refreshProgress.status}
             current={refreshProgress.current}
             total={refreshProgress.total}
+            percent={refreshProgress.percent}
             label={refreshProgress.label}
             detail={refreshProgress.detail}
           />

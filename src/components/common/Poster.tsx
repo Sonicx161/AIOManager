@@ -3,7 +3,7 @@ import { Film, Tv } from 'lucide-react'
 import { cn, sanitizePosterUrl } from '@/lib/utils'
 import { isProxyableUrl, getCinemetaPosterUrl } from '@/lib/cinemeta-utils'
 import { fetchKitsuMeta, parseKitsuId } from '@/lib/kitsu-meta'
-import { imdbIdFromPosterUrl, pickUniqueTmdbTitleMatch, type TmdbTitleCandidate, type TmdbTitleMatch } from '@/lib/activity-artwork'
+import { imdbIdFromPosterUrl, pickUniqueTmdbTitleMatch, splitTitleAndYear, type TmdbTitleCandidate, type TmdbTitleMatch } from '@/lib/activity-artwork'
 import { clampProxyWidth, posterImageCandidates, proxyImageUrl, retargetImageUrl, sizeTmdbUrl, versionedProxyUrl } from '@/lib/image-proxy'
 import { artIdentity, artSnapshot, clearArtFailures, markArtFailed, markArtLoaded, orderArtCandidates, publishedArt, subscribeArt, type ArtCandidate } from '@/lib/poster-art'
 import { BoundedPromiseCache } from '@/lib/bounded-promise-cache'
@@ -81,15 +81,18 @@ export function fetchTmdbArtworkByTitle(
     itemType?: string,
 ): Promise<TmdbTitleMatch | undefined> {
     const mediaType = TMDB_TV_TYPES.has(itemType || '') ? 'tv' : 'movie'
-    const title = name.trim()
-    const knownYear = typeof year === 'number' && year > 0 ? year : undefined
+    // Row titles can carry a trailing "(YYYY)": TMDB must be queried with the
+    // bare title, and TV search wants first_air_date_year (year is movie-only).
+    const split = splitTitleAndYear(name, year)
+    const title = split.title
+    const knownYear = split.year
     const key = `${mediaType}:${title.toLowerCase()}:${knownYear ?? ''}`
     let request = tmdbTitleCache.get(key)
     if (!request) {
         request = (async () => {
             const { proxyFetch } = await import('@/api/metadata/adapters/tmdb')
             const params = new URLSearchParams({ query: title })
-            if (knownYear) params.set('year', String(knownYear))
+            if (knownYear) params.set(mediaType === 'tv' ? 'first_air_date_year' : 'year', String(knownYear))
             const data = await proxyFetch<{ results?: TmdbTitleCandidate[] }>(
                 `search/${mediaType}?${params.toString()}`,
                 AbortSignal.timeout(8_000),
@@ -118,8 +121,12 @@ export function Poster({
     ...props
 }: PosterProps) {
     const [recoveredPoster, setRecoveredPoster] = useState<string>()
+    const recoveryGenRef = useRef(0)
     const kitsuRecoveryRef = useRef<string | null>(null)
     const tmdbRecoveryRef = useRef<number | null>(null)
+    // Set only when the TMDB id path completed with no usable (non-failed) URL:
+    // that is the point where exact-title recovery may take over, TMDB id or not.
+    const tmdbRecoveryYieldedRef = useRef(false)
     const titleRecoveryRef = useRef<string | null>(null)
 
     const width1x = displayWidth ? clampProxyWidth(displayWidth) : undefined
@@ -165,11 +172,15 @@ export function Poster({
     }, [src, itemId, fallback, width1x, tmdbId, itemType, preferredSrc])
 
     useEffect(() => {
+        recoveryGenRef.current += 1
         setRecoveredPoster(undefined)
         kitsuRecoveryRef.current = null
         tmdbRecoveryRef.current = null
+        tmdbRecoveryYieldedRef.current = false
         titleRecoveryRef.current = null
     }, [sources, itemId, tmdbId, titleSearchKey])
+
+    useEffect(() => () => { recoveryGenRef.current += 1 }, [])
 
     const own = useMemo(() => {
         const recovered = recoveredPoster ? proxyUrl(recoveredPoster, width1x) : undefined
@@ -213,74 +224,91 @@ export function Poster({
 
     useEffect(() => {
         const kitsuId = parseKitsuId(itemId)
-        if (!kitsuId || sources.length > 0 || kitsuRecoveryRef.current) return
+        if (!kitsuId || candidates.length > 0 || kitsuRecoveryRef.current) return
         kitsuRecoveryRef.current = kitsuId
         let active = true
+        const gen = recoveryGenRef.current
         void fetchKitsuMeta(kitsuId).then(meta => {
-            if (active && meta?.poster) setRecoveredPoster(meta.poster)
+            if (active && recoveryGenRef.current === gen && meta?.poster) setRecoveredPoster(meta.poster)
         })
         return () => { active = false }
-    }, [itemId, sources])
+    }, [itemId, candidates.length])
+
+    // A recovered URL counts only when it survives the failed-art filter: a
+    // TMDB id (or title) hit that already failed renders no img and no onError.
+    const recoveredUrlUsable = (url: string): boolean =>
+        orderArtCandidates([{ base: url, url }], null, base => base).length > 0
+
+    const attemptTitleRecovery = useCallback((): boolean => {
+        if (!titleSearchKey || titleRecoveryRef.current === titleSearchKey) return false
+        titleRecoveryRef.current = titleSearchKey
+        const gen = recoveryGenRef.current
+        void fetchTmdbArtworkByTitle(trimmedTitle!, year, itemType).then(match => {
+            if (recoveryGenRef.current === gen && match?.posterUrl) setRecoveredPoster(match.posterUrl)
+        })
+        return true
+    }, [titleSearchKey, trimmedTitle, year, itemType])
 
     // Rows that carry only a TMDB id (no poster, no IMDb identity) recover through the keyed proxy.
     useEffect(() => {
-        if (typeof tmdbId !== 'number' || sources.length > 0 || tmdbRecoveryRef.current === tmdbId) return
+        if (typeof tmdbId !== 'number' || candidates.length > 0 || tmdbRecoveryRef.current === tmdbId) return
         tmdbRecoveryRef.current = tmdbId
         let active = true
+        const gen = recoveryGenRef.current
         void fetchTmdbPosterUrl(tmdbId, itemType).then(url => {
-            if (!active) return
-            if (url) {
+            if (!active || recoveryGenRef.current !== gen) return
+            if (url && recoveredUrlUsable(url)) {
                 setRecoveredPoster(url)
                 return
             }
-            // The id path failed: the exact-title search is the next and last resort.
-            if (titleSearchKey && titleRecoveryRef.current !== titleSearchKey) {
-                titleRecoveryRef.current = titleSearchKey
-                void fetchTmdbArtworkByTitle(trimmedTitle!, year, itemType).then(match => {
-                    if (active && match?.posterUrl) setRecoveredPoster(match.posterUrl)
-                })
-            }
+            // The id path yielded nothing usable (no art, or only an already
+            // failed URL): the exact-title search is the next and last resort.
+            tmdbRecoveryYieldedRef.current = true
+            attemptTitleRecovery()
         })
         return () => { active = false }
-    }, [tmdbId, sources, itemType, titleSearchKey, trimmedTitle, year])
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tmdbId, candidates.length, itemType, titleSearchKey, trimmedTitle, year])
 
-    // Last resort with no keyed id at all: no poster, no IMDb identity, only the exact title.
+    // Last resort by exact title: no poster and no IMDb identity, or a numeric
+    // TMDB id whose recovery already yielded no usable URL. Also fires when
+    // every raw source was filtered out by the failed-art cache, leaving zero
+    // usable candidates and no img element to raise onError (recoveredPoster
+    // is a dep so a failed recovered URL re-arms this check).
     useEffect(() => {
-        if (!titleSearchKey || typeof tmdbId === 'number' || sources.length > 0 || titleRecoveryRef.current === titleSearchKey) return
-        titleRecoveryRef.current = titleSearchKey
+        if (!titleSearchKey || candidates.length > 0 || titleRecoveryRef.current === titleSearchKey) return
+        if (typeof tmdbId === 'number' && !tmdbRecoveryYieldedRef.current) return
         let active = true
+        titleRecoveryRef.current = titleSearchKey
+        const gen = recoveryGenRef.current
         void fetchTmdbArtworkByTitle(trimmedTitle!, year, itemType).then(match => {
-            if (active && match?.posterUrl) setRecoveredPoster(match.posterUrl)
+            if (active && recoveryGenRef.current === gen && match?.posterUrl) setRecoveredPoster(match.posterUrl)
         })
         return () => { active = false }
-    }, [titleSearchKey, tmdbId, sources, trimmedTitle, year, itemType])
-
-    const attemptTitleRecovery = (): boolean => {
-        if (!titleSearchKey || titleRecoveryRef.current === titleSearchKey) return false
-        titleRecoveryRef.current = titleSearchKey
-        void fetchTmdbArtworkByTitle(trimmedTitle!, year, itemType).then(match => {
-            if (match?.posterUrl) setRecoveredPoster(match.posterUrl)
-        })
-        return true
-    }
+    }, [titleSearchKey, tmdbId, candidates.length, trimmedTitle, year, itemType, recoveredPoster])
 
     // A failed image is skipped by every poster of this title, so the next candidate is the
     // same everywhere; recoveries run alongside and take over when they resolve.
     const handleError = () => {
         if (current) markArtFailed(identity, current.base)
         const kitsuId = parseKitsuId(itemId)
+        const gen = recoveryGenRef.current
         if (kitsuId && !kitsuRecoveryRef.current) {
             kitsuRecoveryRef.current = kitsuId
             void fetchKitsuMeta(kitsuId).then(meta => {
-                if (meta?.poster) setRecoveredPoster(meta.poster)
+                if (recoveryGenRef.current === gen && meta?.poster) setRecoveredPoster(meta.poster)
             })
             return
         }
         if (typeof tmdbId === 'number' && tmdbRecoveryRef.current !== tmdbId) {
             tmdbRecoveryRef.current = tmdbId
             void fetchTmdbPosterUrl(tmdbId, itemType).then(url => {
-                if (url) setRecoveredPoster(url)
-                else attemptTitleRecovery()
+                if (recoveryGenRef.current !== gen) return
+                if (url && recoveredUrlUsable(url)) setRecoveredPoster(url)
+                else {
+                    tmdbRecoveryYieldedRef.current = true
+                    attemptTitleRecovery()
+                }
             })
             return
         }

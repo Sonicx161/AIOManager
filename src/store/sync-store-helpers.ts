@@ -53,6 +53,11 @@ export const syncRuntime = {
     syncBC: null as BroadcastChannel | null,
     // Workspace + missing credential pairs of the last heal attempt; repeats are skipped.
     lastCredentialHealSignature: null as string | null,
+    // In-flight logout cleanup, bound to the departing workspace so a re-login
+    // can await it (and stale cleanup can never touch a replacement workspace).
+    pendingLogout: null as Promise<void> | null,
+    pendingLogoutWorkspace: null as string | null,
+    pendingLogoutAccountId: null as string | null,
 }
 
 // Size-aware push debounce: discrete saves each re-upload the whole envelope, so the

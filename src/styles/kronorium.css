@@ -35,6 +35,10 @@ html.kronorium-active,
   --fd-input: 0 0% 12.9%;
   --fd-ring: 0 0% 54.9%;
   --fd-radius: 0.75rem;
+  /* Header height includes the top safe-area inset so sticky rows that offset
+     by the nav height (for example the in-section rail) clear the status bar. */
+  --fd-nav-height: calc(3.5rem + env(safe-area-inset-top, 0px));
+  --fd-header-height: calc(3.5rem + env(safe-area-inset-top, 0px));
 
   /* Fumadocs v4 utilities consume full colors rather than HSL triplets. */
   --color-fd-background: hsl(var(--fd-background));
@@ -70,11 +74,54 @@ html.kronorium-active,
   background-image: none;
 }
 
+/* Docs subnav clears the standalone-PWA safe area (Dynamic Island/status bar):
+   --fd-header-height already includes the top inset (base + inset total), and
+   the padding above places the controls below it. Adding the inset to the
+   height as well would double-count it (base + 2*inset). Fumadocs redefines
+   --fd-header-height on #nd-docs-layout itself ([--fd-header-height:0px], plus
+   a :has() rule setting --spacing(14) under 48rem), which shadows the value
+   inherited from #kronorium-root. Re-apply the safe-area-adjusted height on
+   the layout element under the exact breakpoint where #nd-subnav is shown
+   (below md, where the header is not `md:hidden`); desktop keeps fumadocs'
+   own 0px. This also feeds --fd-docs-row-2, so the TOC popover sticks below
+   the grown subnav instead of underneath it. */
+@media (width < 48rem) {
+    #kronorium-root #nd-docs-layout {
+        --fd-header-height: calc(3.5rem + env(safe-area-inset-top, 0px));
+        --fd-nav-height: calc(3.5rem + env(safe-area-inset-top, 0px));
+    }
+}
+
+#kronorium-root #nd-subnav {
+    padding-top: env(safe-area-inset-top, 0px);
+    height: var(--fd-header-height, 3.5rem);
+}
+
 /* Sidebar & Search Portal Restoration */
 #kronorium-root .fd-sidebar {
     background-color: hsl(var(--fd-background));
     border-right-width: 1px;
     border-color: hsl(var(--fd-border));
+    padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Mobile drawer and custom headings clear the grown header as well. The
+   drawer aside (#nd-sidebar-mobile) is fixed inset-y-0, so its top row needs
+   the inset on top of its own padding. */
+#kronorium-root [data-fd-sidebar],
+#kronorium-root #nd-sidebar,
+#kronorium-root #nd-sidebar-mobile {
+    padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Anchor jumps must clear the visible sticky stack exactly once over: the
+   header height (safe-area-adjusted on mobile via #nd-docs-layout above, 0px
+   on desktop subpages, inherited --fd-header-height on the docs home whose
+   sticky bar is base + inset) plus the TOC popover height (40px below xl,
+   0px at xl and on the home page), plus breathing room. There is no separate
+   back bar anymore: the back link lives inside #nd-subnav itself. */
+#kronorium-root [id] {
+    scroll-margin-top: calc(var(--fd-header-height, 3.5rem) + var(--fd-toc-popover-height, 0px) + 1rem);
 }
 
 /* Ensure body-level portals (Search) inherit variables only when docs are active */

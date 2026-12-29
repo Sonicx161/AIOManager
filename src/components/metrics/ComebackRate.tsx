@@ -5,7 +5,7 @@ import { Poster } from '@/components/common/Poster'
 import { useInView } from '@/hooks/use-in-view'
 
 interface ComebackRateProps {
-    titles: { name: string; gap: number; poster: string }[]
+    titles: { name: string; gap: number; poster: string; itemId?: string; type?: string; year?: number; tmdbId?: number }[]
     loading?: boolean
 }
 
@@ -40,13 +40,7 @@ export function ComebackRate({ titles, loading }: ComebackRateProps) {
                         transition={{ type: 'spring', stiffness: 120, damping: 20, delay: i * 0.06 }}
                     >
                         <div className="relative h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-border/40 bg-muted">
-                            {t.poster ? (
-                                <Poster src={t.poster} alt={t.name} className="h-full w-full object-cover" />
-                            ) : (
-                                <div className="flex h-full w-full items-center justify-center">
-                                    <RotateCcw className="h-4 w-4 text-muted-foreground/40" />
-                                </div>
-                            )}
+                            <Poster src={t.poster} itemId={t.itemId} itemType={t.type} name={t.name} year={t.year} tmdbId={typeof t.tmdbId === 'number' && t.tmdbId > 0 ? t.tmdbId : undefined} alt={t.name} className="h-full w-full object-cover" />
                         </div>
                         <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-semibold" title={t.name}>{t.name}</div>

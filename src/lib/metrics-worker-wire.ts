@@ -25,6 +25,7 @@ export interface MetricsWorkerItem {
     mediaServer: boolean
     mediaPlayed: boolean
     mediaPositionMs: number
+    tmdbId?: number
 }
 
 export interface MetricsWireData {
@@ -33,7 +34,7 @@ export interface MetricsWireData {
     buffer: ArrayBuffer
 }
 
-const NUMERIC_COLUMNS = 8
+const NUMERIC_COLUMNS = 9
 const STRING_COLUMNS = 8
 
 // Numeric columns.
@@ -45,12 +46,14 @@ const N_SEASON = 4
 const N_EPISODE = 5
 const N_DURATION = 6
 const N_MEDIA_POSITION = 7
+const N_TMDB_ID = 8
 
 // Presence bits for optional numerics.
 const F_OVERALL = 1
 const F_SEASON = 2
 const F_EPISODE = 4
 const F_DURATION = 8
+const F_TMDB_ID = 1 << 16
 // Two bits per optional boolean: 0 = undefined, 1 = false, 2 = true.
 const BOOLEAN_SHIFT = { backfill: 4, importedSavedState: 6, timeApproximate: 8, marked: 10, mediaServer: 12, mediaPlayed: 14 } as const
 
@@ -92,11 +95,13 @@ export function encodeMetricsItems(items: MetricsWorkerItem[]): MetricsWireData 
         numeric[n + N_EPISODE] = item.episode ?? 0
         numeric[n + N_DURATION] = item.duration ?? 0
         numeric[n + N_MEDIA_POSITION] = item.mediaPositionMs
+        numeric[n + N_TMDB_ID] = typeof item.tmdbId === 'number' && item.tmdbId > 0 ? item.tmdbId : 0
         flags[i] =
             (item.overallTimeWatched !== undefined ? F_OVERALL : 0) |
             (item.season !== undefined ? F_SEASON : 0) |
             (item.episode !== undefined ? F_EPISODE : 0) |
             (item.duration !== undefined ? F_DURATION : 0) |
+            (typeof item.tmdbId === 'number' && item.tmdbId > 0 ? F_TMDB_ID : 0) |
             (triState(item.backfill) << BOOLEAN_SHIFT.backfill) |
             (triState(item.importedSavedState) << BOOLEAN_SHIFT.importedSavedState) |
             (triState(item.timeApproximate) << BOOLEAN_SHIFT.timeApproximate) |
@@ -166,6 +171,7 @@ export function decodeMetricsItems(rowCount: number, strings: string[], buffer: 
             mediaServer: triStateAt(f, BOOLEAN_SHIFT.mediaServer) as boolean,
             mediaPlayed: triStateAt(f, BOOLEAN_SHIFT.mediaPlayed) as boolean,
             mediaPositionMs: numeric[n + N_MEDIA_POSITION],
+            tmdbId: f & F_TMDB_ID ? numeric[n + N_TMDB_ID] : undefined,
         }
     }
     return items

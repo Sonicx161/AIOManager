@@ -4,11 +4,11 @@
 import type { Account } from '../types/account.ts'
 import type { Connection } from '../types/connection.ts'
 import type { JellyfinRemoteDevice } from './jellyfin/types.ts'
-import { jellyfinWebDetailUrl, looksLikeJellyfinItemId, parsePlayItemId } from './jellyfin/remote-play.ts'
+import { jellyfinWebDetailUrl, looksLikeJellyfinItemId, normalizeGuid, parsePlayItemId } from './jellyfin/remote-play.ts'
 import { supportsLiveSessions } from '../components/providers/connection-state.ts'
 
 export type RememberedPlayTarget =
-    | { kind: 'jellyfin'; connectionId: string; deviceId?: string; deviceName: string; client: string; mode: 'play' | 'open' }
+    | { kind: 'jellyfin'; connectionId: string; deviceId?: string; userId?: string; deviceName: string; client: string; mode: 'play' | 'open' }
     | { kind: 'stremio' }
     | { kind: 'stremio-web' }
     | { kind: 'nuvio' }
@@ -51,6 +51,7 @@ function parseRememberedTarget(raw: string | null | undefined): RememberedPlayTa
         kind: 'jellyfin',
         connectionId: value.connectionId,
         deviceId: typeof value.deviceId === 'string' && value.deviceId !== '' ? value.deviceId : undefined,
+        userId: typeof value.userId === 'string' && value.userId.trim() !== '' ? value.userId.trim() : undefined,
         deviceName: value.deviceName,
         client: typeof value.client === 'string' ? value.client : '',
         mode: value.mode === 'open' ? 'open' : 'play',
@@ -106,8 +107,31 @@ export function findRememberedDevice(
     devices: readonly JellyfinRemoteDevice[],
 ): JellyfinRemoteDevice | null {
     if (target === null || target.kind !== 'jellyfin') return null
-    const byId = target.deviceId === undefined ? undefined : devices.find(device => device.deviceId === target.deviceId)
-    return byId ?? devices.find(device => device.deviceName === target.deviceName && device.client === target.client) ?? null
+    const targetUserId = target.userId?.trim() ?? ''
+    const candidates = targetUserId === ''
+        ? devices
+        : devices.filter(device => typeof device.userId === 'string' && device.userId.trim() !== '' && normalizeGuid(device.userId) === normalizeGuid(targetUserId))
+    const byId = target.deviceId === undefined ? undefined : candidates.find(device => {
+        const deviceId = typeof device.deviceId === 'string' ? normalizeGuid(device.deviceId) : ''
+        const wantedId = normalizeGuid(target.deviceId ?? '')
+        return wantedId !== '' && deviceId !== '' && deviceId === wantedId
+    })
+    return byId ?? candidates.find(device => device.deviceName === target.deviceName && device.client === target.client) ?? null
+}
+
+/** Play menu label: own profile gets `Account · Server`; another profile on the device replaces the account name. */
+export function formatPlayTargetLabel(input: {
+    accountName: string
+    serverName: string
+    isOwnProfile: boolean
+    deviceUserName?: string
+    hasDevice: boolean
+}): string {
+    if (!input.hasDevice || input.isOwnProfile) {
+        return input.accountName === input.serverName ? input.accountName : `${input.accountName} · ${input.serverName}`
+    }
+    const sessionName = input.deviceUserName?.trim() || 'Other profile'
+    return sessionName === input.serverName ? sessionName : `${sessionName} · ${input.serverName}`
 }
 
 /** Base show id and full episode id for `tt10986410:3:1` / `tmdb:1234:1:2` style ids. */

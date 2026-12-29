@@ -613,7 +613,7 @@ export const AccountCard = memo(function AccountCard({
                 variant="ghost"
                 size="icon"
                 onClick={handleNoteOpen}
-                className={cn('flex h-6 w-6 items-center justify-center rounded-md p-0.5 transition-colors max-sm:-mb-2 max-sm:-mr-2 max-sm:h-10 max-sm:w-10', account.note ? 'bg-primary/10 text-primary ring-1 ring-border/20' : 'bg-transparent text-muted-foreground/50 ring-0 hover:bg-muted/40 hover:text-muted-foreground')}
+                className={cn('phone-target phone-target-square flex h-6 w-6 items-center justify-center rounded-md p-0.5 transition-colors max-sm:-mb-2 max-sm:-mr-2 max-sm:h-10 max-sm:w-10', account.note ? 'bg-primary/10 text-primary ring-1 ring-border/20' : 'bg-transparent text-muted-foreground/50 ring-0 hover:bg-muted/40 hover:text-muted-foreground')}
                 aria-label="Toggle note"
               >
                 <StickyNote className="h-3 w-3" />

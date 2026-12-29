@@ -430,7 +430,7 @@ export function VaultKeysMenu({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div ref={rootRef} tabIndex={-1} className="flex flex-col outline-none">
+    <div ref={rootRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
       <div className="flex items-center gap-2 border-b border-border/30 bg-muted/20 px-4 py-3">
         {customizing && (
           <button type="button" aria-label="Back to keys" onClick={goList} className="-ml-2 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground">
@@ -441,7 +441,7 @@ export function VaultKeysMenu({ onClose }: { onClose: () => void }) {
         {!customizing && <div className="ml-auto text-[13px] font-bold">{rows.length} key{rows.length !== 1 ? 's' : ''}</div>}
       </div>
       {customizing && !locked && <SearchBox value={query} onChange={setQuery} />}
-      <div className="custom-scrollbar max-h-[380px] overflow-y-auto pb-2">{renderBody()}</div>
+      <div className="custom-scrollbar min-h-0 flex-1 max-h-[380px] overflow-y-auto pb-2">{renderBody()}</div>
       {customizing ? (
         <div className="flex items-center gap-2 border-t border-border/30 bg-muted/20 px-3 py-2.5">
           <Button

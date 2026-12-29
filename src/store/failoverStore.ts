@@ -1028,6 +1028,8 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
 
 
     initialize: async () => {
+        const generation = get().sessionGeneration
+        const stillCurrent = () => get().sessionGeneration === generation
         try {
             const storedRules = await localforage.getItem<FailoverRule[]>(STORAGE_KEY)
             const storedWebhook = await localforage.getItem<WebhookConfig>(STORAGE_KEY + ':webhook')
@@ -1050,7 +1052,11 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 }
                 return r
             })
+            // Ownership first: a superseded session must never persist its
+            // migrated rules into the shared storage slot.
+            if (!stillCurrent()) return
             if (migrated) await localforage.setItem(STORAGE_KEY, rules)
+            if (!stillCurrent()) return
 
             set({ rules })
 
@@ -1063,12 +1069,23 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 const validRules = rules.filter(r => currentAccountIds.has(r.accountId))
                 if (validRules.length !== rules.length) {
                     if (import.meta.env.DEV) console.log(`[Failover] Pruning ${rules.length - validRules.length} orphan rules locally.`)
+                    if (!stillCurrent()) return
                     await commitRules(validRules)
                 }
             }
 
+            // Re-check after the awaited pruning above: a session that changed
+            // during the prune must not publish hydration into the new session.
+            if (!stillCurrent()) return
             failoverHydrated = true
-            if (get().rules.some(r => !r.connectionId)) await get().pullServerState({ skipRuleSync: true })
+            // Legacy connectionId backfill only: keep it off the boot
+            // critical path (it blocked extraReady for 562-947ms per reload)
+            // and never let a superseded session act on it.
+            if (get().rules.some(r => !r.connectionId) && stillCurrent()) {
+                void get().pullServerState({ skipRuleSync: true }).catch((e) => {
+                    if (import.meta.env.DEV && stillCurrent()) console.warn('[Failover] Background connectionId backfill failed:', e)
+                })
+            }
 
             if (storedWebhook) {
                 let webhook = storedWebhook
@@ -1096,9 +1113,11 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                         webhook = { ...webhook, url: '', isEncrypted: false }
                     }
                 }
+                if (!stillCurrent()) return
                 set({ webhook })
             }
 
+            if (!stillCurrent()) return
             const finalRules = get().rules
             if (finalRules.length > 0 && !get().isMonitoring && !automationInterval) {
                 if (import.meta.env.DEV) console.log(`[Failover] Auto-starting monitoring for ${finalRules.length} rules`)
@@ -1448,13 +1467,15 @@ export const useFailoverStore = create<FailoverStore>((set, get) => ({
                 set({ lastCompletePullAt: _lastCompletePullAt })
             }
         } catch (e) {
-            _lastPullIncomplete = true
-            if (!fetched) set({ statePullFailed: true })
+            if (get().sessionGeneration === sessionAtStart) {
+                _lastPullIncomplete = true
+                if (!fetched) set({ statePullFailed: true })
+            }
             if (import.meta.env.DEV) console.warn('[Failover] pullServerState failed:', e)
         } finally {
             _isPulling = false
         }
-        if (missingFound) void get().autoRestoreMissingRules()
+        if (missingFound && get().sessionGeneration === sessionAtStart) void get().autoRestoreMissingRules()
         return [...confirmedIds]
     },
 

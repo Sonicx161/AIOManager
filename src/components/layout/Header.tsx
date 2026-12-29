@@ -1,5 +1,6 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Suspense, useMemo, useState, useCallback, useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { preloadRouteChunk } from '@/routes'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from '@/components/common/BrandLogo'
@@ -40,6 +41,7 @@ import { useServerRuleResidue } from '@/hooks/useServerRuleResidue'
 import { apiFetch } from '@/lib/http-client'
 import { scrollPageToTop } from '@/lib/route-scroll'
 import { MobileSheet } from '@/components/ui/mobile-sheet'
+import { tabbarBottomOffset } from '@/lib/tabbar-offset'
 
 // Tapping the already-active nav item scrolls back to top (native tab-bar
 // feel). Exact pathname only: a section match like /account/:id still navigates.
@@ -116,6 +118,7 @@ export function MobileBottomNav() {
   const wasPrimaryActive = useRef(false)
   const crossfade = wasPrimaryActive.current && isPrimaryActive
   const barRef = useRef<HTMLDivElement>(null)
+  const probeRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
   const wasMoreOpen = useRef(false)
@@ -190,27 +193,50 @@ export function MobileBottomNav() {
     }
   }, [])
 
-  // The More sheet anchors to this bar's border-box height so taller themed bars and safe-area padding never overlap it.
+  // The More sheet anchors flush to this bar's top edge so taller themed bars
+  // and safe-area padding never overlap it. The offset is measured in the
+  // sheet's own fixed coordinate system: a zero-size probe portalled to
+  // document.body (the bar's backdrop-blur would otherwise trap a fixed
+  // descendant inside the bar) reports the fixed bottom edge, and the offset
+  // is fixedBottom - rect.top from two rects in the same call. Using
+  // documentElement.clientHeight instead under-measures on iOS standalone
+  // PWA (clientHeight < the 100lvh fixed bottom), parking the sheet behind
+  // the tab bar. Re-synced on viewport changes at exact fractional precision.
   useEffect(() => {
     const el = barRef.current
     if (!el) return
     const root = document.documentElement
     const syncBarHeight = () => {
-      const h = el.getBoundingClientRect().height
+      const rect = el.getBoundingClientRect()
       // The portalled sheet outlives the bar's mobile breakpoint on rotation.
-      if (h === 0) setMoreOpen(false)
-      else root.style.setProperty('--aioman-tabbar-height', `${Math.ceil(h)}px`)
+      if (rect.height === 0) { setMoreOpen(false); return }
+      const probe = probeRef.current
+      const fixedBottom = probe ? probe.getBoundingClientRect().bottom : window.innerHeight
+      const value = tabbarBottomOffset(rect.top, rect.height, fixedBottom)
+      root.style.setProperty('--aioman-tabbar-height', `${value}px`)
     }
     syncBarHeight()
     const observer = new ResizeObserver(syncBarHeight)
     observer.observe(el, { box: 'border-box' })
+    if (probeRef.current) observer.observe(probeRef.current)
+    window.addEventListener('resize', syncBarHeight)
+    window.visualViewport?.addEventListener('resize', syncBarHeight)
+    window.visualViewport?.addEventListener('scroll', syncBarHeight)
     return () => {
       observer.disconnect()
+      window.removeEventListener('resize', syncBarHeight)
+      window.visualViewport?.removeEventListener('resize', syncBarHeight)
+      window.visualViewport?.removeEventListener('scroll', syncBarHeight)
       root.style.removeProperty('--aioman-tabbar-height')
     }
   }, [])
 
   return (
+    <>
+    {typeof document !== 'undefined' ? createPortal(
+      <div ref={probeRef} aria-hidden="true" data-tabbar-probe="" className="pointer-events-none fixed inset-x-0 bottom-0 h-0" />,
+      document.body,
+    ) : null}
     <div ref={barRef} data-theme-part="mobile-nav" className={`md:hidden flex-shrink-0 relative ${moreLayerOpen ? 'z-[70]' : 'z-50'} bg-card/95 backdrop-blur-lg border-t border-border/40 flex items-center justify-around min-h-[80px] pb-[calc(env(safe-area-inset-bottom,0px)+10px)] shadow-[0_-10px_40px_hsl(var(--background)/0.8)]`}>
       {PRIMARY_NAV.map((item) => {
         const isActive = item.match(location.pathname)
@@ -293,6 +319,7 @@ export function MobileBottomNav() {
             </nav>
       </MobileSheet>
     </div>
+    </>
   )
 }
 
@@ -851,12 +878,12 @@ export function Header() {
   const mobileSyncLabel = useMemo(() => compactSyncLabel(syncLabel, latestSyncAt, now), [syncLabel, latestSyncAt, now])
 
   const [vaultOpen, setVaultOpen] = useState(false)
-
+  const [mobileVaultOpen, setMobileVaultOpen] = useState(false)
 
   const [vaultMenuSeen, setVaultMenuSeen] = useState(false)
 
 
-  useEffect(() => { if (vaultOpen) setVaultMenuSeen(true) }, [vaultOpen])
+  useEffect(() => { if (vaultOpen || mobileVaultOpen) setVaultMenuSeen(true) }, [vaultOpen, mobileVaultOpen])
   const [signOutOpen, setSignOutOpen] = useState(false)
 
   const getBadgeData = useCallback((item: typeof NAV_ITEMS[number]): { count?: number; dotColor?: string } => {
@@ -945,7 +972,7 @@ export function Header() {
                     {vaultAttention > 0 && <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-warning" />}
                   </button>
                 </PopoverTrigger>
-                <PopoverContent align="end" sideOffset={8} className="w-[min(380px,92vw)] overflow-hidden rounded-2xl p-0">
+                <PopoverContent align="end" sideOffset={8} className="flex max-h-[var(--radix-popover-content-available-height,80vh)] flex-col w-[min(380px,92vw)] overflow-hidden rounded-2xl p-0">
                   {vaultMenuSeen && <Suspense fallback={null}><VaultKeysMenu onClose={() => setVaultOpen(false)} /></Suspense>}
                 </PopoverContent>
               </Popover>
@@ -1066,13 +1093,26 @@ export function Header() {
       <OfflineBanner />
 
       <div data-theme-part="mobile-status" className="md:hidden relative z-50 pointer-events-auto flex flex-nowrap items-center justify-center gap-0.5 h-10 px-1 overflow-x-clip whitespace-nowrap border-b border-border/30 bg-card/60 backdrop-blur-sm text-muted-foreground">
-        <Link to="/vault" aria-label={vaultAttention > 0 ? `Vault keys, ${vaultAttention} need attention` : 'Vault keys'} className="relative top-[3px] flex h-11 min-w-11 shrink-0 items-center px-2.5 text-xs" onPointerEnter={() => preloadRouteChunk('/vault')} onFocus={() => preloadRouteChunk('/vault')} onTouchStart={() => preloadRouteChunk('/vault')}>
-          <span className="flex -translate-y-[3px] items-center justify-center gap-1">
-            <KeyRound className="h-3 w-3" />
-            <span className="font-semibold tabular-nums">{vaultKeys.length}</span>
-            {vaultAttention > 0 && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning" />}
-          </span>
-        </Link>
+        <Popover open={mobileVaultOpen} onOpenChange={setMobileVaultOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-theme-part="button"
+              data-variant="ghost"
+              aria-label={vaultAttention > 0 ? `Vault keys, ${vaultAttention} need attention` : 'Vault keys'}
+              className="relative top-[3px] flex h-11 min-w-11 shrink-0 items-center px-2.5 text-xs"
+            >
+              <span className="relative flex -translate-y-[3px] items-center justify-center gap-1">
+                <KeyRound className="h-3 w-3 shrink-0" />
+                <span className="font-semibold tabular-nums">{vaultKeys.length}</span>
+                {vaultAttention > 0 && <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 h-1.5 w-1.5 rounded-full bg-warning" />}
+              </span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="center" sideOffset={-1} collisionPadding={8} className="flex max-h-[var(--radix-popover-content-available-height,80vh)] flex-col w-[calc(100vw-16px)] max-w-[440px] overflow-hidden rounded-2xl p-0">
+            {vaultMenuSeen && <Suspense fallback={null}><VaultKeysMenu onClose={() => setMobileVaultOpen(false)} /></Suspense>}
+          </PopoverContent>
+        </Popover>
         <Popover>
           <PopoverTrigger asChild>
             <button type="button" aria-label={autopilotWorkerEnabled === false ? AUTOPILOT_WORKER_OFF_TITLE : `Autopilot ${autopilotStatus}`} className="relative top-[3px] flex h-11 min-w-11 shrink-0 items-center px-2.5 text-xs">

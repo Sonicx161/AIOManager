@@ -27,6 +27,7 @@ interface ContentRailCardProps {
     rank?: number
     itemId?: string
     itemType?: string
+    tmdbId?: number
     watchers?: RailWatcher[]
     onDismiss?: () => void
     onLove?: () => void
@@ -56,6 +57,7 @@ export const ContentRailCard = memo(function ContentRailCard({
     rank,
     itemId,
     itemType,
+    tmdbId,
     watchers,
     onDismiss,
     onLove,
@@ -100,6 +102,7 @@ export const ContentRailCard = memo(function ContentRailCard({
                     name={title}
                     itemId={itemId}
                     itemType={itemType}
+                    tmdbId={tmdbId}
                     sizes="(min-width: 640px) 152px, 135px"
                     className="media-ring h-full w-full transition-transform duration-300 group-hover:scale-105"
                     loading="lazy"

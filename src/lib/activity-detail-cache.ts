@@ -14,6 +14,7 @@ const DB_VERSION = 1
 export interface ActivityDetailCacheValue {
     meta: CinemetaMeta
     bundle?: unknown
+    sources?: { cinemeta: boolean; tmdb: boolean }
 }
 
 export interface CachedActivityDetail {
@@ -33,12 +34,64 @@ interface DetailRecord {
 const memory = new Map<string, DetailRecord>()
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
+function comparableIdsFromDetailKey(key: string): { imdbId?: string; tmdbId?: number } {
+    const parts = key.split(':')
+    const expected: { imdbId?: string; tmdbId?: number } = {}
+    const imdb = parts.find(part => /^tt\d+$/i.test(part))
+    if (imdb) expected.imdbId = imdb.toLowerCase()
+    const tmdbIndex = parts.findIndex(part => part === 'tmdb')
+    if (tmdbIndex >= 0 && parts[tmdbIndex + 1] && /^\d+$/.test(parts[tmdbIndex + 1])) {
+        expected.tmdbId = Number(parts[tmdbIndex + 1])
+    }
+    return expected
+}
+
+function normalizedImdbId(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined
+    const match = value.trim().match(/^(tt\d+)$/i)
+    return match ? match[1].toLowerCase() : undefined
+}
+
+function normalizedTmdbId(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.trunc(value)
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) return Number(value.trim())
+    return undefined
+}
+
+/** True when cached meta carries a comparable provider id that disagrees with the key it sits under. */
+export function detailMetaIdentityMismatch(key: string, value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false
+    const expected = comparableIdsFromDetailKey(key)
+    if (!expected.imdbId && expected.tmdbId === undefined) return false
+    const record = value as ActivityDetailCacheValue & { bundle?: { imdbId?: unknown; tmdbId?: unknown; id?: unknown }; meta?: CinemetaMeta & { imdbId?: unknown } }
+    const meta = record.meta && typeof record.meta === 'object' ? record.meta : undefined
+    const candidates: Array<{ imdbId?: string; tmdbId?: number }> = []
+    // Every comparable provider id is its own candidate: a matching meta.id
+    // must never mask a conflicting meta.imdbId or meta.tmdbId.
+    if (meta) {
+        candidates.push({ imdbId: normalizedImdbId(meta.id) })
+        candidates.push({ imdbId: normalizedImdbId(meta.imdbId), tmdbId: normalizedTmdbId(meta.tmdbId) })
+        const metaIdTmdbId = normalizedTmdbId(meta.id)
+        if (metaIdTmdbId !== undefined) candidates.push({ tmdbId: metaIdTmdbId })
+    }
+    if (record.bundle) {
+        candidates.push({ imdbId: normalizedImdbId(record.bundle.imdbId), tmdbId: normalizedTmdbId(record.bundle.tmdbId) })
+        candidates.push({ imdbId: normalizedImdbId(record.bundle.id) })
+        const bundleIdTmdbId = normalizedTmdbId(record.bundle.id)
+        if (bundleIdTmdbId !== undefined) candidates.push({ tmdbId: bundleIdTmdbId })
+    }
+    return candidates.some(candidate =>
+        (expected.imdbId !== undefined && candidate.imdbId !== undefined && candidate.imdbId !== expected.imdbId)
+        || (expected.tmdbId !== undefined && candidate.tmdbId !== undefined && candidate.tmdbId !== expected.tmdbId))
+}
+
 export function isUsableCachedDetail(value: unknown): value is ActivityDetailCacheValue {
     if (!value || typeof value !== 'object') return false
     const meta = (value as ActivityDetailCacheValue).meta
     if (!meta || typeof meta !== 'object') return false
     const hasText = (v: unknown) => typeof v === 'string' && v.trim().length > 0
     return hasText(meta.name) || hasText(meta.description) || hasText(meta.poster) || hasText(meta.background)
+        || hasText(meta.imdbRating) || hasText(meta.tmdbRating)
         || (Array.isArray(meta.cast) && meta.cast.length > 0)
 }
 
@@ -65,13 +118,34 @@ function statusOf(record: DetailRecord, now = Date.now()): 'fresh' | 'stale' | '
 function toCached(record: DetailRecord): CachedActivityDetail | null {
     const status = statusOf(record)
     if (status === 'miss' || !isUsableCachedDetail(record.value)) return null
+    if (detailMetaIdentityMismatch(record.key, record.value)) return null
     return { value: record.value, status, fetchedAt: record.fetchedAt }
+}
+
+async function deleteDetailFromIdb(key: string): Promise<void> {
+    try {
+        const db = await openDb()
+        if (!db) return
+        await requestAsPromise(db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).delete(key))
+    } catch {
+        invalidateDb()
+    }
+}
+
+/** Evicts a poisoned entry from the memory mirror and IndexedDB so the next read refetches. */
+export function evictDetailFromCache(key: string): void {
+    memory.delete(key)
+    void deleteDetailFromIdb(key)
 }
 
 /** Synchronous instant-paint read from the in-memory mirror (<10ms). */
 export function getDetailFromCache(key: string): CachedActivityDetail | null {
     const record = memory.get(key)
     if (!record) return null
+    if (detailMetaIdentityMismatch(key, record.value)) {
+        evictDetailFromCache(key)
+        return null
+    }
     memory.delete(key)
     memory.set(key, record)
     return toCached(record)
@@ -131,6 +205,10 @@ export async function getActivityDetailCached(key: string): Promise<CachedActivi
             db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(key) as IDBRequest<DetailRecord | undefined>,
         )
         if (!record) return null
+        if (detailMetaIdentityMismatch(key, record.value)) {
+            evictDetailFromCache(key)
+            return null
+        }
         const cached = toCached(record)
         if (!cached) {
             memory.delete(key)
@@ -152,6 +230,10 @@ export async function getActivityDetailCached(key: string): Promise<CachedActivi
 /** Stores a usable detail; empty or failed results never overwrite a good entry. */
 export async function putDetailToCache(key: string, value: ActivityDetailCacheValue, now = Date.now()): Promise<boolean> {
     if (!key || !isUsableCachedDetail(value)) return false
+    if (detailMetaIdentityMismatch(key, value)) {
+        evictDetailFromCache(key)
+        return false
+    }
     const record: DetailRecord = {
         key,
         value,

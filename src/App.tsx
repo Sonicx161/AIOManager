@@ -5,7 +5,7 @@ import { hasSessionKey } from '@/lib/session-key'
 import { Routes, Route } from 'react-router-dom'
 import { Suspense, useEffect, useState } from 'react'
 
-import { AppLoader, LoadingScreen } from '@/components/common/LoadingScreen'
+import { LoadingScreen } from '@/components/common/LoadingScreen'
 import { lazyChunk } from '@/lib/lazy-chunk'
 
 const ReplaySharePage = lazyChunk(() => import('@/pages/ReplaySharePage').then(m => ({ default: m.ReplaySharePage })))
@@ -23,6 +23,24 @@ const DesignSystemPage = designCatalogEnabled
 // The authenticated app (all stores, the sync engine and the shell) is a
 // separate chunk: an unauthenticated cold boot never downloads or evaluates it.
 const AuthenticatedApp = lazyChunk(() => import('./AuthenticatedApp'))
+
+// Boot chunks for a returning/unlocked session: start the shell and the
+// matched route download in parallel with AuthenticatedApp instead of
+// waiting for it to mount (its own init effect runs ~470ms later). Direct
+// dynamic imports share the Vite chunks AuthenticatedApp lazy-loads, and
+// preloadRouteChunk is reached through the shared routes chunk for every
+// path except the home route, which imports AccountsPage directly. Public
+// (share/kronorium) boots never pull the authenticated shell.
+function preloadBootChunks() {
+  const path = window.location.pathname
+  const isPublicRoute = path.startsWith('/kronorium') || /^\/replay\/share\//.test(path)
+  if (!isPublicRoute) void import('@/components/app/AuthenticatedShell').catch(() => {})
+  if (path === '/' || path === '/accounts') {
+    void import('@/pages/AccountsPage').catch(() => {})
+  } else {
+    void import('@/routes').then((m) => m.preloadRouteChunk(path)).catch(() => {})
+  }
+}
 
 // The login gate: only auth/UI initialization and the login screen live here.
 function App() {
@@ -56,11 +74,14 @@ function App() {
         // download overlaps the salt/session/IndexedDB checks instead of
         // following them. First-time visitors only need the login screen.
         const returning = hasSessionKey()
-        if (returning) void AuthenticatedApp.preload()
-        else void LoginPage.preload()
+        if (returning) {
+          void AuthenticatedApp.preload()
+          preloadBootChunks()
+        } else void LoginPage.preload()
         await initializeAuth()
         if (!returning && !useAuthStore.getState().isLocked && useAuthStore.getState().encryptionKey) {
           void AuthenticatedApp.preload()
+          preloadBootChunks()
         }
         await storageProbe
         setBaseReady(true)
@@ -80,7 +101,11 @@ function App() {
   useEffect(() => {
     if (!baseReady || !persistedIdentity || (!isLocked && encryptionKey)) return
     let cancelled = false
-    const warm = () => { if (!cancelled) void AuthenticatedApp.preload() }
+    const warm = () => {
+      if (cancelled) return
+      void AuthenticatedApp.preload()
+      preloadBootChunks()
+    }
     const handle = 'requestIdleCallback' in window
       ? requestIdleCallback(warm, { timeout: 3000 })
       : setTimeout(warm, 1200)
@@ -96,7 +121,7 @@ function App() {
     return (
       <Routes>
         <Route path="/replay/share/:token" element={
-          <Suspense fallback={<AppLoader variant="route" />}>
+          <Suspense fallback={<LoadingScreen />}>
             <ReplaySharePage />
           </Suspense>
         } />
@@ -141,7 +166,7 @@ function App() {
   const isDesignCatalogRoute = designCatalogEnabled && window.location.pathname === '/design-system'
   if (isDesignCatalogRoute && DesignSystemPage) {
     return (
-      <Suspense fallback={<AppLoader variant="route" />}>
+      <Suspense fallback={<LoadingScreen />}>
         <DesignSystemPage />
       </Suspense>
     )
@@ -150,7 +175,7 @@ function App() {
   const isKronoriumRoute = window.location.pathname.startsWith('/kronorium')
   if (isKronoriumRoute) {
     return (
-      <Suspense fallback={<AppLoader variant="route" />}>
+      <Suspense fallback={<LoadingScreen />}>
         <KronoriumShell />
       </Suspense>
     )
@@ -161,14 +186,14 @@ function App() {
   const isAdminRoute = window.location.pathname === '/dashboard' || window.location.pathname.startsWith('/dashboard/')
   if ((isLocked || !encryptionKey) && !isAdminRoute) {
     return (
-      <Suspense fallback={<AppLoader />}>
+      <Suspense fallback={<LoadingScreen />}>
         <LoginPage />
       </Suspense>
     )
   }
 
   return (
-    <Suspense fallback={<AppLoader variant="route" />}>
+    <Suspense fallback={<LoadingScreen />}>
       <AuthenticatedApp />
     </Suspense>
   )

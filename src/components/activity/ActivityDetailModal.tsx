@@ -1,5 +1,5 @@
 import { continueWatchingPosterFor } from '@/lib/activity-cw-poster'
-import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback, Suspense, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback, Suspense, type CSSProperties, type ReactNode } from 'react'
 import { navEntryKey, clampScrollTop, decidePlacement, withScrollTop, cancelDeferredPlacementOnManualScroll, type ScrollPlacement } from '@/lib/modal-nav-scroll'
 import { useSearchParams } from 'react-router-dom'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -8,11 +8,11 @@ import { useTheme } from '@/contexts/ThemeContext'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { Poster, fetchTmdbArtworkByTitle } from '@/components/common/Poster'
-import { detailArtwork } from '@/lib/activity-artwork'
+import { detailArtwork, splitTitleAndYear } from '@/lib/activity-artwork'
 import { fetchCinemetaDetail, formatSavedEpisodeRanges, type CinemetaMeta, type CinemetaCastMember, type CinemetaReview } from '@/lib/activity-utils'
 import { fetchCinemetaDetailResult, clearCinemetaTransientBackoff } from '@/lib/cinemeta-cache'
-import { hasUsableDetailMeta, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata, resolveImdbTmdbDetail } from '@/lib/activity-detail-metadata'
-import { buildActivityDetailKey, getActivityDetailCached, getDetailFromCache, putDetailToCache } from '@/lib/activity-detail-cache'
+import { hasUsableDetailMeta, detailDataSourceLabels, cachedDetailMetaSources, mergeDetailMetaFromCinemeta, mergeDetailMetaFromTmdb, parseDetailItemId, pickCinemetaSearchMatch, resolveDetailMetadata, resolveImdbTmdbDetail, type DetailMetaSources } from '@/lib/activity-detail-metadata'
+import { buildActivityDetailKey, detailMetaIdentityMismatch, getActivityDetailCached, getDetailFromCache, putDetailToCache, type CachedActivityDetail } from '@/lib/activity-detail-cache'
 import { bundleToCinemetaMeta, fetchServerActivityDetail, prefetchActivityDetail } from '@/lib/activity-detail-prefetch'
 import { buildActivityDetailBase, buildActivityDetailIndex } from '@/lib/activity-detail-index'
 import { resolveTrailerAsync, type TrailerResult } from '@/lib/trailer-resolver'
@@ -53,6 +53,28 @@ const CastSection = lazyChunk(() => import('@/components/activity/detail/CastSec
 const ReviewsSection = lazyChunk(() => import('@/components/activity/detail/ReviewsSection').then(m => ({ default: m.ReviewsSection })))
 const WatchlistPicker = lazyChunk(() => import('@/components/activity/detail/WatchlistPicker').then(m => ({ default: m.WatchlistPicker })))
 const LightboxViewer = lazyChunk(() => import('@/components/activity/detail/LightboxViewer').then(m => ({ default: m.LightboxViewer })))
+
+// Below-fold sections mount their images only near the viewport, so opening
+// a detail modal prioritizes hero, poster and cast instead of firing every
+// gallery, trailer and related request at once.
+function DeferredMount({ children, minHeight }: { children: ReactNode; minHeight: number }) {
+    const ref = useRef<HTMLDivElement>(null)
+    const [visible, setVisible] = useState(false)
+    useEffect(() => {
+        const el = ref.current
+        if (!el) return
+        if (typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+        const observer = new IntersectionObserver((entries) => {
+            if (entries.some(entry => entry.isIntersecting)) {
+                setVisible(true)
+                observer.disconnect()
+            }
+        }, { rootMargin: '200px' })
+        observer.observe(el)
+        return () => observer.disconnect()
+    }, [])
+    return <div ref={ref} style={visible ? undefined : { minHeight }}>{visible ? children : null}</div>
+}
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -496,7 +518,31 @@ async function fetchPersonFilmography(
 export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, watchHistory: providedWatchHistory }: ActivityDetailModalProps) {
     const { isLight } = useTheme()
     const [activeItem, setActiveItem] = useState<DetailItem | null>(item)
-    const [meta, setMeta] = useState<CinemetaMeta | null>(null)
+    // Meta and its owner live in one state slot: a successor item can never
+    // render (or persist) the predecessor meta, because the derived value
+    // below is null unless the owner key matches the current item key.
+    const [metaRecord, setMetaRecord] = useState<{ ownerKey: string; meta: CinemetaMeta | null } | null>(null)
+    // Active detail key mirror for async guards: a late retry for a previous
+    // item must never apply (or persist) after navigation to a successor.
+    const activeMetaKeyRef = useRef<string | null>(null)
+    const applyMetaForOwner = useCallback((ownerKey: string, updater: (prev: CinemetaMeta | null) => CinemetaMeta | null) => {
+        setMetaRecord(prev => {
+            const prevMeta = prev && prev.ownerKey === ownerKey ? prev.meta : null
+            const nextMeta = updater(prevMeta)
+            return { ownerKey, meta: nextMeta }
+        })
+    }, [])
+    // Which providers actually contributed the meta on screen, owner-scoped
+    // like metaRecord so a successor item never inherits the stamp. Cinemeta
+    // is marked only for a substantive Cinemeta answer, TMDB only when a TMDB
+    // answer was applied (or a cached bundle carries TMDB fields).
+    const [metaSourceRecord, setMetaSourceRecord] = useState<{ ownerKey: string; sources: DetailMetaSources } | null>(null)
+    const markMetaSource = useCallback((ownerKey: string, patch: Partial<DetailMetaSources>) => {
+        setMetaSourceRecord(prev => {
+            const base: DetailMetaSources = prev && prev.ownerKey === ownerKey ? prev.sources : { cinemeta: false, tmdb: false }
+            return { ownerKey, sources: { ...base, ...patch } }
+        })
+    }, [])
     const [resolvedImdbId, setResolvedImdbId] = useState<string | null>(null)
     const [heroAttempt, setHeroAttempt] = useState(0)
     const [titleBackdrop, setTitleBackdrop] = useState<string | undefined>()
@@ -864,7 +910,15 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     : maskedAccountLabel(accounts.find(a => a.id === previousEntry.accountId))
         : ''
 
-    const renderItem: DetailItem | null = currentEntry?.kind === 'item' ? currentEntry.item : (activeItem ?? item)
+    // On reopen the previous item still sits in the one-entry stack until the
+    // open effect rebuilds it; a differing prop item (a fresh tap) wins that
+    // first paint, so the prior title never flashes or persists into the new one.
+    const staleBaseEntry = open && !!item && navStack.length === 1 && currentEntry?.kind === 'item' && currentEntry.item.itemId !== item.itemId
+    const renderItem: DetailItem | null = staleBaseEntry ? item : currentEntry?.kind === 'item' ? currentEntry.item : (activeItem ?? item)
+    const currentMetaKey = renderItem?.itemId ? buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type }) : null
+    useEffect(() => { activeMetaKeyRef.current = currentMetaKey }, [currentMetaKey])
+    const meta: CinemetaMeta | null = metaRecord && currentMetaKey && metaRecord.ownerKey === currentMetaKey ? metaRecord.meta : null
+    const metaSources: DetailMetaSources = metaSourceRecord && currentMetaKey && metaSourceRecord.ownerKey === currentMetaKey ? metaSourceRecord.sources : { cinemeta: false, tmdb: false }
     const preferredPoster = continueWatchingPosterFor(cwPosterIndex, renderItem?.itemId)
 
     // Resume ticks only for an unfinished title with a real position: a
@@ -1385,7 +1439,10 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
             performance.mark('detail:metadata:end')
             performance.measure('detail:metadata', 'detail:metadata:start', 'detail:metadata:end')
         }
-        setMeta(null)
+        const swrKey = buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type })
+        const setMeta = (updater: (prev: CinemetaMeta | null) => CinemetaMeta | null) => applyMetaForOwner(swrKey, updater)
+        applyMetaForOwner(swrKey, () => null)
+        setMetaSourceRecord({ ownerKey: swrKey, sources: { cinemeta: false, tmdb: false } })
         setResolvedImdbId(null)
         setLoading(true)
         setFailed(false)
@@ -1394,23 +1451,38 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         setProviderRatings([])
         setSeriesTmdbId(null)
         setRetryingDetail(false)
+        setHeroAttempt(0)
+        setHeroReadySrc(null)
+        setTitleBackdrop(undefined)
 
         // Instant SWR paint: show the cached detail first, then let the live
         // paths below (and the server SWR endpoint) progressively hydrate it.
-        const swrKey = buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type })
-        const paintCached = (cachedMeta: CinemetaMeta | null | undefined) => {
-            if (!active || !hasUsableDetailMeta(cachedMeta)) return
+        const paintCached = (cachedValue: CachedActivityDetail['value'] | null | undefined) => {
+            const cachedMeta = cachedValue?.meta
+            if (!active || !cachedMeta || !hasUsableDetailMeta(cachedMeta)) return
             setMeta(prev => mergeDetailMetaFromCinemeta(prev, cachedMeta))
+            // Explicit stored or bundle sources win. Legacy entries without
+            // sources fall back only to TMDB-exclusive rich fields, never to
+            // a tmdbId alone (a Cinemeta answer can carry a moviedb id).
+            const cachedSources = cachedDetailMetaSources({
+                sources: cachedValue?.sources,
+                bundle: cachedValue?.bundle as { sources?: DetailMetaSources } | undefined,
+                meta: cachedMeta,
+            })
+            if (cachedSources.cinemeta || cachedSources.tmdb) {
+                markMetaSource(swrKey, cachedSources)
+            }
             setFailed(false)
         }
-        paintCached(getDetailFromCache(swrKey)?.value.meta)
-        void getActivityDetailCached(swrKey).then(cached => paintCached(cached?.value.meta)).catch(() => {})
+        paintCached(getDetailFromCache(swrKey)?.value)
+        void getActivityDetailCached(swrKey).then(cached => paintCached(cached?.value)).catch(() => {})
+        const prefetchSplit = splitTitleAndYear(renderItem.name ?? '', typeof renderItem.year === 'number' ? renderItem.year : undefined)
         void prefetchActivityDetail({
             itemId: renderItem.itemId,
             type: renderItem.type,
-            name: renderItem.name,
-            year: typeof renderItem.year === 'number' ? renderItem.year : undefined,
-        }).then(cached => paintCached(cached?.value.meta)).catch(() => {})
+            name: prefetchSplit.title || renderItem.name,
+            year: prefetchSplit.year,
+        }).then(cached => paintCached(cached?.value)).catch(() => {})
 
         const parsedItemId = parseDetailItemId(renderItem.itemId)
         const cleanImdbId = parsedItemId.kind === 'imdb' ? parsedItemId.imdbId : null
@@ -1423,6 +1495,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         // Shared by every path: apply a TMDB answer without dropping what is shown.
         const applyTmdbMeta = (result: TmdbDetailsAsMetaResult, fetchExtras = true): boolean => {
             if (!active || !hasUsableDetailMeta(result.meta)) return false
+            markMetaSource(swrKey, { tmdb: true })
             setMeta(prev => mergeDetailMetaFromTmdb(prev, {
                 id: renderItem.itemId,
                 ...result.meta,
@@ -1466,7 +1539,8 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                         },
                     ))
                     if (!active) return false
-                    if (!result) { setFailed(true); return false }
+                    if (!result || !hasUsableDetailMeta(result)) { setFailed(true); return false }
+                    markMetaSource(swrKey, { cinemeta: true })
                     setMeta(prev => mergeDetailMetaFromCinemeta(prev, result))
                     setFailed(false)
                     resolveTrailerAsync({ imdbId: preferredImdbId, type: renderItem.type, cinemetaMeta: result })
@@ -1481,9 +1555,10 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 }
                 if (!fallbackName) { if (active) setFailed(true); return false }
                 const searchType = mediaType === 'tv' ? 'series' : 'movie'
-                const metas = await searchCinemeta(fallbackName, cleanupAbort.signal, searchType)
+                const fallbackSplit = splitTitleAndYear(fallbackName, typeof renderItem.year === 'number' ? renderItem.year : undefined)
+                const metas = await searchCinemeta(fallbackSplit.title || fallbackName, cleanupAbort.signal, searchType)
                 if (!active) return false
-                const match = pickCinemetaSearchMatch(metas, fallbackName, searchType, renderItem.year)
+                const match = pickCinemetaSearchMatch(metas, fallbackSplit.title || fallbackName, searchType, fallbackSplit.year)
                 if (!match?.id || !String(match.id).startsWith('tt')) { if (active) setFailed(true); return false }
                 setResolvedImdbId(String(match.id))
                 const cinemetaResult = await traceAsync('cinemeta-search', () => resolveDetailMetadata(
@@ -1494,7 +1569,8 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                     },
                 ))
                 if (!active) return false
-                if (!cinemetaResult) { setFailed(true); return false }
+                if (!cinemetaResult || !hasUsableDetailMeta(cinemetaResult)) { setFailed(true); return false }
+                markMetaSource(swrKey, { cinemeta: true })
                 setMeta(prev => mergeDetailMetaFromCinemeta(prev, cinemetaResult))
                 setFailed(false)
                 resolveTrailerAsync({ imdbId: String(match.id), type: renderItem.type, cinemetaMeta: cinemetaResult })
@@ -1514,9 +1590,11 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
         // A keyed title search can turn a name-only failure into full TMDB detail.
         const recoverByTitle = async (): Promise<boolean> => {
-            const title = renderItem.name?.trim()
-            if (!title || !active) return false
-            const year = typeof renderItem.year === 'number' && renderItem.year > 0 ? renderItem.year : undefined
+            const rawTitle = renderItem.name?.trim()
+            if (!rawTitle || !active) return false
+            const split = splitTitleAndYear(rawTitle, typeof renderItem.year === 'number' ? renderItem.year : undefined)
+            const title = split.title || rawTitle
+            const year = split.year
             const match = await fetchTmdbArtworkByTitle(title, year, renderItem.type).catch(() => undefined)
             if (!active || !match?.tmdbId) return false
             const result = await traceAsync('tmdb-title', () => fetchTmdbDetailsAsMeta(match.tmdbId, mediaType, cleanupAbort.signal))
@@ -1683,6 +1761,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                 .then(result => {
                     if (!active) return
                     if (result) {
+                        if (hasUsableDetailMeta(result)) markMetaSource(swrKey, { cinemeta: true })
                         setMeta(prev => mergeDetailMetaFromCinemeta(prev, result))
                         if (result.tmdbId && (renderItem.type === 'series' || renderItem.type === 'anime' || renderItem.type === 'episode')) {
                             setSeriesTmdbId(result.tmdbId)
@@ -1741,39 +1820,66 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         }
 
         return () => { active = false; cleanupAbort.abort(); cinemetaAbort.abort() }
-    }, [open, renderItem])
+    }, [open, renderItem, applyMetaForOwner, markMetaSource])
 
     // Persist whatever usable detail landed so the next open paints instantly.
+    // The atomic owner tuple is the guard: meta is only non-null when its
+    // owner key matches the current item key, so a successor item can never
+    // inherit (or persist) the predecessor meta, nested drill-downs included.
     useEffect(() => {
-        if (!open || !hasUsableDetailMeta(meta) || !renderItem?.itemId) return
-        void putDetailToCache(buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type }), { meta: meta as CinemetaMeta }).catch(() => {})
-    }, [open, meta, renderItem?.itemId, renderItem?.type])
+        if (!open || !hasUsableDetailMeta(meta) || !renderItem?.itemId || !metaRecord || !currentMetaKey) return
+        if (metaRecord.ownerKey !== currentMetaKey) return
+        const sources = metaSourceRecord && metaSourceRecord.ownerKey === currentMetaKey ? metaSourceRecord.sources : undefined
+        void putDetailToCache(currentMetaKey, { meta: metaRecord.meta as CinemetaMeta, sources }).catch(() => {})
+    }, [open, meta, metaRecord, metaSourceRecord, currentMetaKey, renderItem?.itemId])
 
     const handleRetryDetail = useCallback(async () => {
         if (!renderItem?.itemId || retryingDetail) return
+        const retryItem = renderItem
+        const retryKey = currentMetaKey
+        if (!retryKey) return
         setRetryingDetail(true)
         try {
+            const retrySplit = splitTitleAndYear(retryItem.name ?? '', typeof retryItem.year === 'number' ? retryItem.year : undefined)
             const bundle = await fetchServerActivityDetail(
                 {
-                    itemId: renderItem.itemId,
-                    type: renderItem.type,
-                    name: renderItem.name,
-                    year: typeof renderItem.year === 'number' ? renderItem.year : undefined,
+                    itemId: retryItem.itemId,
+                    type: retryItem.type,
+                    name: retrySplit.title || retryItem.name,
+                    year: retrySplit.year,
                 },
                 { fresh: true },
             )
+            // Navigation guard: a late retry for a previous item must never
+            // overwrite (or persist into) the successor now on screen.
+            if (activeMetaKeyRef.current !== retryKey) return
             const freshMeta = bundleToCinemetaMeta(bundle)
-            if (freshMeta) {
-                setMeta(prev => mergeDetailMetaFromTmdb(prev, freshMeta))
+            // Identity guard: fold the row TMDB id (when the key carries only
+            // an IMDb id) into the checked key so a conflicting tmdbId is
+            // rejected by the same validator the cache uses, before apply.
+            const identityKey = typeof retryItem.tmdbId === 'number' && !retryKey.includes(':tmdb:')
+                ? `${retryKey}:tmdb:${retryItem.tmdbId}`
+                : retryKey
+            if (freshMeta && !detailMetaIdentityMismatch(identityKey, { meta: freshMeta, bundle })) {
+                const bundleSources = cachedDetailMetaSources({ bundle, meta: freshMeta })
+                const priorSources = metaSourceRecord && metaSourceRecord.ownerKey === retryKey ? metaSourceRecord.sources : { cinemeta: false, tmdb: false }
+                const retrySources: DetailMetaSources = {
+                    cinemeta: priorSources.cinemeta || bundleSources.cinemeta,
+                    tmdb: priorSources.tmdb || bundleSources.tmdb,
+                }
+                if (retrySources.cinemeta || retrySources.tmdb) {
+                    markMetaSource(retryKey, retrySources)
+                }
+                applyMetaForOwner(retryKey, prev => mergeDetailMetaFromTmdb(prev, freshMeta))
                 setFailed(false)
-                void putDetailToCache(buildActivityDetailKey({ itemId: renderItem.itemId, type: renderItem.type }), { meta: freshMeta, bundle }).catch(() => {})
+                void putDetailToCache(retryKey, { meta: freshMeta, bundle, sources: retrySources }).catch(() => {})
             }
         } catch {
             /* keep the existing fallback banner */
         } finally {
             setRetryingDetail(false)
         }
-    }, [renderItem, retryingDetail])
+    }, [renderItem, retryingDetail, applyMetaForOwner, currentMetaKey, markMetaSource, metaSourceRecord])
 
     const cast = useMemo(() => getCast(meta), [meta])
     const crew = useMemo(() => getCrew(meta), [meta])
@@ -1796,13 +1902,15 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     // the row backdrop and metadata enrichment (including the row TMDB id) came
     // back with nothing, and only as the final candidate in the error chain.
     useEffect(() => {
-        const title = renderItem?.name?.trim()
-        if (!open || !renderItem || !title || loading || meta?.background || renderItem.backdrop) {
+        const rawTitle = renderItem?.name?.trim()
+        if (!open || !renderItem || !rawTitle || loading || meta?.background || renderItem.backdrop) {
             setTitleBackdrop(undefined)
             return
         }
+        const split = splitTitleAndYear(rawTitle, titleSearchYear)
+        const title = split.title || rawTitle
         let active = true
-        void fetchTmdbArtworkByTitle(title, titleSearchYear, renderItem.type).then(match => {
+        void fetchTmdbArtworkByTitle(title, split.year, renderItem.type).then(match => {
             if (active) setTitleBackdrop(match?.backdropUrl)
         })
         return () => { active = false }
@@ -1931,8 +2039,9 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     if (imdbRating) {
         ratingMap.set('imdb', { source: 'imdb', value: imdbRating })
     }
-    if (rawVoteAverage && !ratingMap.has('imdb')) {
-        ratingMap.set('tmdb', { source: 'tmdb', value: rawVoteAverage })
+    const metaTmdbRating = meta?.tmdbRating?.trim() || rawVoteAverage
+    if (metaTmdbRating && !ratingMap.has('tmdb')) {
+        ratingMap.set('tmdb', { source: 'tmdb', value: metaTmdbRating })
     }
     for (const r of providerRatings) {
         if (!ratingMap.has(r.source)) {
@@ -1941,11 +2050,8 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     }
     const allRatings = Array.from(ratingMap.values())
 
-    const dataSources: string[] = []
-    if (meta) dataSources.push('Cinemeta')
-    if (meta?.videoList || meta?.relatedList || meta?.reviewsList || meta?.crew) dataSources.push('TMDB')
     const hasTraktOrLetterboxd = providerRatings.some(r => r.source === 'trakt' || r.source === 'letterboxd')
-    if (hasTraktOrLetterboxd) dataSources.push('MDBList')
+    const dataSources = detailDataSourceLabels({ sources: metaSources, meta, hasTraktOrLetterboxd })
 
     const canCollapse = description.length > DESCRIPTION_COLLAPSE_LENGTH
 
@@ -2744,7 +2850,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
                                 {/* ── BACKDROP GALLERY ──────────────────────────────────── */}
                                 {!loading && meta?.galleryBackdrops && meta.galleryBackdrops.length > 0 && (
-                                    <div>
+                                    <DeferredMount minHeight={180}><div>
                                         <div className="mb-2 flex items-center justify-between">
                                             <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground/80">
                                                 <Film className="h-3.5 w-3.5 text-primary" />
@@ -2779,14 +2885,14 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                     onClick={() => { setLightboxIndex(i); setLightboxZoom(false) }}
                                                     className="group relative aspect-video w-48 shrink-0 overflow-hidden rounded-lg border border-border/30 bg-muted shadow-sm transition-all hover:border-border/60 hover:shadow-md sm:w-64"
                                                 >
-                                                    <img src={img} alt="" loading="lazy" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                                                    <img src={img} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
                                                     <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-all group-hover:bg-black/20 group-hover:opacity-100">
                                                         <span className="rounded-full bg-black/60 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm">Expand</span>
                                                     </div>
                                                 </button>
                                             ))}
                                         </div>
-                                    </div>
+                                    </div></DeferredMount>
                                 )}
 
                                 {!loading && (cast.length > 0 || crew.length > 0) && (
@@ -2886,7 +2992,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
 
                                 {/* ── TRAILERS & EXTRA CLIPS CAROUSEL ─────────────────── */}
                                 {!loading && meta?.videoList && meta.videoList.length > 1 && (
-                                    <div className="mt-6">
+                                    <DeferredMount minHeight={200}><div className="mt-6">
                                         <div className="mb-3 flex items-center justify-between">
                                             <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground/80">
                                                 <Film className="h-3.5 w-3.5 text-primary" />
@@ -2931,6 +3037,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                             alt={vid.name}
                                                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                                                             loading="lazy"
+                                                            decoding="async"
                                                         />
                                                         <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-80 group-hover:opacity-100 transition-opacity">
                                                             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg">
@@ -2949,12 +3056,12 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 </button>
                                             ))}
                                         </div>
-                                    </div>
+                                    </div></DeferredMount>
                                 )}
 
                                 {/* ── CONTENT-ARE MORE LIKE THIS CAROUSEL ─────────────── */}
                                 {!loading && meta?.relatedList && meta.relatedList.length > 0 && (
-                                    <div className="mt-6">
+                                    <DeferredMount minHeight={220}><div className="mt-6">
                                         <div className="mb-3 flex items-center justify-between">
                                             <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground/80">
                                                 <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -3003,7 +3110,7 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
                                                 />
                                             ))}
                                         </div>
-                                    </div>
+                                    </div></DeferredMount>
                                 )}
 
                                 {/* ── AUDIENCE REVIEWS & DISCUSSIONS ─────────────────── */}

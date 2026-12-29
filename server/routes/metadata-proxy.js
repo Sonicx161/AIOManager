@@ -99,6 +99,47 @@ export function buildTmdbRequest(pathParts, query, key, keyFormat) {
 
 // Empty find buckets can be transient upstream lag; non-empty finds are immutable - pick TTL per value.
 const FIND_RESULT_BUCKETS = ['movie_results', 'tv_results', 'tv_episode_results', 'tv_season_results']
+/** Pick ONLY from the bucket matching the requested media type; never fall back across movie/tv buckets. */
+export function pickTmdbFindResult(found, tmdbMedia) {
+    if (!found || typeof found !== 'object') return null
+    const bucket = tmdbMedia === 'tv' ? 'tv_results' : 'movie_results'
+    const pick = Array.isArray(found[bucket]) ? found[bucket][0] : null
+    return pick && pick.id ? pick : null
+}
+
+export function tmdbPayloadImdbId(tmdb) {
+    const value = tmdb?.imdb_id || tmdb?.external_ids?.imdb_id
+    return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/**
+ * Resolve the TMDB id to trust for a request. When an IMDb id is present the
+ * caller-supplied TMDB id is never trusted on its own: the id must come from
+ * the IMDb find lookup inside the requested media bucket, or the result is
+ * null. Without an IMDb id there is nothing to verify against, so a valid
+ * caller-supplied numeric id passes through.
+ */
+export function resolveVerifiedTmdbId(callerTmdbId, imdbId, found, tmdbMedia) {
+    if (typeof imdbId === 'string' && imdbId.trim()) {
+        const pick = pickTmdbFindResult(found, tmdbMedia)
+        return pick?.id ?? null
+    }
+    const numeric = typeof callerTmdbId === 'string' && callerTmdbId.trim() !== '' ? Number(callerTmdbId) : callerTmdbId
+    return typeof numeric === 'number' && Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null
+}
+
+/** True when a TMDB payload carries any IMDb id that conflicts (case-insensitive) with the requested one. */
+export function tmdbImdbConflicts(tmdb, requestedImdbId) {
+    if (typeof requestedImdbId !== 'string' || !requestedImdbId.trim()) return false
+    const expected = requestedImdbId.trim().toLowerCase()
+    for (const candidate of [tmdb?.imdb_id, tmdb?.external_ids?.imdb_id]) {
+        if (typeof candidate === 'string' && candidate.trim() && candidate.trim().toLowerCase() !== expected) {
+            return true
+        }
+    }
+    return false
+}
+
 export function findHasHit(value) {
     let data = value
     if (typeof value === 'string') {
@@ -248,6 +289,16 @@ async function workspaceBinding(userId) {
 const DETAIL_UPSTREAM_TIMEOUT_MS = 6_000
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p'
 
+export function extractImdbId(value) {
+    if (typeof value !== 'string') return null
+    const match = value.trim().match(/^tt\d+/i)
+    return match ? match[0].toLowerCase() : null
+}
+
+export function suppliedImdbIdFromQuery(query) {
+    return extractImdbId(query?.imdbId) || extractImdbId(query?.id)
+}
+
 export function parseMetadataDetailId(raw) {
     const value = typeof raw === 'string' ? raw.trim() : ''
     const imdb = value.match(/^(tt\d+)(?::\d+(?::\d+)?)?$/i)
@@ -327,10 +378,12 @@ export function normalizeDetailBundle({ type, cinemeta, tmdb, mdbList, title, ye
     const mediaType = normalizeDetailType(type)
     const tmdbVideos = tmdb?.videos?.results || []
     let trailer = pickOfficialTrailer(tmdbVideos)
+    const tmdbHasTrailer = !!trailer
     if (!trailer && Array.isArray(cinemeta?.trailers)) {
         const yt = cinemeta.trailers.find(t => t?.source && (String(t.type || '').toLowerCase() === 'trailer' || !t.type))
         if (yt?.source) trailer = { key: String(yt.source), name: String(yt.type || ''), site: 'YouTube', url: `https://www.youtube.com/watch?v=${encodeURIComponent(String(yt.source))}` }
     }
+    const cinemetaUsedTrailer = !tmdbHasTrailer && !!trailer
     const releaseYear = (value) => {
         const m = String(value || '').match(/(\d{4})/)
         return m ? Number(m[1]) : null
@@ -341,34 +394,76 @@ export function normalizeDetailBundle({ type, cinemeta, tmdb, mdbList, title, ye
         || (typeof tmdb?.external_ids?.imdb_id === 'string' ? tmdb.external_ids.imdb_id : null)
         || imdbIdInput || null
     const tmdbId = (typeof tmdb?.id === 'number' ? tmdb.id : null) || tmdbIdInput || (Number(cinemeta?.moviedb_id) > 0 ? Number(cinemeta.moviedb_id) : null)
-    const genres = (Array.isArray(tmdb?.genres) && tmdb.genres.length ? tmdb.genres.map(g => g?.name).filter(Boolean) : null)
-        || (Array.isArray(cinemeta?.genres) && cinemeta.genres.length ? cinemeta.genres.filter(Boolean) : null)
+    const tmdbGenres = Array.isArray(tmdb?.genres) ? tmdb.genres.map(g => g?.name).filter(Boolean) : []
+    const cinemetaGenres = (Array.isArray(cinemeta?.genres) && cinemeta.genres.length ? cinemeta.genres.filter(Boolean) : null)
         || (typeof cinemeta?.genre === 'string' ? cinemeta.genre.split(',').map(g => g.trim()).filter(Boolean) : [])
+    const genres = tmdbGenres.length ? tmdbGenres : cinemetaGenres
     const runtimeMinutes = (typeof tmdb?.runtime === 'number' ? tmdb.runtime : null)
         || (Array.isArray(tmdb?.episode_run_time) && tmdb.episode_run_time[0] ? Number(tmdb.episode_run_time[0]) : null)
         || null
-    const castSource = tmdb?.credits?.cast || cinemeta?.credits_cast || cinemeta?.cast || []
+    const tmdbCastRaw = Array.isArray(tmdb?.credits?.cast) && tmdb.credits.cast.length ? tmdb.credits.cast : null
+    const castSource = tmdbCastRaw || cinemeta?.credits_cast || cinemeta?.cast || []
     const cast = (Array.isArray(castSource) ? castSource : []).slice(0, 12).map(c => ({
         name: c?.name || '',
         character: c?.character || '',
         profilePath: c?.profile_path ? (String(c.profile_path).startsWith('http') ? c.profile_path : `${TMDB_IMAGE_BASE}/w185${c.profile_path}`) : (c?.profilePath || c?.photo || null),
         id: c?.id ?? null,
     })).filter(c => c.name)
-    const crew = tmdb?.credits?.crew || cinemeta?.credits_crew || []
-    const directors = [
+    const tmdbCrew = Array.isArray(tmdb?.credits?.crew) ? tmdb.credits.crew : null
+    const tmdbDirectors = [
         ...(Array.isArray(tmdb?.created_by) ? tmdb.created_by.map(c => c?.name).filter(Boolean) : []),
-        ...(Array.isArray(crew) ? crew.filter(c => ['Director', 'Creator'].includes(c?.job)).map(c => c?.name).filter(Boolean) : []),
+        ...(tmdbCrew ? tmdbCrew.filter(c => ['Director', 'Creator'].includes(c?.job)).map(c => c?.name).filter(Boolean) : []),
+    ]
+    const tmdbDirectorSet = new Set(tmdbDirectors)
+    const cinemetaDirectors = [
+        ...(!tmdbCrew && Array.isArray(cinemeta?.credits_crew) ? cinemeta.credits_crew.filter(c => ['Director', 'Creator'].includes(c?.job)).map(c => c?.name).filter(Boolean) : []),
         ...(typeof cinemeta?.director === 'string' ? [cinemeta.director] : []),
         ...(Array.isArray(cinemeta?.director) ? cinemeta.director.map(d => (typeof d === 'string' ? d : d?.name)).filter(Boolean) : []),
     ]
+    const directors = [...tmdbDirectors, ...cinemetaDirectors]
     const mdbRatings = extractMdbRatings(mdbList)
     const imdbRating = (() => {
         const v = cinemeta?.imdbRating
         const n = v != null && String(v).trim() !== '' ? Number(v) : null
         return n != null && Number.isFinite(n) ? n : null
     })()
+    const tmdbRating = typeof tmdb?.vote_average === 'number' && Number.isFinite(tmdb.vote_average) && tmdb.vote_average > 0 ? tmdb.vote_average : null
+    const tmdbCert = tmdbCertification(tmdb)
+    const tmdbStudios = Array.isArray(tmdb?.production_companies) ? tmdb.production_companies.map(c => c?.name).filter(Boolean) : []
+    const cinemetaStudios = Array.isArray(cinemeta?.production_companies) ? cinemeta.production_companies.map(c => (typeof c === 'string' ? c : c?.name)).filter(Boolean) : []
+    const tmdbNetworks = Array.isArray(tmdb?.networks) ? tmdb.networks.map(c => c?.name).filter(Boolean) : []
+    const cinemetaNetworks = Array.isArray(cinemeta?.networks) ? cinemeta.networks.filter(Boolean) : []
     const next = tmdb?.next_episode_to_air
-    const resolvedTitle = tmdb?.title || tmdb?.name || cinemeta?.name || title || ''
+    // A raw row title can carry a trailing "(YYYY)"; the bundle title is the bare name.
+    const fallbackTitle = typeof title === 'string' ? title.replace(/\s*\(\d{4}\)\s*$/, '').trim() || title : title
+    const resolvedTitle = tmdb?.title || tmdb?.name || cinemeta?.name || fallbackTitle || ''
+    // Truthful attribution: a source counts only when it contributed at least
+    // one surviving field in the returned bundle (not overridden by TMDB).
+    const hasTextValue = (value) => typeof value === 'string' && value.trim().length > 0
+    const cinemetaContributed = !!(
+        (!hasTextValue(tmdb?.overview) && hasTextValue(cinemeta?.description))
+        || (!tmdb?.poster_path && hasTextValue(cinemeta?.poster))
+        || (!tmdb?.backdrop_path && hasTextValue(cinemeta?.background))
+        || imdbRating != null
+        || (!tmdbGenres.length && cinemetaGenres.length > 0)
+        || (!runtimeMinutes && hasTextValue(cinemeta?.runtime))
+        || (!tmdbCert && hasTextValue(cinemeta?.certification))
+        || (!tmdbCastRaw && cast.length > 0)
+        || (!tmdbNetworks.length && cinemetaNetworks.length > 0)
+        || cinemetaStudios.length > 0
+        || cinemetaUsedTrailer
+        || cinemetaDirectors.some(d => !tmdbDirectorSet.has(d))
+    )
+    const tmdbContributed = !!(
+        hasTextValue(tmdb?.overview) || tmdb?.poster_path || tmdb?.backdrop_path
+        || tmdbRating != null
+        || tmdbGenres.length > 0
+        || (tmdbCastRaw && cast.length > 0)
+        || (Array.isArray(tmdb?.credits?.crew) && tmdb.credits.crew.length > 0)
+        || (typeof tmdb?.runtime === 'number' && tmdb.runtime > 0)
+        || (Array.isArray(tmdb?.episode_run_time) && tmdb.episode_run_time.length > 0)
+        || !!tmdbCert || tmdbStudios.length > 0 || tmdbNetworks.length > 0 || tmdbHasTrailer
+    )
     return {
         type: mediaType,
         title: resolvedTitle,
@@ -379,15 +474,15 @@ export function normalizeDetailBundle({ type, cinemeta, tmdb, mdbList, title, ye
         runtimeMinutes,
         poster: tmdb?.poster_path ? `${TMDB_IMAGE_BASE}/w500${tmdb.poster_path}` : (cinemeta?.poster || null),
         backdrop: tmdb?.backdrop_path ? `${TMDB_IMAGE_BASE}/w780${tmdb.backdrop_path}` : (cinemeta?.background || null),
-        certification: tmdbCertification(tmdb) || cinemeta?.certification || null,
-        studio: [...(Array.isArray(tmdb?.production_companies) ? tmdb.production_companies.map(c => c?.name).filter(Boolean) : []), ...(Array.isArray(cinemeta?.production_companies) ? cinemeta.production_companies.map(c => (typeof c === 'string' ? c : c?.name)).filter(Boolean) : [])],
-        networks: (Array.isArray(tmdb?.networks) ? tmdb.networks.map(c => c?.name).filter(Boolean) : (Array.isArray(cinemeta?.networks) ? cinemeta.networks.filter(Boolean) : [])),
+        certification: tmdbCert || cinemeta?.certification || null,
+        studio: [...tmdbStudios, ...cinemetaStudios],
+        networks: tmdbNetworks.length ? tmdbNetworks : cinemetaNetworks,
         imdbId,
         tmdbId,
         malId: (cinemeta?.malId ?? tmdb?.mal_id ?? null),
         ratings: {
             imdb: imdbRating,
-            tmdb: typeof tmdb?.vote_average === 'number' ? tmdb.vote_average : null,
+            tmdb: tmdbRating,
             rottenTomatoes: mdbRatings.rottenTomatoes,
             metacritic: mdbRatings.metacritic,
             letterboxd: mdbRatings.letterboxd,
@@ -403,13 +498,24 @@ export function normalizeDetailBundle({ type, cinemeta, tmdb, mdbList, title, ye
             imdb: imdbId ? `https://www.imdb.com/title/${imdbId}` : null,
             tmdb: tmdbId ? `https://www.themoviedb.org/${mediaType === 'series' ? 'tv' : 'movie'}/${tmdbId}` : null,
         },
+        sources: { cinemeta: cinemetaContributed, tmdb: tmdbContributed },
     }
 }
 
 export function isUsableDetailBundle(data) {
-    // Ids alone are not content: an all-upstreams-down bundle still carries the
-    // requested id, and treating it as usable would poison the SWR cache.
-    return !!data && typeof data === 'object' && !!(data.title || data.overview || data.poster || data.backdrop)
+    // Ids and a bare title alone are not content: an all-upstreams-down bundle
+    // still carries the requested id and raw title, and treating it as usable
+    // would poison the SWR cache with a name-only stub. A valid rating counts
+    // as content, matching the client hasUsableDetailMeta check.
+    if (!data || typeof data !== 'object') return false
+    if (data.overview || data.poster || data.backdrop || (Array.isArray(data.cast) && data.cast.length > 0)) return true
+    const ratings = data.ratings && typeof data.ratings === 'object' && !Array.isArray(data.ratings) ? data.ratings : null
+    if (!ratings) return false
+    const numeric = (value) => typeof value === 'number' && Number.isFinite(value)
+        || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))
+    const positiveNumeric = (value) => numeric(value) && Number(value) > 0
+    if (numeric(ratings.imdb) || positiveNumeric(ratings.tmdb) || numeric(ratings.rottenTomatoes) || numeric(ratings.metacritic)) return true
+    return !!(ratings.letterboxd && numeric(ratings.letterboxd.score))
 }
 
 let detailFetchersOverride = null
@@ -648,6 +754,7 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
         const query = request.query || {}
         const type = normalizeDetailType(query.type || 'movie')
         const parsed = parseMetadataDetailId(query.id || query.imdbId || '')
+        const effectiveImdbId = suppliedImdbIdFromQuery(query) || parsed.imdbId
         if (!parsed.canonical) { reply.status(400); return { error: 'Missing id' } }
         const cacheKey = detailCacheKey(type, parsed)
         const forceFresh = query.fresh === '1' || query.fresh === 'true' || query.fresh === true
@@ -678,31 +785,34 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
                     return fetchJsonUpstream(url, { headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT } })
                 },
             }
-            const cinemetaPromise = parsed.imdbId && fetchers.fetchCinemeta
-                ? Promise.resolve().then(() => fetchers.fetchCinemeta(parsed.imdbId, type)).catch(() => null)
+            const cinemetaPromise = effectiveImdbId && fetchers.fetchCinemeta
+                ? Promise.resolve().then(() => fetchers.fetchCinemeta(effectiveImdbId, type)).catch(() => null)
                 : Promise.resolve(null)
-            const mdbPromise = parsed.imdbId && mdbKeyRecord && fetchers.fetchMdbList
-                ? Promise.resolve().then(() => fetchers.fetchMdbList(mdbKeyRecord, parsed.imdbId)).catch(() => null)
+            const mdbPromise = effectiveImdbId && mdbKeyRecord && fetchers.fetchMdbList
+                ? Promise.resolve().then(() => fetchers.fetchMdbList(mdbKeyRecord, effectiveImdbId)).catch(() => null)
                 : Promise.resolve(null)
             const tmdbPromise = (async () => {
                 if (!tmdbKeyRecord || !fetchers.fetchTmdbDetails) return null
                 let tmdbId = parsed.tmdbId
-                if (!tmdbId && parsed.imdbId && fetchers.findTmdb) {
+                if (effectiveImdbId && fetchers.findTmdb) {
                     try {
-                        const found = await fetchers.findTmdb(tmdbKeyRecord, parsed.imdbId)
-                        const pick = (tmdbMedia === 'tv' ? (found?.tv_results?.[0] || found?.movie_results?.[0]) : (found?.movie_results?.[0] || found?.tv_results?.[0]))
-                        if (pick?.id) tmdbId = pick.id
+                        const found = await fetchers.findTmdb(tmdbKeyRecord, effectiveImdbId)
+                        tmdbId = resolveVerifiedTmdbId(tmdbId, effectiveImdbId, found, tmdbMedia)
                     } catch { return null }
                 }
                 if (!tmdbId) return null
-                try { return await fetchers.fetchTmdbDetails(tmdbKeyRecord, tmdbId, tmdbMedia) } catch { return null }
+                try {
+                    const details = await fetchers.fetchTmdbDetails(tmdbKeyRecord, tmdbId, tmdbMedia)
+                    if (effectiveImdbId && tmdbImdbConflicts(details, effectiveImdbId)) return null
+                    return details
+                } catch { return null }
             })()
             const [cinemeta, tmdb, mdbList] = await Promise.all([cinemetaPromise, tmdbPromise, mdbPromise])
             const bundle = normalizeDetailBundle({
                 type, cinemeta, tmdb, mdbList,
                 title: typeof query.title === 'string' ? query.title : undefined,
                 year: query.year,
-                imdbIdInput: parsed.imdbId, tmdbIdInput: parsed.tmdbId,
+                imdbIdInput: effectiveImdbId, tmdbIdInput: parsed.tmdbId,
             })
             if (!isUsableDetailBundle(bundle)) throw new Error('upstream detail empty')
             return bundle
@@ -784,7 +894,7 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
         if (!parsed.canonical && !malId) { reply.status(400); return { error: 'Missing id' } }
         const cacheKey = reviewsCacheKey(type, parsed, malId)
         const forceFresh = query.fresh === '1' || query.fresh === 'true' || query.fresh === true
-        const imdbId = parsed.imdbId
+        const imdbId = suppliedImdbIdFromQuery(query) || parsed.imdbId
         const links = {
             letterboxd: imdbId ? `https://letterboxd.com/imdb/${imdbId}` : null,
             reddit: `https://www.reddit.com/search/?q=${encodeURIComponent(`${typeof query.title === 'string' ? query.title : ''}`.trim())}`,
@@ -860,14 +970,21 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
             }
             const tmdbPromise = runSource(async () => {
                 if (!tmdbKeyRecord) return 'skipped'
-                let tmdbId = parsed.tmdbId || (query.tmdbId ? Number(query.tmdbId) : null)
-                if (!tmdbId && imdbId && fetchers.findTmdb) {
+                const callerTmdbId = parsed.tmdbId || (query.tmdbId ? Number(query.tmdbId) : null)
+                let tmdbId = callerTmdbId
+                if (imdbId) {
+                    // The TMDB reviews payload carries no external IMDb id, so the
+                    // conflict check below cannot catch a mismatched caller id.
+                    // Always verify through the IMDb find in the requested bucket
+                    // and never trust an unverified caller-supplied TMDB id.
+                    if (!fetchers.findTmdb) return 'skipped'
                     const found = await fetchers.findTmdb(tmdbKeyRecord, imdbId)
-                    const pick = tmdbMedia === 'tv' ? (found?.tv_results?.[0] || found?.movie_results?.[0]) : (found?.movie_results?.[0] || found?.tv_results?.[0])
-                    if (pick?.id) tmdbId = pick.id
+                    tmdbId = resolveVerifiedTmdbId(callerTmdbId, imdbId, found, tmdbMedia)
                 }
                 if (!tmdbId) return 'skipped'
-                return fetchers.fetchTmdbReviews(tmdbKeyRecord, tmdbId, tmdbMedia)
+                const reviews = await fetchers.fetchTmdbReviews(tmdbKeyRecord, tmdbId, tmdbMedia)
+                if (imdbId && tmdbImdbConflicts(reviews, imdbId)) return 'skipped'
+                return reviews
             })
             const traktPromise = runSource(async () => {
                 if (!clientId || !imdbId) return 'skipped'
@@ -1434,7 +1551,12 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
             reply.status(401); return { error: 'Unauthorized' }
         }
 
-        const { imdbId, type, tmdbId } = request.query || {}
+        const commentsQuery = request.query || {}
+        const type = commentsQuery.type
+        const imdbId = suppliedImdbIdFromQuery(commentsQuery)
+            || (typeof commentsQuery.imdbId === 'string' && commentsQuery.imdbId.trim() ? commentsQuery.imdbId.trim() : null)
+        const idParsed = parseMetadataDetailId(typeof commentsQuery.id === 'string' ? commentsQuery.id : '')
+        const tmdbId = commentsQuery.tmdbId || (idParsed.tmdbId ? String(idParsed.tmdbId) : null)
         if (!imdbId && !tmdbId) return []
 
         let tmdbKeyRecord = null
@@ -1448,10 +1570,13 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
         const buildComments = async () => {
             const comments = []
             let failed = false
-            const targetTmdbId = tmdbId || (imdbId && !imdbId.startsWith('tt') ? imdbId : null)
+            const targetTmdbId = tmdbId || (imdbId && typeof imdbId === 'string' && !extractImdbId(imdbId) ? imdbId : null)
             let tmdbNumericId = targetTmdbId
 
-            if (!tmdbNumericId && tmdbKeyRecord && imdbId && imdbId.startsWith('tt')) {
+            if (tmdbKeyRecord && imdbId && extractImdbId(imdbId)) {
+                // Reviews payloads carry no external IMDb id to conflict-check, so
+                // a caller-supplied TMDB id beside an IMDb id must be verified
+                // through the find lookup in the requested bucket, never trusted.
                 try {
                     const findReq = buildTmdbRequest(['find', imdbId], 'external_source=imdb_id', tmdbKeyRecord.key, tmdbKeyRecord.format)
                     const findResult = await metadataCache.get(
@@ -1460,9 +1585,9 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
                         { ttl: DEFAULT_TTL_FIND_MS, ttlFromValue: findTtlFromValue }
                     )
                     const findData = findResult.value
-                    const found = (findData.movie_results && findData.movie_results[0]) || (findData.tv_results && findData.tv_results[0])
-                    if (found) tmdbNumericId = found.id
-                } catch (err) { failed = true }
+                    const findMedia = (type === 'series' || type === 'anime' || type === 'tv') ? 'tv' : 'movie'
+                    tmdbNumericId = resolveVerifiedTmdbId(tmdbNumericId, imdbId, findData, findMedia)
+                } catch (err) { failed = true; tmdbNumericId = null }
             }
 
             if (tmdbNumericId && tmdbKeyRecord) {
@@ -1475,7 +1600,9 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
                         { ttl: DEFAULT_TTL_DETAILS_MS }
                     )
                     const tmdbData = reviewsResult.value
-                    if (Array.isArray(tmdbData.results)) {
+                    if (imdbId && extractImdbId(imdbId) && tmdbImdbConflicts(tmdbData, imdbId)) {
+                        // Wrong-title payload for this IMDb id: discard instead of caching under it.
+                    } else if (Array.isArray(tmdbData.results)) {
                         for (const rv of tmdbData.results.slice(0, 20)) {
                             if (rv.content && rv.content.trim()) {
                                 let avatar = rv.author_details?.avatar_path || undefined

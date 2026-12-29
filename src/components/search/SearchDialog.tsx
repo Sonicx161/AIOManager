@@ -317,6 +317,9 @@ export function SearchDialog({ open, onOpenChange, onResultClick }: SearchDialog
                     src={result.poster}
                     itemId={result.id}
                     itemType={result.type}
+                    name={result.name}
+                    year={typeof result.year === 'string' && /^\d{4}/.test(result.year) ? Number(result.year.slice(0, 4)) : undefined}
+                    tmdbId={typeof result.tmdbId === 'number' && result.tmdbId > 0 ? result.tmdbId : undefined}
                     alt={result.name}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     loading="lazy"

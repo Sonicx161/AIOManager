@@ -29,6 +29,7 @@ interface ActivityItem {
     importedSavedState?: boolean
     timeApproximate?: boolean
     marked?: boolean
+    tmdbId?: number
 }
 const subDays = (d: Date, n: number) => new Date(d.getTime() - n * 864e5)
 const isSeriesType = (t: string) => t === 'series' || t === 'anime' || t === 'episode'
@@ -261,7 +262,7 @@ interface MetricsResult {
     dailyActivity: Record<string, number>
     sessionDepths: { label: string; count: number }[]
     weeklyRhythm: number[]
-    comebackTitles: { name: string; gap: number; poster: string }[]
+    comebackTitles: { name: string; gap: number; poster: string; itemId?: string; type?: string; year?: number; tmdbId?: number }[]
     dropOffAvg: number
     _error?: boolean
     _message?: string
@@ -470,6 +471,7 @@ export function computeMetrics(
             trending.count++
             // First event may carry no poster; a later one can fill it in without mutating stored history.
             if (!trending.item.poster?.trim() && h.poster?.trim()) trending.item = { ...trending.item, poster: h.poster }
+            if (trending.item.tmdbId === undefined && typeof h.tmdbId === 'number' && h.tmdbId > 0) trending.item = { ...trending.item, tmdbId: h.tmdbId }
         }
 
         // 6. Content Stats & Abandoned
@@ -486,6 +488,7 @@ export function computeMetrics(
         const cs = contentStats[h.itemId]
         // Same first-event trap as Trending: keep the first non-empty poster seen.
         if (!cs.item.poster?.trim() && h.poster?.trim()) cs.item = { ...cs.item, poster: h.poster }
+        if (cs.item.tmdbId === undefined && typeof h.tmdbId === 'number' && h.tmdbId > 0) cs.item = { ...cs.item, tmdbId: h.tmdbId }
         cs.count++
         const epIdentity = h.season !== undefined && h.episode !== undefined
             ? `s${h.season}:e${h.episode}`
@@ -718,10 +721,10 @@ export function computeMetrics(
         if (bucket) bucket.count++
     })
 
-    const comebackTitles: { name: string; gap: number; poster: string }[] = []
+    const comebackTitles: { name: string; gap: number; poster: string; itemId?: string; type?: string; year?: number; tmdbId?: number }[] = []
     // Only the top 5 by gap are returned, so keep them incrementally: a title
     // whose span cannot reach the current 5th is never sorted.
-    const keepComeback = (entry: { name: string; gap: number; poster: string }) => {
+    const keepComeback = (entry: { name: string; gap: number; poster: string; itemId?: string; type?: string; year?: number; tmdbId?: number }) => {
         let at = comebackTitles.length
         while (at > 0 && comebackTitles[at - 1].gap < entry.gap) at--
         if (at >= 5) return
@@ -744,7 +747,14 @@ export function computeMetrics(
         for (let i = 1; i < times.length; i++) {
             const gapDays = (times[i] - times[i - 1]) / 864e5
             if (gapDays >= 14) {
-                keepComeback({ name: cs.item.name, gap: Math.round(gapDays), poster: cs.item.poster })
+                keepComeback({
+                    name: cs.item.name,
+                    gap: Math.round(gapDays),
+                    poster: cs.item.poster,
+                    itemId: cs.item.itemId,
+                    type: cs.item.type,
+                    tmdbId: typeof cs.item.tmdbId === 'number' && cs.item.tmdbId > 0 ? cs.item.tmdbId : undefined,
+                })
                 break
             }
         }

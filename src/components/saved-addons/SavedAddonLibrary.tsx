@@ -170,7 +170,6 @@ export function SavedAddonLibrary() {
 
   const {
     savedAddons,
-    sortedAddons,
     allTags,
     filteredAddons,
     healthSummary,
@@ -849,7 +848,6 @@ export function SavedAddonLibrary() {
               <SavedAddonGrid
                 addons={filteredAddons}
                 windowLargeGrid={savedAddons.length >= 100 && selectedTag === null}
-                fullGridAddons={sortedAddons}
                 hasSearch={effectiveSearchQuery !== ''}
                 profiles={profiles}
                 selectedProfileId={selectedProfileId}

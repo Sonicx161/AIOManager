@@ -267,11 +267,11 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                 <div className="min-h-[200px]">
                     {step === 'login' && (
                         <div className="space-y-4 mt-2">
-                            <div data-theme-part="tabs-list" className="relative grid grid-cols-2 gap-0.5 rounded-xl surface-well p-0.5 border border-border/40">
+                            <div data-theme-part="tabs-list" className="relative grid grid-cols-2 gap-0.5 rounded-full surface-well p-0.5">
                                 <div
                                     aria-hidden="true"
                                     data-theme-part="tab-indicator"
-                                    className="pointer-events-none absolute top-0.5 bottom-0.5 rounded-lg bg-background shadow-sm border border-border/10 transition-[left] duration-300 ease-out"
+                                    className="surface-raised pointer-events-none absolute top-0.5 bottom-0.5 rounded-full transition-[left] duration-300 ease-out"
                                     style={{
                                         width: 'calc((100% - 0.25rem - 0.125rem) / 2)',
                                         left: mode === 'signup'
@@ -285,7 +285,7 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                                     data-state={mode === 'login' ? 'active' : 'inactive'}
                                     onClick={() => { setMode('login'); setError(null) }}
                                     className={cn(
-                                        'relative h-8 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
+                                        'relative h-8 rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
                                         mode === 'login' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                                     )}
                                 >
@@ -297,7 +297,7 @@ export function NuvioSetupDialog({ open, onOpenChange, onComplete, initialBacken
                                     data-state={mode === 'signup' ? 'active' : 'inactive'}
                                     onClick={() => { setMode('signup'); setError(null) }}
                                     className={cn(
-                                        'relative h-8 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
+                                        'relative h-8 rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
                                         mode === 'signup' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                                     )}
                                 >

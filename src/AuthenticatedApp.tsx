@@ -9,6 +9,7 @@ import { useProfileStore } from '@/store/profileStore'
 import { useFailoverStore } from '@/store/failoverStore'
 import { useSyncStore, markAccountsHydrated } from '@/store/syncStore'
 import { onAccountsHydrationReset } from '@/store/sync-store-helpers'
+import { getSessionGeneration } from '@/lib/session-sync-token'
 import { createAccountsHydration } from '@/lib/accounts-hydration'
 import { canWarmOnConnection } from '@/lib/preload-connection'
 import { useNotesStore } from '@/store/notesStore'
@@ -18,7 +19,7 @@ import { useNavigate, Routes, Route } from 'react-router-dom'
 import { useEffect, useRef, useState, useMemo, Suspense } from 'react'
 import { LazyMotion, domAnimation } from 'framer-motion'
 
-import { AppLoader, LoadingScreen } from '@/components/common/LoadingScreen'
+import { LoadingScreen } from '@/components/common/LoadingScreen'
 import { lazyChunk } from '@/lib/lazy-chunk'
 import { isAutoUpdateDue, isRemovalPending, planAutoUpdateRun } from '@/lib/auto-update'
 import { pendingUndoTargets } from '@/lib/undo-action'
@@ -62,7 +63,6 @@ function AuthenticatedAppContent() {
   const [baseReady, setBaseReady] = useState(false)
   const [accountsHydrated, setAccountsHydrated] = useState(false)
   const [extraReady, setExtraReady] = useState(false)
-  const [storageUnavailable, setStorageUnavailable] = useState(false)
   const [initError, setInitError] = useState<string | null>(null)
 
   // Accounts are the one heavy post-login store the login gate does not need:
@@ -85,25 +85,13 @@ function AuthenticatedAppContent() {
 
   const auth = useSyncStore(s => s.auth)
 
-  // Base init (UI/auth/accounts/probe) is what the login screen needs; the
+  // Base init (UI/auth/accounts) is what the login screen needs; the
   // remaining stores hydrate right behind it, off the login critical path.
   // Authenticated sessions still gate rendering on the full set, exactly
-  // like the previous single-stage init.
+  // like the previous single-stage init. The IndexedDB probe already ran in
+  // App.tsx before this chunk mounted, so it is not repeated here.
   useEffect(() => {
     const init = async () => {
-      const storageProbe = (async () => {
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const req = indexedDB.open('__aio_probe__')
-            req.onsuccess = () => { req.result.close(); indexedDB.deleteDatabase('__aio_probe__'); resolve() }
-            req.onerror = () => reject(req.error)
-            req.onblocked = () => reject(new Error('blocked'))
-          })
-        } catch {
-          setStorageUnavailable(true)
-        }
-      })()
-
       try {
         // Download the matched route's chunk (or the login screen) in parallel
         // with the remaining store hydration instead of after it. Mirrors the
@@ -131,7 +119,6 @@ function AuthenticatedAppContent() {
           await engageAccountsHydration()
         }
 
-        await storageProbe
         setBaseReady(true)
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown initialization error'
@@ -145,6 +132,9 @@ function AuthenticatedAppContent() {
 
   // Kick the deferred account hydration on first engagement with the login
   // gate, or as soon as the vault unlocks (device restore, submit).
+  // Sign-out keeps this component mounted (the vault stays unlocked while the
+  // sync session clears), so re-login must re-trigger hydration through the
+  // auth flip; without it the reset gate would strand the shell on the loader.
   useEffect(() => {
     if (!baseReady) return
     const start = () => {
@@ -155,23 +145,26 @@ function AuthenticatedAppContent() {
       })
     }
     if (!isLocked) {
-      start()
+      if (auth.isAuthenticated) start()
       return
     }
     window.addEventListener('focusin', start, { once: true })
     return () => window.removeEventListener('focusin', start)
-  }, [baseReady, isLocked, engageAccountsHydration])
+  }, [baseReady, isLocked, auth.isAuthenticated, engageAccountsHydration])
 
   // Deferred half of the old init: starts right after the base gate flips,
   // in the background on the login screen and as a render gate for
   // authenticated sessions (identical wait to before for them).
   const extraStarted = useRef(false)
+  const extraGenerationRef = useRef(0)
   // Logout wipes the stores and resets the accounts-hydration flag, but this
   // component's one-shot promise/state survive: clear them so re-login re-runs.
   useEffect(() => onAccountsHydrationReset(() => {
     accountsHydration.reset()
+    extraGenerationRef.current++
     extraStarted.current = false
     setAccountsHydrated(false)
+    setExtraReady(false)
   }), [accountsHydration])
   useEffect(() => {
     if (!baseReady || extraStarted.current) return
@@ -179,6 +172,10 @@ function AuthenticatedAppContent() {
     // so addons/profiles/notes/failover always hydrate against real accounts.
     if (!accountsHydrated) return
     extraStarted.current = true
+    const deferredGeneration = extraGenerationRef.current
+    const deferredFailoverGeneration = useFailoverStore.getState().sessionGeneration
+    const deferredStillCurrent = () => extraGenerationRef.current === deferredGeneration
+      && useFailoverStore.getState().sessionGeneration === deferredFailoverGeneration
     const init = async () => {
       try {
         // These can run in parallel after accounts are loaded
@@ -195,8 +192,14 @@ function AuthenticatedAppContent() {
             if (import.meta.env.DEV) console.error(`[Init] ${names[i]} failed:`, (f as PromiseRejectedResult).reason)
           })
         }
+        if (!deferredStillCurrent()) {
+          // A newer session owns the stores now: never publish this run.
+          extraStarted.current = false
+          return
+        }
 
         startFailoverAutomation()
+        if (!deferredStillCurrent()) { extraStarted.current = false; return }
         setExtraReady(true)
         // The deployment and watch-event chunks are first pulled by the
         // post-unlock sync (keep-in-sync, server event merge). Fetching them at
@@ -205,6 +208,7 @@ function AuthenticatedAppContent() {
         // they would compete with the login form's own chunks, so the deferred
         // slot below picks them up there instead.
         const preloadSplitChunks = () => {
+            if (!deferredStillCurrent()) return
             const syncAuth = useSyncStore.getState().auth
             const locked = useAuthStore.getState().isLocked
             if (!syncAuth.isAuthenticated || locked) return
@@ -484,26 +488,11 @@ function AuthenticatedAppContent() {
     return (
       <Routes>
         <Route path="/replay/share/:token" element={
-          <Suspense fallback={<AppLoader variant="route" />}>
+          <Suspense fallback={<LoadingScreen />}>
             <ReplaySharePage />
           </Suspense>
         } />
       </Routes>
-    )
-  }
-
-  if (storageUnavailable) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background p-6">
-        <div className="max-w-md text-center space-y-3">
-          <p className="text-lg font-semibold text-foreground">Storage Unavailable</p>
-          <p className="text-sm text-muted-foreground">
-            AIOManager requires IndexedDB to store your encrypted account data.
-            This is blocked in private/incognito mode in some browsers (e.g. Firefox).
-            Try opening the app in a regular window, or use Chrome/Edge in private mode instead.
-          </p>
-        </div>
-      </div>
     )
   }
 
@@ -515,7 +504,21 @@ function AuthenticatedAppContent() {
           <p className="text-sm text-muted-foreground">{initError}</p>
           <button
             className="px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors"
-            onClick={() => { setInitError(null); window.location.reload() }}
+            onClick={() => {
+              const retryGeneration = getSessionGeneration()
+              setInitError(null)
+              accountsHydration.reset()
+              void engageAccountsHydration().then(() => {
+                // Only the session that started this retry may flip the base
+                // gate; a newer session owns the stores by now otherwise.
+                if (getSessionGeneration() !== retryGeneration) return
+                setBaseReady(true)
+                setInitError(null)
+              }).catch((error) => {
+                if (getSessionGeneration() !== retryGeneration) return
+                setInitError(error instanceof Error ? error.message : 'Unknown initialization error')
+              })
+            }}
           >
             Retry
           </button>
@@ -539,7 +542,7 @@ function AuthenticatedAppContent() {
 
   if (!sessionReady && !isShareLink && !isKronoriumRoute && !isAdminRoute) {
     return (
-      <Suspense fallback={<AppLoader />}>
+      <Suspense fallback={<LoadingScreen />}>
         <LoginPage />
       </Suspense>
     )
@@ -547,14 +550,14 @@ function AuthenticatedAppContent() {
 
   if (isKronoriumRoute) {
     return (
-      <Suspense fallback={<AppLoader variant="route" />}>
+      <Suspense fallback={<LoadingScreen />}>
         <KronoriumShell />
       </Suspense>
     )
   }
 
   return (
-    <Suspense fallback={<AppLoader variant="route" />}>
+    <Suspense fallback={<LoadingScreen />}>
       <AuthenticatedShell
         shortcutsOpen={showShortcuts}
         onShortcutsClose={() => setShowShortcuts(false)}

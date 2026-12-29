@@ -63,6 +63,7 @@ export interface CinemetaMeta {
     director?: Array<string | CinemetaDirectorMember> | string
     crew?: CinemetaCrewMember[]
     imdbRating?: string
+    tmdbRating?: string
     released?: string
     year?: string
     trailers?: Array<{ source: string; type: string }>
@@ -79,6 +80,7 @@ export interface CinemetaMeta {
     galleryBackdrops?: string[]
     watchProviders?: Array<{ name: string; logo?: string }>
     tmdbId?: number
+    imdbId?: string
     /** Raw episode/video rows, kept for the watched-bitfield index that needs their order. */
     videos?: Array<Record<string, unknown>>
 }

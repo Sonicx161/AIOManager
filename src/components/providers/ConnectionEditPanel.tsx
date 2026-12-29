@@ -3,7 +3,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip } from '@/components/ui/tooltip'
-import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { TabsContent } from '@/components/ui/tabs'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -134,13 +133,13 @@ function ReauthCard({ title, description, methods, headerAction, footer }: {
             </div>
             {methods.length > 1 && (
                 <div data-theme-part="tabs-list" className={cn(
-                    'relative grid gap-0.5 rounded-xl surface-well p-0.5 border border-border/40',
+                    'relative grid gap-0.5 rounded-full surface-well p-0.5',
                     methods.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
                 )}>
                     <div
                         aria-hidden="true"
                         data-theme-part="tab-indicator"
-                        className="pointer-events-none absolute top-0.5 bottom-0.5 rounded-lg bg-background shadow-sm border border-border/10 transition-[left] duration-300 ease-out"
+                        className="surface-raised pointer-events-none absolute top-0.5 bottom-0.5 rounded-full transition-[left] duration-300 ease-out"
                         style={{
                             width: `calc((100% - 0.25rem - ${methods.length - 1} * 0.125rem) / ${methods.length})`,
                             left: `calc(0.125rem + ${activeIndex} * ((100% - 0.25rem - ${methods.length - 1} * 0.125rem) / ${methods.length} + 0.125rem))`,
@@ -154,7 +153,7 @@ function ReauthCard({ title, description, methods, headerAction, footer }: {
                             data-state={activeId === method.id ? 'active' : 'inactive'}
                             onClick={() => setActiveId(method.id)}
                             className={cn(
-                                'relative h-8 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
+                                'phone-target relative h-8 rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring z-10',
                                 activeId === method.id ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                             )}
                         >
@@ -1732,12 +1731,10 @@ export function ConnectionEditPanel({
 
     return (
         <div className="space-y-4">
-            <ToolbarShell className="w-fit max-w-full p-2" contentClassName="gap-2">
-                <Button variant="ghost" size="sm" className="h-11 shrink-0 gap-1.5 rounded-xl border border-border/40 bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground sm:h-8" onClick={onBack}>
-                    <ArrowLeft className="h-4 w-4" />
-                    Connections
-                </Button>
-            </ToolbarShell>
+            <Button variant="ghost" size="sm" className="surface-raised h-11 shrink-0 gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground shadow-sm hover:brightness-110 sm:h-8" onClick={onBack}>
+                <ArrowLeft className="h-4 w-4" />
+                Connections
+            </Button>
 
             <WorkspaceTabs label={`${name} workspace`} tabs={tabs} value={tab} onValueChange={setTab} header={header}>
                 <TabsContent value="overview">

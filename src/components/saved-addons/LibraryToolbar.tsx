@@ -133,7 +133,7 @@ export function LibraryToolbar({
             </span>
           )}
         </Button>
-        <div data-theme-part="tabs-list" className="hidden items-center bg-muted/50 rounded-lg p-0.5 border border-border/40 gap-0.5 shrink-0 md:flex">
+        <div data-theme-part="tabs-list" className="surface-well hidden items-center rounded-full p-0.5 gap-0.5 shrink-0 md:flex">
           <Tooltip content="Grid view" side="bottom">
             <Button
               variant="ghost"

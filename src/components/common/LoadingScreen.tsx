@@ -1,18 +1,11 @@
-import { useEffect, useState } from 'react'
 import { useTheme } from '@/contexts/ThemeContext'
 import { BrandLogo } from './BrandLogo'
 import { cn } from '@/lib/cn'
 
-const BOOT_STEPS = [
-  'Decrypting vault',
-  'Loading accounts',
-  'Checking sync status',
-  'Preparing workspace',
-]
-
 interface AppLoaderProps {
   variant?: 'boot' | 'route' | 'inline'
   label?: string
+  /** Accepted for caller compatibility; boot progress is truthful and indeterminate. */
   steps?: string[]
   className?: string
 }
@@ -20,21 +13,9 @@ interface AppLoaderProps {
 export function AppLoader({
   variant = 'route',
   label = 'Loading workspace',
-  steps = BOOT_STEPS,
   className,
 }: AppLoaderProps) {
   const { logoUrl } = useTheme()
-  const [activeStep, setActiveStep] = useState(0)
-
-  useEffect(() => {
-    if (variant !== 'boot' || steps.length <= 1) return
-
-    const interval = window.setInterval(() => {
-      setActiveStep((step) => Math.min(step + 1, steps.length - 1))
-    }, 900)
-
-    return () => window.clearInterval(interval)
-  }, [steps.length, variant])
 
   if (variant === 'inline') {
     return (
@@ -50,101 +31,57 @@ export function AppLoader({
 
   if (variant === 'route') {
     return (
-      <div data-theme-part="app-shell" className={cn('min-h-screen bg-background flex items-center justify-center p-6', className)} role="status">
-        <div data-theme-part="panel" className="flex items-center gap-3 rounded-full border border-border/60 bg-card px-4 py-2 shadow-sm">
-          <span className="h-2 w-2 rounded-full bg-primary animate-pulse" aria-hidden="true" />
-          <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        </div>
+      <div className={cn('w-full min-h-[280px] sm:min-h-[360px] py-12 flex items-center justify-center', className)} role="status">
+        <section data-theme-part="panel"
+          className="w-full max-w-md rounded-xl border border-border/60 bg-card p-6 shadow-sm text-center"
+          aria-label="Loading status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col items-center gap-3">
+            <BrandLogo logoUrl={logoUrl} className="h-11 w-11 text-foreground" />
+            <p className="text-lg font-bold tracking-tight">AIOManager</p>
+            <p className="text-sm text-muted-foreground">{label}</p>
+            <div
+              role="progressbar"
+              aria-label={label}
+              data-theme-part="progress"
+              className="relative h-1 w-full max-w-[180px] mx-auto overflow-hidden rounded-full bg-secondary"
+            >
+              <div
+                data-theme-part="progress-indicator"
+                className="boot-progress-indicator motion-reduce:animate-none absolute inset-y-0 left-0 w-1/3 rounded-full bg-primary"
+              />
+            </div>
+          </div>
+        </section>
       </div>
     )
   }
 
-  const progress = Math.round(((activeStep + 1) / Math.max(steps.length, 1)) * 100)
-
   return (
     <div data-theme-part="app-shell" className={cn('min-h-screen bg-background flex items-center justify-center p-6', className)}>
       <section data-theme-part="panel"
-        className="w-full max-w-md rounded-xl border border-border/60 bg-card p-6 shadow-sm"
+        className="w-full max-w-md rounded-xl border border-border/60 bg-card p-6 shadow-sm text-center"
         aria-label="Application startup status"
         role="status"
         aria-live="polite"
       >
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center">
-            <BrandLogo logoUrl={logoUrl} className="h-11 w-11 text-foreground" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-lg font-bold tracking-tight">AIOManager</p>
-            <p className="text-sm text-muted-foreground">{label}</p>
-          </div>
-          <div data-theme-part="badge" className="inline-flex items-center gap-2 rounded-full border border-border/40 bg-muted/40 px-3 py-1 text-xs font-semibold text-muted-foreground">
-            <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
-            Loading
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          <ol className="space-y-2" aria-atomic="true">
-            {steps.map((step, index) => {
-              const isActive = index === activeStep
-              const isComplete = index < activeStep
-
-              return (
-                <li
-                  key={step}
-                  className={cn(
-                    'flex items-center gap-3 rounded-lg border px-3 py-2',
-                    isActive
-                      ? 'border-primary/20 bg-primary/10'
-                      : isComplete
-                        ? 'border-success/20 bg-success/10'
-                        : 'border-border/40 bg-muted/20'
-                  )}
-                >
-                  <span data-theme-part="badge"
-                    className={cn(
-                      'flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold',
-                      isActive
-                        ? 'bg-primary text-primary-foreground'
-                        : isComplete
-                          ? 'bg-success text-success-foreground'
-                          : 'bg-muted text-muted-foreground'
-                    )}
-                  >
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 flex-1 text-sm font-medium text-foreground">{step}</span>
-                  <span
-                    className={cn(
-                      'text-xs font-medium',
-                      isActive ? 'text-primary' : isComplete ? 'text-success' : 'text-muted-foreground'
-                    )}
-                  >
-                    {isActive ? 'Active' : isComplete ? 'Done' : 'Queued'}
-                  </span>
-                </li>
-              )
-            })}
-          </ol>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Workspace readiness</span>
-              <span className="font-mono text-xs text-muted-foreground">{progress}%</span>
-            </div>
-            <div data-theme-part="progress"
-              className="h-2 overflow-hidden rounded-full bg-muted/40"
-              role="progressbar"
-              aria-valuenow={progress}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Workspace readiness"
-            >
-              <div data-theme-part="progress-indicator"
-                className="h-full rounded-full bg-primary transition-[width] duration-500 ease-out"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
+        <div className="flex flex-col items-center gap-3">
+          <BrandLogo logoUrl={logoUrl} className="h-11 w-11 text-foreground" />
+          <p className="text-lg font-bold tracking-tight">AIOManager</p>
+          <p className="text-sm text-muted-foreground">{label}</p>
+          {/* Pure CSS rail: AppLoader boots before LazyMotion mounts, so a
+              Framer Motion bar would sit blank on cold load. */}
+          <div
+            role="progressbar"
+            aria-label={label}
+            data-theme-part="progress"
+            className="relative h-1 w-full max-w-[180px] mx-auto overflow-hidden rounded-full bg-secondary"
+          >
+            <div
+              data-theme-part="progress-indicator"
+              className="boot-progress-indicator motion-reduce:animate-none absolute inset-y-0 left-0 w-1/3 rounded-full bg-primary"
+            />
           </div>
         </div>
       </section>

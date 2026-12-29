@@ -2,6 +2,23 @@
 import type { CinemetaDetailResult, CinemetaMeta } from './cinemeta-cache.ts'
 import { waitFor } from './abortable-wait.ts'
 
+// Same trailing-year split as activity-artwork.splitTitleAndYear, inlined so
+// this module keeps its existing dependency surface (server test harnesses
+// load it stripped with only the abortable-wait rewrite).
+function splitTitleAndYear(rawName: string, explicitYear?: number): { title: string; year?: number } {
+    const raw = typeof rawName === 'string' ? rawName.trim() : ''
+    const validYear = (value?: number): number | undefined =>
+        typeof value === 'number' && Number.isInteger(value) && value >= 1888 && value <= 2100 ? value : undefined
+    const explicit = validYear(explicitYear)
+    const match = /\s*\((\d{4})\)\s*$/.exec(raw)
+    if (match) {
+        const parsed = validYear(Number.parseInt(match[1], 10))
+        const stripped = raw.slice(0, match.index).trim()
+        if (parsed !== undefined && stripped) return { title: stripped, year: explicit ?? parsed }
+    }
+    return explicit !== undefined ? { title: raw, year: explicit } : { title: raw }
+}
+
 /** Total retry budget for an interactive detail lookup before basic info shows. */
 export const DETAIL_METADATA_RETRY_MAX_WAIT_MS = 45_000
 /** Short wait before an interactive detail modal retries a transient failure. */
@@ -30,11 +47,69 @@ const hasValue = (value: unknown): boolean => {
     return true
 }
 
-/** Real detail content, not an empty object or a reviews-only shell. */
-export function hasUsableDetailMeta(meta: Partial<CinemetaMeta> | null | undefined): boolean {
+/**
+ * Substantive detail content beyond a bare name/id stub: a name-only Cinemeta
+ * answer carries no description, poster, background, cast or rating, so it
+ * neither renders as detail nor short-circuits the TMDB paths.
+ */
+export function hasSubstantiveDetailMeta(meta: Partial<CinemetaMeta> | null | undefined): boolean {
     if (!meta) return false
-    if (hasText(meta.name) || hasText(meta.description) || hasText(meta.poster) || hasText(meta.background)) return true
+    if (hasText(meta.description) || hasText(meta.poster) || hasText(meta.background) || hasText(meta.imdbRating) || hasText(meta.tmdbRating)) return true
     return Array.isArray(meta.cast) && meta.cast.length > 0
+}
+
+/** Real detail content, not an empty object, a reviews-only shell, or a bare name-only stub. */
+export function hasUsableDetailMeta(meta: Partial<CinemetaMeta> | null | undefined): boolean {
+    return hasSubstantiveDetailMeta(meta)
+}
+
+export interface DetailMetaSources {
+    cinemeta: boolean
+    tmdb: boolean
+}
+
+/**
+ * Truthful DATA FROM labels: Cinemeta is claimed only when a Cinemeta answer
+ * actually contributed substantive detail; TMDB is claimed when a TMDB answer
+ * was applied (or its rich fields are present in the merged meta).
+ */
+export function detailDataSourceLabels(input: {
+    sources: DetailMetaSources
+    meta?: Partial<CinemetaMeta> | null
+    hasTraktOrLetterboxd?: boolean
+}): string[] {
+    const labels: string[] = []
+    if (input.sources.cinemeta && hasSubstantiveDetailMeta(input.meta)) labels.push('Cinemeta')
+    const meta = input.meta
+    const tmdbRich = !!(meta?.videoList?.length || meta?.relatedList?.length || meta?.reviewsList?.length || meta?.crew?.length || meta?.watchProviders?.length || meta?.galleryBackdrops?.length)
+    if ((input.sources.tmdb && hasSubstantiveDetailMeta(meta)) || tmdbRich) labels.push('TMDB')
+    if (input.hasTraktOrLetterboxd) labels.push('MDBList')
+    return labels
+}
+
+function normalizedSources(value: unknown): DetailMetaSources | null {
+    if (!value || typeof value !== 'object') return null
+    const record = value as { cinemeta?: unknown; tmdb?: unknown }
+    if (typeof record.cinemeta !== 'boolean' && typeof record.tmdb !== 'boolean') return null
+    return { cinemeta: record.cinemeta === true, tmdb: record.tmdb === true }
+}
+
+/**
+ * Sources for a cached entry. Explicit stored sources win; a server bundle
+ * carrying its own sources is next. Legacy entries without sources fall back
+ * only to TMDB-exclusive rich fields, never to a tmdbId alone: a Cinemeta
+ * answer can carry a moviedb id without TMDB contributing anything.
+ */
+export function cachedDetailMetaSources(input: {
+    sources?: DetailMetaSources | null
+    bundle?: { sources?: DetailMetaSources | null } | null
+    meta?: Partial<CinemetaMeta> | null
+} | null | undefined): DetailMetaSources {
+    const explicit = normalizedSources(input?.sources) ?? normalizedSources(input?.bundle?.sources)
+    if (explicit) return explicit
+    const meta = input?.meta
+    const tmdbRich = !!(meta?.videoList?.length || meta?.relatedList?.length || meta?.reviewsList?.length || meta?.crew?.length || meta?.watchProviders?.length || meta?.galleryBackdrops?.length)
+    return { cinemeta: false, tmdb: tmdbRich }
 }
 
 type DetailMeta = Partial<CinemetaMeta>
@@ -108,16 +183,25 @@ export function pickCinemetaSearchMatch<T extends CinemetaSearchCandidate>(
     year?: number,
 ): T | undefined {
     if (!Array.isArray(metas) || !name) return undefined
-    const wanted = normalizeTitle(name)
+    const split = splitTitleAndYear(name, year)
+    const wanted = normalizeTitle(split.title)
+    const wantedYear = split.year
     if (!wanted) return undefined
     const matches = metas.filter(meta => meta
         && meta.type === searchType
         && typeof meta.name === 'string'
         && normalizeTitle(meta.name) === wanted)
     const unique = [...new Map(matches.map(meta => [String(meta.id), meta])).values()]
-    if (unique.length === 1) return unique[0]
-    if (unique.length > 1 && typeof year === 'number' && Number.isInteger(year) && year >= 1000 && year <= 9999) {
-        const byYear = [...new Map(unique.filter(meta => startsWithYear(meta, year)).map(meta => [String(meta.id), meta])).values()]
+    if (unique.length === 1) {
+        // A known year must agree even for a sole result: "Acapulco (2021)"
+        // must never match a different-year show just because it is alone.
+        if (typeof wantedYear === 'number' && Number.isInteger(wantedYear) && wantedYear >= 1000 && wantedYear <= 9999) {
+            return startsWithYear(unique[0], wantedYear) ? unique[0] : undefined
+        }
+        return unique[0]
+    }
+    if (unique.length > 1 && typeof wantedYear === 'number' && Number.isInteger(wantedYear) && wantedYear >= 1000 && wantedYear <= 9999) {
+        const byYear = [...new Map(unique.filter(meta => startsWithYear(meta, wantedYear)).map(meta => [String(meta.id), meta])).values()]
         if (byYear.length === 1) return byYear[0]
     }
     return undefined

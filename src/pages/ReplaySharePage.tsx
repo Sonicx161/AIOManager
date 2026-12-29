@@ -12,6 +12,7 @@ import { ReplayInsights } from '@/components/replay/ReplayInsights'
 import { ReplayShareCard } from '@/components/replay/ReplayShareCard'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { decodeReplayShare, shareTokenFromLocation, stripShareIdParam, type DecodedReplayShare } from '@/lib/replay-share-codec'
+import { LoadingScreen } from '@/components/common/LoadingScreen'
 
 const sections = [
     { id: 'hero', label: 'Overview' },
@@ -93,9 +94,7 @@ function ReplayShareContent() {
     })
 
     if (decoded === 'loading') {
-        return (
-            <div style={{ minHeight: '100dvh', background: '#08080f' }} />
-        )
+        return <LoadingScreen />
     }
 
     if (!decoded || decoded === 'error') {

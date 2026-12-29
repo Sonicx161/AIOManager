@@ -590,7 +590,7 @@ interface SyncState {
     addLogEntry: (data: Omit<SyncHistoryEntry, 'id' | 'timestamp'>) => void
     register: (password: string, name?: string) => Promise<void>
     login: (id: string, password: string, isSilent?: boolean, bypassGuard?: boolean, deviceUnlock?: { syncKey: CryptoKey }, context?: PullContext) => Promise<void>
-    logout: () => void
+    logout: () => Promise<void>
     syncToRemote: (isAuto?: boolean, isDebounced?: boolean, fullSync?: boolean | ReviewSave, forcePush?: boolean,
         fastRetained?: FastRetainedPush, noteEdit?: AccountNoteEdit) => Promise<boolean>
     syncFromRemote: (isSilent?: boolean, context?: { kind: 'notification' }) => Promise<void>
@@ -858,6 +858,11 @@ export const useSyncStore = create<SyncState>()(
                 deviceUnlock?: { syncKey: CryptoKey },
                 context?: PullContext,
             ) {
+                // Serialize against a still-running sign-out cleanup: the departing
+                // workspace cleanup must finish before this login switches queues.
+                if (syncRuntime.pendingLogout) {
+                    try { await syncRuntime.pendingLogout } catch { /* cleanup errors must not block sign-in */ }
+                }
                 invalidatePendingSessionCacheClears()
                 const recovery = context?.kind === 'recovery' ? context : undefined
                 if (recovery) recovery.ownership.assert()
@@ -2048,12 +2053,35 @@ export const useSyncStore = create<SyncState>()(
             },
 
             logout: async () => {
+                // Chain overlapping logouts onto the in-flight cleanup: never
+                // overwrite an unfinished pendingLogout, and never start a
+                // second cleanup (it would re-capture whatever workspace a
+                // fast re-login has since selected and wipe the new session).
+                if (syncRuntime.pendingLogout) {
+                    try { await syncRuntime.pendingLogout } catch { /* cleanup errors must not stick */ }
+                    return
+                }
+                // Bound to the departing workspace and session generation: a
+                // fast re-login awaits this promise, and every async cleanup
+                // step re-verifies both before acting.
+                const departingWorkspace = getActiveWorkspaceId()
+                let departingGen = getSessionGeneration()
+                const logoutAccountId = get().auth.id
+                let resolvePendingLogout: () => void = () => {}
+                const pendingLogoutPromise = new Promise<void>(resolve => { resolvePendingLogout = resolve })
+                syncRuntime.pendingLogout = pendingLogoutPromise
+                syncRuntime.pendingLogoutWorkspace = departingWorkspace
+                syncRuntime.pendingLogoutAccountId = logoutAccountId
+                const logoutStillDeparting = () =>
+                    getActiveWorkspaceId() === departingWorkspace && getSessionGeneration() === departingGen
+                try {
                 if (get().auth.isAuthenticated && get().isInitialSyncCompleted) {
                     // An in-flight push IS pushing the latest state; wiping while it runs
                     // races the serializer against the store reset. Wait it out first.
                     const syncDeadline = Date.now() + 20000
                     while (get().isSyncing && Date.now() < syncDeadline) {
                         await new Promise(r => setTimeout(r, 200))
+                        if (!logoutStillDeparting()) return
                     }
                     let pushOk: boolean | undefined
                     try {
@@ -2062,6 +2090,7 @@ export const useSyncStore = create<SyncState>()(
                             new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 20000))
                         ])
                     } catch {}
+                    if (!logoutStillDeparting()) return
                     if (pushOk === false || pushOk === undefined) {
                         toast({
                             variant: 'destructive',
@@ -2092,8 +2121,12 @@ export const useSyncStore = create<SyncState>()(
                 syncRuntime.syncDebounceFirstAt = null
                 if (syncRuntime.onlineHandler) { window.removeEventListener('online', syncRuntime.onlineHandler); syncRuntime.onlineHandler = null }
                 if (syncRuntime.syncBC) { syncRuntime.syncBC.close(); syncRuntime.syncBC = null }
+                if (!logoutStillDeparting()) return
                 endSessionAuthKey()
                 clearSyncCredentialCaches()
+                // Our own invalidation above bumps the generation; rebase the
+                // fence so only a later bump (a newer session) aborts cleanup.
+                departingGen = getSessionGeneration()
                 clearSessionCachesOnLogout()
                 import('@/lib/device-session').then(({ deactivateDeviceAuth }) => deactivateDeviceAuth()).catch(() => {})
                 clearServerAddonReviews()
@@ -2122,16 +2155,31 @@ export const useSyncStore = create<SyncState>()(
                 syncRuntime.lastSyncedAccountCount = null
                 clearRepublishState()
 
-                const { useWatchEventStore } = await import('@/store/watchEventStore')
-                await useWatchEventStore.getState().reset()
-                await wipeAllData()
-                await resetAllStores({ includeSync: false })
-                // Reset note metadata alongside disk state so future imports can restore it.
-                await import('@/store/notesStore').then(({ useNotesStore }) => useNotesStore.getState().resetLocal())
+                if (logoutStillDeparting()) {
+                    const { useWatchEventStore } = await import('@/store/watchEventStore')
+                    if (!logoutStillDeparting()) return
+                    await useWatchEventStore.getState().reset()
+                    if (!logoutStillDeparting()) return
+                    await wipeAllData()
+                    if (!logoutStillDeparting()) return
+                    await resetAllStores({ includeSync: false })
+                    if (!logoutStillDeparting()) return
+                    // Reset note metadata alongside disk state so future imports can restore it.
+                    await import('@/store/notesStore').then(({ useNotesStore }) => useNotesStore.getState().resetLocal())
+                    if (!logoutStillDeparting()) return
 
-                setActiveWorkspace(ANON_WORKSPACE_ID)
+                    setActiveWorkspace(ANON_WORKSPACE_ID)
 
-                toast({ title: "Logged Out", description: "See you next time." })
+                    toast({ title: "Logged Out", description: "See you next time." })
+                }
+                } finally {
+                    if (syncRuntime.pendingLogout === pendingLogoutPromise) {
+                        syncRuntime.pendingLogout = null
+                        syncRuntime.pendingLogoutWorkspace = null
+                        syncRuntime.pendingLogoutAccountId = null
+                    }
+                    resolvePendingLogout()
+                }
             },
 
             syncToRemote: async (isAuto: boolean = false, isDebounced: boolean = false, fullSync: boolean | ReviewSave = false,

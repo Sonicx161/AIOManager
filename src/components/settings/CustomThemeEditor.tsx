@@ -577,7 +577,7 @@ export function CustomThemeEditor({ editingTheme, onClose }: CustomThemeEditorPr
                             ))}
                         </SelectContent>
                     </Select>
-                    <div data-theme-part="tabs-list" className="flex gap-1 rounded-xl border border-border/40 bg-card p-1 shadow-sm ml-auto shrink-0">
+                    <div data-theme-part="tabs-list" className="surface-well flex gap-0.5 rounded-full p-0.5 ml-auto shrink-0">
                         {([
                             { id: 'edit',   label: 'Edit'   },
                             { id: 'import', label: 'JSON' },
@@ -589,10 +589,10 @@ export function CustomThemeEditor({ editingTheme, onClose }: CustomThemeEditorPr
                                 data-state={activeTab === id ? 'active' : 'inactive'}
                                 onClick={() => setActiveTab(id)}
                                 className={cn(
-                                    "relative inline-flex items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium transition-[transform,opacity,box-shadow] whitespace-nowrap",
+                                    "relative inline-flex items-center justify-center rounded-full px-3 py-1 text-xs font-medium transition-[transform,opacity,box-shadow] whitespace-nowrap",
                                     activeTab === id
-                                        ? 'border-border/40 bg-background text-foreground shadow-sm'
-                                        : 'border-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground'
+                                        ? 'surface-raised text-foreground'
+                                        : 'text-muted-foreground hover:text-foreground'
                                 )}
                             >
                                 {label}

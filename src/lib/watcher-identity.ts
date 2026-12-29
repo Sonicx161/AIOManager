@@ -16,9 +16,201 @@ export interface WatcherItemIdentity {
     itemId: string
     name?: string | null
     type?: string | null
+    poster?: string | null
+    tmdbId?: number | null
+}
+
+/** Canonical identity fields borrowed from sibling rows of the same show. */
+export interface CanonicalItemIdentity {
+    /** Unique IMDb id for the title group, when exactly one exists. */
+    itemId?: string
+    /** First non-empty poster among the item's own rows, then canonical siblings. */
+    poster?: string
+    /** TMDB id from the item's own rows or its canonical sibling. */
+    tmdbId?: number
 }
 
 const seriesLike = (t?: string | null) => t === 'series' || t === 'anime' || t === 'episode'
+
+export type MediaKind = 'movie' | 'series'
+
+/** The media kind a row type belongs to; unknown types default to movie. */
+export function mediaKind(type?: string | null): MediaKind {
+    return seriesLike(type) ? 'series' : 'movie'
+}
+
+/** A canonical target row; worker-shaped items carry `id` alongside `itemId`. */
+export interface CanonicalTargetItem {
+    itemId?: string | null
+    id?: string | null
+    name?: string | null
+    type?: string | null
+    poster?: string | null
+    tmdbId?: number | null
+}
+
+/**
+ * Canonical map key for a row: `(mediaKind(type), itemId)`. A movie and a
+ * series sharing a raw numeric/platform id therefore never share a slot, so
+ * neither can inherit the other's artwork, IMDb id, or TMDB id.
+ */
+export function canonicalItemKey(item: { itemId?: string | null; id?: string | null; type?: string | null }): string | null {
+    const raw = item.itemId || item.id
+    return raw ? `${mediaKind(item.type)}:${raw}` : null
+}
+
+/** Alias kept aligned with the watcherIdentityKeys naming. */
+export const watcherItemKey = canonicalItemKey
+
+const titleGroupKey = (item: CanonicalTargetItem): string | null => {
+    // Episode rows carry episode titles, never series identity.
+    if (item.type === 'episode') return null
+    const title = normalizeWatcherTitle(item.name)
+    if (!title || !item.type) return null
+    return `${seriesLike(item.type) ? 's' : 'm'}:${title}`
+}
+
+/**
+ * Cross-source canonical identities keyed by `(mediaKind(type), itemId)`: a
+ * platform-scoped row (no tt id, no poster) borrows the unique IMDb sibling's
+ * id, poster and TMDB id for the same normalized (type class, title). Title
+ * groups naming more than one IMDb id stay ambiguous and borrow nothing
+ * cross-source. A title-only fallback is rejected outright when the target
+ * already carries a positive TMDB id (or an embedded IMDb id) that conflicts
+ * with the candidate sibling's.
+ *
+ * Only `targets` get slots, collected in a single pass over `items`, so
+ * callers rendering a handful of visible cards never pay a full double scan.
+ */
+export function canonicalItemIdentitiesForTargets(
+    items: readonly WatcherItemIdentity[],
+    targets: readonly CanonicalTargetItem[],
+): Map<string, CanonicalItemIdentity> {
+    const byKey = new Map<string, CanonicalItemIdentity>()
+    const targetKeys = new Set<string>()
+    const targetGroups = new Set<string>()
+    const targetTtKeys = new Set<string>()
+    const infos: Array<{ item: CanonicalTargetItem; key: string; slot: CanonicalItemIdentity }> = []
+    for (const item of targets) {
+        const key = canonicalItemKey(item)
+        if (!key) continue
+        const slot = byKey.get(key) || {}
+        byKey.set(key, slot)
+        targetKeys.add(key)
+        infos.push({ item, key, slot })
+        const group = titleGroupKey(item)
+        if (group) targetGroups.add(group)
+        const tt = ttIdOf(item.itemId || item.id)
+        if (tt) targetTtKeys.add(`${mediaKind(item.type)}:${tt}`)
+    }
+    const ttByTitle = new Map<string, Set<string>>()
+    const tmdbByTitle = new Map<string, Set<number>>()
+    const firstPosterByTt = new Map<string, string>()
+    const firstTmdbByTt = new Map<string, number>()
+    const firstPosterByTmdb = new Map<string, string>()
+    const firstUnidentifiedPosterByTitle = new Map<string, string>()
+    for (const item of items) {
+        if (!item.itemId) continue
+        const kind = mediaKind(item.type)
+        const key = `${kind}:${item.itemId}`
+        const group = titleGroupKey(item)
+        const tt = ttIdOf(item.itemId)
+        const kindTt = tt ? `${kind}:${tt}` : null
+        const poster = typeof item.poster === 'string' && item.poster.trim() ? item.poster : undefined
+        const tmdbId = typeof item.tmdbId === 'number' && item.tmdbId > 0 ? item.tmdbId : undefined
+        const kindTmdb = tmdbId !== undefined ? `${kind}:${tmdbId}` : null
+        if (targetKeys.has(key)) {
+            const slot = byKey.get(key)!
+            if (slot.tmdbId === undefined && tmdbId !== undefined) slot.tmdbId = tmdbId
+            if (slot.poster === undefined && poster && (slot.tmdbId === undefined || tmdbId === undefined || slot.tmdbId === tmdbId)) {
+                slot.poster = poster
+            }
+        }
+        if (group && targetGroups.has(group)) {
+            if (tt && kindTt) {
+                const ids = ttByTitle.get(group) || new Set<string>()
+                ids.add(tt)
+                ttByTitle.set(group, ids)
+                if (poster && !firstPosterByTt.has(kindTt)) firstPosterByTt.set(kindTt, poster)
+                if (tmdbId !== undefined && !firstTmdbByTt.has(kindTt)) firstTmdbByTt.set(kindTt, tmdbId)
+            }
+            if (tmdbId !== undefined && kindTmdb) {
+                const tmdbs = tmdbByTitle.get(group) || new Set<number>()
+                tmdbs.add(tmdbId)
+                tmdbByTitle.set(group, tmdbs)
+                if (poster && !firstPosterByTmdb.has(kindTmdb)) firstPosterByTmdb.set(kindTmdb, poster)
+            }
+            if (!tt && tmdbId === undefined && poster && !firstUnidentifiedPosterByTitle.has(group)) {
+                firstUnidentifiedPosterByTitle.set(group, poster)
+            }
+        } else if (kindTt && targetTtKeys.has(kindTt)) {
+            if (poster && !firstPosterByTt.has(kindTt)) firstPosterByTt.set(kindTt, poster)
+            if (tmdbId !== undefined && !firstTmdbByTt.has(kindTt)) firstTmdbByTt.set(kindTt, tmdbId)
+        }
+    }
+    for (const { item, slot } of infos) {
+        const raw = item.itemId || item.id!
+        const kind = mediaKind(item.type)
+        const tt = ttIdOf(raw)
+        if (tt) {
+            slot.itemId = slot.itemId || (raw.match(/tt\d+/i)?.[0].toLowerCase() ?? raw)
+            const kindTt = `${kind}:${tt}`
+            if (slot.poster === undefined) slot.poster = firstPosterByTt.get(kindTt)
+            if (slot.tmdbId === undefined) slot.tmdbId = firstTmdbByTt.get(kindTt)
+            continue
+        }
+        const group = titleGroupKey(item)
+        if (!group) continue
+        const ownTmdb = typeof item.tmdbId === 'number' && item.tmdbId > 0 ? item.tmdbId : slot.tmdbId
+        const embeddedTt = raw.match(/tt\d+/i)?.[0].toLowerCase()
+        const ids = ttByTitle.get(group)
+        const tmdbIds = tmdbByTitle.get(group)
+        let candidateImdb: string | undefined
+        let candidateTmdb: number | undefined
+        let candidatePoster: string | undefined
+        if (ids && ids.size === 1) {
+            const [only] = ids
+            const kindTt = `${kind}:${only}`
+            const siblingTmdb = firstTmdbByTt.get(kindTt)
+            if (embeddedTt && embeddedTt !== only) continue
+            if (ownTmdb !== undefined && siblingTmdb !== undefined && ownTmdb !== siblingTmdb) continue
+            if (ownTmdb !== undefined && siblingTmdb === undefined && tmdbIds && tmdbIds.size > 1) continue
+            candidateImdb = only
+            candidateTmdb = siblingTmdb ?? (tmdbIds?.size === 1 ? [...tmdbIds][0] : undefined)
+            if (ownTmdb !== undefined && candidateTmdb !== undefined && ownTmdb !== candidateTmdb) continue
+            // Keep candidate artwork paired strictly with the matched identity.
+            candidatePoster = firstPosterByTt.get(kindTt)
+                ?? (candidateTmdb !== undefined ? firstPosterByTmdb.get(`${kind}:${candidateTmdb}`) : undefined)
+                ?? (!tmdbIds?.size ? firstUnidentifiedPosterByTitle.get(group) : undefined)
+        } else if (!ids?.size) {
+            if (ownTmdb !== undefined) {
+                candidateTmdb = ownTmdb
+                candidatePoster = firstPosterByTmdb.get(`${kind}:${ownTmdb}`)
+            } else if (tmdbIds && tmdbIds.size === 1) {
+                const [onlyTmdb] = tmdbIds
+                candidateTmdb = onlyTmdb
+                candidatePoster = firstPosterByTmdb.get(`${kind}:${onlyTmdb}`)
+            } else if (!tmdbIds?.size) {
+                candidatePoster = firstUnidentifiedPosterByTitle.get(group)
+            } else {
+                continue
+            }
+        } else {
+            continue
+        }
+        if (candidateImdb) slot.itemId = candidateImdb
+        if (slot.tmdbId === undefined) slot.tmdbId = candidateTmdb
+        if (slot.poster === undefined) slot.poster = candidatePoster
+    }
+    return byKey
+}
+
+/** Canonical identities for every item, keyed by `(mediaKind(type), itemId)`. */
+export function canonicalItemIdentities(
+    items: readonly WatcherItemIdentity[],
+): Map<string, CanonicalItemIdentity> {
+    return canonicalItemIdentitiesForTargets(items, items)
+}
 
 const normalizedTitleCache = new Map<string, string>()
 

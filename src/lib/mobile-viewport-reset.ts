@@ -10,9 +10,11 @@
  * the header into the Dynamic Island.
  *
  * This helper resets ONLY the outer window/document scroll back to 0 once
- * no text input is focused. It never touches `#main-content.scrollTop`
- * (the app's real scroller) and never fires while a text input is focused,
- * so typing with the keyboard open is unaffected.
+ * the keyboard dismisses. It never touches `#main-content.scrollTop` (the
+ * app's real scroller). While the keyboard is open on a phone it instead
+ * flags the shrunk visual viewport (`data-keyboard-open` / `--aioman-vvh`)
+ * and holds the outer document at (0, 0), so iOS cannot pan the header
+ * behind the status bar; the focused input scrolls inside the app shell.
  */
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -53,12 +55,14 @@ export interface MobileViewportResetEnv {
     scrollX: number
     scrollY: number
     innerHeight: number
+    innerWidth?: number
     scrollTo: (x: number, y: number) => void
     matchMedia: (query: string) => { matches: boolean }
     addEventListener: (type: string, listener: () => void, options?: unknown) => void
     removeEventListener: (type: string, listener: () => void) => void
     visualViewport: {
       height: number
+      offsetTop?: number
       addEventListener: (type: string, listener: () => void) => void
       removeEventListener: (type: string, listener: () => void) => void
     } | null
@@ -67,7 +71,14 @@ export interface MobileViewportResetEnv {
   }
   doc: {
     activeElement: Element | null
-    documentElement: { scrollTop: number }
+    documentElement: {
+      scrollTop: number
+      dataset?: Record<string, string | undefined>
+      style?: {
+        setProperty: (key: string, value: string) => void
+        removeProperty: (key: string) => void
+      }
+    }
     body: { scrollTop: number } | null
     addEventListener: (type: string, listener: () => void) => void
     removeEventListener: (type: string, listener: () => void) => void
@@ -110,10 +121,11 @@ export function resetDocumentScroll(env?: MobileViewportResetEnv): void {
 }
 
 /**
- * Attach the focusout / visualViewport / window-scroll listeners that pull
- * the outer window back to (0, 0) after the iOS keyboard dismisses.
- * Returns a cleanup function that removes every listener and cancels any
- * pending timers / animation frame.
+ * Attach the focusin / focusout / visualViewport / window-scroll listeners
+ * that pull the outer window back to (0, 0) after the iOS keyboard dismisses
+ * and flag the shrunk keyboard-open viewport (--aioman-vvh) while it is up.
+ * Returns a cleanup function that removes every listener, cancels any
+ * pending timers / animation frame, and clears the keyboard-open state.
  */
 export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => void {
   const e = env ?? defaultEnv()
@@ -130,8 +142,95 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
     timers = []
   }
 
+  const clearKeyboardState = () => {
+    const root = doc.documentElement
+    if (root.dataset) delete root.dataset.keyboardOpen
+    root.style?.removeProperty('--aioman-vvh')
+  }
+
+  // Baseline is captured before any shrink: standalone PWA shrinks
+  // win.innerHeight together with vv.height on keyboard open, so comparing
+  // vv.height against win.innerHeight would miss it entirely.
+  let baselineWidth = win.innerWidth
+  let baselineHeight = Math.max(win.innerHeight, win.visualViewport?.height ?? 0)
+
+  const refreshBaseline = () => {
+    const currentWidth = win.innerWidth
+    if (currentWidth !== undefined && baselineWidth !== undefined && currentWidth !== baselineWidth) {
+      baselineWidth = currentWidth
+      baselineHeight = Math.max(win.innerHeight, win.visualViewport?.height ?? 0)
+      return
+    }
+    if (currentWidth !== undefined) baselineWidth = currentWidth
+    if (!isTextInputElement(doc.activeElement)) {
+      const vv = win.visualViewport
+      // Stable unfocused resizes re-baseline in both directions: keeping the
+      // old taller height after a shrink (844 -> 520) would falsely flag the
+      // keyboard open on the next focus. The 40px tolerance still ignores the
+      // ~34px post-keyboard WebKit lag when vv.height trails win.innerHeight.
+      if (!vv || Math.abs(win.innerHeight - vv.height) <= 40) {
+        baselineHeight = Math.max(win.innerHeight, vv?.height ?? 0)
+      } else {
+        baselineHeight = Math.max(baselineHeight, win.innerHeight, vv.height)
+      }
+    }
+  }
+
+  const scheduleScrollResetViaRaf = () => {
+    if (!win.requestAnimationFrame) return
+    if (rafId !== null && win.cancelAnimationFrame) win.cancelAnimationFrame(rafId)
+    rafId = win.requestAnimationFrame(() => {
+      rafId = null
+      resetDocumentScroll(e)
+    })
+  }
+
+  // Keyboard-open is a phone-only, text-input-focused, substantially shrunk
+  // visual viewport (or a panned offsetTop). The 120px threshold ignores
+  // the ~34px iOS safe-area shrink that lingers after a keyboard cycle.
+  // While open, index.css pins the shell to --aioman-vvh and hides the tab
+  // bar, and the outer document is held at (0, 0) so iOS cannot pan the
+  // header/editor up behind the status bar; the focused input scrolls
+  // inside #main-content instead.
+  const syncKeyboardState = (): boolean => {
+    refreshBaseline()
+    const vv = win.visualViewport
+    const heightShrunk = !!vv && vv.height > 0 && vv.height < baselineHeight - 120
+    const keyboardOpen =
+      win.matchMedia('(max-width: 767px)').matches &&
+      isTextInputElement(doc.activeElement) &&
+      !!vv &&
+      (heightShrunk || (vv.offsetTop ?? 0) > 40)
+    if (keyboardOpen && vv) {
+      const root = doc.documentElement
+      if (root.dataset) root.dataset.keyboardOpen = 'true'
+      if (heightShrunk) {
+        root.style?.setProperty('--aioman-vvh', `${Math.round(vv.height)}px`)
+      } else {
+        root.style?.removeProperty('--aioman-vvh')
+      }
+      const needsRaf = win.scrollY > 0 || (vv.offsetTop ?? 0) > 0
+      resetDocumentScroll(e)
+      if (needsRaf) scheduleScrollResetViaRaf()
+      return true
+    }
+    clearKeyboardState()
+    return false
+  }
+
   const resetIfNoTextFocus = () => {
-    if (!isTextInputElement(doc.activeElement)) resetDocumentScroll(e)
+    if (!syncKeyboardState() && !isTextInputElement(doc.activeElement)) resetDocumentScroll(e)
+  }
+
+  const onFocusIn = () => {
+    syncKeyboardState()
+    // focusin fires before the iOS keyboard finishes animating open
+    // (~250ms), and visualViewport.resize may lag, so always re-check.
+    clearTimers()
+    timers = [
+      schedule(syncKeyboardState, 100),
+      schedule(syncKeyboardState, 300),
+    ]
   }
 
   const onFocusOut = () => {
@@ -143,28 +242,40 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
   }
 
   const onViewportResize = () => {
+    if (syncKeyboardState()) return
     const vv = win.visualViewport
-    const nearFullHeight = vv ? vv.height >= win.innerHeight - 40 : false
+    const nearFullHeight = vv ? vv.height >= baselineHeight - 40 : false
     if (nearFullHeight || !isTextInputElement(doc.activeElement)) {
       resetDocumentScroll(e)
       if (win.requestAnimationFrame) {
         if (rafId !== null && win.cancelAnimationFrame) win.cancelAnimationFrame(rafId)
         rafId = win.requestAnimationFrame(() => {
           rafId = null
+          if (syncKeyboardState()) return
           const vvNow = win.visualViewport
-          const fullNow = vvNow ? vvNow.height >= win.innerHeight - 40 : false
+          const fullNow = vvNow ? vvNow.height >= baselineHeight - 40 : false
           if (fullNow || !isTextInputElement(doc.activeElement)) resetDocumentScroll(e)
         })
       }
     }
   }
 
-  const onWindowScroll = () => {
+  const onVisualViewportScroll = () => {
+    // While the keyboard is open, iOS pans via visualViewport scroll; hold
+    // the outer document at (0, 0) so the header stays put.
+    if (syncKeyboardState()) return
     if (!isTextInputElement(doc.activeElement)) resetDocumentScroll(e)
   }
 
+  const onWindowScroll = () => {
+    if (syncKeyboardState()) return
+    if (!isTextInputElement(doc.activeElement)) resetDocumentScroll(e)
+  }
+
+  doc.addEventListener('focusin', onFocusIn)
   doc.addEventListener('focusout', onFocusOut)
   win.visualViewport?.addEventListener('resize', onViewportResize)
+  win.visualViewport?.addEventListener('scroll', onVisualViewportScroll)
   win.addEventListener('scroll', onWindowScroll, { passive: true })
 
   return () => {
@@ -173,8 +284,11 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
       win.cancelAnimationFrame(rafId)
       rafId = null
     }
+    doc.removeEventListener('focusin', onFocusIn)
     doc.removeEventListener('focusout', onFocusOut)
     win.visualViewport?.removeEventListener('resize', onViewportResize)
+    win.visualViewport?.removeEventListener('scroll', onVisualViewportScroll)
     win.removeEventListener('scroll', onWindowScroll)
+    clearKeyboardState()
   }
 }

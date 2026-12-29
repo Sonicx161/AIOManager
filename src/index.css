@@ -227,6 +227,21 @@
       }
     }
 
+    /* While the iOS keyboard is open the visual viewport shrinks; pin the
+       shell to that shrunken height (set as --aioman-vvh by
+       mobile-viewport-reset) so iOS does not pan the header/editor up
+       behind the status bar, and hide the tab bar instead of leaving it
+       floating on top of the keyboard. On close the flag clears and the
+       100lvh rules above snap back. */
+    html[data-mobile-shell="true"][data-keyboard-open="true"],
+    html[data-mobile-shell="true"][data-keyboard-open="true"] body,
+    html[data-mobile-shell="true"][data-keyboard-open="true"] [data-theme-part="app-shell"] {
+      height: var(--aioman-vvh, 100dvh) !important;
+    }
+    html[data-mobile-shell="true"][data-keyboard-open="true"] [data-theme-part="mobile-nav"] {
+      display: none !important;
+    }
+
     html[data-mobile-shell="true"] [data-theme-part="app-header"],
     html[data-mobile-shell="true"] [data-theme-part="mobile-status"],
     html[data-mobile-shell="true"] [data-theme-part="mobile-nav"] {
@@ -684,6 +699,28 @@ html.theme-light {
 
   .animate-shimmer-bg {
     animation: shimmer-bg 4s linear infinite;
+  }
+
+  @keyframes boot-progress-slide {
+    0% {
+      transform: translateX(-110%);
+    }
+
+    100% {
+      transform: translateX(310%);
+    }
+  }
+
+  .boot-progress-indicator {
+    animation: boot-progress-slide 1.4s ease-in-out infinite;
+    animation-delay: -0.45s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .boot-progress-indicator {
+      animation: none;
+      transform: translateX(100%);
+    }
   }
 
   @keyframes pulse-dot {

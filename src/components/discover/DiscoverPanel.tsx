@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AlertCircle, ArrowLeft, Clock, Flame, Heart, Loader2, RefreshCw, Search, Sparkles } from 'lucide-react'
-import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { TabsTrigger } from '@/components/ui/tabs'
 import { WorkspaceTabs } from '@/components/ui/workspace-tabs'
 import { useToast } from '@/hooks/use-toast'
@@ -775,12 +774,10 @@ export function DiscoverPanel({ replayKey = 0 }: { replayKey?: number }) {
       {gridMode && (
         <>
           {forceGrid && !isFiltering && (
-            <ToolbarShell className="w-fit max-w-full p-2" contentClassName="gap-2">
-              <Button variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 rounded-xl border border-border/40 bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground" onClick={backToStore}>
-                <ArrowLeft className="h-4 w-4" />
-                Back to Discover
-              </Button>
-            </ToolbarShell>
+            <Button variant="ghost" size="sm" className="surface-raised h-11 shrink-0 gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground shadow-sm hover:brightness-110 sm:h-8" onClick={backToStore}>
+              <ArrowLeft className="h-4 w-4" />
+              Back to Discover
+            </Button>
           )}
 
           {error && (

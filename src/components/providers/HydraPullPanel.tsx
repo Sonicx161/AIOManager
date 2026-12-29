@@ -4,7 +4,6 @@ import { ArrowLeft, BookOpen, Key, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { TabsContent } from '@/components/ui/tabs'
-import { ToolbarShell } from '@/components/ui/toolbar-shell'
 import { useSyncStore } from '@/store/syncStore'
 import { useUIStore } from '@/store/uiStore'
 import { maskUrlLevel } from '@/lib/utils'
@@ -105,12 +104,10 @@ export function HydraPullPanel({ subscriber, addonCount, onBack, onRemove, onOpe
 
     return (
         <div className="space-y-4">
-            <ToolbarShell className="w-fit max-w-full p-2" contentClassName="gap-2">
-                <Button variant="ghost" size="sm" className="h-11 shrink-0 gap-1.5 rounded-xl border border-border/40 bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground sm:h-8" onClick={onBack}>
-                    <ArrowLeft className="h-4 w-4" />
-                    Connections
-                </Button>
-            </ToolbarShell>
+            <Button variant="ghost" size="sm" className="surface-raised h-11 shrink-0 gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground shadow-sm hover:brightness-110 sm:h-8" onClick={onBack}>
+                <ArrowLeft className="h-4 w-4" />
+                Connections
+            </Button>
             <WorkspaceTabs label={`${subscriber.name} workspace`} tabs={tabs} value={tab} onValueChange={setTab} header={header}>
                 <TabsContent value="overview">
                     <div className="grid gap-4 lg:grid-cols-2">

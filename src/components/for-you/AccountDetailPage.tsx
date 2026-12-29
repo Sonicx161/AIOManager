@@ -283,12 +283,10 @@ export function AccountDetailPage({ accountId, onBack }: AccountDetailPageProps)
     if (!account) {
         return (
             <div className="space-y-6 overflow-x-hidden">
-                <ToolbarShell>
-                    <Button variant="ghost" size="sm" onClick={onBack} className="gap-1.5">
-                        <ArrowLeft className="h-4 w-4" />
-                        Back
-                    </Button>
-            </ToolbarShell>
+                <Button variant="ghost" size="sm" className="surface-raised h-11 shrink-0 gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground shadow-sm hover:brightness-110 sm:h-8" onClick={onBack}>
+                    <ArrowLeft className="h-4 w-4" />
+                    Back
+                </Button>
 
                 <EmptyState
                     variant="warning"

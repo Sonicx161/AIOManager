@@ -7,7 +7,8 @@
 // can execute it directly.
 
 import type { ActivityItem } from '../types/activity.ts'
-import { isImdbId, metahubPosterUrl } from './activity-artwork.ts'
+import { isImdbId, metahubPosterUrl, splitTitleAndYear } from './activity-artwork.ts'
+import { pickCinemetaSearchMatch } from './activity-detail-metadata.ts'
 import { parseKitsuId } from './kitsu-meta.ts'
 import { normalizeWatcherTitle, watcherIdentityKeys } from './watcher-identity.ts'
 // Same shape as the inline regex kept in useWatchHistory.ts / ActivityPage.tsx:
@@ -120,6 +121,8 @@ interface TitleSearchCandidate {
     type: string
     name: string
     poster?: string
+    year?: string | number
+    releaseInfo?: string
 }
 
 /**
@@ -135,19 +138,18 @@ export function createTitleMetadataSearch(
     const inflight = new Map<string, Promise<ResolvedMetadata | null>>()
     return async (name, type) => {
         const mediaType = type === 'series' || type === 'anime' ? 'series' : 'movie'
-        const normalized = normalizeWatcherTitle(name)
-        const key = `${mediaType}:${normalized}`
+        const split = splitTitleAndYear(name)
+        const normalized = normalizeWatcherTitle(split.title)
+        const key = `${mediaType}:${normalized}:${split.year ?? ''}`
         const cached = cache.get(key)
         if (cached && Date.now() - cached.at < ttlMs) return cached.value
         const existing = inflight.get(key)
         if (existing) return existing
         const request = (async () => {
             try {
-                const results = await search(name, mediaType)
-                const matches = results.filter(candidate => candidate.type === mediaType && normalizeWatcherTitle(candidate.name) === normalized)
-                const ids = new Set(matches.map(candidate => candidate.id).filter(Boolean))
-                if (ids.size !== 1) return null
-                const match = matches[0]
+                const results = await search(split.title, mediaType)
+                const match = pickCinemetaSearchMatch(results, name, mediaType, split.year)
+                if (!match?.id) return null
                 // Metahub by IMDb id is the canonical, proxied, key-free source; the catalog poster is a third-party host.
                 const poster = isImdbId(match?.id) ? metahubPosterUrl(match.id) : match?.poster
                 return match?.name ? { name: match.name, poster } : null

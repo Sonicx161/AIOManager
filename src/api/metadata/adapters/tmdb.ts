@@ -990,6 +990,15 @@ export interface SearchResult {
     voteAverage?: number
 }
 
+/** First 4-digit year from a Cinemeta year (number or string) or releaseInfo range ("2021-2025" variants). */
+export function extractCinemetaSearchYear(meta: Record<string, unknown>): string | undefined {
+    const firstYear = (value: unknown): string | undefined => {
+        if (typeof value !== 'string' && typeof value !== 'number') return undefined
+        return String(value).match(/\d{4}/)?.[0]
+    }
+    return firstYear(meta.year) ?? firstYear(meta.releaseInfo)
+}
+
 export async function searchCinemeta(query: string, signal?: AbortSignal, mediaType?: 'movie' | 'series'): Promise<SearchResult[]> {
     if (!query.trim() || signal?.aborted) return []
     const q = encodeURIComponent(query.trim())
@@ -1001,7 +1010,7 @@ export async function searchCinemeta(query: string, signal?: AbortSignal, mediaT
             tmdbId: 0,
             type: m.type as 'movie' | 'series',
             name: String(m.name ?? 'Unknown'),
-            year: typeof m.year === 'string' ? m.year : undefined,
+            year: extractCinemetaSearchYear(m),
             poster: typeof m.poster === 'string' && m.poster.trim() ? m.poster : undefined,
             overview: typeof m.description === 'string' ? m.description : undefined,
             voteAverage: typeof m.imdbRating === 'string' ? parseFloat(m.imdbRating) : undefined,
