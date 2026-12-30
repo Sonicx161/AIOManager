@@ -67,6 +67,8 @@ src/**/*.test.ts
 !src/lib/sync/last-error-recovery.test.ts
 !src/store/account/accountAddonOps-last-error.test.ts
 !src/store/account/accountSync-last-error.test.ts
+!src/store/account/profileQuickAdd-sign-ins.test.ts
+!src/api/nuvio-password-auth.test.ts
 
 # Temporary files
 *.tmp

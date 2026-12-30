@@ -1,4 +1,6 @@
 import { readApiErrorMessage } from '@/api/error-message'
+import { NuvioUnreachableError, signInWithPassword, signUpWithPassword } from '@/api/nuvio-password-auth'
+import type { NuvioPasswordCredentials, NuvioTokens } from '@/api/nuvio-password-auth'
 import { resilientFetch } from '@/lib/api-resilience'
 import { useSyncStore, getSyncApiPath } from '@/store/syncStore'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
@@ -184,22 +186,62 @@ async function throwProvidersError(res: Response, fence?: ProviderRequestFence):
     throw await providerErrorFor(res, fence)
 }
 
+interface NuvioSignInResult<T> {
+    tokens: T
+    profiles: Array<{ id: string; name: string }>
+}
+
+interface NuvioSignInFields {
+    email: string
+    password: string
+    publishableKey?: string
+    baseUrl?: string
+}
+
+async function postNuvioCredentials<T>(route: 'auth' | 'signup', fields: NuvioSignInFields, timeout: number): Promise<NuvioSignInResult<T>> {
+    const base = getSyncApiPath(useSyncStore.getState().serverUrl)
+    const fence = captureProviderFence(base)
+    const res = await resilientFetch(`${base}/providers/nuvio/${route}`, {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify(fields),
+        timeout,
+        // Every attempt spends Nuvio's sign-in limit, a 429 included.
+        retries: 0,
+    })
+    if (!res.ok) await throwProvidersError(res, fence)
+    return res.json()
+}
+
+// The server route is only for a self-hosted Nuvio this browser cannot reach.
+async function nuvioPasswordRequest<T extends NuvioTokens | null>(
+    send: (fetchFn: typeof fetch, credentials: NuvioPasswordCredentials) => Promise<T>,
+    route: 'auth' | 'signup',
+    fields: NuvioSignInFields,
+    serverTimeout: number,
+): Promise<NuvioSignInResult<T>> {
+    const { createNuvioDriver, DEFAULT_BASE_URL, DEFAULT_PUBLISHABLE_KEY } = await import('@/lib/drivers/nuvio')
+    const { email, password, baseUrl, publishableKey } = fields
+    let tokens: T
+    try {
+        tokens = await send(fetch, { email, password, baseUrl: baseUrl || DEFAULT_BASE_URL, publishableKey: publishableKey || DEFAULT_PUBLISHABLE_KEY })
+    } catch (err) {
+        if (err instanceof NuvioUnreachableError) return postNuvioCredentials<T>(route, fields, serverTimeout)
+        throw err
+    }
+    const profiles = tokens
+        ? await createNuvioDriver({ baseUrl, publishableKey }).pullProfiles(tokens.accessToken).catch(() => [])
+        : []
+    return { tokens, profiles: profiles as Array<{ id: string; name: string }> }
+}
+
 export async function nuvioAuth(
     email: string,
     password: string,
     publishableKey?: string,
     baseUrl?: string,
-): Promise<{ tokens: { accessToken: string; refreshToken: string; expiresAt: number }; profiles: Array<{ id: string; name: string }> }> {
-    const base = getSyncApiPath(useSyncStore.getState().serverUrl)
-    const fence = captureProviderFence(base)
-    const res = await resilientFetch(`${base}/providers/nuvio/auth`, {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({ email, password, publishableKey, baseUrl }),
-        timeout: 15000,
-    })
-    if (!res.ok) await throwProvidersError(res, fence)
-    return res.json()
+): Promise<NuvioSignInResult<NuvioTokens>> {
+    return nuvioPasswordRequest(signInWithPassword, 'auth', { email, password, publishableKey, baseUrl }, 15000)
 }
 
 export async function nuvioSignup(
@@ -207,17 +249,8 @@ export async function nuvioSignup(
     password: string,
     publishableKey?: string,
     baseUrl?: string,
-): Promise<{ tokens: { accessToken: string; refreshToken: string; expiresAt: number }; profiles: Array<{ id: string; name: string }> }> {
-    const base = getSyncApiPath(useSyncStore.getState().serverUrl)
-    const fence = captureProviderFence(base)
-    const res = await resilientFetch(`${base}/providers/nuvio/signup`, {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({ email, password, publishableKey, baseUrl }),
-        timeout: 20000,
-    })
-    if (!res.ok) await throwProvidersError(res, fence)
-    return res.json()
+): Promise<NuvioSignInResult<NuvioTokens | null>> {
+    return nuvioPasswordRequest(signUpWithPassword, 'signup', { email, password, publishableKey, baseUrl }, 20000)
 }
 
 let canonicalCache: { owner: string; canonical: Record<string, CanonicalEntry>; serverStremioCredentialedAccounts: string[] | null; serverCredentialedPlatforms: Record<string, string[]> | null; etag: string | null } | null = null

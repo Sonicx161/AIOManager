@@ -96,8 +96,9 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
             const nuvioConnections = (source?.connections || []).filter(c => c.platform === 'nuvio')
             const connection = sourceConnectionId ? nuvioConnections.find(c => c.id === sourceConnectionId) : nuvioConnections[0]
             if (!source || !connection) throw new Error('Could not find the Nuvio login for this account.')
+            let checked: Awaited<ReturnType<typeof nuvioAuth>>
             try {
-                await nuvioAuth(effectiveEmail, password, connection.credentials?.publishableKey || undefined, connection.credentials?.baseUrl || undefined)
+                checked = await nuvioAuth(effectiveEmail, password, connection.credentials?.publishableKey || undefined, connection.credentials?.baseUrl || undefined)
             } catch (err) {
                 const status = (err as { status?: number }).status
                 throw status === 400 || status === 401 || status === 403 ? new Error(BAD_NUVIO_PASSWORD) : err
@@ -107,7 +108,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                 effectiveEmail,
                 password,
                 batch,
-                { sourceConnectionId },
+                { sourceConnectionId, checkedTokens: checked.tokens },
             )
             if (phase === 'done') {
                 setFailed(prev => prev.filter(f => !batch.some(b =>
