@@ -17,6 +17,7 @@ import { initializeDatabase } from './database/setup.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { createSyncWatchSections } from './lib/sync-watch-sections.js'
 import { registerProxyRoutes } from './routes/proxy.js'
+import { registerVaultDebridHealthRoutes } from './routes/vault-debrid-health.js'
 import { registerAutopilotSafety } from './routes/autopilot-safety.js'
 import { registerAutopilotRoutes } from './routes/autopilot.js'
 import { createAutopilotEngine } from './autopilot/engine.js'
@@ -335,6 +336,7 @@ const autopilotEngine = createAutopilotEngine(fastify, reconciler, { workerLock:
 const activityEngine = createActivityEngine(fastify)
 await registerAdminRoutes(fastify, { autopilotEngine, activityEngine, reconciler })
 registerProxyRoutes(fastify, { checkAddonHealthInternal: autopilotEngine.checkAddonHealthInternal, checkAddonHealthDetailedInternal: autopilotEngine.checkAddonHealthDetailedInternal })
+registerVaultDebridHealthRoutes(fastify)
 
 const start = async () => {
     try {

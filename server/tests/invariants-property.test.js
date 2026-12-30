@@ -698,8 +698,8 @@ test('property: accounts-off backup filter strips deletedWatchEvents and credent
         if (!selected.has('library')) assert.ok(!('addons' in data), `case ${i} addons leaked`)
         if (!selected.has('notes')) assert.ok(!('notes' in data), `case ${i} notes leaked`)
     }
-    // The real buildExportData path: accounts off never builds the watch slice
-    // or the portable sidecar; accounts on carries both, then the filter strips.
+    // The real buildExportData path: each section builds only its own slice;
+    // deselected watch history never builds, and history-only never pulls accounts.
     globalThis.__fakeAccountStore = {
         getState: () => ({
             accounts: [], deletedAccounts: {}, restoredAccounts: {}, changelog: [],
@@ -718,8 +718,17 @@ test('property: accounts-off backup filter strips deletedWatchEvents and credent
             assert.ok(!(k in off), `buildExportData accounts-off leaked ${k}`)
         }
         const on = await buildExportData(false, false, undefined, [], new Set(['accounts']))
-        assert.ok('watchEvents' in on && 'deletedWatchEvents' in on, 'buildExportData accounts-on carries watch slice')
-        assert.deepEqual(on.deletedWatchEvents, { k: 1000 })
+        for (const k of ['deletedWatchEvents', 'watchEvents', 'watchSnapshot']) {
+            assert.ok(!(k in on), `buildExportData accounts-only leaked ${k}`)
+        }
+        const both = await buildExportData(false, false, undefined, [], new Set(['accounts', 'watchHistory']))
+        assert.ok('watchEvents' in both && 'deletedWatchEvents' in both && 'watchSnapshot' in both, 'buildExportData accounts+watchHistory carries watch slice')
+        assert.deepEqual(both.deletedWatchEvents, { k: 1000 })
+        const watchOnly = await buildExportData(false, false, undefined, [], new Set(['watchHistory']))
+        assert.ok('watchEvents' in watchOnly && 'deletedWatchEvents' in watchOnly && 'watchSnapshot' in watchOnly, 'buildExportData watchHistory-only carries watch slice')
+        for (const k of ['accounts', 'portableConnectionCredentials', 'portableSecrets', 'apiKeys']) {
+            assert.ok(!(k in watchOnly), `buildExportData watchHistory-only leaked ${k}`)
+        }
         applySectionFilter(on, new Set(['library']))
         for (const k of ['deletedWatchEvents', 'portableConnectionCredentials', 'accounts', 'watchEvents']) {
             assert.ok(!(k in on), `filter after buildExportData leaked ${k}`)

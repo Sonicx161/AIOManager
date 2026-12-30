@@ -1,12 +1,12 @@
 // Pure helpers for the vault entry sheet. They run directly in node:test.
 
 interface ExpirySource {
-    status?: 'none' | 'active' | 'expired' | 'error'
+    status?: 'none' | 'active' | 'expired' | 'invalid' | 'error'
     daysRemaining?: number | null
     expiresAt?: string | null
 }
 
-export type ExpiryState = 'active' | 'expiring' | 'expired' | 'error'
+export type ExpiryState = 'active' | 'expiring' | 'expired' | 'invalid' | 'error'
 
 interface ExpiryInfo {
     state: ExpiryState
@@ -44,6 +44,7 @@ export function resolveExpiry(health: ExpirySource | undefined, customExpiry: st
 // Row copy for an ExpiryInfo; the formatter keeps locale choice with the caller.
 export function expiryLabel(info: ExpiryInfo, formatDate: (iso: string) => string): string {
     if (info.state === 'expired') return 'Expired'
+    if (info.state === 'invalid') return 'Invalid key'
     if (info.state === 'error') return 'Check failed'
     if (!info.date) return 'Active'
     return `Active until ${formatDate(info.date)}`

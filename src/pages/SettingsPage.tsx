@@ -5,6 +5,7 @@ import { m, AnimatePresence } from 'framer-motion'
 import { cn } from '@/lib/utils'
 import { isSyncioExport, parseSyncioExport } from '@/lib/syncio-import'
 import { readAccountImport } from '@/lib/account-membership'
+import { diffWatchHistoryImport, type WatchHistoryImportDiff } from '@/lib/event-tombstones'
 import { useTheme, type Theme } from '@/contexts/ThemeContext'
 import { useAccountStore } from '@/store/accountStore'
 import { useAddonStore } from '@/store/addonStore'
@@ -80,6 +81,7 @@ type ImportPreview = {
         changelog: number
         settings: number
         watchEvents: number
+        watchHistory?: WatchHistoryImportDiff
     }
     warnings: string[]
     errors: string[]
@@ -160,6 +162,7 @@ const formatFileSize = (size: number) => {
 
 const BACKUP_SECTIONS = [
     { key: 'accounts', label: 'Accounts & Connections', description: 'Stremio/Nuvio accounts, auth keys, addon configs' },
+    { key: 'watchHistory', label: 'Watch History', description: 'Local watch events, snapshot and deletions' },
     { key: 'library', label: 'Saved Addons', description: 'Library snapshots, profiles, tags' },
     { key: 'vault', label: 'Vault Keys', description: 'Debrid service credentials' },
     { key: 'failover', label: 'Autopilot Rules', description: 'Failover rules and webhook config' },
@@ -179,14 +182,14 @@ function BackupSectionRow({ section, isSelected, onToggle }: {
             data-theme-part="button"
             aria-pressed={isSelected}
             onClick={onToggle}
-            className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition-colors ${isSelected ? 'border-primary/30 bg-primary/8' : 'border-border/30 bg-muted/20 opacity-60'}`}
+            className={`flex w-full min-w-0 items-start gap-2 rounded-xl border p-2.5 text-left transition-colors ${isSelected ? 'border-primary/30 bg-primary/8' : 'border-border/30 bg-muted/20 opacity-60'}`}
         >
             <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
                 {isSelected && <CheckCircle2 className="h-3 w-3" />}
             </div>
-            <div className="min-w-0">
-                <p className="text-xs font-medium text-foreground">{section.label}</p>
-                <p className="text-xs text-muted-foreground line-clamp-1">{section.description}</p>
+            <div className="min-w-0 flex-1">
+                <p className="break-words text-xs font-medium text-foreground">{section.label}</p>
+                <p className="line-clamp-1 break-words text-xs text-muted-foreground">{section.description}</p>
             </div>
         </button>
     )
@@ -439,8 +442,8 @@ export function SettingsPage() {
     const [importAccountMode, setImportAccountMode] = useState<'merge' | 'restore'>('merge')
     const fileInputRef = useRef<HTMLInputElement>(null)
     const [showExportDialog, setShowExportDialog] = useState(false)
-    const [exportSections, setExportSections] = useState<Set<string>>(new Set(['accounts', 'library', 'vault', 'failover', 'settings', 'notes']))
-    const [importSections, setImportSections] = useState<Set<string>>(new Set(['accounts', 'library', 'vault', 'failover', 'settings', 'notes']))
+    const [exportSections, setExportSections] = useState<Set<string>>(new Set(['accounts', 'watchHistory', 'library', 'vault', 'failover', 'settings', 'notes']))
+    const [importSections, setImportSections] = useState<Set<string>>(new Set(['accounts', 'watchHistory', 'library', 'vault', 'failover', 'settings', 'notes']))
 
     const toggleExportSection = (key: string) => {
         setExportSections(prev => {
@@ -466,7 +469,7 @@ export function SettingsPage() {
         }
     }
 
-    const buildImportPreview = (data: Record<string, unknown>, file: File): ImportPreview => {
+    const buildImportPreview = (data: Record<string, unknown>, file: File, watchDiff?: WatchHistoryImportDiff): ImportPreview => {
         const errors: string[] = []
         const warnings: string[] = []
         const incomingAccounts = getPreviewAccounts(data)
@@ -481,7 +484,13 @@ export function SettingsPage() {
         const settings = data?.settings && typeof data.settings === 'object'
             ? Object.keys(data.settings).length
             : 0
-        const watchEvents = asArray(data?.watchEvents).length
+        const watchEvents = Array.isArray(data?.watchEvents) ? data.watchEvents.length : 0
+        const deletedWatchEvents = data?.deletedWatchEvents && typeof data.deletedWatchEvents === 'object' && !Array.isArray(data.deletedWatchEvents)
+            ? Object.keys(data.deletedWatchEvents).length
+            : 0
+        const hasWatchSnapshot = data?.watchSnapshot && typeof data.watchSnapshot === 'object' && !Array.isArray(data.watchSnapshot)
+            ? 1
+            : 0
         const matchingAccounts = incomingAccounts.filter((incoming) =>
             accounts.some(a => {
                 const inc = incoming as Record<string, unknown>
@@ -508,7 +517,9 @@ export function SettingsPage() {
             (typeof vaultKeys === 'number' ? vaultKeys : 0) +
             changelog +
             settings +
-            watchEvents
+            watchEvents +
+            deletedWatchEvents +
+            hasWatchSnapshot
 
         if (recognizedTotal === 0 && data.accounts === undefined) {
             errors.push('No recognizable AIOManager data was found in this JSON file.')
@@ -528,6 +539,9 @@ export function SettingsPage() {
         if (!data?.version) {
             warnings.push('This backup has no version marker; the importer will use compatibility recovery where possible.')
         }
+        if (watchDiff && watchDiff.invalidIdEvents > 0) {
+            warnings.push(`${watchDiff.invalidIdEvents} watch event${watchDiff.invalidIdEvents !== 1 ? 's have' : ' has'} no valid id and may not import as expected.`)
+        }
 
         return {
             hasAccounts: data.accounts !== undefined,
@@ -546,6 +560,7 @@ export function SettingsPage() {
                 changelog,
                 settings,
                 watchEvents,
+                watchHistory: watchDiff,
             },
             warnings,
             errors,
@@ -553,7 +568,7 @@ export function SettingsPage() {
     }
 
     const handleExport = () => {
-        setExportSections(new Set(['accounts', 'library', 'vault', 'failover', 'settings', 'notes']))
+        setExportSections(new Set(['accounts', 'watchHistory', 'library', 'vault', 'failover', 'settings', 'notes']))
         setShowExportDialog(true)
     }
 
@@ -649,14 +664,23 @@ export function SettingsPage() {
                 }
             }
 
-            const preview = buildImportPreview(data, file)
+            let watchDiff: WatchHistoryImportDiff | undefined
+            try {
+                const { useWatchEventStore } = await import('@/store/watchEventStore')
+                const watchState = useWatchEventStore.getState()
+                watchDiff = diffWatchHistoryImport(
+                    { events: watchState.events, deletedEventKeys: watchState.deletedEventKeys },
+                    data.watchEvents, data.deletedWatchEvents, data.watchSnapshot,
+                )
+            } catch { watchDiff = undefined }
+            const preview = buildImportPreview(data, file, watchDiff)
             if (preview.errors.length > 0) {
                 toast({ variant: 'destructive', title: 'Import Blocked', description: preview.errors[0] })
                 return
             }
             setPendingImport({ data, preview })
             setImportAccountMode('merge')
-            setImportSections(new Set(['accounts', 'library', 'vault', 'failover', 'settings', 'notes']))
+            setImportSections(new Set(['accounts', 'watchHistory', 'library', 'vault', 'failover', 'settings', 'notes']))
         } catch (error) {
             if (import.meta.env.DEV) console.error('Import preview failed:', error)
             toast({ variant: 'destructive', title: 'Import Failed', description: error instanceof Error ? error.message : 'Failed to read import file' })
@@ -1090,7 +1114,7 @@ export function SettingsPage() {
                     if (!open && !importing) setPendingImport(null)
                 }}
             >
-                <AlertDialogContent className="max-h-[88vh] overflow-y-auto max-w-lg">
+                <AlertDialogContent className="max-h-[88vh] w-[95vw] overflow-x-hidden overflow-y-auto sm:w-full sm:max-w-xl [&>*]:min-w-0">
                     <AlertDialogHeader>
                         <AlertDialogTitle className="flex items-center gap-2">
                             <FileJson className="h-5 w-5 text-primary" />
@@ -1101,9 +1125,9 @@ export function SettingsPage() {
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     {pendingImport && (
-                        <div className="space-y-4 px-6 pb-5">
-                            <div data-theme-part="panel" className="rounded-2xl border border-border/40 bg-muted/20 p-3 text-sm">
-                                <div className="flex items-start justify-between gap-3">
+                        <div className="w-full min-w-0 max-w-full space-y-4 overflow-x-hidden px-4 pb-5 sm:px-6">
+                            <div data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/40 bg-muted/20 p-3 text-sm">
+                                <div className="flex min-w-0 items-start justify-between gap-3">
                                     <div className="min-w-0">
                                         <p className="truncate font-medium text-foreground">{pendingImport.preview.fileName}</p>
                                         <p className="text-xs text-muted-foreground">
@@ -1116,7 +1140,7 @@ export function SettingsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                            <div className="grid min-w-0 grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                                 {[
                                     ['Accounts', pendingImport.preview.counts.accounts],
                                     ['Saved Addons', pendingImport.preview.counts.savedAddons],
@@ -1125,33 +1149,38 @@ export function SettingsPage() {
                                     ['Vault Keys', pendingImport.preview.counts.vaultKeys],
                                     ['Settings', pendingImport.preview.counts.settings],
                                 ].map(([label, count]) => (
-                                    <div key={label} data-theme-part="panel" className="rounded-xl border border-border/35 bg-background/60 p-3">
+                                    <div key={label} data-theme-part="panel" className="min-w-0 overflow-hidden rounded-xl border border-border/35 bg-background/60 p-3">
                                         <p className="text-base font-semibold tabular-nums text-foreground">{count}</p>
-                                        <p className="text-muted-foreground">{label}</p>
+                                        <p className="break-words text-muted-foreground">{label}</p>
                                     </div>
                                 ))}
                             </div>
 
-                            <div data-theme-part="panel" className="rounded-2xl border border-border/35 bg-background/50 p-3 text-xs tabular-nums text-muted-foreground">
+                            <div data-theme-part="panel" className="min-w-0 max-w-full break-words rounded-2xl border border-border/35 bg-background/50 p-3 text-xs tabular-nums text-muted-foreground [&_p]:break-words">
                                 <p>
                                     {pendingImport.preview.counts.matchingAccounts} account{pendingImport.preview.counts.matchingAccounts !== 1 ? 's' : ''} appear to match existing local accounts by ID or email.
                                 </p>
                                 {(pendingImport.preview.counts.accountStates > 0 || pendingImport.preview.counts.changelog > 0 || pendingImport.preview.counts.watchEvents > 0) && (
                                     <p className="mt-1">
-                                        Also includes {pendingImport.preview.counts.accountStates} account state record{pendingImport.preview.counts.accountStates !== 1 ? 's' : ''}, {pendingImport.preview.counts.changelog} changelog entr{pendingImport.preview.counts.changelog !== 1 ? 'ies' : 'y'}, and {pendingImport.preview.counts.watchEvents} watch event{pendingImport.preview.counts.watchEvents !== 1 ? 's' : ''}.
+                                        Also includes {pendingImport.preview.counts.accountStates} account state record{pendingImport.preview.counts.accountStates !== 1 ? 's' : ''}, {pendingImport.preview.counts.changelog} changelog entr{pendingImport.preview.counts.changelog !== 1 ? 'ies' : 'y'}{pendingImport.preview.counts.watchHistory ? '' : `, and ${pendingImport.preview.counts.watchEvents} watch event${pendingImport.preview.counts.watchEvents !== 1 ? 's' : ''}`}.
+                                    </p>
+                                )}
+                                {pendingImport.preview.counts.watchHistory && (pendingImport.preview.counts.watchHistory.newEvents + pendingImport.preview.counts.watchHistory.backfillMerges + pendingImport.preview.counts.watchHistory.alreadyPresent + pendingImport.preview.counts.watchHistory.invalidIdEvents + pendingImport.preview.counts.watchHistory.newTombstoneStamps > 0 || pendingImport.preview.counts.watchHistory.snapshotWillReplace) && (
+                                    <p className="mt-1">
+                                        Watch history: {pendingImport.preview.counts.watchHistory.newEvents} new watch event{pendingImport.preview.counts.watchHistory.newEvents !== 1 ? 's' : ''}, {pendingImport.preview.counts.watchHistory.backfillMerges} existing backfill events to merge, {pendingImport.preview.counts.watchHistory.alreadyPresent} already present, {pendingImport.preview.counts.watchHistory.invalidIdEvents} with missing or invalid IDs, {pendingImport.preview.counts.watchHistory.newTombstoneStamps} new deletion stamps{pendingImport.preview.counts.watchHistory.snapshotWillReplace ? '; the watch snapshot will be replaced' : '; the watch snapshot will be kept'}. Counts are as of file selection; local changes before confirming can shift them.
                                     </p>
                                 )}
                             </div>
 
-                            <div className="space-y-1.5">
-                                <div className="flex items-center justify-between">
-                                    <p className="text-xs font-semibold text-muted-foreground">Select what to import</p>
-                                    <div className="flex gap-2">
+                            <div className="min-w-0 space-y-1.5">
+                                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                                    <p className="min-w-0 text-xs font-semibold text-muted-foreground">Select what to import</p>
+                                    <div className="flex shrink-0 gap-2">
                                         <button type="button" data-theme-part="button" onClick={() => setImportSections(new Set(BACKUP_SECTIONS.map(s => s.key)))} className="text-xs text-primary hover:underline">Select All</button>
                                         <button type="button" data-theme-part="button" onClick={() => setImportSections(new Set())} className="text-xs text-muted-foreground hover:underline">Clear</button>
                                     </div>
                                 </div>
-                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2 [&>*]:min-w-0">
                                     {BACKUP_SECTIONS.map(section => (
                                         <BackupSectionRow
                                             key={section.key}
@@ -1164,35 +1193,35 @@ export function SettingsPage() {
                             </div>
 
                             {pendingImport.preview.hasAccounts && importSections.has('accounts') && (
-                                <fieldset className="space-y-2 rounded-xl border border-border/35 p-3 text-sm">
+                                <fieldset className="min-w-0 space-y-2 rounded-xl border border-border/35 p-3 text-sm">
                                     <legend className="px-1 font-medium">Account list</legend>
-                                    <label className="flex items-start gap-2">
-                                        <input type="radio" name="backup-account-mode" value="merge" checked={importAccountMode === 'merge'} onChange={() => setImportAccountMode('merge')} disabled={importing} className="mt-1" />
-                                        <span>Merge accounts <span className="block text-xs text-muted-foreground">Keep existing accounts and add or update accounts from this file. The file count is not the final total.</span></span>
+                                    <label className="flex min-w-0 items-start gap-2">
+                                        <input type="radio" name="backup-account-mode" value="merge" checked={importAccountMode === 'merge'} onChange={() => setImportAccountMode('merge')} disabled={importing} className="mt-1 shrink-0" />
+                                        <span className="min-w-0 break-words">Merge accounts <span className="block break-words text-xs text-muted-foreground">Keep existing accounts and add or update accounts from this file. The file count is not the final total.</span></span>
                                     </label>
-                                    <label className="flex items-start gap-2">
-                                        <input type="radio" name="backup-account-mode" value="restore" checked={importAccountMode === 'restore'} onChange={() => setImportAccountMode('restore')} disabled={importing} className="mt-1" />
-                                        <span>Restore account list <span className="block text-xs text-muted-foreground">Replace your current {accounts.length} accounts with the {pendingImport.preview.counts.accounts} accounts in this file. Accounts absent from the file will be removed from AIOManager and this change will sync to your other devices. Other selected data is merged.</span></span>
+                                    <label className="flex min-w-0 items-start gap-2">
+                                        <input type="radio" name="backup-account-mode" value="restore" checked={importAccountMode === 'restore'} onChange={() => setImportAccountMode('restore')} disabled={importing} className="mt-1 shrink-0" />
+                                        <span className="min-w-0 break-words">Restore account list <span className="block break-words text-xs text-muted-foreground">Replace your current {accounts.length} accounts with the {pendingImport.preview.counts.accounts} accounts in this file. Accounts absent from the file will be removed from AIOManager and this change will sync to your other devices. Other selected data is merged.</span></span>
                                     </label>
                                 </fieldset>
                             )}
 
                             {pendingImport.preview.warnings.length > 0 && (
-                                <div data-theme-tone="status" data-theme-part="panel" className="space-y-2 rounded-2xl border border-warning/25 bg-warning/10 p-3">
+                                <div data-theme-tone="status" data-theme-part="panel" className="min-w-0 space-y-2 rounded-2xl border border-warning/25 bg-warning/10 p-3">
                                     <p className="flex items-center gap-2 text-xs font-semibold text-warning">
-                                        <AlertTriangle className="h-3.5 w-3.5" />
+                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                                         Import notes
                                     </p>
                                     <ul className="space-y-1 text-xs text-muted-foreground">
                                         {pendingImport.preview.warnings.map((warning) => (
-                                            <li key={warning}>- {warning}</li>
+                                            <li key={warning} className="min-w-0 break-words">- {warning}</li>
                                         ))}
                                     </ul>
                                 </div>
                             )}
                         </div>
                     )}
-                    <AlertDialogFooter className="flex flex-col-reverse gap-3 px-4 pb-4 pt-0 sm:flex-row sm:items-center sm:justify-between [&_button]:w-full sm:[&_button]:w-auto">
+                    <AlertDialogFooter className="flex min-w-0 flex-col-reverse flex-wrap gap-3 px-4 pb-4 pt-0 sm:flex-row sm:items-center sm:justify-between [&_button]:min-w-0 [&_button]:w-full sm:[&_button]:w-auto">
                         <Button
                             type="button"
                             variant="outline"

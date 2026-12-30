@@ -36,16 +36,17 @@ const DOT: Record<HeaderKeyStatus, string> = {
   expired: 'bg-destructive',
   expiring: 'bg-warning',
   healthy: 'bg-success',
+  invalid: 'bg-destructive',
   error: 'bg-destructive/50',
   unknown: 'bg-muted-foreground/30',
 }
 
 function rowTone(status: HeaderKeyStatus) {
-  return status === 'expired' ? 'text-destructive' : status === 'expiring' ? 'text-warning' : 'text-muted-foreground'
+  return status === 'expired' || status === 'invalid' ? 'text-destructive' : status === 'expiring' ? 'text-warning' : 'text-muted-foreground'
 }
 
 function forcedNote(status: HeaderKeyStatus) {
-  return status === 'expired' ? 'Shown because it expired' : 'Shown because it expires soon'
+  return status === 'expired' ? 'Shown because it expired' : status === 'invalid' ? 'Shown because the key is invalid' : 'Shown because it expires soon'
 }
 
 interface RowActions {
@@ -113,7 +114,7 @@ function KeyRow({ row, phone, actions }: { row: Row; phone: boolean; actions: Ro
           {row.pinned && <Star aria-hidden="true" className="h-3 w-3 shrink-0 fill-current text-warning" />}
         </span>
         <span className={cn('shrink-0 text-xs font-medium tabular-nums', rowTone(row.status))}>
-          {row.days !== null ? formatDaysLeft(row.days) : row.checking ? 'Checking…' : row.status === 'error' ? 'Check failed' : 'No expiry'}
+          {row.status === 'invalid' ? 'Invalid key' : row.days !== null ? formatDaysLeft(row.days) : row.checking ? 'Checking…' : row.status === 'error' ? 'Check failed' : 'No expiry'}
         </span>
       </span>
       {(expDate || provider || row.forced) && (
@@ -195,7 +196,7 @@ function KeyRow({ row, phone, actions }: { row: Row; phone: boolean; actions: Ro
             sheetHeader={
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold">{label}</div>
-                <div className={cn('text-xs', rowTone(row.status))}>{row.days !== null ? formatDaysLeft(row.days) : provider?.label ?? 'Vault key'}</div>
+                <div className={cn('text-xs', rowTone(row.status))}>{row.status === 'invalid' ? 'Invalid key' : row.days !== null ? formatDaysLeft(row.days) : provider?.label ?? 'Vault key'}</div>
               </div>
             }
           >

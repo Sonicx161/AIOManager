@@ -36,10 +36,14 @@ interface WatchStateEndpoint {
     scope: string
 }
 
+export type WatchSnapshotPlatform = 'stremio' | 'nuvio' | 'jellyfin'
+
 export interface WatchStateSnapshot extends WatchStateEndpoint {
     records: WatchStateRecord[]
     complete: boolean
     notes: string[]
+    /** Platform of the source backup file; only set on snapshots parsed from a JSON file (their scope is `file:<hash>`, so the platform cannot be derived from it). Remote snapshots derive it from the scope prefix instead. */
+    sourcePlatform?: WatchSnapshotPlatform
 }
 
 export type MigrationProgress = (message: string) => void

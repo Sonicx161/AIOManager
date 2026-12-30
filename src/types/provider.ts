@@ -15,9 +15,11 @@ export interface ProviderHealth {
     id: string
     name: string
     provider: string
-    status: 'none' | 'active' | 'expired' | 'error'
+    status: 'none' | 'active' | 'expired' | 'invalid' | 'error'
     daysRemaining: number | null
     expiresAt: string | null
+    /** TorBox plan name (Essential/Pro/Standard) when the provider reported one. */
+    planLabel?: string | null
     lastChecked: number
     loading?: boolean
     error?: string

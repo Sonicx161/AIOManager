@@ -1,4 +1,4 @@
-import { mergeBackfillEvent, mergeDeletedEventMaps, validTombstoneTs } from '@/lib/event-tombstones'
+import { diffWatchHistoryImport, mergeDeletedEventMaps, mergeIncomingWatchEvents } from '@/lib/event-tombstones'
 import { mergeAddons } from '@/lib/utils'
 import { mergeAddonDeletionState, filterResurrected } from '@/lib/addon-tombstones'
 import { normalizeDestinations } from '@/lib/addon-destinations'
@@ -417,6 +417,10 @@ async function buildExportData(
     // unselected slices are never fetched, decrypted, built or serialized.
     const wants = (section: string) => !sections || sections.has(section)
     const includeAccounts = wants('accounts')
+    // History-only exports (watchHistory without accounts) must never pull in
+    // accounts or their decrypted credentials, and an accounts export with
+    // Watch History deselected must never fetch, build, or export the slice.
+    const includeWatchHistory = wants('watchHistory')
     const manifestMap: Record<string, AddonDescriptor['manifest']> = {}
     const portableEntries: Record<string, Record<string, Record<string, string>>> = {}
 
@@ -530,7 +534,7 @@ async function buildExportData(
     const useNotesStore = wants('notes') ? (await import('@/store/notesStore')).useNotesStore : null
     const allNotes = useNotesStore ? await useNotesStore.getState().getAllNotesWithContent() : []
     const notesTrash = useNotesStore ? useNotesStore.getState().trash || [] : []
-    const useWatchEventStore = includeAccounts
+    const useWatchEventStore = includeWatchHistory
         ? (await import('@/store/watchEventStore')).useWatchEventStore
         : null
 
@@ -907,34 +911,22 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             ? data.deletedWatchEvents as Record<string, number>
             : null
         const localDeleted = useWatchEventStore.getState().deletedEventKeys
-        let tombstonesChanged = false
         // Invalid stamps are dropped on both sides, never coerced to epoch zero.
-        const mergedDeletedMap: Record<string, number> = mergeDeletedEventMaps(localDeleted, {})
-        if (incomingDeleted) {
-            for (const [k, raw] of Object.entries(incomingDeleted)) {
-                const numTs = validTombstoneTs(raw)
-                if (numTs === undefined) continue
-                if (!(k in mergedDeletedMap) || numTs > mergedDeletedMap[k]) {
-                    mergedDeletedMap[k] = numTs
-                    tombstonesChanged = true
-                }
-            }
-        }
-        if (incomingEvents.length > 0 || tombstonesChanged) {
-            const current = useWatchEventStore.getState().events
-            const currentIds = new Set(current.map(e => e.id))
-            const newEvents = incomingEvents.filter(e => !currentIds.has(e.id as string) || (typeof e.id === 'string' && e.id.startsWith('bf:')))
-            if (newEvents.length > 0 || tombstonesChanged) {
+        const mergedDeletedMap: Record<string, number> = mergeDeletedEventMaps(localDeleted, incomingDeleted ?? {})
+        const currentEventsForDiff = useWatchEventStore.getState().events
+        const watchDiff = diffWatchHistoryImport(
+            { events: currentEventsForDiff, deletedEventKeys: localDeleted },
+            incomingEvents, incomingDeleted, data.watchSnapshot,
+        )
+        const tombstonesChanged = watchDiff.newTombstoneStamps > 0
+        // Snapshot-only backups (a watchSnapshot with no events or tombstones)
+        // must still import the snapshot, matching what the preview accepts.
+        const hasWatchSnapshot = !!data.watchSnapshot && typeof data.watchSnapshot === 'object' && !Array.isArray(data.watchSnapshot)
+        if (incomingEvents.length > 0 || tombstonesChanged || hasWatchSnapshot) {
+            if (watchDiff.newEvents + watchDiff.backfillMerges + watchDiff.invalidIdEvents > 0 || tombstonesChanged || hasWatchSnapshot) {
                 own.assert()
-                const merged = [...current, ...newEvents] as Record<string, unknown>[]
-                const byId = new Map<unknown, Record<string, unknown>>()
-                for (const event of merged) {
-                    const previous = byId.get(event.id)
-                    byId.set(event.id, previous ? mergeBackfillEvent(previous, event) : event)
-                }
-                const deduped = Array.from(byId.values())
-                const sorted = deduped.sort((a, b) => ((b as Record<string, unknown>).event_ts as number) - ((a as Record<string, unknown>).event_ts as number))
-                const snapshot = data.watchSnapshot || useWatchEventStore.getState().snapshot
+                const sorted = mergeIncomingWatchEvents(currentEventsForDiff, incomingEvents)
+                const snapshot = hasWatchSnapshot ? data.watchSnapshot : (data.watchSnapshot || useWatchEventStore.getState().snapshot)
                 useWatchEventStore.getState().initialize(sorted as unknown as import('@/types/activity').WatchEvent[], snapshot as Record<string, Record<string, import('@/types/activity').SnapshotItem>>, mergedDeletedMap)
             }
         }

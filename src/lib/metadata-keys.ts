@@ -119,11 +119,12 @@ interface TestKeyResult {
 }
 
 export async function testMetadataKey(provider?: string, key?: string): Promise<TestKeyResult> {
-    const params = new URLSearchParams()
-    if (provider) params.set('provider', provider)
-    if (key) params.set('key', key)
-    const url = `/api/metadata/test${params.toString() ? '?' + params : ''}`
-    const res = await fetch(url, { headers: await authHeaders() })
+    // The key (when unsaved) travels only in the POST body, never a URL.
+    const res = await fetch('/api/metadata/test', {
+        method: 'POST',
+        headers: { ...await authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...(provider ? { provider } : {}), ...(key ? { key } : {}) }),
+    })
     const json = await res.json().catch(() => null)
     if (!res.ok && !json) {
         throw new Error('Test request failed')

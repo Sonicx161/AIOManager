@@ -116,7 +116,7 @@ export function useHeaderVaultRows(): {
     const entries = input.map((key): HeaderEntry => {
       const h = health[key.id]
       const { status } = classifyKey(key, h, now)
-      const { selected, forced } = resolveHeaderVisibility(key, h, pinned.has(key.id), settings, status === 'expired' || status === 'expiring')
+      const { selected, forced } = resolveHeaderVisibility(key, h, pinned.has(key.id), settings, status === 'expired' || status === 'expiring' || status === 'invalid')
       return { key, status, selected, forced }
     })
     return { rows, attention: rows.filter(r => r.attention).length, toggle, entries, settings, updateSettings: update }

@@ -1131,12 +1131,12 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
         return (result && result.value !== undefined) ? result.value : null
     }))
 
-    fastify.get('/api/metadata/test', {
+    fastify.post('/api/metadata/test', {
         config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
         schema: {
             tags: ['metadata'],
             summary: 'Test a stored (or unsaved) provider API key',
-            querystring: {
+            body: {
                 type: 'object',
                 properties: {
                     provider: { type: 'string', description: 'Defaults to tmdb' },
@@ -1164,10 +1164,11 @@ export function registerMetadataProxyRoutes(fastify, injectedFetchers = {}) {
             reply.status(401); return { error: 'Unauthorized' }
         }
 
-        const provider = (request.query.provider || 'tmdb').toLowerCase()
+        const body = request.body && typeof request.body === 'object' ? request.body : {}
+        const provider = (typeof body.provider === 'string' && body.provider ? body.provider : 'tmdb').toLowerCase()
 
         let keyRecord
-        const unsavedKey = typeof request.query.key === 'string' && request.query.key.trim() ? request.query.key.trim() : null
+        const unsavedKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : null
         if (unsavedKey) {
             const format = unsavedKey.startsWith('eyJ') ? 'v4' : (/^[0-9a-fA-F]{32}$/.test(unsavedKey) ? 'v3' : 'v3')
             keyRecord = { key: unsavedKey, format, source: 'unsaved' }

@@ -112,12 +112,14 @@ const EXPIRY_TONE: Record<ExpiryState, 'good' | 'warn' | 'bad'> = {
     active: 'good',
     expiring: 'warn',
     expired: 'bad',
+    invalid: 'bad',
     error: 'bad',
 }
 
-const HEALTH_LABEL: Record<'active' | 'expired' | 'error', string> = {
+const HEALTH_LABEL: Record<'active' | 'expired' | 'invalid' | 'error', string> = {
     active: 'Active',
     expired: 'Expired',
+    invalid: 'Invalid key',
     error: 'Error',
 }
 

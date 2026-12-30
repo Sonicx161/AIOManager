@@ -115,11 +115,12 @@ function VaultSearchSort({ search, setSearch, entrySort, setEntrySort, className
 
 function StatusDot({ status, daysRemaining }: { status?: string; daysRemaining?: number | null }) {
     const isExpired = status === 'expired'
+    const isInvalid = status === 'invalid'
     const isError = status === 'error'
     const isActive = status === 'active'
     const isExpiring = isActive && daysRemaining != null && daysRemaining <= 30
 
-    const color = isExpired || isError
+    const color = isExpired || isInvalid || isError
         ? 'bg-destructive'
         : isExpiring
             ? 'bg-warning'
@@ -196,9 +197,11 @@ function KeyDetailPanel({
 
     const isActive = health?.status === 'active'
     const isExpired = health?.status === 'expired'
+    const isInvalid = health?.status === 'invalid'
     const isError = health?.status === 'error'
     const daysRemaining = health?.daysRemaining
     const isExpiring = isActive && daysRemaining != null && daysRemaining <= 30
+    const isExpiringSoon = isActive && daysRemaining != null && daysRemaining <= 7
 
     const years = daysRemaining != null ? Math.floor(daysRemaining / 365) : 0
     const months = daysRemaining != null ? Math.floor((daysRemaining % 365) / 30) : 0
@@ -218,7 +221,7 @@ function KeyDetailPanel({
                             <span className="min-w-0 truncate">{providerLabel}</span>
                             <span className="shrink-0">·</span>
                             <StatusDot status={health?.status} daysRemaining={daysRemaining} />
-                            <span className="shrink-0">{isActive ? 'Active' : isExpired ? 'Expired' : isError ? 'Error' : 'Unknown'}</span>
+                            <span className="shrink-0">{isActive ? 'Active' : isExpired ? 'Expired' : isInvalid ? 'Invalid' : isError ? 'Error' : 'Unknown'}</span>
                             <span className="shrink-0">·</span>
                             <span className="shrink-0 whitespace-nowrap">Updated {getTimeAgo(new Date(keyData.updatedAt))}</span>
                             {isExpiring && (
@@ -226,6 +229,14 @@ function KeyDetailPanel({
                                     <span className="shrink-0">·</span>
                                     <span className="flex shrink-0 items-center gap-1 text-warning font-semibold">
                                         <AlertTriangle className="w-3 h-3" /> Rotate soon
+                                    </span>
+                                </>
+                            )}
+                            {isExpiringSoon && (
+                                <>
+                                    <span className="shrink-0">·</span>
+                                    <span className="flex shrink-0 items-center gap-1 text-warning font-semibold">
+                                        <AlertTriangle className="w-3 h-3" /> Expiring soon
                                     </span>
                                 </>
                             )}
@@ -347,7 +358,7 @@ function KeyDetailPanel({
                             }
                         >
                             <span className="text-xs font-bold uppercase tracking-tight leading-none">
-                                {isActive ? '✓' : isExpired ? 'EXP' : 'ERR'}
+                                {isActive ? '✓' : isExpired ? 'EXP' : isInvalid ? 'INV' : 'ERR'}
                             </span>
                         </CircularProgress>
                         <div>
@@ -365,6 +376,11 @@ function KeyDetailPanel({
                             {health.expiresAt ? (
                                 <div className="text-xs text-muted-foreground mt-0.5">
                                     Expires {new Date(health.expiresAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}
+                                </div>
+                            ) : null}
+                            {health.planLabel ? (
+                                <div className="text-xs text-muted-foreground mt-0.5">
+                                    {health.planLabel} plan
                                 </div>
                             ) : null}
                             {health.error && (
@@ -490,7 +506,7 @@ export function VaultPage() {
     const vaultLoading = useVaultStore(s => s.loading)
     const vaultError = useVaultStore(s => s.error)
     const health = useProviderStore(s => s.health)
-    const forceRefreshAll = useProviderStore(s => s.forceRefreshAll)
+    const refreshProvider = useProviderStore(s => s.refreshProvider)
     const isRefreshing = useProviderStore(s => s.isRefreshing)
     const removeKey = useVaultStore(s => s.removeKey)
     const clearVault = useVaultStore(s => s.clearVault)
@@ -1152,7 +1168,7 @@ export function VaultPage() {
                             onEdit={() => handleOpenEdit(selected)}
                             onDelete={() => setDeleteConfirmation({ open: true, id: selected.id, name: selected.name })}
                             isRefreshing={isRefreshing}
-                            onRefresh={() => forceRefreshAll()}
+                            onRefresh={() => { void refreshProvider(selected.id, false, true) }}
                         />
                     ) : (
                         <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
@@ -1294,7 +1310,7 @@ export function VaultPage() {
                                         onEdit={() => { handleOpenEdit(k); setMobileDetailId(null) }}
                                         onDelete={() => { setDeleteConfirmation({ open: true, id: k.id, name: k.name }); setMobileDetailId(null) }}
                                         isRefreshing={isRefreshing}
-                                        onRefresh={() => forceRefreshAll()}
+                                        onRefresh={() => { void refreshProvider(k.id, false, true) }}
                                     />
                                 )
                             })()}

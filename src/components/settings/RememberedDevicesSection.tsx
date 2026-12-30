@@ -9,13 +9,14 @@ import { toast } from '@/hooks/use-toast'
 import {
     endLocalRememberedSession,
     getActiveDeviceId,
-    hasRememberedDeviceRecord,
+    getLocalRememberedDeviceId,
     listRememberedDevices,
     renameRememberedDevice,
     revokeRememberedDevice,
     revokeRememberedDevicesEverywhere,
     type RememberedDeviceRow,
 } from '@/lib/device-session'
+import { useSyncStore } from '@/store/syncStore'
 
 type DeviceOs = 'windows' | 'mac' | 'android' | 'linux' | 'generic'
 
@@ -118,6 +119,7 @@ const DeviceRow = memo(function DeviceRow({ row, isThisDevice, busy, onRevoke, o
 
 export function RememberedDevicesSection() {
     const [rows, setRows] = useState<RememberedDeviceRow[] | null>(null)
+    const [localDeviceId, setLocalDeviceId] = useState<string | null>(null)
     const [loadFailed, setLoadFailed] = useState(false)
     const [busy, setBusy] = useState(false)
     const [revokeTarget, setRevokeTarget] = useState<RememberedDeviceRow | null>(null)
@@ -127,7 +129,11 @@ export function RememberedDevicesSection() {
     const [renameBusy, setRenameBusy] = useState(false)
 
     const refresh = useCallback(async () => {
-        const listed = await listRememberedDevices()
+        const [listed, localId] = await Promise.all([
+            listRememberedDevices(),
+            getLocalRememberedDeviceId(useSyncStore.getState().auth.id || undefined).catch(() => null),
+        ])
+        setLocalDeviceId(localId)
         if (listed === null) {
             setRows(null)
             setLoadFailed(true)
@@ -143,6 +149,7 @@ export function RememberedDevicesSection() {
 
     const handleRevoke = async () => {
         if (!revokeTarget) return
+        const authIdAtStart = useSyncStore.getState().auth.id
         setBusy(true)
         try {
             const ok = await revokeRememberedDevice(revokeTarget.deviceId)
@@ -150,7 +157,17 @@ export function RememberedDevicesSection() {
                 toast({ variant: 'destructive', title: 'Revoke failed', description: 'The server did not revoke this device. Try again.' })
                 return
             }
-            if (revokeTarget.deviceId === getActiveDeviceId()) {
+            // A workspace or account switch mid-revoke must never wipe the
+            // replacement session: only end the local session when the active
+            // account is still the one this revoke started under, confirmed
+            // against a fresh account-scoped local device read.
+            if (useSyncStore.getState().auth.id !== authIdAtStart) return
+            const freshLocalDeviceId = await getLocalRememberedDeviceId(authIdAtStart || undefined).catch(() => null)
+            if (useSyncStore.getState().auth.id !== authIdAtStart) return
+            const isThisDevice = revokeTarget.deviceId === getActiveDeviceId()
+                || (freshLocalDeviceId !== null && revokeTarget.deviceId === freshLocalDeviceId)
+            if (isThisDevice) {
+                if (useSyncStore.getState().auth.id !== authIdAtStart) return
                 await endLocalRememberedSession()
                 return
             }
@@ -186,6 +203,7 @@ export function RememberedDevicesSection() {
     }
 
     const handleRevokeEverywhere = async () => {
+        const authIdAtStart = useSyncStore.getState().auth.id
         setBusy(true)
         try {
             const ok = await revokeRememberedDevicesEverywhere()
@@ -193,7 +211,11 @@ export function RememberedDevicesSection() {
                 toast({ variant: 'destructive', title: 'Sign out everywhere failed', description: 'The server could not revoke your devices. Try again.' })
                 return
             }
-            if (getActiveDeviceId() || (await hasRememberedDeviceRecord())) {
+            if (useSyncStore.getState().auth.id !== authIdAtStart) return
+            const freshLocalDeviceId = await getLocalRememberedDeviceId(authIdAtStart || undefined).catch(() => null)
+            if (useSyncStore.getState().auth.id !== authIdAtStart) return
+            if (getActiveDeviceId() || freshLocalDeviceId || Boolean(await getLocalRememberedDeviceId(authIdAtStart || undefined))) {
+                if (useSyncStore.getState().auth.id !== authIdAtStart) return
                 await endLocalRememberedSession()
                 return
             }
@@ -263,7 +285,7 @@ export function RememberedDevicesSection() {
                                 <DeviceRow
                                     key={row.deviceId}
                                     row={row}
-                                    isThisDevice={row.deviceId === activeDeviceId}
+                                    isThisDevice={row.deviceId === activeDeviceId || (localDeviceId !== null && row.deviceId === localDeviceId)}
                                     busy={busy}
                                     onRevoke={setRevokeTarget}
                                     onRename={(r) => { setRenameTarget(r); setRenameValue(r.label || '') }}

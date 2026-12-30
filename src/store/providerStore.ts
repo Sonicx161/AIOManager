@@ -4,11 +4,14 @@ import { useVaultStore } from './vaultStore'
 import localforage from 'localforage'
 import { ACCOUNT_CONTEXT_SYSTEM_CHECK } from '@/lib/account-contexts'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
+import { mapServerHealth } from '@/lib/vault-debrid-health'
+import type { ServerDebridHealth } from '@/lib/vault-debrid-health'
 
 const PROVIDER_COOLDOWN = 12 * 60 * 60 * 1000 // debrid subscription expiry only moves day-to-day; 12h is plenty
 const ERROR_RETRY_MS = 30 * 60 * 1000
 const CACHE_KEY = 'aio_provider_health'
 const LAST_REFRESHED_KEY = 'aio_provider_lastRefreshed'
+const DEBRID_HEALTH_PROVIDERS = ['real-debrid', 'torbox', 'premiumize', 'alldebrid', 'debrid-link']
 
 // Hash, never the raw value: the fingerprint only has to prove THIS key text was
 // already checked, so a stale health entry cannot silence a rotated or re-entered key.
@@ -230,104 +233,33 @@ export const useProviderStore = create<ProviderStore>((set, get) => ({
                 throw new Error('Sync login required for health checks')
             }
 
-            let daysRemaining: number | null = 0
-            let expiresAt: string | null = null
-            let status: ProviderHealth['status'] = 'active'
-
-            const proxyUrl = '/api/meta-proxy?url='
-
-            if (key.provider === 'real-debrid') {
-                const url = `${proxyUrl}${encodeURIComponent('https://api.real-debrid.com/rest/1.0/user')}`
-                const res = await fetch(url, {
-                    headers: {
-                        ...proxyAuthHeaders,
-                        Authorization: `Bearer ${key.value}`,
-                        'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK
-                    },
-                })
-                if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
-                const data = await res.json()
-                if (data.type === 'premium' && data.expiration) {
-                    expiresAt = data.expiration
-                    daysRemaining = getDaysRemaining(expiresAt)
-                } else {
-                    status = 'expired'
-                }
-            } else if (key.provider === 'torbox') {
-                const url = `${proxyUrl}${encodeURIComponent('https://api.torbox.app/v1/api/user/me?settings=true')}`
-                const res = await fetch(url, {
-                    headers: {
-                        ...proxyAuthHeaders,
-                        Authorization: `Bearer ${key.value}`,
-                        'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK
-                    },
-                })
-                if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
-                const resJson = await res.json()
-                const data = resJson.data || resJson
-                expiresAt = data.premium_expires_at || data.premium_until_iso
-                const isSubscribed = data.is_subscribed || data.plan > 0
-                if (isSubscribed && expiresAt) {
-                    daysRemaining = getDaysRemaining(expiresAt)
-                } else {
-                    status = 'expired'
-                }
-            } else if (key.provider === 'premiumize') {
-                const url = `${proxyUrl}${encodeURIComponent('https://www.premiumize.me/api/account/info')}?apikey=${key.value}`
-                const res = await fetch(url, {
-                    headers: { ...proxyAuthHeaders, 'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK }
-                })
-                if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
-                const data = await res.json()
-                if (data.status === 'success' && data.premium_until > 0) {
-                    expiresAt = new Date(data.premium_until * 1000).toISOString()
-                    daysRemaining = getDaysRemaining(expiresAt)
-                } else {
-                    status = 'expired'
-                    daysRemaining = 0
-                }
-            } else if (key.provider === 'alldebrid') {
-                const url = `${proxyUrl}${encodeURIComponent('https://api.alldebrid.com/v4/user?agent=AIOManager')}`
-                const res = await fetch(url, {
-                    headers: {
-                        ...proxyAuthHeaders,
-                        Authorization: `Bearer ${key.value}`,
-                        'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK
-                    }
-                })
-                if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
-                const data = await res.json()
-                if (data.status === 'success' && data.data.user.isPremium) {
-                    expiresAt = new Date(data.data.user.premiumUntil * 1000).toISOString()
-                    daysRemaining = getDaysRemaining(expiresAt)
-                } else {
-                    status = 'expired'
-                }
-            } else if (key.provider === 'debrid-link') {
-                const url = `${proxyUrl}${encodeURIComponent('https://debrid-link.com/api/v2/account/infos')}`
-                const res = await fetch(url, {
-                    headers: {
-                        ...proxyAuthHeaders,
-                        Authorization: `Bearer ${key.value}`,
-                        'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK
-                    },
-                })
-                if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
-                const data = await res.json()
-                if (data.success && data.value?.premiumLeft > 0) {
-                    const premiumSeconds = data.value.premiumLeft
-                    daysRemaining = Math.ceil(premiumSeconds / 86400)
-                    expiresAt = new Date(Date.now() + premiumSeconds * 1000).toISOString()
-                } else {
-                    status = 'expired'
-                }
-            } else {
+            if (!DEBRID_HEALTH_PROVIDERS.includes(key.provider)) {
                 publishHealth(set, ticket, { ...healthNow(get)[id], loading: false, status: 'none', lastChecked: Date.now() }, defer)
                 persistHealth(healthNow(get), get().lastRefreshed)
                 return
             }
 
-            if ((daysRemaining ?? 0) <= 0) status = 'expired'
+            const res = await fetch('/api/vault/debrid-health', {
+                method: 'POST',
+                headers: {
+                    ...proxyAuthHeaders,
+                    'content-type': 'application/json',
+                    'x-account-context': ACCOUNT_CONTEXT_SYSTEM_CHECK,
+                },
+                body: JSON.stringify({ provider: key.provider, apiKey: key.value }),
+            })
+            if (!res.ok) throw new Error(`Provider API returned ${res.status}`)
+            let data: ServerDebridHealth
+            try {
+                data = (await res.json()) as ServerDebridHealth
+            } catch {
+                throw new Error('Health check failed')
+            }
+            if (!data || typeof data !== 'object') throw new Error('Health check failed')
+
+            const status: ProviderHealth['status'] = mapServerHealth(data.status)
+            const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : null
+            const daysRemaining = typeof data.daysRemaining === 'number' ? data.daysRemaining : null
 
             publishHealth(set, ticket, {
                 id,
@@ -336,6 +268,7 @@ export const useProviderStore = create<ProviderStore>((set, get) => ({
                 status,
                 daysRemaining,
                 expiresAt,
+                planLabel: typeof data.planLabel === 'string' ? data.planLabel : null,
                 lastChecked: Date.now(),
                 loading: false,
                 fp,

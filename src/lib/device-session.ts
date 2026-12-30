@@ -40,6 +40,7 @@ import { trace } from '@/lib/trace'
 import { loadCurrentRecord, resolveBootReactivation, type BootReactivationOutcome } from '@/lib/device-session-boot'
 import { useAuthStore } from '@/store/authStore'
 import { getSyncApiPath, readIdentityProfile, useSyncStore } from '@/store/syncStore'
+import { clearSyncCredentialCaches } from '@/store/sync-store-helpers'
 
 export interface RememberedDeviceRow {
     deviceId: string
@@ -721,11 +722,25 @@ export async function listRememberedDevices(): Promise<RememberedDeviceRow[] | n
     }))
 }
 
-export async function hasRememberedDeviceRecord(): Promise<boolean> {
+export async function hasRememberedDeviceRecord(expectedAccountUUID?: string): Promise<boolean> {
     try {
-        return !!(await getAnyRecord())
+        const record = await getAnyRecord()
+        if (!record) return false
+        if (expectedAccountUUID && record.accountUUID !== expectedAccountUUID) return false
+        return true
     } catch {
         return false
+    }
+}
+
+export async function getLocalRememberedDeviceId(expectedAccountUUID?: string): Promise<string | null> {
+    try {
+        const record = await getAnyRecord()
+        if (!record) return null
+        if (expectedAccountUUID && record.accountUUID !== expectedAccountUUID) return null
+        return record.deviceId ?? null
+    } catch {
+        return null
     }
 }
 
@@ -774,10 +789,13 @@ export async function revokeRememberedDevicesEverywhere(): Promise<boolean> {
 
 export async function endLocalRememberedSession(): Promise<void> {
     await forgetRememberedDevice()
+    clearSyncCredentialCaches()
     const profile = readIdentityProfile()
     useSyncStore.setState({
         auth: { id: '', password: '', name: profile.name, avatar: profile.avatar, isAuthenticated: false },
         isInitialSyncCompleted: false,
+        syncSaltB64: null,
+        lastSyncedCloudEtag: null,
     })
     window.location.reload()
 }

@@ -1,4 +1,4 @@
-export type HeaderKeyStatus = 'expired' | 'expiring' | 'healthy' | 'error' | 'unknown'
+export type HeaderKeyStatus = 'expired' | 'expiring' | 'healthy' | 'invalid' | 'error' | 'unknown'
 
 export interface HeaderKeyInput {
   id: string
@@ -10,7 +10,7 @@ export interface HeaderKeyInput {
 }
 
 interface HeaderKeyHealth {
-  status: 'none' | 'active' | 'expired' | 'error'
+  status: 'none' | 'active' | 'expired' | 'invalid' | 'error'
   daysRemaining: number | null
   expiresAt: string | null
   loading?: boolean
@@ -47,6 +47,7 @@ const MAX_HEADER_IDS = 500
 const DEBRID_PROVIDERS = new Set(['real-debrid', 'torbox', 'premiumize', 'alldebrid', 'debrid-link'])
 const INSTANCE_PROVIDERS = new Set(['aiostreams', 'aiometadata'])
 const TRACKED_GROUPS = new Set(['Debrid Services', 'Usenet Providers', 'Usenet Indexers', 'Torrent Indexers'])
+// 30-day heads-up window for header rows; the server expiring-soon status is the urgent 7-day window.
 const EXPIRING_DAYS = 30
 const DAY_MS = 86_400_000
 
@@ -170,7 +171,8 @@ export function classifyKey(key: HeaderKeyInput, health: HeaderKeyHealth | undef
     }
   }
   let status: HeaderKeyStatus = 'unknown'
-  if (health?.status === 'error' && days === null) status = 'error'
+  if (health?.status === 'invalid') status = 'invalid'
+  else if (health?.status === 'error' && days === null) status = 'error'
   else if (health?.status === 'expired' || (days !== null && days <= 0)) status = 'expired'
   else if (days !== null && days <= EXPIRING_DAYS) status = 'expiring'
   else if (days !== null || health?.status === 'active') status = 'healthy'
@@ -188,7 +190,7 @@ export function buildHeaderRows<K extends HeaderKeyInput>(
   for (const key of keys) {
     const h = health[key.id]
     const { status, days, expiresAt } = classifyKey(key, h, now)
-    const attention = status === 'expired' || status === 'expiring'
+    const attention = status === 'expired' || status === 'expiring' || status === 'invalid'
     const pinned = pins.has(key.id)
     const { selected, forced } = resolveHeaderVisibility(key, h, pinned, settings, attention)
     if (!selected && !forced) continue

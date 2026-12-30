@@ -20,6 +20,9 @@ import { createWatchMigrationSource, migrationSourceLabel, watchMigrationSources
 import { watchConnectionLabel } from './watch-migration-labels'
 import { useNuvioProfileRows } from './use-nuvio-profile-rows'
 import { executeWatchMigration, migrationReport, planWatchMigration } from '@/lib/watch-state/migration'
+import { createFileWatchSource } from '@/lib/watch-state/file-source'
+import { FILE_WATCH_SOURCE_ID, WatchSnapshotError, parseWatchSnapshot, serializeWatchSnapshot } from '@/lib/watch-state/snapshot-json'
+import type { WatchSnapshotPlatform, WatchStateSnapshot } from '@/lib/watch-state/types'
 import { migrationErrorMessage } from '@/lib/watch-state/error-messages'
 import { isStaleKeptResult } from '@/lib/watch-state/result-counts'
 import { undatedRowCount, watchRecordSubtitle, watchRecordTitle } from '@/lib/watch-state/records'
@@ -75,6 +78,22 @@ function MigrationEndpoint({ label, connection, name, user, userId, compact = fa
             <p className="mt-2 break-all font-mono">User ID: {userId}</p>
             <p className="mt-2">To use another destination user, add that user as a connection first.</p>
         </details>}
+    </div>
+}
+
+function FileMigrationEndpoint({ label, platform, compact = false }: {
+    label: string; platform: string; compact?: boolean
+}) {
+    return <div data-theme-part="panel" className={`min-w-0 rounded-2xl border border-border/40 bg-card/50 shadow-sm ${compact ? 'p-3' : 'p-4'}`}>
+        {!compact && <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>}
+        <div className="flex items-center gap-3">
+            <PlatformLogo platform={platform} className={`${compact ? 'h-9 w-9' : 'h-11 w-11'} shrink-0`} />
+            <div className={`min-w-0 flex-1 ${compact ? 'space-y-0.5' : 'space-y-1'}`}>
+                {compact && <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>}
+                <p className="break-words text-sm font-semibold">JSON backup</p>
+                <p className="flex items-start gap-1.5 text-xs text-muted-foreground"><UserRound aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="min-w-0 [overflow-wrap:anywhere]">User: -</span></p>
+            </div>
+        </div>
     </div>
 }
 
@@ -134,6 +153,10 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     const profileLevel = useUIStore(state => state.privacyLevelProfiles)
     const [sourceAccountId, setSourceAccountId] = useState(accountId)
     const [sourceId, setSourceId] = useState('')
+    const [fileSnapshot, setFileSnapshot] = useState<WatchStateSnapshot | null>(null)
+    const [filePlatform, setFilePlatform] = useState<WatchSnapshotPlatform | ''>('')
+    const [fileName, setFileName] = useState('')
+    const fileSnapshotRef = useRef<WatchStateSnapshot | null>(null)
     const [watched, setWatched] = useState(true)
     const [resume, setResume] = useState(true)
     const [preserveDatesOnly, setPreserveDatesOnly] = useState(false)
@@ -160,6 +183,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     const displayName = (value: string) => value.includes('@') ? maskEmailLevel(value, privacy ? emailLevel : 0) : maskNameLevel(value, privacy ? nameLevel : 0)
     const identifier = (value: string) => maskProfileLevel(value, privacy ? profileLevel : 0)
     const selectedSource = sources.find(source => source.id === sourceId)
+    const isFileSource = sourceId === FILE_WATCH_SOURCE_ID
     const sourceProfileRows = useNuvioProfileRows(sourceAccount?.id, sources)
     const sourceProfileNames = useCallback((item: Connection) => sourceProfileRows[item.id], [sourceProfileRows])
     const latestConnection = accounts.find(account => account.id === accountId)?.connections?.find(item => item.id === connection.id)
@@ -184,9 +208,12 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
             const current = session.current
             if (!current) return
             const currentAccounts = useAccountStore.getState().accounts
+            const currentSourceStamp = current.sourceId === FILE_WATCH_SOURCE_ID
+                ? (fileSnapshotRef.current?.scope ?? '')
+                : connectionStamp(currentAccounts.find(account => account.id === current.sourceAccountId), current.sourceId)
             if (useAuthStore.getState().encryptionKey !== current.key
                 || !current.ownership.current()
-                || connectionStamp(currentAccounts.find(account => account.id === current.sourceAccountId), current.sourceId) !== current.sourceStamp
+                || currentSourceStamp !== current.sourceStamp
                 || connectionStamp(currentAccounts.find(account => account.id === accountId), connection.id) !== current.destinationStamp) {
                 request.current?.abort()
                 session.current = null
@@ -214,6 +241,13 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
         }
     }, [open, accountId, connection.id])
 
+    const clearFileSnapshot = () => {
+        fileSnapshotRef.current = null
+        setFileSnapshot(null)
+        setFilePlatform('')
+        setFileName('')
+    }
+
     const reset = () => {
         request.current?.abort()
         session.current = null
@@ -232,8 +266,37 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
 
     const close = () => {
         reset()
+        clearFileSnapshot()
         setMode('import')
         onOpenChange(false)
+    }
+
+    const selectSource = (value: string) => {
+        setSourceId(value)
+        if (value !== FILE_WATCH_SOURCE_ID) clearFileSnapshot()
+    }
+
+    const onSnapshotFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        reset()
+        clearFileSnapshot()
+        if (file.size > 25 * 1024 * 1024) {
+            setError(new WatchSnapshotError().message)
+            return
+        }
+        try {
+            const text = await file.text()
+            const parsed = await parseWatchSnapshot(text)
+            fileSnapshotRef.current = parsed
+            setFileSnapshot(parsed)
+            setFilePlatform(parsed.sourcePlatform ?? '')
+            setFileName(file.name)
+            setError('')
+        } catch (cause) {
+            setError(cause instanceof WatchSnapshotError ? cause.message : new WatchSnapshotError().message)
+        }
     }
 
     const switchMode = (next: 'import' | 'recover') => {
@@ -243,34 +306,37 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     }
 
     const preview = async () => {
-        if (request.current || !sourceAccount || !sourceId || !encryptionKey) return
+        const fileMode = sourceId === FILE_WATCH_SOURCE_ID
+        if (request.current || !sourceId || !encryptionKey || (!fileMode && !sourceAccount) || (fileMode && !fileSnapshot)) return
         const controller = new AbortController()
         request.current = controller
         session.current = null
         setBusy('preview')
         setError('')
         setProgress('Verifying the source and destination users…')
-        const sourceStamp = connectionStamp(sourceAccount, sourceId)
+        const sourceStamp = fileMode ? fileSnapshot!.scope : connectionStamp(sourceAccount, sourceId)
         const destinationAccount = useAccountStore.getState().accounts.find(account => account.id === accountId)
         const destinationStamp = connectionStamp(destinationAccount, connection.id)
         const ownership = captureSyncOwnership()
         const assertCurrent = () => {
             ownership.assert()
             const fresh = useAccountStore.getState().accounts
+            const currentSourceStamp = fileMode ? (fileSnapshotRef.current?.scope ?? '') : connectionStamp(fresh.find(account => account.id === sourceAccountId), sourceId)
             if (useAuthStore.getState().encryptionKey !== encryptionKey
-                || sourceStamp !== connectionStamp(fresh.find(account => account.id === sourceAccountId), sourceId)
+                || sourceStamp !== currentSourceStamp
                 || destinationStamp !== connectionStamp(fresh.find(account => account.id === accountId), connection.id)) throw new Error('The destination changed. Preview again before importing.')
         }
         try {
             if (!sourceStamp || !destinationStamp || !connection.enabled) throw new Error('Connection disabled')
             const [source, destination] = await Promise.all([
-                createWatchMigrationSource(sourceAccount, encryptionKey, sourceId, controller.signal, assertCurrent),
+                fileMode ? Promise.resolve(createFileWatchSource(fileSnapshot!)) : createWatchMigrationSource(sourceAccount!, encryptionKey, sourceId, controller.signal, assertCurrent),
                 createWatchMigrationDestination(destinationAccount!, encryptionKey, connection.id, controller.signal, assertCurrent),
             ])
             controller.signal.throwIfAborted()
             const current = useAccountStore.getState().accounts
+            const currentSourceStamp = fileMode ? (fileSnapshotRef.current?.scope ?? '') : connectionStamp(current.find(account => account.id === sourceAccountId), sourceId)
             if (useAuthStore.getState().encryptionKey !== encryptionKey
-                || sourceStamp !== connectionStamp(current.find(account => account.id === sourceAccountId), sourceId)
+                || sourceStamp !== currentSourceStamp
                 || destinationStamp !== connectionStamp(current.find(account => account.id === accountId), connection.id)) throw new Error('Connection changed')
             ownership.assert()
             const context = { key: encryptionKey, ownership, source, destination, sourceAccountId, sourceId, sourceStamp, destinationStamp }
@@ -405,7 +471,11 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
     const detailNotes = plan?.notes.filter(note => !summaryNotes.includes(note)
         && !(plan.source.complete === false && note.startsWith('This source read is partial.'))) || []
     const connectionSummary = <div role="group" aria-label="Import connections" className={plan ? 'grid items-center gap-2 sm:grid-cols-[1fr_auto_1fr]' : ''}>
-        {plan && selectedSource && <>
+        {plan && isFileSource && <>
+            <FileMigrationEndpoint label="Source" platform={filePlatform} compact={showingResults} />
+            <ArrowRight aria-hidden="true" className={`mx-auto h-4 w-4 text-muted-foreground ${showingResults ? 'hidden sm:block' : 'rotate-90 sm:rotate-0'}`} />
+        </>}
+        {plan && !isFileSource && selectedSource && <>
             <MigrationEndpoint label="Source" connection={selectedSource} name={migrationSourceLabel(selectedSource, displayName)} user={displayName(plan.source.subject)} compact={showingResults} />
             <ArrowRight aria-hidden="true" className={`mx-auto h-4 w-4 text-muted-foreground ${showingResults ? 'hidden sm:block' : 'rotate-90 sm:rotate-0'}`} />
         </>}
@@ -421,6 +491,23 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
         const anchor = document.createElement('a')
         anchor.href = url
         anchor.download = 'watch-state-import-report.json'
+        anchor.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1_000)
+    }
+
+    const downloadSnapshot = () => {
+        if (!plan) return
+        let text: string
+        try {
+            text = serializeWatchSnapshot(plan.source, new Date(), isFileSource && filePlatform ? filePlatform : undefined)
+        } catch {
+            setError('This watch state cannot be exported as a backup.')
+            return
+        }
+        const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = 'aiomanager-watch-state-backup.json'
         anchor.click()
         setTimeout(() => URL.revokeObjectURL(url), 1_000)
     }
@@ -447,9 +534,10 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                     </div>}
                     {mode === 'recover' ? <WatchDateRecovery key={JSON.stringify([accountId, connection.id, connection.generation])} accountId={accountId} connection={connection} /> : <>
                     {!busy && !showingResults && connectionSummary}
-                    {busy === 'import' && plan && selectedSource && <p className="break-words text-xs text-muted-foreground">{migrationSourceLabel(selectedSource, displayName)} → {migrationSourceLabel(connection, displayName)} · {displayName(plan.destination.subject)}</p>}
-                    {busy ? <><MigrationProgressPanel mode={busy} message={progress} progress={busy === 'import' ? importProgress : null} />{busy === 'import' && plan && <MigrationImportLog plan={plan} results={results} />}</> : showingResults && plan && outcome && selectedSource ? <MigrationResultsPanel plan={plan} results={results} outcome={outcome} notice={error || undefined} unattempted={unattemptedCount} onExport={download} connections={{
-                        source: { name: migrationSourceLabel(selectedSource, displayName), user: displayName(plan.source.subject), logo: <PlatformLogo platform={selectedSource.platform} isHydra={selectedSource.connectionType === 'hydra-outbound'} className="h-4 w-4" /> },
+                    {busy === 'import' && plan && isFileSource && <p className="break-words text-xs text-muted-foreground">JSON backup → {migrationSourceLabel(connection, displayName)} · {displayName(plan.destination.subject)}</p>}
+                    {busy === 'import' && plan && !isFileSource && selectedSource && <p className="break-words text-xs text-muted-foreground">{migrationSourceLabel(selectedSource, displayName)} → {migrationSourceLabel(connection, displayName)} · {displayName(plan.destination.subject)}</p>}
+                    {busy ? <><MigrationProgressPanel mode={busy} message={progress} progress={busy === 'import' ? importProgress : null} />{busy === 'import' && plan && <MigrationImportLog plan={plan} results={results} />}</> : showingResults && plan && outcome && (selectedSource || isFileSource) ? <MigrationResultsPanel plan={plan} results={results} outcome={outcome} notice={error || undefined} unattempted={unattemptedCount} onExport={download} connections={{
+                        source: isFileSource ? { name: 'JSON backup', user: '-', logo: <PlatformLogo platform={filePlatform} className="h-4 w-4" /> } : { name: migrationSourceLabel(selectedSource!, displayName), user: displayName(plan.source.subject), logo: <PlatformLogo platform={selectedSource!.platform} isHydra={selectedSource!.connectionType === 'hydra-outbound'} className="h-4 w-4" /> },
                         destination: { name: migrationSourceLabel(connection, displayName), user: displayName(plan.destination.subject), logo: <PlatformLogo platform={connection.platform} className="h-4 w-4" /> },
                     }} /> : !plan ? <div className="space-y-4">
                         <div data-theme-part="panel" className="space-y-3 rounded-2xl border border-border/40 bg-card p-4 shadow-sm">
@@ -457,7 +545,7 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                         <div className="grid gap-3 sm:grid-cols-2">
                             <div className="space-y-2">
                                 <Label htmlFor="migration-source-account">Source account</Label>
-                                <Select value={sourceAccountId} onValueChange={value => { setSourceAccountId(value); setSourceId('') }} disabled={!!busy}>
+                                <Select value={sourceAccountId} onValueChange={value => { setSourceAccountId(value); setSourceId(''); clearFileSnapshot() }} disabled={!!busy}>
                                     <SelectTrigger id="migration-source-account"><SelectValue placeholder="Choose an account" /></SelectTrigger>
                                     <SelectContent>{accounts.map(account => (
                                         <SelectItem key={account.id} value={account.id} textValue={displayName(account.name)} className="py-2">
@@ -471,8 +559,8 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="migration-source-connection">Source connection</Label>
-                                <Select value={sourceId} onValueChange={setSourceId} disabled={!!busy || !sources.length}>
-                                    <SelectTrigger id="migration-source-connection"><SelectValue placeholder={sources.length ? 'Choose a connection' : 'No enabled source connections'} /></SelectTrigger>
+                                <Select value={sourceId} onValueChange={selectSource} disabled={!!busy}>
+                                    <SelectTrigger id="migration-source-connection"><SelectValue placeholder="Choose a connection" /></SelectTrigger>
                                     <SelectContent>{sources.map(source => {
                                         const label = watchConnectionLabel(source, watchMigrationSources(sourceAccount!), sourceAccount, displayName, identifier, sourceProfileNames)
                                         return <SelectItem key={source.id} value={source.id} textValue={label} className="py-2">
@@ -481,8 +569,18 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                                                 <span className="min-w-0 truncate">{label}</span>
                                             </span>
                                         </SelectItem>
-                                    })}</SelectContent>
+                                    })}
+                                    <SelectItem value={FILE_WATCH_SOURCE_ID} textValue="JSON file" className="py-2">
+                                        <span className="flex min-w-0 items-center gap-2" title="JSON file">
+                                            <span className="min-w-0 truncate">JSON file</span>
+                                        </span>
+                                    </SelectItem></SelectContent>
                                 </Select>
+                                {isFileSource && <div className="space-y-2">
+                                    <Label htmlFor="migration-source-file">Watch-state backup file</Label>
+                                    <Input id="migration-source-file" type="file" accept=".json,application/json" aria-label="Watch-state backup file" disabled={!!busy} onChange={event => void onSnapshotFileChange(event)} />
+                                    {fileName && fileSnapshot && <p className="text-xs text-muted-foreground">{fileName} · {fileSnapshot.records.length.toLocaleString()} records</p>}
+                                </div>}
                             </div>
                         </div>
                         </div>
@@ -569,11 +667,12 @@ export function WatchMigrationDialog({ open, onOpenChange, accountId, connection
                         <Button variant="ghost" onClick={close}>Close</Button>
                         {plan && <Button variant="outline" onClick={reset}>Change source / preview again</Button>}
                         {plan && <Button variant="outline" onClick={download}><Download className="h-4 w-4" />Export report</Button>}
+                        {plan && <Button variant="outline" onClick={downloadSnapshot}><Download className="h-4 w-4" />Export watch-state backup</Button>}
                         {plan && outcome && <Button variant="outline" onClick={() => setShowResults(true)}>View results</Button>}
-                        {!plan ? <Button ref={primaryButton} onClick={() => void preview()} disabled={!sourceId || !encryptionKey || !connection.enabled || !watched && !resume}>Preview import</Button> : <Button ref={primaryButton} onClick={() => void run()} disabled={!remaining.length || !session.current}>{results.length && !remaining.length ? 'Import complete' : `${results.length ? 'Import remaining' : 'Import'} ${remaining.length.toLocaleString()} ${remaining.length === 1 ? 'title' : 'titles'}`}</Button>}
+                        {!plan ? <Button ref={primaryButton} onClick={() => void preview()} disabled={!sourceId || (isFileSource && !fileSnapshot) || !encryptionKey || !connection.enabled || !watched && !resume}>Preview import</Button> : <Button ref={primaryButton} onClick={() => void run()} disabled={!remaining.length || !session.current}>{results.length && !remaining.length ? 'Import complete' : `${results.length ? 'Import remaining' : 'Import'} ${remaining.length.toLocaleString()} ${remaining.length === 1 ? 'title' : 'titles'}`}</Button>}
                     </>}
                 </DialogFooter>
-                {mode === 'import' && plan && !busy && !showingResults && <p className="text-xs text-muted-foreground">Exported reports contain title and user names.</p>}
+                {mode === 'import' && plan && !busy && !showingResults && <p className="text-xs text-muted-foreground">Exported reports contain title and user names. Watch-state backups contain titles and identifiers only, no account names or emails.</p>}
             </DialogContent>
         </Dialog>
     )

@@ -145,6 +145,79 @@ export async function mergeRemoteWatchPull<T extends object>(input: {
     }
 }
 
+// The merge half of the import classification above, shared by importAccounts:
+// incoming events that are not objects (null, primitives) are skipped - the diff
+// already counts them invalid - while object events fold by id (non-string ids
+// under their own key, as before) so a backup holding [null, validEvent] merges
+// instead of crashing mid-import.
+export function mergeIncomingWatchEvents<T extends object>(current: readonly T[], incoming: readonly unknown[]): T[] {
+    const currentIds = new Set<unknown>()
+    for (const event of current) currentIds.add((event as { id?: unknown } | null)?.id)
+    const newEvents = incoming.filter((event): event is T => {
+        if (!event || typeof event !== 'object') return false
+        const id = (event as { id?: unknown }).id
+        return !currentIds.has(id) || (typeof id === 'string' && id.startsWith('bf:'))
+    })
+    const byId = new Map<unknown, T>()
+    for (const event of [...current, ...newEvents]) {
+        if (!event || typeof event !== 'object') continue
+        const id = (event as { id?: unknown }).id
+        const previous = byId.get(id)
+        byId.set(id, previous ? mergeBackfillEvent(previous, event) : event)
+    }
+    return Array.from(byId.values()).sort((a, b) => ((b as Record<string, unknown>).event_ts as number) - ((a as Record<string, unknown>).event_ts as number))
+}
+
+export interface WatchHistoryImportDiff {
+    newEvents: number
+    backfillMerges: number
+    alreadyPresent: number
+    invalidIdEvents: number
+    newTombstoneStamps: number
+    snapshotWillReplace: boolean
+}
+
+// Single classification shared by the import preview and the actual merge, so
+// displayed counts cannot drift from what importAccounts does: dedupe key is
+// string id only (bf: ids already present merge field-wise; non-bf duplicates
+// are kept as-is), in-file duplicates collapse to one, non-string ids are
+// invalid, and tombstones only add stamps (hiding happens at read time).
+export function diffWatchHistoryImport(
+    local: { events: readonly { id?: unknown }[]; deletedEventKeys: Record<string, number> },
+    incomingEvents: unknown,
+    incomingDeleted: unknown,
+    incomingSnapshot: unknown,
+): WatchHistoryImportDiff {
+    const localIds = new Set<string>()
+    for (const event of local.events) if (typeof event?.id === 'string') localIds.add(event.id)
+    let newEvents = 0
+    let backfillMerges = 0
+    let alreadyPresent = 0
+    let invalidIdEvents = 0
+    const seen = new Set<string>()
+    if (Array.isArray(incomingEvents)) {
+        for (const raw of incomingEvents) {
+            const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined
+            if (typeof id !== 'string') { invalidIdEvents++; continue }
+            if (seen.has(id)) continue
+            seen.add(id)
+            if (!localIds.has(id)) newEvents++
+            else if (id.startsWith('bf:')) backfillMerges++
+            else alreadyPresent++
+        }
+    }
+    const localValid = sanitizeTombstoneMap(local.deletedEventKeys)
+    let newTombstoneStamps = 0
+    if (incomingDeleted && typeof incomingDeleted === 'object') {
+        for (const [key, raw] of Object.entries(incomingDeleted as Record<string, unknown>)) {
+            const ts = validTombstoneTs(raw)
+            if (ts !== undefined && (!(key in localValid) || ts > localValid[key])) newTombstoneStamps++
+        }
+    }
+    const snapshotWillReplace = (newEvents + backfillMerges + invalidIdEvents > 0 || newTombstoneStamps > 0) && !!incomingSnapshot
+    return { newEvents, backfillMerges, alreadyPresent, invalidIdEvents, newTombstoneStamps, snapshotWillReplace }
+}
+
 export function mergeBackfillDuplicates<T extends { id: string }>(events: T[]): T[] {
     const positions = new Map<string, number>()
     let merged: T[] | undefined
