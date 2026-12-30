@@ -170,6 +170,8 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                         <Input
                                             value={row.name}
                                             onChange={e => setRows(prev => prev.map((r, j) => j === i ? { ...r, name: e.target.value } : r))}
+                                            name={`account-name-${row.profileIndex}`}
+                                            autoComplete="off"
                                             className="h-8 flex-1 text-xs"
                                             aria-label={`Account name for ${maskProfileLevel(entries[i]?.name || 'profile', privacyEnabled ? privacyLevelProfiles : 0)}`}
                                         />

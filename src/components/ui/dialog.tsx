@@ -369,6 +369,7 @@ const Dialog = ({ open, onOpenChange, children, describedBy }: DialogProps) => {
     <DialogContext.Provider value={{ onOpenChange, titleId, backStack, navStack, isTopmost, markDragDismissed }}>
       <div 
         ref={dialogRef}
+        data-dialog-root=""
         className="fixed inset-0 z-50 overflow-hidden"
         role="dialog"
         aria-modal="true"

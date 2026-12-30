@@ -242,6 +242,26 @@
       display: none !important;
     }
 
+    /* Dialogs are position: fixed, and iOS lays the keyboard over fixed
+       elements. The transform makes the dialog root the containing block, so
+       its sheet anchors to the space above the keyboard. !important beats
+       the inset-0 and overflow utilities. */
+    html[data-keyboard-open="true"] [data-dialog-root] {
+      top: var(--aioman-vvt, 0px) !important;
+      bottom: auto !important;
+      height: var(--aioman-vvh, 100dvh);
+      overflow: visible !important;
+      transform: translateZ(0);
+    }
+    html[data-keyboard-open="true"] [data-dialog-root] > [data-sheet-overlay] {
+      bottom: -100lvh !important;
+    }
+    html[data-keyboard-open="true"] [data-dialog-root] > [data-theme-part="dialog"] {
+      max-height: calc(100% - 0.5rem) !important;
+      padding-bottom: 1rem !important;
+      scroll-padding-block: 1.5rem;
+    }
+
     html[data-mobile-shell="true"] [data-theme-part="app-header"],
     html[data-mobile-shell="true"] [data-theme-part="mobile-status"],
     html[data-mobile-shell="true"] [data-theme-part="mobile-nav"] {

@@ -12,9 +12,10 @@
  * This helper resets ONLY the outer window/document scroll back to 0 once
  * the keyboard dismisses. It never touches `#main-content.scrollTop` (the
  * app's real scroller). While the keyboard is open on a phone it instead
- * flags the shrunk visual viewport (`data-keyboard-open` / `--aioman-vvh`)
- * and holds the outer document at (0, 0), so iOS cannot pan the header
- * behind the status bar; the focused input scrolls inside the app shell.
+ * flags the shrunk visual viewport (`data-keyboard-open` / `--aioman-vvh` /
+ * `--aioman-vvt`) and holds the outer document at (0, 0), so iOS cannot pan
+ * the header behind the status bar; the focused input scrolls inside the app
+ * shell, or inside its sheet when one is open.
  */
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -136,6 +137,8 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
 
   let timers: unknown[] = []
   let rafId: number | null = null
+  let revealedHeight = 0
+  let revealedInput: Element | null = null
 
   const clearTimers = () => {
     for (const t of timers) cancel(t)
@@ -146,6 +149,17 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
     const root = doc.documentElement
     if (root.dataset) delete root.dataset.keyboardOpen
     root.style?.removeProperty('--aioman-vvh')
+    root.style?.removeProperty('--aioman-vvt')
+    revealedHeight = 0
+  }
+
+  // Runs once per keyboard height, so it never fights the user's own scrolling.
+  const revealFocusedSheetInput = (height: number) => {
+    const input = doc.activeElement
+    if (height === revealedHeight && input === revealedInput) return
+    revealedHeight = height
+    revealedInput = input
+    if (input?.closest?.('[data-dialog-root]')) input.scrollIntoView({ block: 'nearest' })
   }
 
   // Baseline is captured before any shrink: standalone PWA shrinks
@@ -206,8 +220,11 @@ export function attachMobileViewportReset(env?: MobileViewportResetEnv): () => v
       if (root.dataset) root.dataset.keyboardOpen = 'true'
       if (heightShrunk) {
         root.style?.setProperty('--aioman-vvh', `${Math.round(vv.height)}px`)
+        root.style?.setProperty('--aioman-vvt', `${Math.round(vv.offsetTop ?? 0)}px`)
+        revealFocusedSheetInput(Math.round(vv.height))
       } else {
         root.style?.removeProperty('--aioman-vvh')
+        root.style?.removeProperty('--aioman-vvt')
       }
       const needsRaf = win.scrollY > 0 || (vv.offsetTop ?? 0) > 0
       resetDocumentScroll(e)
