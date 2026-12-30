@@ -4,9 +4,11 @@
 // first-class AIOManager accounts.
 //
 // Hard rules enforced here:
-// 1. A FRESH Nuvio session is authenticated per profile via /api/providers/
-//    nuvio/auth. Source-connection tokens are never copied between accounts:
-//    Nuvio refresh-token rotation would invalidate every sibling.
+// 1. Every profile gets its OWN Nuvio session from a password sign-in.
+//    The session from the caller's password check goes to the first account
+//    created; every later one signs in afresh. No session is ever given to two
+//    accounts, and source-connection tokens are never copied: Nuvio
+//    refresh-token rotation would invalidate every sibling.
 // 2. profileId is always the numeric profile_index as a string. Resolving a
 //    string id upstream silently falls back to profile 1 = cross-profile data
 //    bleed, so the numeric index travels end to end.
@@ -21,6 +23,7 @@ import { useConnectionStore } from '../connectionStore'
 import { captureSyncOwnership, type SyncOwnership } from '../sync-store-helpers'
 import { acquireSyncMutex } from '../syncMutex'
 import { nuvioAuth } from '@/api/hydra-providers'
+import type { NuvioTokens } from '@/api/nuvio-password-auth'
 import { triggerSync } from '@/lib/sync-trigger'
 import { getProfileClaims, profileClaimKey, loginScope } from '@/lib/profile-claims'
 import { resolvePrimaryStremio } from '@/lib/connection-identity'
@@ -247,14 +250,15 @@ export async function addStremioProfileConnection({
 /**
  * Adds each selected Nuvio profile as its own fully managed account.
  * Runs strictly sequentially (auth rate limit + honest progress), continues
- * past individual failures, then triggers exactly one sync.
+ * past individual failures, then triggers exactly one sync. A rate-limited
+ * sign-in (429) fails every remaining profile without signing in again.
  */
 export async function addNuvioProfiles(
     sourceAccountId: string,
     email: string,
     password: string,
     entries: ProfileQuickAddEntry[],
-    options: { sourceConnectionId?: string } = {},
+    options: { sourceConnectionId?: string; checkedTokens?: NuvioTokens } = {},
 ): Promise<ProfileQuickAddOutcome> {
     if (!email || !password) throw new Error('Nuvio email and password are required to add profiles.')
     const connection = findSourceNuvioConnection(sourceAccountId, options.sourceConnectionId)
@@ -272,6 +276,8 @@ export async function addNuvioProfiles(
     const snapshot = { baseUrl, loginId: loginScope(connection.credentials), profiles: profiles.map(profile => ({ id: profile.id, index: profile.profile_index })) }
 
     const results: ProfileQuickAddResult[] = []
+    let unusedTokens = options.checkedTokens
+    let rateLimitError: unknown
 
     for (const entry of entries) {
         try {
@@ -288,8 +294,16 @@ export async function addNuvioProfiles(
                 continue
             }
 
-            // Hard rule 1: fresh session per profile, auth endpoint only.
-            const { tokens } = await nuvioAuth(email, password, publishableKey, baseUrl)
+            // Hard rule 1: one session per profile.
+            if (!unusedTokens) {
+                if (rateLimitError) throw rateLimitError
+                try {
+                    unusedTokens = (await nuvioAuth(email, password, publishableKey, baseUrl)).tokens
+                } catch (error) {
+                    if ((error as { status?: number }).status === 429) rateLimitError = error
+                    throw error
+                }
+            }
 
             // Pattern mirrors AccountStore.addLocalAccount (accountStore.ts:740).
             const accountId = await useAccountStore.getState().addLocalAccount(
@@ -297,6 +311,9 @@ export async function addNuvioProfiles(
                 parseAccentColorHex(entry.avatarColorHex),
             )
 
+            // A failed addConnection may already have stored the session server-side.
+            const tokens = unusedTokens
+            unusedTokens = undefined
             try {
                 await useConnectionStore.getState().addConnection(accountId, {
                     platform: 'nuvio',

@@ -96,8 +96,9 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
             const nuvioConnections = (source?.connections || []).filter(c => c.platform === 'nuvio')
             const connection = sourceConnectionId ? nuvioConnections.find(c => c.id === sourceConnectionId) : nuvioConnections[0]
             if (!source || !connection) throw new Error('Could not find the Nuvio login for this account.')
+            let checked: Awaited<ReturnType<typeof nuvioAuth>>
             try {
-                await nuvioAuth(effectiveEmail, password, connection.credentials?.publishableKey || undefined, connection.credentials?.baseUrl || undefined)
+                checked = await nuvioAuth(effectiveEmail, password, connection.credentials?.publishableKey || undefined, connection.credentials?.baseUrl || undefined)
             } catch (err) {
                 const status = (err as { status?: number }).status
                 throw status === 400 || status === 401 || status === 403 ? new Error(BAD_NUVIO_PASSWORD) : err
@@ -107,7 +108,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                 effectiveEmail,
                 password,
                 batch,
-                { sourceConnectionId },
+                { sourceConnectionId, checkedTokens: checked.tokens },
             )
             if (phase === 'done') {
                 setFailed(prev => prev.filter(f => !batch.some(b =>
@@ -188,7 +189,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                             value={manualEmail}
                                             onChange={e => setManualEmail(e.target.value)}
                                             type="email"
-                                            autoComplete="off"
+                                            autoComplete="username"
                                             className="h-8 text-xs"
                                             placeholder="you@example.com"
                                         />
@@ -200,6 +201,8 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                         <span className="shrink-0 text-[11px] text-muted-foreground/70">login</span>
                                     </div>
                                 )}
+                                {/* Password managers fill the username box before a password, which would be a profile name. */}
+                                {email && <input type="email" autoComplete="username" value={email} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />}
                                 <div className="space-y-1.5">
                                     <Label htmlFor="quick-add-password" className="text-xs">Nuvio password</Label>
                                     <div className="relative">
@@ -208,7 +211,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                             value={password}
                                             onChange={e => { setPassword(e.target.value); setAuthError(null) }}
                                             type={passwordVisible ? 'text' : 'password'}
-                                            autoComplete="new-password"
+                                            autoComplete="current-password"
                                             className="h-8 pr-10 text-xs"
                                             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleConfirm() } }}
                                         />
