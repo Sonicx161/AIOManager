@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { Heart, Minus, RefreshCw, Search, Users } from 'lucide-react'
 import { RoundSpinner } from '@/components/ui/AnimatedIcons'
 import { cn } from '@/lib/utils'
-import { useTheme } from '@/contexts/ThemeContext'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
 import { decrypt } from '@/lib/crypto'
@@ -64,7 +63,6 @@ export function clearJellyfinFavoriteCache(): void {
 }
 
 export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: JellyfinFavoriteControlProps) {
-    const { isLight } = useTheme()
     const isPrivacyModeEnabled = useUIStore(s => s.isPrivacyModeEnabled)
     const privacyLevelNames = useUIStore(s => s.privacyLevelNames)
     const privacyLevelEmail = useUIStore(s => s.privacyLevelEmail)
@@ -623,13 +621,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         document.body
     ) : null
 
-    const heartTone = isLight
-        ? (faved
-            ? 'bg-primary text-primary-foreground hover:bg-primary/90 shadow'
-            : 'border border-border bg-card/80 text-foreground hover:bg-card')
-        : (faved
-            ? 'bg-white text-black hover:bg-white/90 shadow'
-            : 'border border-white/20 bg-white/10 text-white hover:bg-white/20')
+    const heartTone = 'surface-raised text-foreground hover:brightness-105'
 
     const heartGlyphTrigger = (
         <span className="relative inline-flex h-5 w-5 items-center justify-center">
@@ -641,7 +633,7 @@ export function JellyfinFavoriteControl({ open, people, canonicalIds, series }: 
         <Button
             ref={buttonRef}
             type="button"
-            variant="ghost"
+            variant="outline"
             data-theme-part="button"
             disabled={disabled}
             aria-label="Jellyfin favorite"

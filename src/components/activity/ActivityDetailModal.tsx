@@ -26,7 +26,7 @@ import { cn } from '@/lib/utils'
 import { UniversalPlayButton } from '@/components/activity/UniversalPlayButton'
 import { Tooltip } from '@/components/ui/tooltip'
 import { PinnedBarMaterial } from '@/components/activity/detail/bar-material'
-import { dominantColorFromImageUrl, deriveArtworkChrome, rgbCss, themeSurfaceColors, type ArtworkChrome } from '@/lib/artwork-color'
+import { dominantColorFromImageUrl, peekDominantColorFromImageUrl, deriveArtworkChrome, rgbCss, themeSurfaceColors, type ArtworkChrome } from '@/lib/artwork-color'
 import { DialogBack, DialogAltHistory } from '@/components/ui/dialog'
 import { useAccountStore } from '@/store/accountStore'
 import { useUIStore } from '@/store/uiStore'
@@ -516,7 +516,7 @@ async function fetchPersonFilmography(
 }
 
 export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, watchHistory: providedWatchHistory }: ActivityDetailModalProps) {
-    const { isLight } = useTheme()
+    const { isLight, theme, customThemes } = useTheme()
     const [activeItem, setActiveItem] = useState<DetailItem | null>(item)
     // Meta and its owner live in one state slot: a successor item can never
     // render (or persist) the predecessor meta, because the derived value
@@ -1922,10 +1922,14 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
     // A new candidate list (e.g. the TMDB backdrop landing) restarts the hero chain.
     useEffect(() => { setHeroAttempt(0) }, [backgroundKey])
 
-    // Artwork colour: the pinned bar tint, Play pill and section accents take the
-    // poster's dominant colour, muted into the card (title contrast kept >= 4.5:1).
+    // Artwork colour: the pinned bar tint, Play popover glass and section
+    // accents take the poster's dominant colour, muted into the card (title
+    // contrast kept >= 4.5:1). The Play pill itself stays theme primary.
     // No-CORS poster hosts leave the neutral card chrome.
-    const [artworkChrome, setArtworkChrome] = useState<ArtworkChrome | null>(null)
+    // The async result is keyed by source url + theme, so a previous entry's
+    // colour can never render for a new entry and a theme switch re-derives
+    // against the fresh card/foreground tokens instead of stale ones.
+    const [asyncArtworkChrome, setAsyncArtworkChrome] = useState<{ url: string; theme: typeof theme; chrome: ArtworkChrome | null } | null>(null)
     const posterUrl = artwork?.posterSrc ?? null
     // The bar tint follows the CURRENT nav entry only: a person view resolves its own
     // photo (neutral when there is none) and never keeps the previous entry's poster colour.
@@ -1933,18 +1937,45 @@ export function ActivityDetailModal({ open, onOpenChange, item, cwPosterIndex, w
         ? (currentEntry.photo.startsWith('http') ? currentEntry.photo : `${TMDB_PROFILE_BASE}${currentEntry.photo}`)
         : null
     const chromeSourceUrl = currentEntry?.kind === 'person' ? personPhotoUrl : posterUrl
+    // Synchronous cache hit on (re)open: the artwork-derived bar tint and
+    // accents are right on the first frame instead of flashing neutral for
+    // one frame while the already-resolved promise settles. Cache misses
+    // stay null here and only the async effect below fills them in.
+    const cachedArtworkChrome = useMemo<ArtworkChrome | null>(() => {
+        if (!open || !chromeSourceUrl) return null
+        const dominant = peekDominantColorFromImageUrl(chromeSourceUrl)
+        if (!dominant) return null
+        const { card, fg } = themeSurfaceColors()
+        return deriveArtworkChrome(dominant, card, fg)
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- theme/customThemes appear only as invalidation keys: the memo re-reads the live theme tokens via themeSurfaceColors()
+    }, [open, chromeSourceUrl, theme, customThemes])
+    const artworkChrome: ArtworkChrome | null = !open || !chromeSourceUrl
+        ? null
+        : asyncArtworkChrome && asyncArtworkChrome.url === chromeSourceUrl && asyncArtworkChrome.theme === theme
+            ? asyncArtworkChrome.chrome
+            : asyncArtworkChrome?.url === chromeSourceUrl
+                // Same poster, new theme: hold neutral until the effect below
+                // re-derives with the just-applied theme tokens.
+                ? null
+                : cachedArtworkChrome
     useEffect(() => {
-        if (!open) { setArtworkChrome(null); return }
-        if (!chromeSourceUrl) { setArtworkChrome(null); return }
+        if (!open) { setAsyncArtworkChrome(null); return }
+        if (!chromeSourceUrl) { setAsyncArtworkChrome(null); return }
         let active = true
-        void dominantColorFromImageUrl(chromeSourceUrl).then(dominant => {
+        const applyDominant = (dominant: ReturnType<typeof peekDominantColorFromImageUrl>) => {
             if (!active) return
-            if (!dominant) { setArtworkChrome(null); return }
+            if (!dominant) { setAsyncArtworkChrome({ url: chromeSourceUrl, theme, chrome: null }); return }
             const { card, fg } = themeSurfaceColors()
-            setArtworkChrome(deriveArtworkChrome(dominant, card, fg))
-        })
+            setAsyncArtworkChrome({ url: chromeSourceUrl, theme, chrome: deriveArtworkChrome(dominant, card, fg) })
+        }
+        const peeked = peekDominantColorFromImageUrl(chromeSourceUrl)
+        if (peeked !== undefined) {
+            applyDominant(peeked)
+            return () => { active = false }
+        }
+        void dominantColorFromImageUrl(chromeSourceUrl).then(applyDominant)
         return () => { active = false }
-    }, [open, chromeSourceUrl])
+    }, [open, chromeSourceUrl, theme, customThemes])
 
     // Pinned-bar controls: the solid card bar always takes the theme foreground
     // with its contrasting focus ring.

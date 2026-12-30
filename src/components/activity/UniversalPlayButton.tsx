@@ -4,7 +4,7 @@ import { AnimatePresence, m, useReducedMotion } from 'framer-motion'
 import { Check, ChevronDown, Gamepad2, Globe, Loader2, Monitor, Play, Smartphone, Tablet, Tv, X } from 'lucide-react'
 import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { cn, maskNameLevel, openStremioDetail } from '@/lib/utils'
-import { rgbCss, type ArtworkChrome } from '@/lib/artwork-color'
+import { type ArtworkChrome } from '@/lib/artwork-color'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
@@ -858,15 +858,14 @@ export function UniversalPlayButton({
 
     if (!visible) return null
 
-    const pillStyle = artworkChrome
-        ? { background: rgbCss(artworkChrome.pill), color: rgbCss(artworkChrome.pillForeground) }
-        : undefined
-    const heroTone = 'bg-primary text-primary-foreground hover:bg-primary/90'
+    const heroTone = 'surface-lit text-primary-foreground hover:brightness-95'
     const iconClass = variant === 'hero' ? 'h-4 w-4' : 'h-3.5 w-3.5'
     // 100% the original Apple TV Play pill: one continuous surface, no split.
+    // The pill stays theme primary in both variants; artwork chrome only
+    // tints the popover glass panel below, never the Play button itself.
     const pillBase = variant === 'hero'
-        ? 'inline-flex h-11 flex-1 items-center justify-center gap-2.5 rounded-full px-7 text-sm font-bold shadow-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:w-auto sm:flex-none sm:justify-start'
-        : 'relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-md transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:px-5'
+        ? 'inline-flex h-11 flex-1 items-center justify-center gap-2.5 rounded-full px-7 text-sm font-bold shadow-xl transition-[transform,background-color,color,filter] duration-300 motion-reduce:transition-none active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:w-auto sm:flex-none sm:justify-start'
+        : 'relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-md transition-[transform,background-color,color,filter] duration-300 motion-reduce:transition-none active:scale-95 focus-visible:outline-none focus-visible:ring-2 sm:h-9 sm:px-5'
 
     const tint = artworkChrome?.dominant
     const glassBase = isLight ? '255 255 255' : '9 9 11'
@@ -1358,7 +1357,7 @@ export function UniversalPlayButton({
         <div
             ref={rootRef}
             className={cn('relative inline-flex', variant === 'hero' ? 'flex-1 sm:flex-none' : 'shrink-0', className)}
-            style={variant === 'bar' ? { maxWidth: isPhone ? 190 : 260, ...style } : style}
+            style={variant === 'bar' ? { maxWidth: isPhone ? 190 : 260 } : undefined}
         >
             <button
                 ref={buttonRef}
@@ -1373,8 +1372,8 @@ export function UniversalPlayButton({
                 onClick={toggleOpen}
                 onMouseEnter={schedulePrewarm}
                 onFocus={schedulePrewarm}
-                style={pillStyle}
-                className={cn(pillBase, !artworkChrome && heroTone)}
+                style={style}
+                className={cn(pillBase, heroTone)}
             >
                 {sent ? (
                     <>

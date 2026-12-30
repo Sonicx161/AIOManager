@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { Search, Users, Check, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useDismissOnOutsideClick } from '@/hooks/useDismissOnOutsideClick'
-import { useTheme } from '@/contexts/ThemeContext'
 import { useUIStore } from '@/store/uiStore'
 import { AccountAvatar as AccountSwitcherAvatar, maskedDisplayName } from '@/components/common/AccountSwitcher'
 import type { Account } from '@/types/account'
@@ -22,17 +21,12 @@ export function WatchlistPicker({
     onToggle,
     loading,
 }: WatchlistPickerProps) {
-    const { isLight } = useTheme()
     const isPrivacyModeEnabled = useUIStore(s => s.isPrivacyModeEnabled)
     const privacyLevelNames = useUIStore(s => s.privacyLevelNames)
     const privacyLevel = isPrivacyModeEnabled ? privacyLevelNames : 0
 
-    const heroPrimaryBtn = isLight
-        ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-        : 'bg-white text-black hover:bg-white/90'
-    const heroGhostBtn = isLight
-        ? 'border border-border bg-card/80 text-foreground hover:bg-card'
-        : 'border border-white/20 bg-white/10 text-white hover:bg-white/20'
+    const watchlistActiveBtn = 'surface-raised text-primary ring-1 ring-primary/35 hover:brightness-105'
+    const watchlistInactiveBtn = 'surface-raised text-foreground hover:brightness-105'
 
     const [open, setOpen] = useState(false)
     const [search, setSearch] = useState('')
@@ -153,7 +147,7 @@ export function WatchlistPicker({
                 data-theme-part="button"
                 disabled={loading}
                 onClick={() => setOpen(!open)}
-                className={cn('inline-flex h-11 flex-1 justify-center items-center gap-2 rounded-full px-6 text-sm font-semibold backdrop-blur-md transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50 sm:flex-none sm:w-auto sm:justify-start', watchlistTargets.size > 0 ? heroPrimaryBtn : heroGhostBtn)}
+                className={cn('inline-flex h-11 flex-1 justify-center items-center gap-2 rounded-full px-6 text-sm font-semibold backdrop-blur-md transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50 sm:flex-none sm:w-auto sm:justify-start', watchlistTargets.size > 0 ? watchlistActiveBtn : watchlistInactiveBtn)}
             >
                 {watchlistTargets.size > 0 ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
                 {watchlistTargets.size > 0 ? 'In a Watchlist' : 'Watchlist'}

@@ -39,6 +39,12 @@ function setDominant(url: string, value: Rgb | null): void {
     }
 }
 
+/** Cached dominant colour read synchronously; undefined on a cache miss. Pure read: no LRU mutation during render. */
+export function peekDominantColorFromImageUrl(url: string): Rgb | null | undefined {
+    if (!dominantCache.has(url)) return undefined
+    return dominantCache.get(url) ?? null
+}
+
 /** Saturation-weighted average of readable pixels; null when the host sends no CORS header. */
 export function dominantColorFromImageUrl(url: string): Promise<Rgb | null> {
     if (dominantCache.has(url)) {
