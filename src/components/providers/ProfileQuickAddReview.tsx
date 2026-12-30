@@ -189,7 +189,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                             value={manualEmail}
                                             onChange={e => setManualEmail(e.target.value)}
                                             type="email"
-                                            autoComplete="off"
+                                            autoComplete="username"
                                             className="h-8 text-xs"
                                             placeholder="you@example.com"
                                         />
@@ -201,6 +201,8 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                         <span className="shrink-0 text-[11px] text-muted-foreground/70">login</span>
                                     </div>
                                 )}
+                                {/* Password managers fill the username box before a password, which would be a profile name. */}
+                                {email && <input type="email" autoComplete="username" value={email} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />}
                                 <div className="space-y-1.5">
                                     <Label htmlFor="quick-add-password" className="text-xs">Nuvio password</Label>
                                     <div className="relative">
@@ -209,7 +211,7 @@ export function ProfileQuickAddReview({ open, sourceAccountId, email, sourceConn
                                             value={password}
                                             onChange={e => { setPassword(e.target.value); setAuthError(null) }}
                                             type={passwordVisible ? 'text' : 'password'}
-                                            autoComplete="new-password"
+                                            autoComplete="current-password"
                                             className="h-8 pr-10 text-xs"
                                             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleConfirm() } }}
                                         />
