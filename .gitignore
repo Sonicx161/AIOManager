@@ -64,6 +64,7 @@ server/tests/*
 !server/tests/qol-helpers.test.js
 !server/tests/remote-play-capabilities.test.js
 src/**/*.test.ts
+!src/lib/mobile-viewport-reset.test.ts
 !src/lib/sync/last-error-recovery.test.ts
 !src/store/account/accountAddonOps-last-error.test.ts
 !src/store/account/accountSync-last-error.test.ts
