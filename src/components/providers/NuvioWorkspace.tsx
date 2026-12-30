@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { RefreshCw, Loader2, Pencil, Check, X, Trash2, Plus, BookOpen, Layers, User, Users, Crosshair, Download, AlertCircle, MoreHorizontal, Lock } from 'lucide-react'
+import { RefreshCw, Loader2, Pencil, Check, X, Trash2, Plus, BookOpen, Layers, User, Users, Crosshair, Download, AlertCircle, MoreHorizontal, Lock, Copy, ChevronUp, ChevronDown } from 'lucide-react'
 import { AnimatedRefreshIcon } from '@/components/ui/AnimatedIcons'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,8 +13,13 @@ import { EmptyState } from '@/components/common/EmptyState'
 import { NuvioPluginsPanel } from './NuvioPluginsTab'
 import { NuvioAvatarImage, NuvioAvatarPicker } from './NuvioAvatarPicker'
 import { cachedRead, isDisplayCacheFresh, peekDisplayCache } from '@/lib/display-read-cache'
-import { readNuvioLibrary, readNuvioCollections, readNuvioProfiles, readNuvioAvatars, renameNuvioProfile, createNuvioProfile, deleteNuvioProfile, holdForReadIdentity } from '@/lib/nuvio-data'
-import type { NuvioLibraryItem, NuvioCollection, NuvioProfileRow } from '@/lib/nuvio-data'
+import { readNuvioLibrary, readNuvioCollectionsRaw, writeNuvioCollections, copyNuvioCollectionsToProfile, NuvioHomeCollectionsUnsupportedError, readNuvioProfiles, readNuvioAvatars, renameNuvioProfile, createNuvioProfile, deleteNuvioProfile, holdForReadIdentity } from '@/lib/nuvio-data'
+import type { NuvioLibraryItem, NuvioCollectionsRawRead, NuvioProfileRow } from '@/lib/nuvio-data'
+import { createCollectionEntry, createCollectionFolderEntry, COLLECTION_VIEW_MODES, COLLECTION_TILE_SHAPES, getCollectionFolderSources, addAddonSourceToFolder, removeAddonSourceFromFolder, reorderAddonSourcesInFolder, addonCatalogSourceKey, folderPatchesForCollection, type CollectionPatch } from '@/lib/nuvio-collections'
+import { catalogDirectory } from '@/lib/nuvio-app-setup'
+import { getEffectiveManifest } from '@/lib/addon-utils'
+import { stripManifestSuffix } from '@/lib/addon-url'
+import { Switch } from '@/components/ui/switch'
 import { ReadOnlyBadge, WorkspaceError, WorkspaceLoading } from './workspace/SectionCard'
 import { nuvioReadErrorMessage } from './workspace/workspace-model'
 import type { NuvioAvatar } from '@/lib/nuvio-avatars'
@@ -27,6 +32,8 @@ import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { getProfileClaims, resolveProfileState, profileClaimKey, loginScope } from '@/lib/profile-claims'
 import type { ProfileRosterState } from '@/lib/profile-claims'
 import { resolveNuvioSyncTarget, storedNuvioTargetId } from './nuvio-sync-target'
+import { cloneNuvioProfile, previewNuvioProfileClone, type NuvioProfileClonePreview } from '@/lib/nuvio-profile-clone'
+import { NuvioProfileTransferDialog } from './NuvioProfileTransferDialog'
 import type { NuvioTargetProfile } from './nuvio-sync-target'
 import { ProfileQuickAddReview } from './ProfileQuickAddReview'
 import { nuvioReadIdentity } from './nuvio-identity'
@@ -214,39 +221,573 @@ function LibrarySection({ accountId, connection }: { accountId: string; connecti
     )
 }
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+    !!value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+
 function CollectionsSection({ accountId, connection }: { accountId: string; connection: Connection }) {
     const identity = nuvioReadIdentity(accountId, connection, true)
-    const load = useCallback(() => readNuvioCollections(accountId, connection), [accountId, connection])
-    const { data, loading, error, revalidating, reload } = useNuvioResource<NuvioCollection[]>(load, identity, true, 'collections')
-    const collections = data || []
+    const identityRef = useRef(identity)
+    identityRef.current = identity
+    const load = useCallback(() => readNuvioCollectionsRaw(accountId, connection), [accountId, connection])
+    const { data, loading, error, revalidating, reload } = useNuvioResource<NuvioCollectionsRawRead>(load, identity, true, 'collections')
+    const loadProfiles = useCallback(() => readNuvioProfiles(accountId, connection, { fresh: true }), [accountId, connection])
+    const profilesRead = useNuvioResource<NuvioProfileRow[]>(loadProfiles, identity, true, 'collections-copy-profiles')
+    const baseline = useMemo(
+        () => (data?.shared ? (data.rawList || []).map(entry => JSON.parse(JSON.stringify(entry)) as Record<string, unknown>) : []),
+        [data],
+    )
+    const [staged, setStaged] = useState<{ forData: unknown; list: Array<Record<string, unknown>> } | null>(null)
+    const [confirmDeleteFolderKey, setConfirmDeleteFolderKey] = useState<string | null>(null)
+    const [folderSourcePick, setFolderSourcePick] = useState<Record<string, string>>({})
+    const [newFolderTitle, setNewFolderTitle] = useState<Record<string, string>>({})
+    useEffect(() => { setStaged(null); setConfirmDeleteFolderKey(null); setFolderSourcePick({}); setNewFolderTitle({}) }, [identity])
+    const work = staged && staged.forData === data ? staged.list : baseline
+    const dirty = staged !== null && JSON.stringify(work) !== JSON.stringify(baseline)
+    const [saving, setSaving] = useState(false)
+    const [unsupported, setUnsupported] = useState(false)
+    const [newTitle, setNewTitle] = useState('')
+    const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+    const [copyTarget, setCopyTarget] = useState('')
+    const [confirmReplace, setConfirmReplace] = useState(false)
+    const [copying, setCopying] = useState(false)
+
+    const update = (list: Array<Record<string, unknown>>) => setStaged({ forData: data, list })
+    const patchEntry = (index: number, fields: Record<string, unknown>) =>
+        update(work.map((entry, i) => (i === index ? { ...entry, ...fields } : entry)))
+    const move = (index: number, dir: -1 | 1) => {
+        const next = work.slice()
+        const target = index + dir
+        if (target < 0 || target >= next.length) return
+        ;[next[index], next[target]] = [next[target], next[index]]
+        update(next)
+    }
+    const str = (v: unknown) => (typeof v === 'string' ? v : '')
+
+    // Installed-addon catalogs for the folder source picker (same directory
+    // the Home layout editor matches against), with the transport base URL
+    // an official addon source needs.
+    const addons = useAccountStore(s => s.accounts.find(a => a.id === accountId)?.addons)
+    const catalogDir = useMemo(
+        () => catalogDirectory((addons || []).map(addon => ({ manifest: getEffectiveManifest(addon) }))),
+        [addons],
+    )
+    const catalogOptions = useMemo(() => {
+        const out: Array<{ key: string; source: Record<string, unknown>; label: string }> = []
+        for (const addon of addons || []) {
+            const manifest = getEffectiveManifest(addon)
+            const addonId = str(manifest?.id)
+            if (!addonId) continue
+            const addonName = str(manifest?.name) || addonId
+            const transport = str((addon as { transportUrl?: unknown }).transportUrl)
+            const suffixAt = transport.search(/[?#]/)
+            const head = suffixAt >= 0 ? transport.slice(0, suffixAt) : transport
+            const base = stripManifestSuffix(head) + (suffixAt >= 0 ? transport.slice(suffixAt) : '')
+            for (const cat of manifest.catalogs || []) {
+                const type = str(cat.type).toLowerCase()
+                const catalogId = str(cat.id)
+                if (!type || !catalogId) continue
+                if (/(^|[.])search$/i.test(catalogId)) continue
+                const source: Record<string, unknown> = {
+                    provider: 'addon', addonId, addonBaseUrl: base || null, addonName, type,
+                    catalogId, catalogName: str(cat.name) || null, title: str(cat.name) || catalogId, genre: null,
+                }
+                const key = addonCatalogSourceKey(source)
+                if (out.some(option => option.key === key)) continue
+                out.push({ key, source, label: `${str(cat.name) || catalogId} · ${addonName} (${type})` })
+            }
+        }
+        return out
+    }, [addons])
+
+    const rawFoldersOf = (entry: Record<string, unknown>): unknown[] =>
+        Array.isArray(entry.folders) ? entry.folders : []
+
+    // Staged folder edits spread the raw folder; the patch layer re-derives
+    // catalogSources and validates on save (empty titles stage freely).
+    const patchStagedFolder = (collectionIndex: number, folderIndex: number, folder: Record<string, unknown>) => {
+        const folders = rawFoldersOf(work[collectionIndex])
+        update(work.map((entry, i) => (i === collectionIndex
+            ? { ...entry, folders: folders.map((f, fi) => (fi === folderIndex ? folder : f)) }
+            : entry)))
+    }
+    const stagedFolderApply = (collectionIndex: number, folderIndex: number, apply: (folder: Record<string, unknown>) => Record<string, unknown>) => {
+        const folder = asRecord(rawFoldersOf(work[collectionIndex])[folderIndex])
+        if (!folder) return
+        try {
+            patchStagedFolder(collectionIndex, folderIndex, apply(folder))
+        } catch (err) {
+            toast({ title: 'Folder change not applied', description: errMsg(err), variant: 'destructive' })
+        }
+    }
+    const moveStagedFolder = (collectionIndex: number, folderIndex: number, dir: -1 | 1) => {
+        const folders = rawFoldersOf(work[collectionIndex]).slice()
+        const target = folderIndex + dir
+        if (target < 0 || target >= folders.length) return
+        ;[folders[folderIndex], folders[target]] = [folders[target], folders[folderIndex]]
+        update(work.map((entry, i) => (i === collectionIndex ? { ...entry, folders } : entry)))
+    }
+    const moveStagedSource = (collectionIndex: number, folderIndex: number, addonPos: number, dir: -1 | 1) => {
+        stagedFolderApply(collectionIndex, folderIndex, folder => {
+            const addonSources = getCollectionFolderSources(folder)
+                .filter(source => { const p = str(source.provider).toLowerCase(); return !p || p === 'addon' })
+            const keys = addonSources.map(source => addonCatalogSourceKey(source))
+            const target = addonPos + dir
+            if (target < 0 || target >= keys.length) return folder
+            ;[keys[addonPos], keys[target]] = [keys[target], keys[addonPos]]
+            return reorderAddonSourcesInFolder(folder, keys)
+        })
+    }
+    const addStagedFolder = (collectionIndex: number, collectionKey: string) => {
+        const title = (newFolderTitle[collectionKey] || '').trim()
+        if (!title) return
+        const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `folder_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+        const folders = [...rawFoldersOf(work[collectionIndex]), createCollectionFolderEntry(title, id)]
+        update(work.map((entry, i) => (i === collectionIndex ? { ...entry, folders } : entry)))
+        setNewFolderTitle(prev => ({ ...prev, [collectionKey]: '' }))
+    }
+
+    const create = () => {
+        const title = newTitle.trim()
+        if (!title) return
+        const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `collection_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+        update([...work, createCollectionEntry(work.length ? work : baseline, title, id)])
+        setNewTitle('')
+    }
+
+    const save = async () => {
+        const baselineById = new Map(baseline.map(entry => [str(entry.id), entry]))
+        // Touched collections (folders changed vs baseline) and newly created
+        // (baseline-less) collections must stage valid folder identity;
+        // untouched folders are preserved exactly as pulled.
+        for (const entry of work) {
+            const baseForCheck = baselineById.get(str(entry.id))
+            if (baseForCheck && JSON.stringify(entry.folders ?? null) === JSON.stringify(baseForCheck.folders ?? null)) continue
+            const seenFolderIds = new Set<string>()
+            for (const folder of rawFoldersOf(entry)) {
+                const record = asRecord(folder)
+                if (!record) continue
+                const folderId = str(record.id)
+                if (!folderId || !str(record.title)) {
+                    toast({ title: 'Folder needs a title', description: 'Every edited folder needs a title before saving.', variant: 'destructive' })
+                    return
+                }
+                if (seenFolderIds.has(folderId)) {
+                    toast({ title: 'Duplicate folder', description: 'Two folders in one collection share an id. Reload before saving.', variant: 'destructive' })
+                    return
+                }
+                seenFolderIds.add(folderId)
+            }
+        }
+        const workIds = work.map(entry => str(entry.id))
+        const patches: CollectionPatch[] = []
+        for (const entry of baseline) {
+            if (!workIds.includes(str(entry.id))) patches.push({ kind: 'delete', id: str(entry.id) })
+        }
+        for (const entry of work) {
+            if (!baselineById.has(str(entry.id))) patches.push({ kind: 'create', entry: { ...entry } })
+        }
+        for (const entry of work) {
+            const base = baselineById.get(str(entry.id))
+            if (!base) continue
+            if (str(entry.title) !== str(base.title)) patches.push({ kind: 'rename', id: str(entry.id), title: str(entry.title) })
+            const fields: Record<string, unknown> = {}
+            if (!!entry.pinToTop !== !!base.pinToTop) fields.pinToTop = !!entry.pinToTop
+            if (!!entry.showAllTab !== !!base.showAllTab) fields.showAllTab = !!entry.showAllTab
+            if (!!entry.focusGlowEnabled !== !!base.focusGlowEnabled) fields.focusGlowEnabled = !!entry.focusGlowEnabled
+            if (str(entry.viewMode) !== str(base.viewMode)) fields.viewMode = str(entry.viewMode)
+            const backdrop = str(entry.backdropImageUrl) || null
+            const baseBackdrop = str(base.backdropImageUrl) || null
+            if (backdrop !== baseBackdrop) fields.backdropImageUrl = backdrop
+            if (Object.keys(fields).length > 0) patches.push({ kind: 'setFields', id: str(entry.id), fields })
+            patches.push(...folderPatchesForCollection(str(entry.id), base, entry))
+        }
+        const expectedOrder = [
+            ...baseline.map(e => str(e.id)).filter(id => workIds.includes(id)),
+            ...work.filter(e => !baselineById.has(str(e.id))).map(e => str(e.id)),
+        ]
+        if (JSON.stringify(workIds) !== JSON.stringify(expectedOrder) && workIds.length > 0) {
+            patches.push({ kind: 'reorder', orderedIds: workIds })
+        }
+        if (patches.length === 0) return
+        setSaving(true)
+        try {
+            await writeNuvioCollections(accountId, connection, patches, { identity, currentIdentity: () => identityRef.current })
+            setStaged(null)
+            setConfirmDeleteId(null)
+            setConfirmDeleteFolderKey(null)
+            toast({ title: 'Collections saved', description: 'Saved to Nuvio. If you also edit this in the Nuvio app, the most recent save wins.' })
+            void reload()
+        } catch (err) {
+            if (err instanceof NuvioHomeCollectionsUnsupportedError) setUnsupported(true)
+            toast({ title: 'Collections save failed', description: errMsg(err), variant: 'destructive' })
+        } finally { setSaving(false) }
+    }
+
+    const copyToProfile = async (mode: 'merge' | 'replace') => {
+        const target = Number(copyTarget)
+        if (!Number.isFinite(target) || target <= 0) return
+        setCopying(true)
+        setConfirmReplace(false)
+        try {
+            await copyNuvioCollectionsToProfile(accountId, connection, { targetProfileId: target, mode })
+            toast({ title: mode === 'merge' ? 'Collections merged into profile' : 'Collections replaced in profile' })
+            void reload()
+        } catch (err) {
+            toast({ title: 'Profile copy failed', description: errMsg(err), variant: 'destructive' })
+        } finally { setCopying(false) }
+    }
+
+    const editorDisabled = saving || unsupported || !data?.shared
+    const profiles = profilesRead.data || []
 
     return (
         <div>
-            <TabToolbar label="Collections" count={data ? collections.length : undefined} loading={loading || revalidating} onReload={reload} badge={<NuvioReadOnly />} />
-            {error && !data ? <TabError message={error} onRetry={reload} /> : loading ? <TabLoading /> : collections.length === 0 ? (
+            <TabToolbar label="Collections" count={data?.shared ? work.length : undefined} loading={loading || revalidating} onReload={reload} />
+            {error && !data ? <TabError message={error} onRetry={reload} /> : loading && !data ? <TabLoading /> : !data?.shared || unsupported ? (
                 <EmptyState
                     icon={<Layers className="h-5 w-5" />}
-                    title="No collections"
-                    description="Collections you create on Nuvio will appear here."
+                    title="Collections not shared"
+                    description="This Nuvio server does not share collections."
                 />
             ) : (
-                <div className="space-y-1.5">
-                    {collections.map((c, i) => (
-                        <div
-                            key={c.id || i}
-                            className="flex items-center gap-3 rounded-2xl border border-border/40 bg-card shadow-sm px-3.5 py-2.5 transition-[background-color,border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-border/70 hover:bg-card/95 hover:shadow-md"
-                            data-theme-part="panel"
-                        >
-                            <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-medium">{c.title || 'Untitled collection'}</p>
-                                <p className="text-[11px] text-muted-foreground/70 mt-0.5">
-                                    {(c.folders?.length ?? 0)} folder{(c.folders?.length ?? 0) === 1 ? '' : 's'}
-                                    {c.pinToTop ? ' · Pinned' : ''}
-                                    {c.viewMode ? ` · ${c.viewMode}` : ''}
-                                </p>
-                            </div>
+                <div className="space-y-3">
+                    {work.length === 0 && !dirty ? (
+                        <EmptyState
+                            icon={<Layers className="h-5 w-5" />}
+                            title="No collections"
+                            description="Create one below, or collections you make on Nuvio will appear here."
+                        />
+                    ) : (
+                        <div className="space-y-1.5">
+                            {work.map((c, i) => {
+                                const id = str(c.id)
+                                const folders = Array.isArray(c.folders) ? c.folders : []
+                                const viewMode = str(c.viewMode)
+                                const viewOptions = viewMode && !(COLLECTION_VIEW_MODES as readonly string[]).includes(viewMode)
+                                    ? [viewMode, ...COLLECTION_VIEW_MODES]
+                                    : [...COLLECTION_VIEW_MODES]
+                                return (
+                                    <div
+                                        key={id || i}
+                                        className="rounded-2xl border border-border/40 bg-card shadow-sm px-3.5 py-2.5"
+                                        data-theme-part="panel"
+                                    >
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <div className="flex shrink-0 flex-col">
+                                                <Button variant="ghost" size="icon" className="h-6 w-7" aria-label={`Move ${str(c.title) || 'collection'} up`} disabled={editorDisabled || i === 0} onClick={() => move(i, -1)}>↑</Button>
+                                                <Button variant="ghost" size="icon" className="h-6 w-7" aria-label={`Move ${str(c.title) || 'collection'} down`} disabled={editorDisabled || i === work.length - 1} onClick={() => move(i, 1)}>↓</Button>
+                                            </div>
+                                            <Input
+                                                value={str(c.title)}
+                                                aria-label="Collection title"
+                                                disabled={editorDisabled}
+                                                onChange={e => patchEntry(i, { title: e.target.value })}
+                                                className="h-8 min-w-[140px] flex-1 text-sm"
+                                            />
+                                            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                                Pin
+                                                <Switch checked={!!c.pinToTop} disabled={editorDisabled} onCheckedChange={v => patchEntry(i, { pinToTop: v })} aria-label={`Pin ${str(c.title) || 'collection'} to top`} />
+                                            </label>
+                                            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                                Show all tab
+                                                <Switch checked={c.showAllTab !== false} disabled={editorDisabled} onCheckedChange={v => patchEntry(i, { showAllTab: v })} aria-label={`Show all tab for ${str(c.title) || 'collection'}`} />
+                                            </label>
+                                            <select
+                                                value={viewMode}
+                                                aria-label="View mode"
+                                                disabled={editorDisabled}
+                                                onChange={e => patchEntry(i, { viewMode: e.target.value })}
+                                                className="h-8 rounded-lg border border-border/50 bg-transparent px-2 text-xs"
+                                            >
+                                                {viewOptions.map(mode => <option key={mode} value={mode}>{mode}</option>)}
+                                            </select>
+                                            {confirmDeleteId === id ? (
+                                                <Button variant="destructive" size="sm" className="h-8 shrink-0 text-xs" disabled={editorDisabled} onClick={() => { update(work.filter((_, idx) => idx !== i)); setConfirmDeleteId(null) }}>
+                                                    Confirm delete
+                                                </Button>
+                                            ) : (
+                                                <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-destructive/80 hover:bg-destructive/10" disabled={editorDisabled} aria-label={`Delete ${str(c.title) || 'collection'}`} onClick={() => setConfirmDeleteId(id)}>
+                                                    <Trash2 className="h-4 w-4" />
+                                                </Button>
+                                            )}
+                                        </div>
+                                        <div className="mt-2 flex flex-wrap items-center gap-2 pl-9">
+                                            <Input
+                                                value={str(c.backdropImageUrl)}
+                                                placeholder="Backdrop image URL"
+                                                aria-label="Backdrop image URL"
+                                                disabled={editorDisabled}
+                                                onChange={e => patchEntry(i, { backdropImageUrl: e.target.value || null })}
+                                                className="h-8 min-w-[180px] flex-1 text-xs"
+                                            />
+                                            <span className="text-[11px] text-muted-foreground/70">
+                                                {folders.length} folder{folders.length === 1 ? '' : 's'}
+                                                {confirmDeleteId === id ? ' · Delete is staged until Save' : ''}
+                                            </span>
+                                        </div>
+                                        <div className="mt-2.5 space-y-2 sm:pl-9">
+                                            {folders.length === 0 ? (
+                                                <p className="px-1 text-[11px] text-muted-foreground/70">
+                                                    No folders yet. A folder groups catalog sources into one row on Nuvio.
+                                                </p>
+                                            ) : folders.map((rawFolder, fi) => {
+                                                const folder = asRecord(rawFolder)
+                                                if (!folder) {
+                                                    return (
+                                                        <p key={fi} className="px-1 text-[11px] text-muted-foreground/70">
+                                                            Unrecognized folder entry - kept as-is.
+                                                        </p>
+                                                    )
+                                                }
+                                                const folderId = str(folder.id)
+                                                const folderKey = `${id || i}:${folderId || fi}`
+                                                const sources = getCollectionFolderSources(folder)
+                                                const addonSources = sources.filter(source => {
+                                                    const provider = str(source.provider).toLowerCase()
+                                                    return !provider || provider === 'addon'
+                                                })
+                                                const tileShape = str(folder.tileShape)
+                                                const tileOptions = tileShape && !(COLLECTION_TILE_SHAPES as readonly string[]).includes(tileShape)
+                                                    ? [tileShape, ...COLLECTION_TILE_SHAPES]
+                                                    : [...COLLECTION_TILE_SHAPES]
+                                                const stageFolder = (fields: Record<string, unknown>) =>
+                                                    patchStagedFolder(i, fi, { ...folder, ...fields })
+                                                const pickKey = folderSourcePick[folderKey] || ''
+                                                return (
+                                                    <div key={folderKey} className="space-y-2 rounded-xl border border-border/35 bg-muted/20 px-2.5 py-2">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <div className="flex shrink-0 items-center gap-0.5">
+                                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-xs" aria-label={`Move folder ${str(folder.title) || 'folder'} up`} disabled={editorDisabled || fi === 0} onClick={() => moveStagedFolder(i, fi, -1)}>↑</Button>
+                                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-xs" aria-label={`Move folder ${str(folder.title) || 'folder'} down`} disabled={editorDisabled || fi === folders.length - 1} onClick={() => moveStagedFolder(i, fi, 1)}>↓</Button>
+                                                            </div>
+                                                            <Input
+                                                                value={str(folder.title)}
+                                                                aria-label="Folder title"
+                                                                disabled={editorDisabled}
+                                                                onChange={e => stageFolder({ title: e.target.value })}
+                                                                className="h-7 min-w-[120px] flex-1 text-xs"
+                                                            />
+                                                            <select
+                                                                value={tileShape}
+                                                                aria-label="Folder tile shape"
+                                                                disabled={editorDisabled}
+                                                                onChange={e => stageFolder({ tileShape: e.target.value })}
+                                                                className="h-7 rounded-lg border border-border/50 bg-transparent px-1.5 text-xs"
+                                                            >
+                                                                {tileOptions.map(shape => <option key={shape} value={shape}>{shape}</option>)}
+                                                            </select>
+                                                            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                                                Hide title
+                                                                <Switch checked={!!folder.hideTitle} disabled={editorDisabled} onCheckedChange={v => stageFolder({ hideTitle: v })} aria-label={`Hide title for folder ${str(folder.title) || 'folder'}`} />
+                                                            </label>
+                                                            {confirmDeleteFolderKey === folderKey ? (
+                                                                <Button variant="destructive" size="sm" className="h-7 shrink-0 text-[11px]" disabled={editorDisabled} onClick={() => { update(work.map((entry, ci) => (ci === i ? { ...entry, folders: rawFoldersOf(entry).filter((_, idx) => idx !== fi) } : entry))); setConfirmDeleteFolderKey(null) }}>
+                                                                    Confirm delete folder
+                                                                </Button>
+                                                            ) : (
+                                                                <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive/80 hover:bg-destructive/10" disabled={editorDisabled} aria-label={`Delete folder ${str(folder.title) || 'folder'}`} onClick={() => setConfirmDeleteFolderKey(folderKey)}>
+                                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <Input
+                                                                value={str(folder.coverImageUrl)}
+                                                                placeholder="Cover image URL"
+                                                                aria-label="Folder cover image URL"
+                                                                disabled={editorDisabled}
+                                                                onChange={e => stageFolder({ coverImageUrl: e.target.value || null })}
+                                                                className="h-7 min-w-[150px] flex-1 text-[11px]"
+                                                            />
+                                                            <Input
+                                                                value={str(folder.coverEmoji)}
+                                                                placeholder="Emoji"
+                                                                aria-label="Folder cover emoji"
+                                                                disabled={editorDisabled}
+                                                                onChange={e => stageFolder({ coverEmoji: e.target.value || null })}
+                                                                className="h-7 w-[76px] text-[11px]"
+                                                            />
+                                                            <Input
+                                                                value={str(folder.focusGifUrl)}
+                                                                placeholder="Focus GIF URL"
+                                                                aria-label="Folder focus GIF URL"
+                                                                disabled={editorDisabled}
+                                                                onChange={e => stageFolder({ focusGifUrl: e.target.value || null })}
+                                                                className="h-7 min-w-[140px] flex-1 text-[11px]"
+                                                            />
+                                                            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                                                Focus GIF
+                                                                <Switch checked={folder.focusGifEnabled !== false} disabled={editorDisabled} onCheckedChange={v => stageFolder({ focusGifEnabled: v })} aria-label={`Enable focus GIF for folder ${str(folder.title) || 'folder'}`} />
+                                                            </label>
+                                                        </div>
+                                                        {sources.length === 0 ? (
+                                                            <p className="px-1 text-[11px] text-warning" role="status">
+                                                                This folder has no sources and won&apos;t show on device
+                                                            </p>
+                                                        ) : (
+                                                            <ul className="space-y-1">
+                                                                {sources.map((source, si) => {
+                                                                    const provider = str(source.provider).toLowerCase()
+                                                                    if (provider && provider !== 'addon') {
+                                                                        const label = provider === 'tmdb'
+                                                                            ? `TMDB${str(source.tmdbSourceType) ? ` · ${str(source.tmdbSourceType)}` : ''}`
+                                                                            : provider === 'trakt'
+                                                                                ? 'Trakt'
+                                                                                : provider
+                                                                        return (
+                                                                            <li key={si} className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+                                                                                <span className="rounded bg-muted px-1.5 py-0.5 font-semibold uppercase tracking-wide">{label}</span>
+                                                                                <span className="min-w-0 flex-1 truncate">
+                                                                                    {str(source.title) || str(source.catalogName) || str(source.catalogId) || label}
+                                                                                </span>
+                                                                                <span className="shrink-0">Managed in Nuvio - kept as-is</span>
+                                                                            </li>
+                                                                        )
+                                                                    }
+                                                                    const sourceAddonId = str(source.addonId || source.addon_id)
+                                                                    const sourceType = str(source.type)
+                                                                    const matched = catalogDir.catalogs.has(`${sourceAddonId}:${sourceType}:${str(source.catalogId || source.catalog_id)}`)
+                                                                        || catalogDir.catalogs.has(`${sourceAddonId}:${sourceType.toLowerCase()}:${str(source.catalogId || source.catalog_id)}`)
+                                                                    const addonPos = addonSources.indexOf(source)
+                                                                    const sourceTitle = str(source.title) || str(source.catalogName) || str(source.catalogId) || 'Catalog source'
+                                                                    return (
+                                                                        <li key={si} className="flex items-center gap-1.5 px-1 text-[11px]">
+                                                                            <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', matched ? 'bg-emerald-500' : 'bg-amber-500')} aria-hidden="true" />
+                                                                            <span className="min-w-0 flex-1 truncate">
+                                                                                <span className="font-medium">{sourceTitle}</span>
+                                                                                <span className="text-muted-foreground">
+                                                                                    {' · '}
+                                                                                    {str(source.addonName || source.addon_name) || sourceAddonId || 'Addon'}
+                                                                                    {sourceType ? ` (${sourceType})` : ''}
+                                                                                    {' · '}
+                                                                                    {matched ? 'Installed addon' : 'Not in installed addons'}
+                                                                                </span>
+                                                                            </span>
+                                                                            <div className="flex shrink-0 items-center gap-0.5">
+                                                                                <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`Move source ${sourceTitle} up`} disabled={editorDisabled || addonPos === 0} onClick={() => moveStagedSource(i, fi, addonPos, -1)}><ChevronUp className="h-3 w-3" /></Button>
+                                                                                <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={`Move source ${sourceTitle} down`} disabled={editorDisabled || addonPos === addonSources.length - 1} onClick={() => moveStagedSource(i, fi, addonPos, 1)}><ChevronDown className="h-3 w-3" /></Button>
+                                                                                <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 text-destructive/80 hover:bg-destructive/10" disabled={editorDisabled} aria-label={`Remove source ${sourceTitle}`} onClick={() => stagedFolderApply(i, fi, current => removeAddonSourceFromFolder(current, addonCatalogSourceKey(source)))}><Trash2 className="h-3 w-3" /></Button>
+                                                                            </div>
+                                                                        </li>
+                                                                    )
+                                                                })}
+                                                            </ul>
+                                                        )}
+                                                        {catalogOptions.length === 0 ? (
+                                                            <p className="px-1 text-[11px] text-muted-foreground/70">
+                                                                No installed addon catalogs available to add. Sources already in this folder are kept.
+                                                            </p>
+                                                        ) : (
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <select
+                                                                    value={pickKey}
+                                                                    aria-label={`Add catalog source to folder ${str(folder.title) || 'folder'}`}
+                                                                    disabled={editorDisabled}
+                                                                    onChange={e => setFolderSourcePick(prev => ({ ...prev, [folderKey]: e.target.value }))}
+                                                                    className="h-7 min-w-[150px] flex-1 rounded-lg border border-border/50 bg-transparent px-1.5 text-[11px]"
+                                                                >
+                                                                    <option value="">Add a catalog source…</option>
+                                                                    {catalogOptions.map(option => {
+                                                                        const taken = addonSources.some(source => addonCatalogSourceKey(source) === option.key)
+                                                                        return <option key={option.key} value={option.key} disabled={taken}>{option.label}{taken ? ' (already in folder)' : ''}</option>
+                                                                    })}
+                                                                </select>
+                                                                <Button
+                                                                    size="sm" variant="outline"
+                                                                    className="h-7 shrink-0 gap-1 text-[11px]"
+                                                                    disabled={editorDisabled || !pickKey}
+                                                                    onClick={() => {
+                                                                        const option = catalogOptions.find(o => o.key === pickKey)
+                                                                        if (!option) return
+                                                                        stagedFolderApply(i, fi, current => addAddonSourceToFolder(current, option.source))
+                                                                        setFolderSourcePick(prev => ({ ...prev, [folderKey]: '' }))
+                                                                    }}
+                                                                >
+                                                                    <Plus className="h-3 w-3" /> Add source
+                                                                </Button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )
+                                            })}
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <Input
+                                                    value={newFolderTitle[`${id || i}`] || ''}
+                                                    placeholder="New folder title"
+                                                    aria-label="New folder title"
+                                                    disabled={editorDisabled}
+                                                    onChange={e => setNewFolderTitle(prev => ({ ...prev, [`${id || i}`]: e.target.value }))}
+                                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addStagedFolder(i, `${id || i}`) } }}
+                                                    className="h-7 min-w-[140px] flex-1 text-[11px]"
+                                                />
+                                                <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 text-[11px]" disabled={editorDisabled || !(newFolderTitle[`${id || i}`] || '').trim()} onClick={() => addStagedFolder(i, `${id || i}`)}>
+                                                    <Plus className="h-3 w-3" /> Add folder
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )
+                            })}
                         </div>
-                    ))}
+                    )}
+
+                    {dirty && (
+                        <div className="flex items-center gap-2" role="status">
+                            <span className="flex-1 text-xs text-muted-foreground">Unsaved collection changes.</span>
+                            <Button variant="ghost" size="sm" className="h-8 text-xs" disabled={saving} onClick={() => { setStaged(null); setConfirmDeleteId(null); setConfirmDeleteFolderKey(null) }}>Discard</Button>
+                            <Button size="sm" className="h-8 text-xs" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</Button>
+                        </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 border-t border-border/40 pt-3">
+                        <Input
+                            value={newTitle}
+                            placeholder="New collection title"
+                            aria-label="New collection title"
+                            disabled={editorDisabled}
+                            onChange={e => setNewTitle(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); create() } }}
+                            className="h-8 min-w-[160px] flex-1 text-xs"
+                        />
+                        <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5 text-xs" disabled={editorDisabled || !newTitle.trim()} onClick={create}>
+                            <Plus className="h-3.5 w-3.5" /> Create collection
+                        </Button>
+                    </div>
+
+                    {profiles.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-border/40 pt-3">
+                            <span className="text-xs text-muted-foreground">Copy to profile</span>
+                            <select
+                                value={copyTarget}
+                                aria-label="Target profile"
+                                disabled={copying}
+                                onChange={e => { setCopyTarget(e.target.value); setConfirmReplace(false) }}
+                                className="h-8 rounded-lg border border-border/50 bg-transparent px-2 text-xs"
+                            >
+                                <option value="">Choose profile…</option>
+                                {profiles.map(p => <option key={p.id} value={p.profile_index}>{p.name} (profile {p.profile_index})</option>)}
+                            </select>
+                            <Button size="sm" variant="outline" className="h-8 text-xs" disabled={copying || !copyTarget} onClick={() => void copyToProfile('merge')}>
+                                Merge copy
+                            </Button>
+                            {confirmReplace ? (
+                                <Button size="sm" variant="destructive" className="h-8 text-xs" disabled={copying} onClick={() => void copyToProfile('replace')}>
+                                    Confirm replace
+                                </Button>
+                            ) : (
+                                <Button size="sm" variant="outline" className="h-8 text-xs" disabled={copying || !copyTarget} onClick={() => setConfirmReplace(true)}>
+                                    Replace copy
+                                </Button>
+                            )}
+                        </div>
+                    )}
+                    <p className="text-[11px] leading-relaxed text-muted-foreground/80">
+                        Merge adds collections the target profile does not have yet. Replace overwrites the target profile's collections with this profile's.
+                    </p>
                 </div>
             )}
         </div>
@@ -287,6 +828,16 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
     const [quickAddEntries, setQuickAddEntries] = useState<NuvioQuickAddEntry[] | null>(null)
     const [switching, setSwitching] = useState(false)
     const [pending, setPending] = useState<NuvioTargetProfile | null>(null)
+    const [cloneTarget, setCloneTarget] = useState<NuvioProfileRow | null>(null)
+    const [cloneSourceId, setCloneSourceId] = useState('')
+    const [cloneMode, setCloneMode] = useState<'merge' | 'replace'>('merge')
+    const [cloneAddons, setCloneAddons] = useState(true)
+    const [clonePlugins, setClonePlugins] = useState(true)
+    const [clonePreview, setClonePreview] = useState<NuvioProfileClonePreview | null>(null)
+    const [clonePreviewError, setClonePreviewError] = useState<string | null>(null)
+    const [clonePreviewLoading, setClonePreviewLoading] = useState(false)
+    const [cloneBusy, setCloneBusy] = useState(false)
+    const [cloneOutcomes, setCloneOutcomes] = useState<string[]>([])
     const [avatars, setAvatars] = useState<NuvioAvatar[]>([])
     const [newAvatarId, setNewAvatarId] = useState('')
     const [editAvatarId, setEditAvatarId] = useState('')
@@ -357,7 +908,99 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
         // Opening one confirm closes the other: both replace addon state and
         // must never be armed at the same time.
         setConfirm(null)
+        setCloneTarget(null)
         setPending({ id: p.id, index: p.profile_index, name: p.name })
+    }
+
+    const openClone = (p: NuvioProfileRow) => {
+        if (actionsDisabled) return
+        setConfirm(null)
+        setPending(null)
+        setEditId(null)
+        setCloneOutcomes([])
+        setClonePreview(null)
+        setClonePreviewError(null)
+        setCloneMode('merge')
+        setCloneAddons(true)
+        setClonePlugins(true)
+        const defaultSource = target.active && target.active.id !== p.id
+            ? target.active.id
+            : profiles.find(x => x.id !== p.id)?.id || ''
+        setCloneSourceId(defaultSource)
+        setCloneTarget(p)
+    }
+
+    const cloneSource = cloneTarget ? profiles.find(p => p.id === cloneSourceId) : undefined
+
+    useEffect(() => {
+        if (!cloneTarget || !cloneSource) return
+        let cancelled = false
+        setClonePreviewLoading(true)
+        setClonePreviewError(null)
+        previewNuvioProfileClone({
+            accountId,
+            connection,
+            sourceIndex: cloneSource.profile_index,
+            targetIndex: cloneTarget.profile_index,
+            mode: cloneMode,
+            includeAddons: cloneAddons,
+            includePlugins: clonePlugins,
+        })
+            .then(preview => { if (!cancelled) setClonePreview(preview) })
+            .catch(e => { if (!cancelled) { setClonePreview(null); setClonePreviewError(errMsg(e, 'Could not load the clone preview.')) } })
+            .finally(() => { if (!cancelled) setClonePreviewLoading(false) })
+        return () => { cancelled = true }
+        // cloneSource is derived from cloneSourceId; listing both is harmless.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cloneTarget, cloneSourceId, cloneMode, cloneAddons, clonePlugins, accountId, connection])
+
+    const cloneReplaceDisabled = !!clonePreview && clonePreviewLoading === false && (
+        (cloneAddons && !!clonePreview.addons && clonePreview.addons.sourceCount === 0) ||
+        (clonePlugins && !!clonePreview.plugins && clonePreview.plugins.sourceCount === 0)
+    )
+
+    const doCloneToProfile = async () => {
+        if (!cloneTarget || !cloneSource || actionsDisabled || cloneBusy || clonePreviewLoading || clonePreviewError) return
+        setCloneBusy(true)
+        try {
+            const result = await cloneNuvioProfile({
+                accountId,
+                connection,
+                sourceIndex: cloneSource.profile_index,
+                targetIndex: cloneTarget.profile_index,
+                mode: cloneMode,
+                includeAddons: cloneAddons,
+                includePlugins: clonePlugins,
+                expectedTargetFingerprint: clonePreview?.targetFingerprint,
+            })
+            const formatDomain = (label: string, outcome: { status: string; added?: number; kept?: number; reason?: string } | undefined) => {
+                if (!outcome) return `${label}: not included`
+                if (outcome.status === 'done') return `${label}: +${outcome.added ?? 0} added · ${outcome.kept ?? 0} kept`
+                if (outcome.status === 'unchanged') return `${label}: unchanged (already up to date)`
+                return `${label}: ${outcome.reason || 'skipped'}`
+            }
+            const lines: string[] = []
+            if (cloneAddons) lines.push(formatDomain('Addons', result.addons))
+            if (clonePlugins) lines.push(formatDomain('Plugins', result.plugins))
+            setCloneOutcomes(lines)
+            const claimedNote = claimedOnRow(cloneTarget)
+                ? ' The claiming account’s addons will converge on its next sync.'
+                : ''
+            const addonsPart = result.addons?.status === 'done' ? `addons +${result.addons.added}` : null
+            const pluginsPart = result.plugins?.status === 'done' ? `plugins +${result.plugins.added}` : null
+            const anyDone = addonsPart || pluginsPart
+            toast({
+                title: anyDone ? `Cloned to ${profileLabel(cloneTarget.name)}` : 'Nothing cloned',
+                description: anyDone
+                    ? `Cloned to ${profileLabel(cloneTarget.name)}: ${[addonsPart, pluginsPart].filter(Boolean).join(', ')}.${claimedNote}`
+                    : lines.join(' '),
+                variant: anyDone ? undefined : 'destructive',
+            })
+        } catch (e) {
+            toast({ title: 'Clone failed', description: errMsg(e), variant: 'destructive' })
+        } finally {
+            setCloneBusy(false)
+        }
     }
 
     // Mirror the writer: mapping > profileIndex > profileId, digits resolve as
@@ -411,7 +1054,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
         // clobber an unknown/custom avatar, while "Default" clears it with null.
         const avatarId = editAvatarId !== (p.avatar_id || '') ? (editAvatarId || null) : undefined
         try { await renameNuvioProfile(accountId, connection, p.id, name, avatarId); setEditId(null); await reload(); toast({ title: 'Profile renamed' }) }
-        catch (e) { toast({ title: 'Rename failed', description: errMsg(e), variant: 'destructive' }) }
+        catch (e) { toast({ title: 'Profile update failed', description: errMsg(e), variant: 'destructive' }) }
         finally { setBusy(false) }
     }
     const used = new Set(profiles.map(p => p.profile_index))
@@ -500,6 +1143,8 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                 const claim = state === 'claimed' ? claimedOnRow(p) : undefined
                                 const isTarget = isTargetProfile(p)
                                 const profileAvatar = p.avatar_id ? avatars.find(a => a.id === p.avatar_id) : undefined
+                                const statusText = state === 'active-here' ? 'Managed here' : state === 'claimed' ? (claim?.accountName ? `Managed on ${accountLabel(claim.accountName)}` : 'Managed') : 'Not managed'
+                                const sheetSubtitle = `profile ${p.profile_index} · ${statusText}${p.pin_enabled === true ? ' · PIN locked' : ''}`
                                 const pendingThis = !!pending && pending.id === p.id && pending.index === p.profile_index
                                 return (
                                     <div
@@ -507,20 +1152,20 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                         data-nuvio="roster-row"
                                         data-is-target={isTarget}
                                         className={cn(
-                                            'flex flex-wrap items-center gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors',
+                                            'rounded-2xl border px-3.5 py-3 transition-colors',
                                             isTarget ? 'border-border/70 bg-muted/35' : 'border-border/40 bg-card',
                                             pendingThis && 'outline outline-1 outline-warning/50',
                                         )}
                                     >
-                                        <NuvioAvatarImage
-                                            avatar={profileAvatar}
-                                            baseUrl={connection.credentials?.baseUrl}
-                                            fallback={p.profile_index}
-                                            className="h-7 w-7 rounded-lg text-[11px] font-bold"
-                                            style={!profileAvatar && p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
-                                        />
-                                        {editId === p.id ? (
-                                            <>
+{editId === p.id ? (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <NuvioAvatarImage
+                                                    avatar={profileAvatar}
+                                                    baseUrl={connection.credentials?.baseUrl}
+                                                    fallback={p.profile_index}
+                                                    className="h-8 w-8 shrink-0 rounded-lg text-[11px] font-bold"
+                                                    style={!profileAvatar && p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
+                                                />
                                                 <Input
                                                     value={editName}
                                                     onChange={e => setEditName(e.target.value)}
@@ -538,33 +1183,93 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                                     size="sm"
                                                     ariaLabel="Profile avatar"
                                                 />
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => doRename(p)} disabled={busy} aria-label="Save name">
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => doRename(p)} disabled={busy} aria-label="Save profile">
                                                     <Check className="h-3.5 w-3.5" />
                                                 </Button>
                                                 <Button variant="ghost" size="icon" className="h-7 w-7 flex items-center justify-center shrink-0 text-muted-foreground" onClick={() => setEditId(null)} disabled={busy} aria-label="Cancel">
                                                     <X className="h-3.5 w-3.5" />
                                                 </Button>
-                                            </>
+                                            </div>
                                         ) : (
                                             <>
-                                                <div className="min-w-0 flex-1">
-                                                    <p className="truncate text-sm font-medium">{profileLabel(p.name)}</p>
-                                                    <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground/80">
-                                                        <span className="font-mono">profile {p.profile_index}</span>
+                                                <div className="flex items-start gap-3">
+                                                    <NuvioAvatarImage
+                                                        avatar={profileAvatar}
+                                                        baseUrl={connection.credentials?.baseUrl}
+                                                        fallback={p.profile_index}
+                                                        className="h-9 w-9 shrink-0 rounded-lg text-[11px] font-bold"
+                                                        style={!profileAvatar && p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
+                                                    />
+                                                    <div className="min-w-0 flex-1">
+                                                    <p className="truncate text-sm font-semibold">{profileLabel(p.name)}</p>
+                                                    <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground/80">
+                                                        <span className="font-mono whitespace-nowrap">profile {p.profile_index}</span>
                                                         {p.pin_enabled === true && (
-                                                            <>
-                                                                <span aria-hidden="true">·</span>
-                                                                <span className="inline-flex items-center gap-1 text-warning"><Lock className="h-3 w-3 shrink-0" />PIN locked in Nuvio</span>
-                                                            </>
+                                                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-warning/30 bg-warning/10 px-1.5 py-0.5 text-warning"><Lock className="h-3 w-3 shrink-0" />PIN locked</span>
                                                         )}
-                                                        {isTarget && (
-                                                            <>
-                                                                <span aria-hidden="true">·</span>
-                                                                <span className="text-foreground/75">{target.isDefault ? 'receives this account’s addons by default' : 'receives this account’s addons'}</span>
-                                                            </>
+                                                        {isTarget && target.isDefault && (
+                                                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border/50 bg-muted/40 px-1.5 py-0.5 text-foreground/75">default</span>
                                                         )}
                                                     </p>
+                                                    </div>
+                                                    <div className="flex shrink-0 items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    disabled={actionsDisabled}
+                                                    onClick={() => openClone(p)}
+                                                    className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
+                                                    aria-label="Clone to this profile…"
+                                                    data-nuvio="clone-to-profile"
+                                                >
+                                                    <Copy className="h-4 w-4 mx-auto" />
+                                                </button>
+                                                <DropdownMenu>
+                                                    <DropdownMenuTrigger
+                                                        className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
+                                                        aria-label={`Actions for ${profileLabel(p.name)}`}
+                                                        data-nuvio="row-menu"
+                                                    >
+                                                        <MoreHorizontal className="h-4 w-4" />
+                                                    </DropdownMenuTrigger>
+                                                    <DropdownMenuContent align="end" sheetHeader={<>
+                                                        <NuvioAvatarImage
+                                                            avatar={profileAvatar}
+                                                            baseUrl={connection.credentials?.baseUrl}
+                                                            fallback={p.profile_index}
+                                                            className="h-9 w-9 shrink-0 rounded-lg text-[11px] font-bold"
+                                                            style={!profileAvatar && p.avatar_color_hex ? { backgroundColor: `${p.avatar_color_hex}26`, color: p.avatar_color_hex } : undefined}
+                                                        />
+                                                        <div className="min-w-0">
+                                                            <p className="truncate text-sm font-semibold text-foreground">{profileLabel(p.name)}</p>
+                                                            <p className="truncate text-xs text-muted-foreground">{sheetSubtitle}</p>
+                                                        </div>
+                                                    </>}>
+                                                        {!isTarget && (
+                                                            <DropdownMenuItem className="gap-2" disabled={switchDisabled} onClick={() => beginSwitch(p)} data-nuvio="menu-set-target">
+                                                                <Crosshair className="h-4 w-4" /> Set as sync target
+                                                            </DropdownMenuItem>
+                                                        )}
+                                                        {state === 'unclaimed' && (
+                                                            <DropdownMenuItem className="gap-2" disabled={actionsDisabled} onClick={() => setQuickAddEntries([{
+                                                                profileIndex: p.profile_index,
+                                                                name: p.name,
+                                                                avatarColorHex: p.avatar_color_hex,
+                                                            }])} data-nuvio="menu-add-account">
+                                                                <Plus className="h-4 w-4" /> Add as account
+                                                            </DropdownMenuItem>
+                                                        )}
+                                                        <DropdownMenuItem className="gap-2" disabled={actionsDisabled} onClick={() => { setEditId(p.id); setEditName(p.name); setEditAvatarId(p.avatar_id || '') }} data-nuvio="menu-rename">
+                                                            <Pencil className="h-4 w-4" /> Edit profile
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuSeparator />
+                                                        <DropdownMenuItem destructive className="gap-2" disabled={actionsDisabled} onClick={() => { setPending(null); setConfirm(p) }} data-nuvio="menu-delete">
+                                                            <Trash2 className="h-4 w-4" /> Delete
+                                                        </DropdownMenuItem>
+                                                    </DropdownMenuContent>
+                                                </DropdownMenu>
+                                                    </div>
                                                 </div>
+                                                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/30 pt-2.5">
                                                 <button
                                                     type="button"
                                                     role="radio"
@@ -572,7 +1277,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                                     data-nuvio="target-radio"
                                                     disabled={isTarget || switchDisabled}
                                                     onClick={() => beginSwitch(p)}
-                                                    className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+                                                    className="flex min-h-[36px] min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
                                                 >
                                                     <span
                                                         aria-hidden="true"
@@ -619,38 +1324,7 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                                                         Not managed
                                                     </span>
                                                 )}
-                                                <DropdownMenu>
-                                                    <DropdownMenuTrigger
-                                                        className="h-7 w-7 shrink-0 rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                                        aria-label={`Actions for ${profileLabel(p.name)}`}
-                                                        data-nuvio="row-menu"
-                                                    >
-                                                        <MoreHorizontal className="h-4 w-4" />
-                                                    </DropdownMenuTrigger>
-                                                    <DropdownMenuContent align="end">
-                                                        {!isTarget && (
-                                                            <DropdownMenuItem className="gap-2 text-xs" disabled={switchDisabled} onClick={() => beginSwitch(p)} data-nuvio="menu-set-target">
-                                                                <Crosshair className="h-3.5 w-3.5" /> Set as sync target…
-                                                            </DropdownMenuItem>
-                                                        )}
-                                                        {state === 'unclaimed' && (
-                                                            <DropdownMenuItem className="gap-2 text-xs" disabled={actionsDisabled} onClick={() => setQuickAddEntries([{
-                                                                profileIndex: p.profile_index,
-                                                                name: p.name,
-                                                                avatarColorHex: p.avatar_color_hex,
-                                                            }])} data-nuvio="menu-add-account">
-                                                                <Plus className="h-3.5 w-3.5" /> Add as account…
-                                                            </DropdownMenuItem>
-                                                        )}
-                                                        <DropdownMenuItem className="gap-2 text-xs" disabled={actionsDisabled} onClick={() => { setEditId(p.id); setEditName(p.name); setEditAvatarId(p.avatar_id || '') }} data-nuvio="menu-rename">
-                                                            <Pencil className="h-3.5 w-3.5" /> Rename…
-                                                        </DropdownMenuItem>
-                                                        <DropdownMenuSeparator />
-                                                        <DropdownMenuItem destructive className="gap-2 text-xs" disabled={actionsDisabled} onClick={() => { setPending(null); setConfirm(p) }} data-nuvio="menu-delete">
-                                                            <Trash2 className="h-3.5 w-3.5" /> Delete…
-                                                        </DropdownMenuItem>
-                                                    </DropdownMenuContent>
-                                                </DropdownMenu>
+                                                </div>
                                             </>
                                         )}
                                     </div>
@@ -700,27 +1374,97 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                         </div>
                     )}
 
+                    {cloneTarget && (
+                        <div data-theme-tone="status" data-theme-part="panel" data-nuvio="clone-profile-confirm" className="rounded-2xl border border-border/60 bg-card p-4 space-y-3 shadow-sm">
+                            <p className="text-sm font-medium">Clone to <strong>{profileLabel(cloneTarget.name)}</strong>?</p>
+                            <div className="space-y-2 text-xs text-muted-foreground">
+                                <label className="flex flex-wrap items-center gap-2">
+                                    <span>From:</span>
+                                    <select
+                                        value={cloneSourceId}
+                                        onChange={e => setCloneSourceId(e.target.value)}
+                                        disabled={cloneBusy}
+                                        aria-label="Clone from profile"
+                                        className="h-8 rounded-lg border border-border/50 bg-background px-2 text-xs text-foreground"
+                                    >
+                                        {profiles.filter(p => p.id !== cloneTarget.id).map(p => (
+                                            <option key={p.id} value={p.id}>{profileLabel(p.name)} (profile {p.profile_index})</option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <div className="flex flex-wrap gap-4">
+                                    <label className="flex items-center gap-1.5">
+                                        <input type="checkbox" checked={cloneAddons} onChange={e => setCloneAddons(e.target.checked)} disabled={cloneBusy || clonePreview?.addons?.sharedPrimary === true} />
+                                        Addons{clonePreview?.addons?.sharedPrimary ? ' (shares primary)' : ''}
+                                    </label>
+                                    <label className="flex items-center gap-1.5">
+                                        <input type="checkbox" checked={clonePlugins} onChange={e => setClonePlugins(e.target.checked)} disabled={cloneBusy || clonePreview?.plugins?.sharedPrimary === true} />
+                                        Plugins{clonePreview?.plugins?.sharedPrimary ? ' (shares primary)' : ''}
+                                    </label>
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="flex items-center gap-2">
+                                        <input type="radio" name="profile-clone-mode" checked={cloneMode === 'merge'} onChange={() => setCloneMode('merge')} disabled={cloneBusy} />
+                                        Merge - keep this profile&rsquo;s existing addons/plugins; add what&rsquo;s missing.
+                                    </label>
+                                    <label className="flex items-center gap-2">
+                                        <input type="radio" name="profile-clone-mode" checked={cloneMode === 'replace'} onChange={() => setCloneMode('replace')} disabled={cloneBusy || cloneReplaceDisabled} />
+                                        Replace - overwrite with the source profile&rsquo;s lists.
+                                    </label>
+                                    {cloneReplaceDisabled && (
+                                        <p className="text-warning">Replace is off because a source list is empty - it would wipe this profile.</p>
+                                    )}
+                                </div>
+                                {clonePreviewLoading && <p className="flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading preview…</p>}
+                                {clonePreviewError && <p role="alert" className="text-destructive">{clonePreviewError} Clone is off until the preview loads.</p>}
+                                {!clonePreviewLoading && !clonePreviewError && clonePreview && (
+                                    <div className="space-y-1">
+                                        {cloneAddons && clonePreview.addons && (
+                                            <p>{clonePreview.addons.sharedPrimary
+                                                ? `Addons: ${clonePreview.addons.sharedReason || 'skipped (shares primary)'}`
+                                                : `Addons: +${clonePreview.addons.added} added · ${clonePreview.addons.kept} kept · ${clonePreview.addons.droppedDuplicates} duplicates dropped`}</p>
+                                        )}
+                                        {clonePlugins && clonePreview.plugins && (
+                                            <p>{clonePreview.plugins.sharedPrimary
+                                                ? `Plugins: ${clonePreview.plugins.sharedReason || 'skipped (shares primary)'}`
+                                                : `Plugins: +${clonePreview.plugins.added} added · ${clonePreview.plugins.kept} kept · ${clonePreview.plugins.droppedDuplicates} duplicates dropped`}</p>
+                                        )}
+                                    </div>
+                                )}
+                                {cloneOutcomes.map((line, i) => <p key={i}>{line}</p>)}
+                                <p className="text-[11px]">To clone into a separate AIOManager account instead, use Batch Operations → Clone account.</p>
+                            </div>
+                            <div className="flex gap-2">
+                                <Button size="sm" variant="subtle" className="h-8 flex-1 text-xs" onClick={() => setCloneTarget(null)} disabled={cloneBusy}>Cancel</Button>
+                                <Button size="sm" className="h-8 flex-1 text-xs" onClick={() => doCloneToProfile()} disabled={cloneBusy || clonePreviewLoading || !!clonePreviewError || !cloneSource || (!cloneAddons && !clonePlugins)}>
+                                    {cloneBusy ? <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />Cloning…</> : 'Clone'}
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+
                     {canCreate && (
-                        <div className="flex flex-wrap gap-2 pt-2 border-t border-border/40 mt-2" data-nuvio="create-profile">
+                        <div className="flex min-w-0 flex-col gap-2 pt-2 border-t border-border/40 mt-2 sm:flex-row sm:flex-wrap sm:items-center" data-nuvio="create-profile">
                             <Input
                                 value={newName}
                                 onChange={e => setNewName(e.target.value)}
                                 placeholder={`New profile name (slot ${nextIdx})`}
-                                style={{ minWidth: 140 }}
-                                className="h-8 flex-1 text-xs focus-visible:ring-1 focus-visible:ring-ring"
+                                className="h-9 min-h-[36px] w-full min-w-0 text-xs focus-visible:ring-1 focus-visible:ring-ring sm:flex-1"
                                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); doCreate() } }}
                                 aria-label="New profile name"
                             />
-                            <NuvioAvatarPicker
-                                avatars={avatars}
-                                value={newAvatarId}
-                                onChange={setNewAvatarId}
-                                baseUrl={connection.credentials?.baseUrl}
-                                ariaLabel="New profile avatar"
-                            />
-                            <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5 text-xs" onClick={doCreate} disabled={actionsDisabled || !newName.trim()}>
-                                <Plus className="h-3.5 w-3.5" /> Add
-                            </Button>
+                            <div className="flex min-w-0 items-center gap-2 sm:contents">
+                                <NuvioAvatarPicker
+                                    avatars={avatars}
+                                    value={newAvatarId}
+                                    onChange={setNewAvatarId}
+                                    baseUrl={connection.credentials?.baseUrl}
+                                    ariaLabel="New profile avatar"
+                                />
+                                <Button size="sm" variant="outline" className="min-h-[36px] shrink-0 gap-1.5 text-xs" onClick={doCreate} disabled={actionsDisabled || !newName.trim()}>
+                                    <Plus className="h-3.5 w-3.5" /> Add
+                                </Button>
+                            </div>
                         </div>
                     )}
                     {!canCreate && (
@@ -795,6 +1539,7 @@ export function NuvioProfilesTab({ accountId, connection, status }: {
     const load = useCallback(() => readNuvioProfiles(accountId, connection, { fresh: true }), [accountId, connection])
     const { data, loading, error, revalidating, reload } = useNuvioResource<NuvioProfileRow[]>(load, identity, canSwitchProfile, 'profiles')
     const profiles = data || []
+    const [transferOpen, setTransferOpen] = useState(false)
 
     if (!canSwitchProfile) {
         return (
@@ -822,6 +1567,12 @@ export function NuvioProfilesTab({ accountId, connection, status }: {
                 error={error}
                 reload={reload}
             />
+            <div className="flex justify-end pt-3">
+                <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setTransferOpen(true)} data-nuvio="profile-transfer">
+                    Transfer profile…
+                </Button>
+            </div>
+            <NuvioProfileTransferDialog open={transferOpen} onOpenChange={setTransferOpen} accountId={accountId} connection={connection} />
         </div>
     )
 }

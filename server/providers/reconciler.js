@@ -13,6 +13,7 @@ import { invalidateCanonicalByAuthKey } from '../hydra/canonical-cache.js'
 import { AuthStateError, StateUnavailableError, ReadOnlyReplicaError } from '../admin/account-state.js'
 import { hasRecentClientCollectionWrite } from '../lib/client-collection-writes.js'
 import { stripManifestSuffix } from '../utils/addon-url.js'
+import { shouldPushPlugins } from './nuvio-plugin-diff.js'
 
 // Typed account-state refusals always surface: request paths map them to the fixed
 // 403 or 503 body, background cycles record the skip. Never collapsed into a
@@ -1246,7 +1247,10 @@ export function createReconciler(fastify) {
         if (!driver || !driver.readPlugins) return
         if (!connection.credentials?.accessToken) return
 
-        const canonicalPlugins = connection.pluginList || []
+        // undefined = panel/clone never saved here: never push, but a successful
+        // read still records health. An explicit [] is a saved empty list and
+        // pushes when the platform differs (last-plugin removal propagates).
+        const canonicalPlugins = connection.pluginList
 
         try {
             const platformPlugins = await driver.readPlugins(
@@ -1254,14 +1258,7 @@ export function createReconciler(fastify) {
                 connection.credentials.profileId
             )
 
-            const canonicalUrls = new Set(canonicalPlugins.map(p => normalizeUrl(p.url)))
-            const platformUrls = new Set(platformPlugins.map(p => normalizeUrl(p.url)))
-
-            const needsPush = platformUrls.size !== canonicalUrls.size ||
-                [...canonicalUrls].some(u => !platformUrls.has(u)) ||
-                [...platformUrls].some(u => !canonicalUrls.has(u))
-
-            if (needsPush && canonicalPlugins.length > 0) {
+            if (canonicalPlugins !== undefined && shouldPushPlugins(canonicalPlugins, platformPlugins)) {
                 // Write boundary: a blocked owner (or any canWrite refusal) skips the
                 // push entirely, without punishing the connection state.
                 if (opts.canWrite && !await opts.canWrite()) return

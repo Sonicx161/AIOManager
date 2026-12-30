@@ -3,6 +3,14 @@ import type { createNuvioDriver } from '@/lib/drivers/nuvio'
 import type { NuvioAvatar } from './nuvio-avatars.ts'
 import { readAvatarCatalogCached } from './nuvio-avatar-catalog-cache.ts'
 import { isUnsupportedNuvioRead, mapMediaServers, type NuvioAppSetupRead, type NuvioMediaServerView } from './nuvio-app-setup.ts'
+import {
+    parseRawHomeSettings, patchHomeCatalogSettingsMany, homeUnknownKeyMismatch, homeItemKey,
+    type HomePatch,
+} from './nuvio-home-layout.ts'
+import {
+    parseRawCollections, patchCollectionsMany, collectionsUnknownKeyMismatch, mergeCollections,
+    type CollectionPatch,
+} from './nuvio-collections.ts'
 
 type NuvioDriver = ReturnType<typeof createNuvioDriver>
 
@@ -88,6 +96,185 @@ export function readNuvioHomeLayout(accountId: string, conn: Connection): Promis
         const rows = await withNuvio(accountId, conn, (d, t, p) => d.readHomeCatalogSettings(t, p))
         return Array.isArray(rows) ? rows : []
     })
+}
+
+// --- Home layout / collections raw-RMW writers ---------------------------------
+// Both pushes are full-replace with no CAS upstream (last-write-wins). The guard
+// is: fresh pull → patch the raw blob (unknown keys spread-preserved) → push →
+// readback compare. Home/collections rows are strictly per-profile in SQL, so
+// no shared-primary roster gate applies (strict profile resolution + readback
+// is the guard) - intentionally unlike addons/plugins.
+
+export const NUVIO_HOME_COLLECTIONS_LWW_COPY =
+    'Saved to Nuvio. If you also edit this in the Nuvio app, the most recent save wins.'
+
+export class NuvioHomeCollectionsUnsupportedError extends Error {
+    unsupported = true
+    constructor(message = 'This Nuvio server does not support home layout / collections sync.') {
+        super(message)
+        this.name = 'NuvioHomeCollectionsUnsupportedError'
+    }
+}
+
+function isHomeCollectionsUnsupported(err: unknown): boolean {
+    const shaped = err as { status?: number; data?: { code?: string } } | null
+    return shaped?.status === 404 || shaped?.data?.code === 'PGRST202'
+}
+
+function rethrowUnsupported(err: unknown): never {
+    if (isHomeCollectionsUnsupported(err)) throw new NuvioHomeCollectionsUnsupportedError()
+    throw err
+}
+
+export type NuvioHomeLayoutRawRead =
+    | { shared: false }
+    | { shared: true; raw: Record<string, unknown> | null; updatedAt: string | null; noRow: boolean; malformed: boolean }
+
+export async function readNuvioHomeLayoutRaw(accountId: string, conn: Connection): Promise<NuvioHomeLayoutRawRead> {
+    try {
+        const rows = await withNuvio(accountId, conn, (d, t, p) => d.readHomeCatalogSettings(t, p))
+        const parsed = parseRawHomeSettings(rows)
+        return { shared: true, ...parsed }
+    } catch (err) {
+        if (isHomeCollectionsUnsupported(err)) return { shared: false }
+        throw err
+    }
+}
+
+export type NuvioCollectionsRawRead =
+    | { shared: false }
+    | { shared: true; exists: boolean; rawList: Array<Record<string, unknown>> | null; updatedAt: string | null }
+
+export async function readNuvioCollectionsRaw(accountId: string, conn: Connection): Promise<NuvioCollectionsRawRead> {
+    try {
+        const rows = await withNuvio(accountId, conn, (d, t, p) => d.readCollectionsRaw(t, p))
+        return { shared: true, ...parseRawCollections(rows) }
+    } catch (err) {
+        if (isHomeCollectionsUnsupported(err)) return { shared: false }
+        throw err
+    }
+}
+
+export interface NuvioWriteGuard {
+    /** Captured UI identity at save start; if it changes mid-flight the write aborts. */
+    identity?: string
+    currentIdentity?: () => string | undefined
+}
+
+function assertIdentityUnchanged(guard: NuvioWriteGuard | undefined): void {
+    if (guard?.identity !== undefined && guard.currentIdentity && guard.currentIdentity() !== guard.identity) {
+        throw new Error('Profile switched - reload before saving.')
+    }
+}
+
+export async function writeNuvioHomeLayout(
+    accountId: string,
+    conn: Connection,
+    patch: HomePatch | readonly HomePatch[],
+    guard?: NuvioWriteGuard,
+): Promise<Record<string, unknown>> {
+    const patches = Array.isArray(patch) ? [...patch] : [patch]
+    try {
+        const rows = await withNuvio(accountId, conn, (d, t, p) => d.readHomeCatalogSettings(t, p))
+        const parsed = parseRawHomeSettings(rows)
+        if (parsed.malformed) throw new Error('Home layout changed/unavailable - reload before saving.')
+        const base: Record<string, unknown> = parsed.raw ?? {}
+        assertIdentityUnchanged(guard)
+        const next = patchHomeCatalogSettingsMany(base, patches)
+        assertIdentityUnchanged(guard)
+        await withNuvio(accountId, conn, (d, t, p) => d.writeHomeCatalogSettings(t, next, p))
+        const backRows = await withNuvio(accountId, conn, (d, t, p) => d.readHomeCatalogSettings(t, p))
+        const back = parseRawHomeSettings(backRows)
+        if (!back.raw) throw new Error('Home layout did not read back after saving - reload before saving again.')
+        const mismatch = homeUnknownKeyMismatch(base, back.raw)
+        if (mismatch) throw new Error(`Home layout saved but readback mismatch (${mismatch}) - reload to review.`)
+        // Patched fields must have landed.
+        const backByKey = new Map(((Array.isArray(back.raw.items) ? back.raw.items : []) as Array<Record<string, unknown>>)
+            .filter(i => i && typeof i === 'object').map(i => [homeItemKey(i), i]))
+        const nextItems = (Array.isArray(next.items) ? next.items : []) as Array<Record<string, unknown>>
+        for (const item of nextItems) {
+            const landed = backByKey.get(homeItemKey(item))
+            if (!landed) throw new Error('Home layout saved but a row did not read back - reload to review.')
+            if (landed.enabled !== item.enabled || String(landed.custom_title ?? landed.customTitle ?? '') !== String(item.custom_title ?? '')) {
+                throw new Error('Home layout saved but a row change did not read back - reload to review.')
+            }
+        }
+        return back.raw
+    } catch (err) {
+        rethrowUnsupported(err)
+    }
+}
+
+export async function writeNuvioCollections(
+    accountId: string,
+    conn: Connection,
+    patch: CollectionPatch | readonly CollectionPatch[],
+    guard?: NuvioWriteGuard,
+): Promise<Array<Record<string, unknown>>> {
+    const patches = Array.isArray(patch) ? [...patch] : [patch]
+    try {
+        const rows = await withNuvio(accountId, conn, (d, t, p) => d.readCollectionsRaw(t, p))
+        const pull = parseRawCollections(rows)
+        if (!pull.exists && !patches.every(p => p.kind === 'create')) {
+            throw new Error('Collections changed/unavailable - reload before saving.')
+        }
+        const base = pull.rawList ?? []
+        assertIdentityUnchanged(guard)
+        const next = patchCollectionsMany(base, patches)
+        // An empty push deletes every collection: only deliberate delete/replace may do it.
+        if (next.length === 0 && pull.exists && !patches.some(p => p.kind === 'delete' || p.kind === 'replaceAll')) {
+            throw new Error('Refusing to clear all Nuvio collections without an explicit delete.')
+        }
+        assertIdentityUnchanged(guard)
+        await withNuvio(accountId, conn, (d, t, p) => d.writeCollections(t, next, p))
+        const backRows = await withNuvio(accountId, conn, (d, t, p) => d.readCollectionsRaw(t, p))
+        const back = parseRawCollections(backRows)
+        if (!back.exists || !back.rawList) throw new Error('Collections did not read back after saving - reload before saving again.')
+        const mismatch = collectionsUnknownKeyMismatch(base, back.rawList)
+        if (mismatch) throw new Error(`Collections saved but readback mismatch (${mismatch}) - reload to review.`)
+        const backById = new Map(back.rawList.map(e => [String(e.id ?? ''), e]))
+        for (const entry of next) {
+            const landed = backById.get(String(entry.id ?? ''))
+            if (!landed) throw new Error('Collections saved but an entry did not read back - reload to review.')
+            if (String(landed.title ?? '') !== String(entry.title ?? '')) {
+                throw new Error('Collections saved but a title change did not read back - reload to review.')
+            }
+        }
+        return back.rawList
+    } catch (err) {
+        rethrowUnsupported(err)
+    }
+}
+
+/** Same-login profile-to-profile collections copy (merge appends missing ids; replace is source-verbatim). */
+export async function copyNuvioCollectionsToProfile(
+    accountId: string,
+    conn: Connection,
+    opts: { sourceProfileId?: string | number; targetProfileId: string | number; mode: 'merge' | 'replace' },
+): Promise<Array<Record<string, unknown>>> {
+    try {
+        return await withNuvio(accountId, conn, async (d, t) => {
+            const sourceRows = await d.readCollectionsRaw(t, opts.sourceProfileId)
+            const source = parseRawCollections(sourceRows)
+            if (!source.exists) throw new Error('Source profile has no collections to copy.')
+            if (opts.mode === 'replace') {
+                const list = source.rawList ?? []
+                await d.writeCollections(t, list, opts.targetProfileId)
+                return list
+            }
+            const targetRows = await d.readCollectionsRaw(t, opts.targetProfileId)
+            const target = parseRawCollections(targetRows)
+            const next = mergeCollections(target.exists ? (target.rawList ?? []) : [], source.rawList ?? [])
+            await d.writeCollections(t, next, opts.targetProfileId)
+            const backRows = await d.readCollectionsRaw(t, opts.targetProfileId)
+            const back = parseRawCollections(backRows)
+            const mismatch = target.exists && back.rawList ? collectionsUnknownKeyMismatch(target.rawList ?? [], back.rawList) : null
+            if (mismatch) throw new Error(`Collections copied but readback mismatch (${mismatch}) - reload to review.`)
+            return back.rawList ?? next
+        })
+    } catch (err) {
+        rethrowUnsupported(err)
+    }
 }
 
 export interface NuvioProfileRow {

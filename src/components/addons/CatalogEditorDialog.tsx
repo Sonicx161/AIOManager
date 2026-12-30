@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { AddonDescriptor, Catalog } from '@/types/addon'
+import type { Connection } from '@/types/connection'
 import { isCinemetaAddon } from '@/lib/cinemeta-utils'
 import {
     applyHomeVisibility,
@@ -40,6 +41,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { GripVertical, Home, Trash2, Info } from 'lucide-react'
 import { filterCatalogsByRemovals } from '@/lib/catalog-removal'
+import { catalogSaveCopy, isPureNuvio, type PlatformHonesty } from '@/lib/nuvio-honesty'
 import { useState, useEffect } from 'react'
 
 interface SortableCatalogItemProps {
@@ -47,9 +49,11 @@ interface SortableCatalogItemProps {
     onRename: (id: string, name: string) => void
     onDelete: (id: string) => void
     onToggleHome: (id: string) => void
+    stremioOnly?: boolean
+    nuvioHome?: boolean
 }
 
-function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: SortableCatalogItemProps) {
+function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome, stremioOnly, nuvioHome }: SortableCatalogItemProps) {
     const {
         attributes,
         listeners,
@@ -62,11 +66,11 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
     const isHiddenFromHome = isCatalogHiddenFromHome(catalog)
     const canShowOnHome = isCatalogHomeEligible(catalog)
 
-    const homeTooltip = !canShowOnHome
+    const homeTooltip = (!canShowOnHome
         ? 'Can’t show on Home: this catalog requires a filter'
         : isHiddenFromHome
             ? 'Show on Home'
-            : 'Hide from Home'
+            : 'Hide from Home') + (stremioOnly && canShowOnHome ? ' (Stremio only)' : '')
     const homeLabel = !canShowOnHome
         ? `${catalog.name || catalog.id} can’t be shown on Home`
         : isHiddenFromHome
@@ -137,16 +141,19 @@ function SortableCatalogItem({ catalog, onRename, onDelete, onToggleHome }: Sort
                         <Home className="h-4 w-4" />
                     </Button>
                 </Tooltip>
+                <Tooltip content={stremioOnly ? `Delete catalog (Stremio only)` : 'Delete catalog'} side="top">
                 <Button
                     type="button"
                     variant="ghost"
                     size="icon"
                     onClick={() => onDelete(catalog._tempId)}
                     className="h-9 w-9 rounded-full text-destructive/75 hover:bg-destructive/10 hover:text-destructive"
-                    aria-label={`Delete ${catalog.name || catalog.id}`}
+                    aria-label={`Delete ${catalog.name || catalog.id}${stremioOnly || nuvioHome ? ' (Stremio only)' : ''}`}
+                    title={nuvioHome ? 'Delete applies to Stremio only' : undefined}
                 >
                     <Trash2 className="h-4 w-4" />
                 </Button>
+                </Tooltip>
             </div>
         </div>
     )
@@ -157,6 +164,10 @@ interface CatalogEditorDialogProps {
     onOpenChange: (open: boolean) => void
     addon: AddonDescriptor
     onSave: (updatedAddon: AddonDescriptor) => Promise<void>
+    platformHonesty?: PlatformHonesty
+    /** When set, this account also has a Nuvio connection whose Home layout
+     *  fans out from AddonCard.handleSaveCatalogs (not from handleSave). */
+    nuvioHome?: { accountId: string; connection: Connection } | null
 }
 
 export function CatalogEditorDialog({
@@ -164,7 +175,11 @@ export function CatalogEditorDialog({
     onOpenChange,
     addon,
     onSave,
+    platformHonesty,
+    nuvioHome,
 }: CatalogEditorDialogProps) {
+    const honesty = platformHonesty || { hasNuvio: false, hasStremio: false }
+    const pureNuvio = isPureNuvio(honesty)
     const [catalogs, setCatalogs] = useState<(Catalog & { _tempId: string })[]>([])
     const [saving, setSaving] = useState(false)
     const [hasChanges, setHasChanges] = useState(false)
@@ -267,9 +282,10 @@ export function CatalogEditorDialog({
 
             await onSave(updatedAddon)
 
+            const copy = catalogSaveCopy(honesty)
             toast({
-                title: 'Catalogs Updated',
-                description: `Changes saved for ${addon.manifest.name}`,
+                title: copy.title,
+                description: copy.description(addon.manifest.name),
             })
 
             onOpenChange(false)
@@ -334,6 +350,31 @@ export function CatalogEditorDialog({
                         </span>
                     </div>
                 )}
+                {pureNuvio && !nuvioHome && (
+                    <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                        <span>
+                            Show/hide, rename and reorder also apply to Home on Nuvio. Delete and catalog filters apply to Stremio only. Home visibility is managed in App Setup, Home layout.
+                        </span>
+                    </div>
+                )}
+                {honesty.hasNuvio && honesty.hasStremio && !nuvioHome && (
+                    <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                        <span>
+                            Catalog changes apply to Stremio accounts, and show/hide, rename and reorder also apply to Home on Nuvio. Delete and catalog filters apply to Stremio only.
+                        </span>
+                    </div>
+                )}
+
+                {nuvioHome && (
+                    <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                            Show/hide, rename and reorder also apply to Home on Nuvio. Delete and catalog filters apply to Stremio only. Home visibility is managed in App Setup ▸ Home layout.
+                        </span>
+                    </div>
+                )}
 
                 {homeBulkState.eligibleCount > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/45 surface-well px-2 py-1.5">
@@ -389,6 +430,8 @@ export function CatalogEditorDialog({
                                             onRename={handleRename}
                                             onDelete={handleDelete}
                                             onToggleHome={handleToggleHome}
+                                            stremioOnly={pureNuvio}
+                                            nuvioHome={!!nuvioHome}
                                         />
                                     ))}
                                 </div>

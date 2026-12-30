@@ -8,7 +8,7 @@ import type { Catalog } from '@/types/addon'
  * These helpers are deliberately pure and only ever touch `extra`:
  * names, ordering, deletions and every other catalog field are preserved.
  */
-type HomeVisibilityCatalog = Pick<Catalog, 'id' | 'extra'> & {
+export type HomeVisibilityCatalog = Pick<Catalog, 'id' | 'extra'> & {
   extraRequired?: readonly string[]
   extraSupported?: readonly string[]
 }

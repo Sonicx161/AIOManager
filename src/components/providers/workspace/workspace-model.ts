@@ -46,8 +46,8 @@ export function workspaceTabsFor(kind: WorkspaceKind): WorkspaceTabDef[] {
                 { id: 'profiles', label: 'Profiles' },
                 { id: 'plugins', label: 'Plugins' },
                 { id: 'library', label: 'Library', readOnly: true },
-                { id: 'collections', label: 'Collections', readOnly: true },
-                { id: 'app-setup', label: 'App setup', readOnly: true },
+                { id: 'collections', label: 'Collections' },
+                { id: 'app-setup', label: 'App setup' },
                 { id: 'backup', label: 'Backup' },
                 connection,
             ]

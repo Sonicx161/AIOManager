@@ -435,7 +435,7 @@ const DropdownMenuItem = React.forwardRef<HTMLButtonElement, DropdownMenuItemPro
           'relative flex w-full cursor-pointer select-none items-center rounded-lg px-2 py-1.5 text-sm outline-none transition-colors',
           'hover:bg-muted/50 hover:text-foreground focus:bg-muted/50 focus:text-foreground',
           destructive &&
-          'text-destructive hover:text-destructive hover:bg-destructive/10',
+          'text-red-500 hover:text-red-500 hover:bg-red-500/10 focus:text-red-500',
           className,
           inSheet && 'min-h-[52px] gap-3 rounded-none px-4 py-3 text-base font-medium active:bg-muted/50 [&:not(:first-child)]:border-t [&:not(:first-child)]:border-border/30'
         )}
@@ -450,7 +450,14 @@ const DropdownMenuItem = React.forwardRef<HTMLButtonElement, DropdownMenuItemPro
 DropdownMenuItem.displayName = 'DropdownMenuItem'
 
 const DropdownMenuSeparator = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => (<div ref={ref} className={cn('-mx-1 my-1 h-px bg-muted', className)} {...props} />)
+  ({ className, ...props }, ref) => {
+    const inSheet = React.useContext(MenuSheetContext)
+    // Sheets already separate items with a 1px top border, so a separator
+    // here would double the line. Rendering null emits no DOM node, which
+    // keeps the first item's :first-child rule correct.
+    if (inSheet) return null
+    return <div ref={ref} className={cn('-mx-1 my-1 h-px bg-muted', className)} {...props} />
+  }
 )
 DropdownMenuSeparator.displayName = 'DropdownMenuSeparator'
 

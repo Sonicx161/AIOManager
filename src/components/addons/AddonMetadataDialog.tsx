@@ -28,6 +28,7 @@ import { maskSecretUrl } from '@/lib/mask-secret-url'
 import { ManifestJSONEditor, type ManifestDraftState } from './ManifestJSONEditor'
 import { AddonCardPreview } from './AddonCardPreview'
 import { destinationRowLabel, destinationState, destinationSummary, destinationPolicyChanged } from './destination-labels'
+import type { PlatformHonesty } from '@/lib/nuvio-honesty'
 
 interface AddonMetadataDialogProps {
     open: boolean
@@ -36,6 +37,7 @@ interface AddonMetadataDialogProps {
     accountId: string
     onSave: (metadata: { customName?: string; customLogo?: string; customDescription?: string }, destinations?: AddonDescriptor['destinations'] | null) => Promise<void>
     onReplaceUrl?: (newUrl: string, descriptor?: AddonDescriptor) => Promise<{ failedAccounts?: string[] } | void>
+    platformHonesty?: PlatformHonesty
 }
 
 export function AddonMetadataDialog({
@@ -45,7 +47,9 @@ export function AddonMetadataDialog({
     accountId,
     onSave,
     onReplaceUrl,
+    platformHonesty,
 }: AddonMetadataDialogProps) {
+    const hasNuvio = platformHonesty?.hasNuvio === true
     const [customName, setCustomName] = useState('')
     const [customLogo, setCustomLogo] = useState('')
     const [customDescription, setCustomDescription] = useState('')
@@ -285,6 +289,7 @@ export function AddonMetadataDialog({
                                             </Button>
                                         )}
                                     </div>
+                                    {hasNuvio && <p className="text-[11px] text-muted-foreground">Syncs to Nuvio.</p>}
                                 </div>
 
                                 <div className="space-y-2">
@@ -318,6 +323,7 @@ export function AddonMetadataDialog({
                                     >
                                         <Upload className="h-3 w-3" /> Upload Image
                                     </ImageUploadButton>
+                                    {hasNuvio && <p className="text-[11px] text-muted-foreground">Stremio only - Nuvio doesn&rsquo;t store a custom logo/description.</p>}
                                 </div>
 
                                 <div className="space-y-2">
@@ -343,6 +349,7 @@ export function AddonMetadataDialog({
                                             </Button>
                                         )}
                                     </div>
+                                    {hasNuvio && <p className="text-[11px] text-muted-foreground">Stremio only - Nuvio doesn&rsquo;t store a custom logo/description.</p>}
                                 </div>
 
                                 <div className="space-y-2">
@@ -478,6 +485,7 @@ export function AddonMetadataDialog({
                                     onOpenChange(false)
                                 }}
                             />
+                            {hasNuvio && <p>Only the name syncs to Nuvio; other manifest changes are Stremio-only.</p>}
                         </div>
                     </TabsContent>
                 </Tabs>

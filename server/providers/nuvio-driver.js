@@ -446,6 +446,37 @@ export function createNuvioDriver(options = {}) {
             }, accessToken)
         },
 
+        async readHomeCatalogSettings(accessToken, profileId) {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return rpc('sync_pull_home_catalog_settings', { p_profile_id: idx, p_platform: 'home_catalog_shared' }, accessToken, { retries: 0 })
+        },
+
+        async writeHomeCatalogSettings(accessToken, settingsJson, profileId) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            return rpc('sync_push_home_catalog_settings', { p_profile_id: idx, p_settings_json: settingsJson, p_platform: 'home_catalog_shared' }, accessToken, { retries: 0 })
+        },
+
+        async readCollections(accessToken, profileId) {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            const res = await rpc('sync_pull_collections', { p_profile_id: idx }, accessToken, { retries: 0 })
+            const obj = Array.isArray(res) ? res[0] : res
+            const list = obj?.collections_json
+            if (typeof list === 'string') {
+                try { const parsed = JSON.parse(list); return Array.isArray(parsed) ? parsed : [] } catch { return [] }
+            }
+            return Array.isArray(list) ? list : []
+        },
+
+        async readCollectionsRaw(accessToken, profileId) {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return rpc('sync_pull_collections', { p_profile_id: idx }, accessToken, { retries: 0 })
+        },
+
+        async writeCollections(accessToken, collectionsJson, profileId) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            return rpc('sync_push_collections', { p_profile_id: idx, p_collections_json: collectionsJson }, accessToken, { retries: 0 })
+        },
+
         async pullProfiles(accessToken) {
             return rpc('sync_pull_profiles', {}, accessToken)
         },

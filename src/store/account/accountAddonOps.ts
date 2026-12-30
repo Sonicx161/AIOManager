@@ -19,6 +19,7 @@ import { syncManager } from '@/lib/sync/syncManager'
 import { autopilotManager } from '@/lib/autopilot/autopilotManager'
 import { getEffectiveManifest } from '@/lib/addon-utils'
 import { nuvioWireAddons, sameNuvioAddons } from '@/lib/nuvio-wire'
+import { shouldPushPlugins } from '@/lib/nuvio-plugins'
 import { getCachedManifest, setCachedManifest } from '@/lib/manifest-cache'
 import { isPlaceholderManifest } from '@/lib/manifest-placeholder'
 import { captureOriginalDetails, planDetailReset, applyDetailReset } from '@/lib/addon-original-details'
@@ -102,8 +103,6 @@ async function reconcileInstallBase(account: Account): Promise<AddonDescriptor[]
     }
 }
 
-const pluginUrlKey = (url?: string): string => (url ? url.trim().replace(/\/+$/, '').toLowerCase() : '')
-
 // Stop points of a connection push: lost sync ownership, or a cancelled deploy batch.
 function assertLive(ownership?: SyncOwnership, signal?: AbortSignal) {
     ownership?.assert()
@@ -144,17 +143,14 @@ async function pushNuvio(conn: Connection, addons: AddonDescriptor[], accountId:
     ownership?.assert()
 
     // The addon write has landed; a cancelled batch only skips the separate plugin write.
-    const canonicalPlugins = conn.pluginList || []
-    if (canonicalPlugins.length > 0 && !signal?.aborted) {
+    // pluginList mirrors the server reconciler exactly: undefined = never
+    // configured (never push), [] = saved empty list (pushes when platform differs).
+    const canonicalPlugins = conn.pluginList
+    if (canonicalPlugins !== undefined && !signal?.aborted) {
         try {
             const platformPlugins = await driver.readPlugins(token.accessToken, profileId)
             ownership?.assert()
-            const canonicalUrls = new Set(canonicalPlugins.map(p => pluginUrlKey(p.url)))
-            const platformUrls = new Set((platformPlugins || []).map((p: { url?: string }) => pluginUrlKey(p.url)))
-            const needsPush = platformUrls.size !== canonicalUrls.size
-                || [...canonicalUrls].some(u => !platformUrls.has(u))
-                || [...platformUrls].some(u => !canonicalUrls.has(u))
-            if (needsPush && !signal?.aborted) await driver.writePlugins(token.accessToken, canonicalPlugins, profileId)
+            if (shouldPushPlugins(canonicalPlugins, platformPlugins || []) && !signal?.aborted) await driver.writePlugins(token.accessToken, canonicalPlugins, profileId)
         } catch (err) {
             if (isAuthError(err)) throw err
         }
@@ -345,7 +341,7 @@ export async function pushToConnections(accountId: string, options: { addons?: A
         // Only a local edit can prove its own projection was unchanged. Explicit sync still repairs remote drift.
         if (previousEnabled && before?.connections?.includes(conn) && conn.connectionType === 'native'
             && conn.status === 'active' && conn.lastSync > 0 && !conn.consecutiveFailures && !conn.lastError
-            && !conn.pluginList?.length && !options.allowCollectionShrink) {
+            && conn.pluginList === undefined && !options.allowCollectionShrink) {
             const previous = effectiveAddonsFor(previousEnabled, { platform: conn.platform, connectionId: conn.id })
             if (sameNuvioAddons(previous, payload)) return null
         }

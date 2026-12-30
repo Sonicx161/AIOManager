@@ -69,6 +69,7 @@ import { AddonNoteEditor } from '@/components/ui/addon-note-popover'
 import { useLongPress } from '@/hooks/useLongPress'
 import { Tooltip } from '@/components/ui/tooltip'
 import { getEffectiveManifest } from '@/lib/addon-utils'
+import { platformHonestyFrom } from '@/lib/nuvio-honesty'
 import { lazyChunk } from '@/lib/lazy-chunk'
 
 // Interaction-only dialogs: kept out of the addon list chunk until opened.
@@ -339,6 +340,7 @@ export const AddonCard = React.memo(function AddonCard({
   const createSavedAddon = useAddonStore((state) => state.createSavedAddon)
   const createProfile = useProfileStore((state) => state.createProfile)
   const currentAccount = useAccountStore(state => state.accounts.find(a => a.id === accountId))
+  const platformHonesty = useMemo(() => platformHonestyFrom(currentAccount?.connections), [currentAccount])
   const isPrivacyModeEnabled = useUIStore((state) => state.isPrivacyModeEnabled)
   const { toast } = useToast()
 
@@ -409,9 +411,19 @@ export const AddonCard = React.memo(function AddonCard({
       await useAccountStore.getState().updateAddonSettings(accountId, addon.transportUrl, {
         metadata, ...(destinations !== undefined ? { destinations } : {}),
       }, index)
+      const logoDescriptionChanged =
+        (metadata.customLogo || '') !== (addon.metadata?.customLogo || '') ||
+        (metadata.customDescription || '') !== (addon.metadata?.customDescription || '')
+      const nameChanged = (metadata.customName || '') !== (addon.metadata?.customName || '')
       toast({
         title: destinations !== undefined ? 'Addon settings updated' : 'Appearance Updated',
-        description: destinations !== undefined ? 'Appearance and sync destinations saved.' : `Addon metadata has been customized and ${platformLabel}.`
+        description: destinations !== undefined
+          ? 'Appearance and sync destinations saved.'
+          : platformHonesty.hasNuvio && logoDescriptionChanged
+            ? nameChanged
+              ? `Name synced to Nuvio; logo/description are Stremio only - Nuvio doesn't store them.`
+              : `Logo/description are Stremio only - Nuvio doesn't store them.`
+            : `Addon metadata has been customized and ${platformLabel}.`
       })
     } catch (err) {
       if (import.meta.env.DEV) console.error('Metadata sync failed', err)
@@ -828,6 +840,13 @@ export const AddonCard = React.memo(function AddonCard({
   const effectiveCatalogCount = useMemo(() => getEffectiveManifest(addon).catalogs?.length || 0, [addon])
   const hasCatalogs = effectiveCatalogCount > 0
 
+  // First enabled Nuvio connection for this account, if any (home fan-out seam).
+  const nuvioConnection = currentAccount?.connections?.find(c => c.platform === 'nuvio' && c.enabled !== false) || null
+  const nuvioHome = useMemo(
+    () => (nuvioConnection ? { accountId, connection: nuvioConnection } : null),
+    [accountId, nuvioConnection],
+  )
+
   const handleSaveCatalogs = async (updatedAddon: AddonDescriptor) => {
     await useAccountStore.getState().updateAddonSettings(
       accountId,
@@ -835,6 +854,37 @@ export const AddonCard = React.memo(function AddonCard({
       { catalogOverrides: updatedAddon.catalogOverrides },
       index
     )
+    // Home fan-out (behind onSave, not inside CatalogEditorDialog.handleSave):
+    // translate this addon's hide/rename/reorder diff to the Nuvio Home layout.
+    // A Nuvio failure must never read as a plain success, so it throws naming
+    // Nuvio while the local save above stands.
+    if (nuvioConnection) {
+      try {
+        const [{ readNuvioHomeLayoutRaw, writeNuvioHomeLayout }, { buildNuvioHomeFanoutPatches, requireNuvioHomeFanoutRaw }] = await Promise.all([
+          import('@/lib/nuvio-data'),
+          import('@/lib/nuvio-catalog-home-fanout'),
+        ])
+        const read = await readNuvioHomeLayoutRaw(accountId, nuvioConnection)
+        // Unsupported/malformed reads throw naming Nuvio (wrapped below);
+        // the local Stremio save above already stands.
+        const raw = requireNuvioHomeFanoutRaw(read)
+        const overrideCatalogs = addon.catalogOverrides?.catalogs
+        const removedIds = new Set(addon.catalogOverrides?.removed || [])
+        const oldCatalogs = (overrideCatalogs || addon.manifest.catalogs || [])
+          .filter(cat => overrideCatalogs || !removedIds.has(cat.id))
+        const newCatalogs = updatedAddon.catalogOverrides?.catalogs || []
+        const manifestNames = new Map((addon.manifest.catalogs || []).map(cat => [
+          `${String(cat.type || '').toLowerCase()}:${String(cat.id || '')}`,
+          String(cat.name || ''),
+        ]))
+        const patches = buildNuvioHomeFanoutPatches(
+          raw ?? {}, String(addon.manifest.id || ''), oldCatalogs, newCatalogs, manifestNames,
+        )
+        if (patches.length > 0) await writeNuvioHomeLayout(accountId, nuvioConnection, patches)
+      } catch (err) {
+        throw new Error(`Catalogs saved for Stremio; Nuvio Home update failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
   }
 
   const { isLongPressTriggered, ...longPressProps } = useLongPress(() => {
@@ -933,7 +983,7 @@ export const AddonCard = React.memo(function AddonCard({
       {!isCinemeta && (
         <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); handleToggleHideConfigure(); }}>
           <EyeOff className={`h-4 w-4 ${addon.metadata?.hideConfigure ? 'text-primary' : 'text-muted-foreground'}`} />
-          {addon.metadata?.hideConfigure ? 'Show Configure Button' : 'Hide Configure Button'}
+          {(addon.metadata?.hideConfigure ? 'Show Configure Button' : 'Hide Configure Button') + (platformHonesty.hasNuvio ? ' (Stremio only)' : '')}
         </DropdownMenuItem>
       )}
       <DropdownMenuItem className="gap-2" onClick={(e) => { e.stopPropagation(); setPickerMode('clone'); setShowAccountPicker(true); }} disabled={isActionLoading}>
@@ -1543,6 +1593,8 @@ export const AddonCard = React.memo(function AddonCard({
             onOpenChange={setShowCatalogEditor}
             addon={addon}
             onSave={handleSaveCatalogs}
+            platformHonesty={platformHonesty}
+            nuvioHome={nuvioHome}
           />
         </React.Suspense>
       )}
@@ -1556,6 +1608,7 @@ export const AddonCard = React.memo(function AddonCard({
             accountId={accountId}
             onSave={handleSaveMetadata}
             onReplaceUrl={handleReplaceUrl}
+            platformHonesty={platformHonesty}
           />
         </React.Suspense>
       )}

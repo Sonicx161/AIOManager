@@ -413,13 +413,23 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
             }, accessToken)
         },
 
-        // Read-only surfaces. AIOManager manages addons/plugins; library, collections, and settings
-        // are user-owned on Nuvio and only displayed here (their pushes are full-replace, so writing
-        // a partial view would delete the user's data).
+        // Library/settings stay read-only (full-replace pushes of a partial view would delete
+        // user data). Home layout and collections are writable only via the raw-RMW layer in
+        // nuvio-data.ts, which spreads the freshly pulled raw blob before pushing.
         async readLibrary(accessToken: string, profileId?: string | number, opts: { limit?: number; offset?: number } = {}) {
             const idx = await resolveProfileIndex(accessToken, profileId)
             const rows = await rpc('sync_pull_library', { p_profile_id: idx, p_limit: opts.limit ?? 500, p_offset: opts.offset ?? 0 }, accessToken)
             return Array.isArray(rows) ? rows : []
+        },
+
+        async readCollectionsRaw(accessToken: string, profileId?: string | number): Promise<unknown> {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return rpc('sync_pull_collections', { p_profile_id: idx }, accessToken, { retries: 0 })
+        },
+
+        async writeCollections(accessToken: string, collectionsJson: readonly Record<string, unknown>[], profileId?: string | number) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            return rpc('sync_push_collections', { p_profile_id: idx, p_collections_json: collectionsJson }, accessToken, { retries: 0 })
         },
 
         async readCollections(accessToken: string, profileId?: string | number): Promise<Array<Record<string, unknown>>> {
@@ -444,6 +454,43 @@ export function createNuvioDriver(options: { baseUrl?: string; publishableKey?: 
         async readHomeCatalogSettings(accessToken: string, profileId?: string | number): Promise<unknown> {
             const idx = await resolveProfileIndex(accessToken, profileId)
             return rpc('sync_pull_home_catalog_settings', { p_profile_id: idx, p_platform: 'home_catalog_shared' }, accessToken, { retries: 0 })
+        },
+
+        async writeHomeCatalogSettings(accessToken: string, settingsJson: Record<string, unknown>, profileId?: string | number) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            // p_platform is load-bearing: omitting it lands on the 'tv' row, invisible to shared readers.
+            return rpc('sync_push_home_catalog_settings', { p_profile_id: idx, p_settings_json: settingsJson, p_platform: 'home_catalog_shared' }, accessToken, { retries: 0 })
+        },
+
+        // Platform-parameterized home rows (tv/mobile/shared) + app-settings blobs.
+        // Browser-direct unguarded RPCs (wiki-proven); never the mig-11 guarded CAS variant.
+        async readHomeCatalogSettingsForPlatform(accessToken: string, platform: string, profileId?: string | number): Promise<unknown> {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return rpc('sync_pull_home_catalog_settings', { p_profile_id: idx, p_platform: platform }, accessToken, { retries: 0 })
+        },
+
+        async writeHomeCatalogSettingsForPlatform(accessToken: string, platform: string, settingsJson: Record<string, unknown>, profileId?: string | number) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            return rpc('sync_push_home_catalog_settings', { p_profile_id: idx, p_settings_json: settingsJson, p_platform: platform }, accessToken, { retries: 0 })
+        },
+
+        async readProfileSettingsBlob(accessToken: string, platform: string, profileId?: string | number): Promise<unknown> {
+            const idx = await resolveProfileIndex(accessToken, profileId)
+            return rpc('sync_pull_profile_settings_blob', { p_profile_id: idx, p_platform: platform }, accessToken, { retries: 0 })
+        },
+
+        async writeProfileSettingsBlob(accessToken: string, platform: string, settingsJson: Record<string, unknown>, profileId?: string | number) {
+            const idx = await resolveProfileIndex(accessToken, profileId, { strict: true })
+            return rpc('sync_push_profile_settings_blob', { p_profile_id: idx, p_platform: platform, p_settings_json: settingsJson }, accessToken, { retries: 0 })
+        },
+
+        // Full-roster RMW push: caller always pulls fresh and patches only its
+        // target row; max is 6 so a 6-profile roster survives baseline backends
+        // (which delete omitted rows). Never the server pushProfiles (reindexes, max 5).
+        async pushProfileRoster(accessToken: string, profiles: Array<Record<string, unknown>>) {
+            const result = await rpc('sync_push_profiles', { p_profiles: profiles, p_client_max_profiles: 6 }, accessToken, { retries: 0 })
+            invalidateNuvioProfileCache()
+            return result
         },
 
         // Rename via a surgical PostgREST PATCH on the profiles row (by uuid), so it can't touch
