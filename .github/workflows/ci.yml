@@ -30,9 +30,17 @@ jobs:
           restore-keys: |
             lint-tsc-${{ hashFiles('package-lock.json', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'eslint.config.js') }}-
             lint-tsc-
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Lint and typecheck
+        run: |
+          npm run lint &
+          pid1=$!
+          npm run typecheck &
+          pid2=$!
+          status=0
+          wait "$pid1" || status=1
+          wait "$pid2" || status=1
+          exit "$status"
 
   build-and-boot-budget:
     runs-on: ubuntu-latest
@@ -45,18 +53,30 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
-      - run: npm ci
-      - run: npm --prefix server ci
+      - name: Install dependencies
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund &
+          root_pid=$!
+          npm --prefix server ci --prefer-offline --no-audit --no-fund &
+          server_pid=$!
+          status=0
+          wait "$root_pid" || status=1
+          wait "$server_pid" || status=1
+          exit "$status"
       - name: Production build (vite only, typecheck runs in parallel)
         run: npm run build:vite
       - name: Boot transfer budget and CSP hash check
         run: npm run check:boot-budget
-      - name: Built app boots in a real browser
-        run: npm run test:boot
-        env:
-          ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
-      - name: Server smoke tests (static serving, sync, hydra)
-        run: npm --prefix server run test:smoke
+      - name: Boot check and server smoke tests (parallel)
+        run: |
+          npm run test:boot &
+          pid1=$!
+          npm --prefix server run test:smoke &
+          pid2=$!
+          status=0
+          wait "$pid1" || status=1
+          wait "$pid2" || status=1
+          exit "$status"
         env:
           ENCRYPTION_KEY: test-encryption-key-32bytes-long!!
 
@@ -85,8 +105,16 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
-      - run: npm ci
-      - run: npm --prefix server ci
+      - name: Install dependencies
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund &
+          root_pid=$!
+          npm --prefix server ci --prefer-offline --no-audit --no-fund &
+          server_pid=$!
+          status=0
+          wait "$root_pid" || status=1
+          wait "$server_pid" || status=1
+          exit "$status"
       - name: Server smoke tests on PostgreSQL (boot, health, sync round trip)
         run: npm --prefix server run test:smoke
         env:
@@ -107,7 +135,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: API contract drift check
         run: |
-          npm --prefix server ci
+          npm --prefix server ci --prefer-offline --no-audit --no-fund
           npm run generate:openapi
           git diff --exit-code server/openapi.json || {
             echo "::error::server/openapi.json drifted from the server routes. Run 'npm run generate:openapi' and commit the results."
