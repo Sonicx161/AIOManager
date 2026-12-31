@@ -116,6 +116,20 @@ In dev, the frontend proxies `/api` calls through Vite to your `PORT` (16100 in 
 3. Run `npm run lint` and `npm run typecheck` — both must pass clean
 4. Open a PR against `main` and describe what you changed and why
 
+### Faster typecheck feedback while iterating
+
+`npm run typecheck` runs a full one-shot check on every invocation. If you are making many small edits in one session, you can keep TypeScript in watch mode for faster feedback on each save:
+
+```bash
+npm run typecheck -- --watch --preserveWatchOutput --tsBuildInfoFile .watch.tsbuildinfo
+```
+
+Stop it with Ctrl-C when you are done. The separate cache file keeps watch state apart from the normal `.tsbuildinfo` used by `npm run typecheck`, and it is already covered by the `*.tsbuildinfo` ignore rule.
+
+Tradeoff: the first check after starting watch mode, and the first edit after that cold start, cost about as much as a full check. Later edits are checked incrementally and are usually much faster to get feedback on, so this pays off over a longer editing session and may not be worth it for a one or two edit change.
+
+Watch mode is feedback only: it stays running and does not give you a pass or fail exit code. Always stop it and run `npm run typecheck` as the final check before submitting. That one-shot run must pass clean.
+
 ### Good places to start
 
 - Open bug reports on GitHub

@@ -14,6 +14,7 @@
     "build:vite": "node scripts/generate-lazy-boot-data.mjs && cross-env NODE_ENV=production vite build && node scripts/precompress.mjs",
     "test:client": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
     "test:server:smoke": "npm --prefix server run test:smoke",
+    "test:server:one": "node scripts/test-server-one.mjs",
     "test:boot": "node scripts/ci-boot-check.mjs",
     "check:boot-budget": "node scripts/check-boot-budget.mjs",
     "generate:openapi": "npm --prefix server run generate-openapi",

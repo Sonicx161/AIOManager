@@ -1,1 +1,11 @@
-FILES=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(ts|tsx)$' || true); [ -z "$FILES" ] && exit 0; npx eslint $FILES
+FILES=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(ts|tsx)$' || true)
+[ -z "$FILES" ] && exit 0
+# ESLint without --cache unlinks its cacheLocation (default .eslintcache),
+# which would wipe the warm cache used by npm run lint. Point it at an
+# isolated, ignored location so the main cache survives. Staged files are
+# still linted fresh on every run; no results are memoized here.
+if [ -x ./node_modules/.bin/eslint ]; then
+  ./node_modules/.bin/eslint --cache-location .cache/eslint-pre-commit/ $FILES
+else
+  npx eslint --cache-location .cache/eslint-pre-commit/ $FILES
+fi
