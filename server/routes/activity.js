@@ -209,8 +209,27 @@ export function registerActivityRoutes(fastify, activityEngine) {
                 })
                 events = merged.slice(fetchOffset, fetchOffset + limit)
             } else {
-                const query = buildEventsQuery({ syncUser, since, eventType, fetchLimit: limit, fetchOffset, accountIdFilter: null, before })
-                events = await db.query(query.sql, query.params)
+                // SQLite's planner prefers the timestamp-ordered index for a type
+                // filter and scans every workspace event to find a rare type.
+                // Hint the type index so the scan is bounded by the type's own
+                // rows (SQLite sorts that slice for the id tie-break).
+                // PostgreSQL cost-picks the same index on its own.
+                const hinted = Boolean(eventType) && db.type === 'sqlite'
+                const query = buildEventsQuery({
+                    syncUser, since, eventType, fetchLimit: limit, fetchOffset, accountIdFilter: null, before,
+                    indexHint: hinted ? 'INDEXED BY idx_activity_events_type' : '',
+                })
+                try {
+                    events = await db.query(query.sql, query.params)
+                } catch (queryErr) {
+                    // A missing hint index (failed boot DDL) must not turn typed
+                    // listings into errors: retry once unhinted, the pre-hint plan.
+                    if (!hinted || !String(queryErr?.message || '').toLowerCase().includes('no such index')) throw queryErr
+                    const unhinted = buildEventsQuery({
+                        syncUser, since, eventType, fetchLimit: limit, fetchOffset, accountIdFilter: null, before,
+                    })
+                    events = await db.query(unhinted.sql, unhinted.params)
+                }
             }
         } catch (dbErr) {
             fastify.log.error({ category: 'Activity' }, `Events query failed: ${dbErr.message}`)

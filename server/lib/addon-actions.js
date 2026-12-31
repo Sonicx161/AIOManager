@@ -24,6 +24,10 @@ function addonActionRowKey(key) {
 
 const PRUNE_WINDOW_MS = 90 * 24 * 60 * 60 * 1000
 const READ_CAP = 200
+// Distinct url hashes per canonical read query. 900 keys plus the sync_user parameter stay
+// under the legacy 999-variable SQLite limit, and far fewer round trips than READ_CAP chunks
+// when thousands of distinct addon urls are requested across a workspace.
+const CANONICAL_HASH_CHUNK = 900
 
 const greatest = () => (db.type === 'postgres' ? 'GREATEST' : 'MAX')
 const lastActivity = () => `${greatest()}(COALESCE(last_install_at, 0), COALESCE(last_delete_at, 0))`
@@ -164,17 +168,24 @@ export async function readAddonActions(syncUser, accountId, urlKeys) {
 
 export async function readCanonicalAddonActions(syncUser, accountUrlKeys) {
     const requested = new Map()
+    // The same addon url usually appears under many accounts; hash each distinct plain key
+    // once per call instead of once per (account, key) pair. Values are identical.
+    const hashByPlainKey = new Map()
     for (const [accountId, keys] of accountUrlKeys) {
         for (const key of keys) {
-            const hash = addonActionRowKey(key)
+            let hash = hashByPlainKey.get(key)
+            if (!hash) {
+                hash = addonActionRowKey(key)
+                hashByPlainKey.set(key, hash)
+            }
             if (!requested.has(hash)) requested.set(hash, new Map())
             requested.get(hash).set(accountId, key)
         }
     }
     const hashes = [...requested.keys()]
     const found = new Map()
-    for (let i = 0; i < hashes.length; i += READ_CAP) {
-        const chunk = hashes.slice(i, i + READ_CAP)
+    for (let i = 0; i < hashes.length; i += CANONICAL_HASH_CHUNK) {
+        const chunk = hashes.slice(i, i + CANONICAL_HASH_CHUNK)
         const inList = chunk.map((_, j) => `$${j + 2}`).join(', ')
         const rows = await db.query(
             `SELECT account_id, url_key, install_seq, delete_seq, delete_token FROM account_addon_actions

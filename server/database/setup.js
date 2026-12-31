@@ -724,6 +724,14 @@ export async function applyDatabaseSchema(fastify) {
 
     await ensureTable('metadata_cache', metadataCacheCreateDdl, [
         `CREATE INDEX IF NOT EXISTS idx_metadata_cache_expires ON metadata_cache (expires_at)`,
+        // The startup poisoned-find purge filters on a 'tmdb:find:%' key prefix.
+        // SQLite can turn that LIKE into a range search on a NOCASE index (its LIKE
+        // is ASCII case-insensitive); Postgres LIKE is case-sensitive and needs
+        // text_pattern_ops to seek the prefix under any locale collation, with
+        // expires_at riding along so the purge filter needs no second index.
+        db.type === 'postgres'
+            ? `CREATE INDEX IF NOT EXISTS idx_metadata_cache_key_pattern ON metadata_cache (key text_pattern_ops, expires_at)`
+            : `CREATE INDEX IF NOT EXISTS idx_metadata_cache_key_nocase ON metadata_cache (key COLLATE NOCASE)`,
     ], ['key', 'response', 'expires_at', 'created_at'], {
         key: `ALTER TABLE metadata_cache ADD COLUMN key TEXT NOT NULL DEFAULT ''`,
         response: `ALTER TABLE metadata_cache ADD COLUMN response TEXT NOT NULL DEFAULT ''`,
@@ -1305,7 +1313,14 @@ export async function applyDatabaseSchema(fastify) {
             delete_seq INTEGER NOT NULL DEFAULT 0,
             delete_token TEXT,
             PRIMARY KEY (sync_user, account_id, url_key)
-        );`, [], ['sync_user', 'account_id', 'url_key', 'install_transport_url', 'last_install_at', 'last_delete_at', 'install_seq', 'delete_seq', 'delete_token'], {
+        );`, [
+        // The canonical actions read filters by (sync_user, url_key) across every account of the
+        // owner, which the PK order cannot seek (url_key is third). This covering index matches
+        // that predicate and the selected columns, so each chunk seeks its keys instead of
+        // scanning the owner's full action history (delete tombstones are never pruned). The
+        // trailing timestamps also cover the per-owner version aggregate over the same index.
+        `CREATE INDEX IF NOT EXISTS idx_addon_actions_sync_url_account ON account_addon_actions (sync_user, url_key, account_id, install_seq, delete_seq, delete_token, last_install_at, last_delete_at)`,
+    ], ['sync_user', 'account_id', 'url_key', 'install_transport_url', 'last_install_at', 'last_delete_at', 'install_seq', 'delete_seq', 'delete_token'], {
         url_key: `ALTER TABLE account_addon_actions ADD COLUMN url_key TEXT NOT NULL DEFAULT ''`,
         install_transport_url: `ALTER TABLE account_addon_actions ADD COLUMN install_transport_url TEXT NOT NULL DEFAULT ''`,
         last_install_at: `ALTER TABLE account_addon_actions ADD COLUMN last_install_at BIGINT`,
