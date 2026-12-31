@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { register } from 'node:module'
+import { installAccountTestLoader } from '../../../scripts/account-test-loader.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -188,44 +188,7 @@ const STUBS: Record<string, string> = {
     export const getCachedNuvioToken = () => null
   `,
 }
-const hooks =
-    String.raw`
-import { existsSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-const SRC = ${JSON.stringify(srcRoot)}
-const STUBS = ` +
-    JSON.stringify(STUBS) +
-    String.raw`
-export async function resolve(specifier, context, next) {
-  let target = null
-  if (specifier.startsWith('@/')) target = new URL(specifier.slice(2), SRC).href
-  else if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL?.startsWith('file:')) target = new URL(specifier, context.parentURL).href
-  if (target) {
-    if (!/\.(ts|tsx|js|mjs|json)$/.test(target)) {
-      for (const ext of ['.ts', '.tsx', '/index.ts']) {
-        if (existsSync(fileURLToPath(target + ext))) { target = target + ext; break }
-      }
-    }
-    const rel = target.startsWith(SRC) ? target.slice(SRC.length).replace(/\.(ts|tsx|js)$/, '') : null
-    if (rel && STUBS[rel] !== undefined) return { url: 'data:text/javascript,' + encodeURIComponent(STUBS[rel]), shortCircuit: true }
-    return next(target, context)
-  }
-  if (STUBS[specifier] !== undefined) return { url: 'data:text/javascript,' + encodeURIComponent(STUBS[specifier]), shortCircuit: true }
-  return next(specifier, context)
-}
-const TYPE_ONLY_FILES = new Set(['addon', 'account', 'cinemeta', 'provider', 'saved-addon'])
-export async function load(url, context, next) {
-  const result = await next(url, context)
-  if (!url.startsWith(SRC) || !/\.tsx?$/.test(url) || result.source == null) return result
-  let source = String(result.source)
-  source = source.replace(/import\s+\{([^}]*)\}\s+from\s+'((?:@\/|\.\.\/|\.\/)types\/([^'/]+))'/g, (m, names, spec, file) => {
-    return TYPE_ONLY_FILES.has(file.replace(/\.(ts|tsx)$/, '')) ? "import type {" + names + "} from '" + spec + "'" : m
-  })
-  source = source.replace(/import\.meta\.env/g, '({})')
-  return { ...result, source }
-}
-`
-register('data:text/javascript,' + encodeURIComponent(hooks), import.meta.url)
+installAccountTestLoader({ srcRoot, stubs: STUBS, withLoad: true, withBareStubs: true })
 
 const T0 = Date.now() - 300_000
 let seq = 0

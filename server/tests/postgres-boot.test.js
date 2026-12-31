@@ -7,8 +7,6 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
 import net from 'node:net'
-import pg from 'pg'
-import { assertPostgresSmokeUrl } from './helpers.js'
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL
 const skip = process.env.DB_TYPE !== 'postgres' || !TEST_DATABASE_URL
@@ -24,6 +22,11 @@ describe('server boot and sync on postgres', { skip: skip || undefined }, () => 
     const password = 'pg-smoke-pass-1'
 
     before(async () => {
+        const [{ assertPostgresSmokeUrl }, pgModule] = await Promise.all([
+            import('./helpers.js'),
+            import('pg'),
+        ])
+        const pg = pgModule.default
         assertPostgresSmokeUrl(TEST_DATABASE_URL)
         const reset = new pg.Pool({ connectionString: TEST_DATABASE_URL, max: 1 })
         await reset.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')

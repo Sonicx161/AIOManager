@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { register } from 'node:module'
+import { installAccountTestLoader } from '../../../scripts/account-test-loader.mjs'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 
@@ -60,30 +60,7 @@ const STUBS: Record<string, string> = {
     'lib/connection-identity': `export const resolvePrimaryStremio = () => undefined`,
     'lib/nuvio-data': `export const readNuvioProfiles = async () => [1, 2, 3, 4].map(i => ({ id: 'uuid-' + i, profile_index: i }))`,
 }
-const hooks =
-    String.raw`
-import { existsSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-const SRC = ${JSON.stringify(srcRoot)}
-const STUBS = ` +
-    JSON.stringify(STUBS) +
-    String.raw`
-export async function resolve(specifier, context, next) {
-  let target = null
-  if (specifier.startsWith('@/')) target = new URL(specifier.slice(2), SRC).href
-  else if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL?.startsWith('file:')) target = new URL(specifier, context.parentURL).href
-  if (!target) return next(specifier, context)
-  if (!/\.(ts|tsx|js|mjs|json)$/.test(target)) {
-    for (const ext of ['.ts', '.tsx', '/index.ts']) {
-      if (existsSync(fileURLToPath(target + ext))) { target = target + ext; break }
-    }
-  }
-  const rel = target.startsWith(SRC) ? target.slice(SRC.length).replace(/\.(ts|tsx|js)$/, '') : null
-  if (rel && STUBS[rel] !== undefined) return { url: 'data:text/javascript,' + encodeURIComponent(STUBS[rel]), shortCircuit: true }
-  return next(target, context)
-}
-`
-register('data:text/javascript,' + encodeURIComponent(hooks), import.meta.url)
+installAccountTestLoader({ srcRoot, stubs: STUBS, withLoad: false, withBareStubs: false })
 
 interface TestAccount {
     id: string

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { register } from 'node:module'
+import { installAccountTestLoader } from '../../../scripts/account-test-loader.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -165,44 +165,7 @@ const STUBS: Record<string, string> = {
     export const clearManifestUnreachable = () => {}
   `,
 }
-const hooks =
-    String.raw`
-import { existsSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-const SRC = ${JSON.stringify(srcRoot)}
-const STUBS = ` +
-    JSON.stringify(STUBS) +
-    String.raw`
-export async function resolve(specifier, context, next) {
-  let target = null
-  if (specifier.startsWith('@/')) target = new URL(specifier.slice(2), SRC).href
-  else if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL?.startsWith('file:')) target = new URL(specifier, context.parentURL).href
-  if (target) {
-    if (!/\.(ts|tsx|js|mjs|json)$/.test(target)) {
-      for (const ext of ['.ts', '.tsx', '/index.ts']) {
-        if (existsSync(fileURLToPath(target + ext))) { target = target + ext; break }
-      }
-    }
-    const rel = target.startsWith(SRC) ? target.slice(SRC.length).replace(/\.(ts|tsx|js)$/, '') : null
-    if (rel && STUBS[rel] !== undefined) return { url: 'data:text/javascript,' + encodeURIComponent(STUBS[rel]), shortCircuit: true }
-    return next(target, context)
-  }
-  if (STUBS[specifier] !== undefined) return { url: 'data:text/javascript,' + encodeURIComponent(STUBS[specifier]), shortCircuit: true }
-  return next(specifier, context)
-}
-const TYPE_ONLY_FILES = new Set(['addon', 'account', 'cinemeta', 'provider', 'saved-addon'])
-export async function load(url, context, next) {
-  const result = await next(url, context)
-  if (!url.startsWith(SRC) || !/\.tsx?$/.test(url) || result.source == null) return result
-  let source = String(result.source)
-  source = source.replace(/import\s+\{([^}]*)\}\s+from\s+'((?:@\/|\.\.\/|\.\/)types\/([^'/]+))'/g, (m, names, spec, file) => {
-    return TYPE_ONLY_FILES.has(file.replace(/\.(ts|tsx)$/, '')) ? "import type {" + names + "} from '" + spec + "'" : m
-  })
-  source = source.replace(/import\.meta\.env/g, '({})')
-  return { ...result, source }
-}
-`
-register('data:text/javascript,' + encodeURIComponent(hooks), import.meta.url)
+installAccountTestLoader({ srcRoot, stubs: STUBS, withLoad: true, withBareStubs: true })
 
 const WAF = 'Stremio request blocked by WAF (403)'
 const T0 = Date.now() - 300_000
@@ -365,7 +328,6 @@ test('Stremio WAF 403 failure, then a confirmed re-sync clears account, connecti
 
     // Synthetic WAF failure: the account records the error.
     await assert.rejects(() => syncAccount(account.id, true, 'user'), /403/)
-    await flush()
     let acc = accountOf(account.id)
     assert.equal(acc.status, 'error')
     assert.equal(acc.lastError, WAF)
@@ -375,7 +337,6 @@ test('Stremio WAF 403 failure, then a confirmed re-sync clears account, connecti
     // The WAF clears; the same addons now read and write back confirmed.
     ctl().getAddons = async () => [makeAddon()]
     await syncAccount(account.id, true, 'user')
-    await flush()
 
     acc = accountOf(account.id)
     assertAccountCleared(acc)
@@ -398,7 +359,6 @@ test('a stale persisted account recovered by a passive confirmed read clears sto
     resetCtl([account], { liveStates: { [account.id]: { [connId]: staleLiveEntry() } } })
 
     await syncAccount(account.id, false, 'passive')
-    await flush()
 
     const acc = accountOf(account.id)
     assertAccountCleared(acc)
@@ -415,7 +375,6 @@ test('syncAllAccounts sweep recovery clears the stale Stremio error', async () =
     resetCtl([account], { liveStates: { [account.id]: { [connId]: staleLiveEntry() } } })
 
     assert.equal(await syncAllAccounts(true), true)
-    await flush()
 
     const acc = accountOf(account.id)
     assertAccountCleared(acc)
@@ -451,7 +410,6 @@ test('partial mixed reads: Stremio confirms and clears, the failing Nuvio keeps 
     })
 
     await syncAccount(account.id, false, 'passive')
-    await flush()
 
     const acc = accountOf(account.id)
     // Not every attempted source confirmed: the account keeps the failing
@@ -483,7 +441,6 @@ test('a recovered (unverified) Stremio read never clears the recorded error', as
     })
 
     await syncAccount(account.id, false, 'passive')
-    await flush()
 
     const acc = accountOf(account.id)
     assert.equal(acc.lastError, WAF)
@@ -499,7 +456,6 @@ test('a pass that attempts no source never clears the recorded error', async () 
     resetCtl([account])
 
     await syncAccount(account.id, false, 'passive')
-    await flush()
 
     const acc = accountOf(account.id)
     assert.equal(acc.lastError, WAF)
@@ -632,7 +588,6 @@ test('a successful read followed by a failed per-login Stremio write shows the f
     })
 
     await syncAccount(account.id, true, 'user')
-    await flush()
     // The correction may patch the live store after the persisted write; give
     // any ordered live patch its chance to land before judging.
     await waitFor(() => ctl().liveStates[account.id]?.[primaryId]?.lastError === WRITE_FAIL)
@@ -735,7 +690,6 @@ test('a passive sync does not erase a newer occurrence of the same error during 
         },
     })
     await syncAccount(account.id, false, 'passive')
-    await flush()
     assert.equal(accountOf(account.id).lastErrorAt, newer)
     assert.equal(connOf(accountOf(account.id), id).lastErrorAt, newer)
     assert.equal(ctl().liveStates[account.id][id].lastErrorAt, newer)

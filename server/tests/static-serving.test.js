@@ -1,19 +1,16 @@
-process.env.ENCRYPTION_KEY = 'test-encryption-key-32bytes-long!!'
-
 import test, { before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 
-import { setupTestEnv, cleanupTestEnv } from './helpers.js'
+import Fastify from 'fastify'
 import { registerStaticServing } from '../lib/static-files.js'
 
 let app
 let tmpRoot
 
 before(async () => {
-    app = await setupTestEnv()
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aioman-static-'))
     fs.mkdirSync(path.join(tmpRoot, 'assets'))
     fs.writeFileSync(path.join(tmpRoot, 'index.html'), '<!DOCTYPE html><html><head><title>AIOManager</title></head><body><div id="root"></div></body></html>')
@@ -21,12 +18,13 @@ before(async () => {
     fs.writeFileSync(path.join(tmpRoot, 'assets', 'app-AbCd1234.js'), 'console.log("hashed")')
     fs.writeFileSync(path.join(tmpRoot, 'logo.png'), Buffer.from([0x89, 0x50]))
 
+    app = Fastify({ logger: false })
     await registerStaticServing(app, tmpRoot)
     await app.ready()
 })
 
-after(() => {
-    cleanupTestEnv()
+after(async () => {
+    await app.close()
     fs.rmSync(tmpRoot, { recursive: true, force: true })
 })
 
