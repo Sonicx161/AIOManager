@@ -20,7 +20,7 @@ import { assertAccountActive, assertWritablePrimary, refreshAccountAdminState } 
 import { invalidateSyncResponseCache, getSyncResponseCache, getSyncResponseCacheVariant, setSyncResponseCache, negotiateSyncResponseEncoding, syncResponseCacheStats, peekSyncResponseCacheHash } from '../lib/sync-response-cache.js'
 import { decodeCanonicalAddonsV2 } from '../lib/canonical-addons-v2.js'
 import { noteSyncWrite } from '../lib/wal-checkpoint.js'
-import { trace } from '../utils/trace.js'
+import { trace, traceEnabled } from '../utils/trace.js'
 import { maskContext } from '../utils/log-helpers.js'
 import { globalWebhookKey } from '../autopilot/global-webhook.js'
 import { isAcceptableNewId } from '../lib/ids.js'
@@ -31,7 +31,7 @@ import { invalidateAccountDestinations } from '../autopilot/v1/cycle-cache.js'
 import { tombstonedAccountIds } from '../lib/account-tombstones.js'
 import { SECTION_NAMES, parseSectionedEnvelope, validateSectionPatches, spliceSectionedEnvelope, sectionHashesOf } from '../lib/sectioned-envelope.js'
 import { createSyncSections, parseSectionManifest, sectionStorageEnabled, sectionRef, sectionHashes, parseSyncSectionHashesHeader, parseSectionReuseEnvelope, claimsSectionReuseEnvelope, SPLIT_FORMAT, SPLIT_VERSION, sectionPairKey, isReservedManifestPayload, sealSectionManifest } from '../lib/sync-sections.js'
-import { recordDbRead, debugBytesOf, ageMsFromEpoch } from '../lib/debug-read-metrics.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch, isDebugReadsEnabled } from '../lib/debug-read-metrics.js'
 import { sharedSealedPlaintextCache } from '../lib/sealed-plaintext-cache.js'
 import { openListText, sealListText } from '../lib/compressed-seal.js'
 
@@ -518,7 +518,9 @@ async function skipPathCanonicalReceipts(tx, id, canonicalAddons, log) {
             `SELECT account_id, addon_list FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})`,
             [id, ...ids],
         )
-        recordDbRead({ table: 'account_canonical_addons', op: 'receipt-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
+        if (isDebugReadsEnabled()) {
+            recordDbRead({ table: 'account_canonical_addons', op: 'receipt-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
+        }
         for (const r of rows) stored.set(r.account_id, r.addon_list)
     }
     for (const [accountId, addons] of submitted) {
@@ -704,7 +706,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         'SELECT password, content_hash, CASE WHEN content_hash = $1 OR content_hash = $2 THEN NULL ELSE value END AS value FROM kv_store WHERE key = $3',
                         [ifNoneMatch, knownWatch || deltaHashes ? null : peekSyncResponseCacheHash(id), id]
                     )
-            recordDbRead({ table: 'kv_store', op: 'pull', rows: row ? 1 : 0, bytes: debugBytesOf(row?.value), ms: Date.now() - start })
+            if (isDebugReadsEnabled()) {
+                recordDbRead({ table: 'kv_store', op: 'pull', rows: row ? 1 : 0, bytes: debugBytesOf(row?.value), ms: Date.now() - start })
+            }
 
             if (!row) {
                 trace('syncRoute', 'pull.error', { accountId: id, error: 'not-found' })
@@ -725,7 +729,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 // Suppressed blob with no cache entry (evicted mid-request): refetch plain,
                 // still bound to the authenticated credential and this request's etag.
                 const fresh = await db.get('SELECT value, password, content_hash FROM kv_store WHERE key = $1', [id])
-                recordDbRead({ table: 'kv_store', op: 'pull-refetch', rows: fresh ? 1 : 0, bytes: debugBytesOf(fresh?.value), ms: Date.now() - start })
+                if (isDebugReadsEnabled()) {
+                    recordDbRead({ table: 'kv_store', op: 'pull-refetch', rows: fresh ? 1 : 0, bytes: debugBytesOf(fresh?.value), ms: Date.now() - start })
+                }
                 if (!fresh || fresh.password !== row.password) {
                     trace('syncRoute', 'pull.error', { accountId: id, error: 'not-found' })
                     reply.status(401);
@@ -1182,8 +1188,21 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
         delete storedData.canonicalBaseVersions
         delete storedData.sectionPatches
         delete storedData.sectionHashes
-        const storedStr = JSON.stringify(storedData)
-        let writtenLength = storedStr.length
+        // Lazily serialized: sectioned and watch-delta pushes persist a split
+        // manifest or an outer envelope built from storedData fields, so the
+        // full blob stringify is pure throwaway work there. Ordinary unsplit
+        // payloads keep the pre-transaction serialization below, so the legacy
+        // fallback inside the tx never pays a stringify under the lock.
+        let cachedStoredStr = null
+        const getStoredStr = () => {
+            cachedStoredStr ??= JSON.stringify(storedData)
+            return cachedStoredStr
+        }
+        const persistedFromManifestOrOuter = primaryOnly || (sectionPatchNames && !retainingWatch) || retainingWatch
+            || (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string')
+        const splittingCannotRun = (!sectionStorageEnabled() && !reuseEnvelope) || typeof storedData.data !== 'string'
+        if (!persistedFromManifestOrOuter && splittingCannotRun) getStoredStr()
+        let writtenLength = 0
 
         const runPushTx = () => db.tx(async (tx) => {
             const row = await tx.get(
@@ -1413,7 +1432,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                     }
                 }
 
-                let persisted = storedStr
+                let persisted = null
                 let sectionBytes = 0
                 if (sectionPatchNames && !retainingWatch) {
                     const current = await tx.get('SELECT value FROM kv_store WHERE key = $1', [id])
@@ -1508,7 +1527,14 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         persisted = split.persisted
                         for (const [, section] of split.writes) sectionBytes += section.ct.length
                         writtenLength = persisted.length + sectionBytes
+                    } else {
+                        persisted = getStoredStr()
+                        writtenLength = persisted.length
                     }
+                }
+                if (persisted === null) {
+                    persisted = getStoredStr()
+                    writtenLength = persisted.length
                 }
 
                 await archiveCurrentKV(tx, id, id)
@@ -1553,10 +1579,11 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 await tx.run(`
                     INSERT INTO kv_store (key, value, password, updated_at, content_hash, content_hint)
                     VALUES ($1, $2, $3, $4, $5, $6)
-                `, [id, encrypt(storedStr, PRIMARY_KEY), hashedPass, Date.now(), contentHash, clientHint])
+                `, [id, encrypt(getStoredStr(), PRIMARY_KEY), hashedPass, Date.now(), contentHash, clientHint])
+                writtenLength = getStoredStr().length
                 // First push then seeds the same split storage an update would: the
                 // section tables FK-reference kv_store, so they can only land after it.
-                let persisted = storedStr
+                let persisted = getStoredStr()
                 if (watchSections && splitWatch && !disabled('HILLCLIMB_WATCH_SECTIONS') && typeof storedData.watchBlob === 'string') {
                     const { watchBlob, ...otherFields } = storedData
                     const watchSectionRef = await watchSections.store(tx, id, watchBlob)
@@ -1571,7 +1598,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         persisted = split.persisted
                     }
                 }
-                if (persisted !== storedStr) {
+                if (persisted !== getStoredStr()) {
                     await tx.run('UPDATE kv_store SET value = $1 WHERE key = $2', [encrypt(persisted, PRIMARY_KEY), id])
                 }
             }
@@ -1717,7 +1744,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                         `SELECT account_id, addon_list, review_hold FROM account_canonical_addons WHERE sync_user = $1 AND account_id IN (${inList})${lock}`,
                         [id, ...ids],
                     )
-                    recordDbRead({ table: 'account_canonical_addons', op: 'push-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
+                    if (isDebugReadsEnabled()) {
+                        recordDbRead({ table: 'account_canonical_addons', op: 'push-read', rows: rows.length, bytes: rows.reduce((sum, r) => sum + debugBytesOf(r.addon_list), 0) })
+                    }
                     for (const row of rows) storedCanonical.set(row.account_id, row)
                 }
                 let canonicalGateSkips = 0
@@ -1871,7 +1900,7 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
             for (const [accountId] of canonicalWrites) {
                 invalidateCanonicalAddons(accountId, id)
             }
-            trace('syncRoute', 'push.success', { accountId: id, bytes: storedStr.length, timing: Date.now() - postStart })
+            trace('syncRoute', 'push.success', { accountId: id, bytes: traceEnabled() ? getStoredStr().length : (cachedStoredStr?.length ?? 0), timing: Date.now() - postStart })
             const dependencies = capturePrimary ? await checkpointDependencies(tx, id) : null
             return {
                 success: true,
@@ -1991,7 +2020,9 @@ export function registerSyncRoutes(fastify, { autopilotEngine = null, watchSecti
                 // Capture the target before archiving: newest row that differs from
                 // the head and can authenticate its workspace again.
                 const archived = (historyRows || []).find(row => row.password != null && row.content_hash !== head?.content_hash)
-                recordDbRead({ table: 'kv_store_history', op: 'restore', rows: archived ? 1 : 0, bytes: debugBytesOf(archived?.value), ageMs: ageMsFromEpoch(archived?.archived_at), ms: Date.now() - restoreStart })
+                if (isDebugReadsEnabled()) {
+                    recordDbRead({ table: 'kv_store_history', op: 'restore', rows: archived ? 1 : 0, bytes: debugBytesOf(archived?.value), ageMs: ageMsFromEpoch(archived?.archived_at), ms: Date.now() - restoreStart })
+                }
                 // A history row without a password cannot authenticate its workspace again:
                 // writing it would null the live credential and lock the account out for good.
                 if (!archived) return { restored: false }

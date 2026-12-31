@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import db from '../db.js'
 import { isReadOnlyReplica } from '../config.js'
-import { recordDbRead, debugBytesOf, ageMsFromEpoch } from './debug-read-metrics.js'
+import { recordDbRead, debugBytesOf, ageMsFromEpoch, isDebugReadsEnabled } from './debug-read-metrics.js'
 
 const MAX_ENTRIES = 10_000
 const MAX_BYTES = 100 * 1024 * 1024
@@ -116,7 +116,9 @@ class MetadataCache {
                 'SELECT response, expires_at, created_at FROM metadata_cache WHERE key = $1',
                 [key]
             )
-            recordDbRead({ table: 'metadata_cache', op: 'get', rows: row ? 1 : 0, bytes: debugBytesOf(row?.response), ageMs: ageMsFromEpoch(row?.created_at) })
+            if (isDebugReadsEnabled()) {
+                recordDbRead({ table: 'metadata_cache', op: 'get', rows: row ? 1 : 0, bytes: debugBytesOf(row?.response), ageMs: ageMsFromEpoch(row?.created_at) })
+            }
             if (!row) return null
             const expiresAt = Number(row.expires_at)
             const raw = row.response
