@@ -107,7 +107,7 @@ jobs:
             server/package-lock.json
       - name: Install dependencies
         run: |
-          npm ci --prefer-offline --no-audit --no-fund &
+          npm ci --omit=dev --prefer-offline --no-audit --no-fund &
           root_pid=$!
           npm --prefix server ci --prefer-offline --no-audit --no-fund &
           server_pid=$!

@@ -18,16 +18,16 @@ FROM node:22-slim AS server-build
 WORKDIR /app
 COPY server/package*.json ./server/
 RUN --mount=type=cache,target=/root/.npm sh -c 'cd server && npm ci'
-COPY server ./server
 
 # Final Distroless Image
 FROM gcr.io/distroless/nodejs22-debian12
 WORKDIR /app
 
-# The server runs entirely from server/node_modules (copied with ./server).
+# The server runs entirely from server/node_modules.
 # Root client dependencies are build-time only and never shipped.
+COPY --from=server-build /app/server/node_modules ./server/node_modules
+COPY server ./server
 COPY --from=client /app/dist ./dist
-COPY --from=server-build /app/server ./server
 COPY package.json ./
 
 ENV DATA_DIR=/app/data
