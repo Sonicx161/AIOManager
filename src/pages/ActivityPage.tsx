@@ -253,12 +253,29 @@ function detailItemFromUrlParams(itemId: string, type: string | null): ActivityI
 
 const NO_SESSION_POLL = { sessions: false } as const
 
+function ActivityLoadingProgress() {
+    const loadingProgress = useLibraryCache(s => s.loadingProgress)
+    return (
+        <OperationProgress
+            status="running"
+            current={loadingProgress.current}
+            total={loadingProgress.total}
+            label={loadingProgress.current > 0
+                ? `Syncing ${loadingProgress.current} of ${loadingProgress.total} accounts`
+                : 'Connecting...'}
+            detail={loadingProgress.current > 0
+                ? `${loadingProgress.total - loadingProgress.current} remaining`
+                : 'Fetching watch history'}
+            className="mt-2"
+        />
+    )
+}
+
 export function ActivityPage() {
     useDocumentTitle('Activity')
     const accounts = useAccountStore(s => s.accounts)
     const ensureLoaded = useLibraryCache(s => s.ensureLoaded)
     const loading = useLibraryCache(s => s.loading)
-    const loadingProgress = useLibraryCache(s => s.loadingProgress)
     const revalidate = useLibraryCache(s => s.revalidate)
     const removeItems = useLibraryCache(s => s.removeItems)
     const syncIsAuthenticated = useSyncStore(s => s.auth.isAuthenticated)
@@ -1215,20 +1232,7 @@ export function ActivityPage() {
                     </div>
                 </div>
             </ToolbarShell>
-            {isLoading && (
-                <OperationProgress
-                    status="running"
-                    current={loadingProgress.current}
-                    total={loadingProgress.total}
-                    label={loadingProgress.current > 0
-                        ? `Syncing ${loadingProgress.current} of ${loadingProgress.total} accounts`
-                        : 'Connecting...'}
-                    detail={loadingProgress.current > 0
-                        ? `${loadingProgress.total - loadingProgress.current} remaining`
-                        : 'Fetching watch history'}
-                    className="mt-2"
-                />
-            )}
+            {isLoading && <ActivityLoadingProgress />}
 
             {/* Continue Watching Rail */}
             <MediaReadBanner issues={mediaReadWarnings} accountName={mediaAccountName} onRetry={refreshMedia} />

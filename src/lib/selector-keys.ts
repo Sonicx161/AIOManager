@@ -15,6 +15,31 @@ export function directoryKey(rows: readonly string[]): string {
     return rows.map(row => `${row.length}:${row}`).join('')
 }
 
+// Keep only IDs and labels for this mount. Sync status changes can reuse the directory key.
+export function createAccountDirectorySelector<A extends { id: string; name?: string }>(
+    displayOf: (account: A) => string | undefined,
+): (accounts: readonly A[]) => string {
+    let previous: Array<readonly [string, string]> | null = null
+    let previousKey = ''
+    const display = (account: A): string => account.name || displayOf(account) || ''
+    return (accounts) => {
+        if (previous && previous.length === accounts.length) {
+            let same = true
+            for (let index = 0; index < accounts.length; index++) {
+                if (accounts[index].id !== previous[index][0] || display(accounts[index]) !== previous[index][1]) {
+                    same = false
+                    break
+                }
+            }
+            if (same) return previousKey
+        }
+        const rows: Array<readonly [string, string]> = accounts.map(account => [account.id, display(account)])
+        previous = rows
+        previousKey = directoryKey(rows.map(([id, label]) => `${id}\u0000${label}`))
+        return previousKey
+    }
+}
+
 export function parseDirectory(key: string): Array<[string, string]> {
     if (!key) return []
     const rows: string[] = []

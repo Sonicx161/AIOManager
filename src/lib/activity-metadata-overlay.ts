@@ -61,7 +61,8 @@ function collectUnresolvedMetadataTargets(
         const seen = new Set<string>()
         for (const item of history) {
             if (!item?.itemId || seen.has(item.itemId) || resolved.has(item.itemId)) continue
-            if (!isUnresolvedActivityName(item.name) && item.poster) continue
+            const unresolvedName = isUnresolvedActivityName(item.name)
+            if (!unresolvedName && item.poster) continue
             if (item.itemId.startsWith('tt')) {
                 seen.add(item.itemId)
                 candidates.push(item.type ? { kind: 'imdb', itemId: item.itemId, type: item.type } : { kind: 'imdb', itemId: item.itemId })
@@ -81,7 +82,7 @@ function collectUnresolvedMetadataTargets(
                 candidates.push({ kind: 'kitsu', itemId: item.itemId, kitsuId })
                 continue
             }
-            if (!isUnresolvedActivityName(item.name)
+            if (!unresolvedName
                 && !item.poster
                 && (item.type === 'movie' || item.type === 'series' || item.type === 'anime')) {
                 const identity = watcherIdentityKeys(item).find(key => key.startsWith('m:') || key.startsWith('s:'))
@@ -174,36 +175,60 @@ export function createTitleMetadataSearch(
 // the overlay runs once per resolver commit and used to rescan every row twice
 // each time. Keyed by input identity, same contract as the feed's row caches.
 interface TitleConflictIndex {
-    titleKeyByItem: Map<ActivityItem, string | undefined>
     conflictingTitles: Set<string>
     probeKeys: ReadonlyArray<readonly string[]>
 }
 const titleConflictCache = new WeakMap<ActivityItem[], TitleConflictIndex>()
 
+// Per-array identity keys shared by the share and title-conflict passes, so a
+// new array pays the key derivation once instead of once per pass. WeakMap
+// keyed, same lifetime contract as the other per-array caches above.
+const identityKeysCache = new WeakMap<ActivityItem[], ReadonlyArray<readonly string[]>>()
+
+function keysByIndexFor(items: ActivityItem[]): ReadonlyArray<readonly string[]> {
+    let keysByIndex = identityKeysCache.get(items)
+    if (!keysByIndex) {
+        keysByIndex = items.map(item => watcherIdentityKeys(item))
+        identityKeysCache.set(items, keysByIndex)
+    }
+    return keysByIndex
+}
+
 function titleConflictIndex(items: ActivityItem[]): TitleConflictIndex {
     const cached = titleConflictCache.get(items)
     if (cached) return cached
-    const titleKeyByItem = new Map<ActivityItem, string | undefined>()
-    const titleIds = new Map<string, Set<string>>()
-    for (const item of items) {
-        // Every row keeps its computed title key, even without an IMDb id: the
-        // apply pass must suppress alias matching for a non-IMDb row whose title
-        // is ambiguous across IMDb ids, exactly like the original inline scan.
-        const titleKey = watcherIdentityKeys(item).find(key => key.startsWith('m:') || key.startsWith('s:'))
-        titleKeyByItem.set(item, titleKey)
-        const tt = /^tt\d+/i.exec(item.itemId || '')?.[0].toLowerCase()
+    // A title conflicts when it maps to more than one distinct IMDb id. Tracking
+    // the first id per title is equivalent to collecting every id per title, and
+    // avoids a Set allocation per row on a large rebuild. The tt id and title
+    // key both come from the identity keys (watcherIdentityKeys emits at most a
+    // tt key followed by a title key), so no per-row regex runs here. Every row
+    // keeps its computed title key, even without an IMDb id: the apply pass must
+    // suppress alias matching for a non-IMDb row whose title is ambiguous across
+    // IMDb ids, exactly like the original inline scan.
+    const firstTtByTitle = new Map<string, string>()
+    const conflictingTitles = new Set<string>()
+    const keysByIndex = keysByIndexFor(items)
+    const titleKeyByIndex: Array<string | undefined> = new Array(items.length)
+    for (let i = 0; i < items.length; i++) {
+        const keys = keysByIndex[i]
+        let titleKey: string | undefined
+        let tt: string | undefined
+        for (let k = 0; k < keys.length; k++) {
+            const key = keys[k]
+            if (key.startsWith('tt:')) tt = key.slice(3)
+            else titleKey = key
+        }
+        titleKeyByIndex[i] = titleKey
         if (!titleKey || !tt) continue
-        const ids = titleIds.get(titleKey) || new Set<string>()
-        ids.add(tt)
-        titleIds.set(titleKey, ids)
+        const firstTt = firstTtByTitle.get(titleKey)
+        if (firstTt === undefined) firstTtByTitle.set(titleKey, tt)
+        else if (firstTt !== tt) conflictingTitles.add(titleKey)
     }
-    const conflictingTitles = new Set([...titleIds].filter(([, ids]) => ids.size > 1).map(([key]) => key))
-    const probeKeys = items.map(item => {
-        const keys = watcherIdentityKeys(item)
-        const titleKey = titleKeyByItem.get(item)
+    const probeKeys = keysByIndex.map((keys, i) => {
+        const titleKey = titleKeyByIndex[i]
         return titleKey && conflictingTitles.has(titleKey) ? keys.filter(key => key.startsWith('tt:')) : keys
     })
-    const index = { titleKeyByItem, conflictingTitles, probeKeys }
+    const index = { conflictingTitles, probeKeys }
     titleConflictCache.set(items, index)
     return index
 }
@@ -216,16 +241,10 @@ function firstResolved(resolved: Map<string, ResolvedMetadata>, keys: readonly s
     return undefined
 }
 
-const identityKeysCache = new WeakMap<ActivityItem[], ReadonlyArray<readonly string[]>>()
-
 export function shareResolvedMetadata(items: ActivityItem[], resolved: Map<string, ResolvedMetadata>): Map<string, ResolvedMetadata> {
     const next = new Map(resolved)
     if (resolved.size === 0) return next
-    let keysByIndex = identityKeysCache.get(items)
-    if (!keysByIndex) {
-        keysByIndex = items.map(item => watcherIdentityKeys(item))
-        identityKeysCache.set(items, keysByIndex)
-    }
+    const keysByIndex = keysByIndexFor(items)
     for (let i = 0; i < items.length; i++) {
         const metadata = resolved.get(items[i].itemId)
         if (!metadata) continue

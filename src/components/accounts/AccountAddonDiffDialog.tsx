@@ -10,6 +10,7 @@ import { useMaskedAccountLabel } from '@/hooks/useMaskedAccountLabel'
 import { toast } from '@/hooks/use-toast'
 import { copyToClipboard as copyText } from '@/lib/clipboard'
 import { buildAccountAddonDiff, type AccountAddonDiff, type AddonCollectionDiff, type AddonCollectionDiffRow } from '@/lib/addon-collection-diff'
+import type { Account } from '@/types/account'
 
 type DiffRow = AddonCollectionDiffRow | AddonCollectionDiff['unchangedRows'][number]
 
@@ -86,6 +87,55 @@ function DiffSection({
   )
 }
 
+// Both account selects live in this child so the per-account option element
+// work only runs while the dialog content is actually mounted (open, plus
+// the shared Dialog exit window). While closed the Dialog renders nothing,
+// so this component never executes and parent renders skip the discarded
+// 2 x N select item builds entirely.
+function AccountDiffSelects({
+  accounts,
+  maskedLabel,
+  accountAId,
+  accountBId,
+  onAccountAChange,
+  onAccountBChange,
+}: {
+  accounts: Account[]
+  maskedLabel: ReturnType<typeof useMaskedAccountLabel>
+  accountAId: string
+  accountBId: string
+  onAccountAChange: (v: string) => void
+  onAccountBChange: (v: string) => void
+}) {
+  const renderAccountSelect = (id: string, label: string, value: string, onChange: (v: string) => void) => (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Select value={value || undefined} onValueChange={onChange}>
+        <SelectTrigger id={id} aria-label={label} className="surface-raised phone-target h-11 w-full rounded-xl px-3 text-sm">
+          <SelectValue placeholder="Select account" />
+        </SelectTrigger>
+        <SelectContent>
+          {accounts.map(account => (
+            <SelectItem key={account.id} value={account.id}>
+              <span className="flex min-w-0 items-center gap-2">
+                <AccountAvatar account={account} size="xs" showStatus={false} />
+                <span className="truncate">{maskedLabel(account)}</span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {renderAccountSelect('diff-account-a', 'Account A', accountAId, onAccountAChange)}
+      {renderAccountSelect('diff-account-b', 'Account B', accountBId, onAccountBChange)}
+    </div>
+  )
+}
+
 export function AccountAddonDiffDialog({ open, onOpenChange, initialAccountId }: AccountAddonDiffDialogProps) {
   const accounts = useAccountStore(s => s.accounts)
   const maskedLabel = useMaskedAccountLabel()
@@ -154,27 +204,6 @@ export function AccountAddonDiffDialog({ open, onOpenChange, initialAccountId }:
     }
   }
 
-  const renderAccountSelect = (id: string, label: string, value: string, onChange: (v: string) => void) => (
-    <div className="space-y-2">
-      <Label htmlFor={id}>{label}</Label>
-      <Select value={value || undefined} onValueChange={onChange}>
-        <SelectTrigger id={id} aria-label={label} className="surface-raised phone-target h-11 w-full rounded-xl px-3 text-sm">
-          <SelectValue placeholder="Select account" />
-        </SelectTrigger>
-        <SelectContent>
-          {accounts.map(account => (
-            <SelectItem key={account.id} value={account.id}>
-              <span className="flex min-w-0 items-center gap-2">
-                <AccountAvatar account={account} size="xs" showStatus={false} />
-                <span className="truncate">{maskedLabel(account)}</span>
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  )
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
@@ -183,10 +212,14 @@ export function AccountAddonDiffDialog({ open, onOpenChange, initialAccountId }:
           <DialogDescription>Compare installed addons side-by-side and optionally copy missing ones over.</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 overflow-y-auto px-6 pb-6">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {renderAccountSelect('diff-account-a', 'Account A', accountAId, setAccountAId)}
-            {renderAccountSelect('diff-account-b', 'Account B', accountBId, setAccountBId)}
-          </div>
+          <AccountDiffSelects
+            accounts={accounts}
+            maskedLabel={maskedLabel}
+            accountAId={accountAId}
+            accountBId={accountBId}
+            onAccountAChange={setAccountAId}
+            onAccountBChange={setAccountBId}
+          />
 
           {!diff ? (
             <p className="text-sm text-muted-foreground">Pick two different accounts to compare.</p>

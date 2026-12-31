@@ -232,6 +232,89 @@ export interface HistoryEntry {
     pointerInWatchedList?: boolean | null
 }
 
+function sameRefList(a: readonly unknown[] | undefined, b: readonly unknown[] | undefined): boolean {
+    if (a === b) return true
+    if (!a || !b || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+}
+
+// collapseImportedCopies can only change rows when a non-Stremio copy or an import
+// burst is present (settleBursts is the identity without either); this probe is a
+// superset of its copy condition, so any doubt still runs the full helper.
+function hasImportedCopyCandidate(items: readonly ActivityItem[]): boolean {
+    for (const item of items) {
+        if ((item.source !== undefined && item.source !== 'stremio') || (item as { importBurst?: unknown }).importBurst) return true
+    }
+    return false
+}
+
+// resolveUnrecordedEpisodes returns its input unchanged when no orphan-shaped row
+// exists; the probe mirrors its orphan condition exactly.
+function hasUnrecordedEpisodeCandidate(items: readonly ActivityItem[]): boolean {
+    for (const item of items) {
+        if ((item.type === 'series' || item.type === 'anime' || item.type === 'episode')
+            && item.importedSavedState !== true
+            && !(Number.isInteger(item.episode) && (item.episode as number) > 0)) return true
+    }
+    return false
+}
+
+/**
+ * Merge derived history with media-server rows: tombstone filter, media merge,
+ * imported-copy collapse, unrecorded-episode resolution, then reattach to the
+ * derived entries. Unchanged entries keep their object identity so downstream
+ * same-index row reuse (mapHistoryRows) survives the combine; no state is
+ * retained here beyond the call, so workspace resets need no extra invalidation.
+ */
+export function combineWatchHistory(
+    history: HistoryEntry[],
+    mediaHistory: ActivityItem[],
+    deletedEventKeys: Record<string, number>,
+    ctxOf: ScopeOf,
+    genreMap: ReadonlyMap<string, string[]>,
+): HistoryEntry[] {
+    const byId = new Map(history.map(entry => [entry.id, entry]))
+    const notDeleted = (item: ActivityItem) => {
+        const deletedAt = validTombstoneTs(deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`])
+        return deletedAt === undefined || item.timestamp.getTime() > deletedAt
+    }
+    const filteredMedia = mediaHistory.filter(notDeleted)
+    const preMap = history.map(historyEntryToActivityItem)
+    // mergeMediaHistory with no incoming rows is an array copy of its input, which
+    // the following read-only helpers never mutate.
+    const merged = filteredMedia.length === 0 ? preMap : mergeMediaHistory(preMap, filteredMedia)
+    const collapsed = hasImportedCopyCandidate(merged) ? collapseImportedCopies(merged) : merged
+    const resolved = hasUnrecordedEpisodeCandidate(collapsed) ? resolveUnrecordedEpisodes(collapsed) : collapsed
+    const reused = new Set<HistoryEntry>()
+    const entries: HistoryEntry[] = resolved.map(item => {
+        const existing = byId.get(item.id)
+        if (!existing) return { ...item, video_id: item.uniqueItemId, isFromEventLog: false }
+        const poster = item.poster || existing.poster
+        if (poster === existing.poster
+            && sameRefList(item.mediaSources, existing.mediaSources)
+            && sameRefList(item.mediaTargets, existing.mediaTargets)
+            && !reused.has(existing)) {
+            // The spread would be shallow-equal; returning the entry itself keeps
+            // downstream identity reuse. The set keeps duplicate ids from sharing
+            // one object twice in a single output.
+            reused.add(existing)
+            return existing
+        }
+        return { ...existing, poster, mediaSources: item.mediaSources, mediaTargets: item.mediaTargets }
+    })
+    // A stable descending sort of a non-increasing sequence is the identity.
+    let descending = true
+    let previous = Infinity
+    for (const entry of entries) {
+        const time = entry.timestamp.getTime()
+        if (!(time <= previous)) { descending = false; break }
+        previous = time
+    }
+    const sorted = descending ? entries : sortByDescendingKey(entries, entry => entry.timestamp.getTime())
+    return withGenres(sorted, genreMap)
+}
+
 export interface WatchHistoryResult {
     refreshMedia: () => void
     mediaIssues: MediaReadIssue[]
@@ -466,21 +549,7 @@ export function useWatchHistory(accountId?: string, enabled = true, options?: Wa
             if (enabled) combinedHistoryCache = combinedHistoryCacheRef.current
             return combinedHistoryCacheRef.current.value
         }
-        const byId = new Map(history.map(entry => [entry.id, entry]))
-        const notDeleted = (item: ActivityItem) => {
-            const deletedAt = validTombstoneTs(deletedEventKeys[`${ctxOf(item.accountId, item.sourceConnectionId)}:${getEpisodeIdentity(item.itemId, item.uniqueItemId, item.season, item.episode, item.type)}`])
-            return deletedAt === undefined || item.timestamp.getTime() > deletedAt
-        }
-        const merged = resolveUnrecordedEpisodes(collapseImportedCopies(mergeMediaHistory(history.map(historyEntryToActivityItem), mediaHistory.filter(notDeleted))))
-        const entries: HistoryEntry[] = merged.map(item => {
-            const existing = byId.get(item.id)
-            return existing
-                ? { ...existing, poster: item.poster || existing.poster, mediaSources: item.mediaSources, mediaTargets: item.mediaTargets }
-                : {
-                    ...item, video_id: item.uniqueItemId, isFromEventLog: false,
-                }
-        })
-        combinedHistoryCacheRef.current = { deps, genreMap, value: withGenres(sortByDescendingKey(entries, entry => entry.timestamp.getTime()), genreMap) }
+        combinedHistoryCacheRef.current = { deps, genreMap, value: combineWatchHistory(history, mediaHistory, deletedEventKeys, ctxOf, genreMap) }
         if (enabled) combinedHistoryCache = combinedHistoryCacheRef.current
         return combinedHistoryCacheRef.current.value
     }, [enabled, history, mediaHistory, deletedEventKeys, ctxOf, genreMap])

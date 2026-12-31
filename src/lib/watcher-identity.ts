@@ -255,6 +255,38 @@ export function watcherIdentityKeys(item: WatcherItemIdentity): readonly string[
     return keys
 }
 
+/** List length at which watcher dedupe switches from a linear scan to a temporary Set. */
+export const WATCHER_DEDUPE_SET_THRESHOLD = 32
+
+/**
+ * Push `watcher` if its id is absent, preserving order and the first object
+ * for an id. Lists at or over the threshold reuse a caller-owned id Set for
+ * the duration of one build; nothing is retained here.
+ */
+export function pushWatcherOnce<W extends { id: string }>(
+    list: W[],
+    watcher: W,
+    seenIds?: Set<string>,
+): Set<string> | undefined {
+    if (seenIds) {
+        if (!seenIds.has(watcher.id)) {
+            seenIds.add(watcher.id)
+            list.push(watcher)
+        }
+        return seenIds
+    }
+    if (list.length < WATCHER_DEDUPE_SET_THRESHOLD) {
+        if (!list.some(w => w.id === watcher.id)) list.push(watcher)
+        return undefined
+    }
+    const seen = new Set(list.map(w => w.id))
+    if (!seen.has(watcher.id)) {
+        seen.add(watcher.id)
+        list.push(watcher)
+    }
+    return seen
+}
+
 /**
  * Cross-link an exact-key watcher index so keys that refer to the same show
  * (different source identities) share their watchers. Keys are left unchanged so
@@ -303,9 +335,10 @@ export function crossLinkWatcherIndex<W extends { id: string }>(
         if (groupKeys.length < 2) continue
         if ((groupKey.startsWith('s:') || groupKey.startsWith('m:')) && (titleImdbs.get(groupKey)?.size || 0) > 1) continue
         const union: W[] = []
+        let unionSeen: Set<string> | undefined
         for (const key of groupKeys) {
             for (const watcher of map.get(key) || []) {
-                if (!union.some(w => w.id === watcher.id)) union.push(watcher)
+                unionSeen = pushWatcherOnce(union, watcher, unionSeen)
             }
         }
         for (const key of groupKeys) {

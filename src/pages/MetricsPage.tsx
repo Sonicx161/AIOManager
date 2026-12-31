@@ -15,7 +15,7 @@ import { useAccountStore } from '@/store/accountStore'
 import { AccountAvatar } from '@/components/accounts/AccountAvatar'
 import { useWatchEventStore } from '@/store/watchEventStore'
 import type { Account } from '@/types/account'
-import { canonicalItemIdentities, canonicalItemIdentitiesForTargets, canonicalItemKey, crossLinkWatcherIndex, type CanonicalItemIdentity, type WatcherItemIdentity } from '@/lib/watcher-identity'
+import { canonicalItemIdentities, canonicalItemIdentitiesForTargets, canonicalItemKey, crossLinkWatcherIndex, pushWatcherOnce, type CanonicalItemIdentity, type WatcherItemIdentity } from '@/lib/watcher-identity'
 import {
     Activity,
     Flame,
@@ -263,13 +263,16 @@ export function MetricsPage() {
         if (activeMetricsTab !== 'collection') return EMPTY_WATCHERS_BY_ITEM_ID
         const map = new Map<string, Account[]>()
         const identityByKey = new Map<string, WatcherItemIdentity>()
+        // Temporary id sets for long per-title lists only; discarded with this memo build.
+        const seenByItemId = new Map<string, Set<string>>()
         for (const item of filteredHistory) {
             if (!item.itemId) continue
             const acc = accountsById.get(item.accountId)
             if (!acc) continue
             const list = map.get(item.itemId)
             if (list) {
-                if (!list.some(a => a.id === acc.id)) list.push(acc)
+                const seen = pushWatcherOnce(list, acc, seenByItemId.get(item.itemId))
+                if (seen && !seenByItemId.has(item.itemId)) seenByItemId.set(item.itemId, seen)
             } else {
                 map.set(item.itemId, [acc])
                 identityByKey.set(item.itemId, { itemId: item.itemId, name: item.name, type: item.type })

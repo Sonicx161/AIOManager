@@ -2,7 +2,7 @@
 // precomputed identity keys and an accountsById map. Output matches the old scans.
 
 import { buildEpisodeWatcherIndex, type EpisodeWatcherIndex } from './episode-watchers.ts'
-import { crossLinkWatcherIndex, normalizeWatcherTitle, ttIdOf, type WatcherItemIdentity } from './watcher-identity.ts'
+import { crossLinkWatcherIndex, normalizeWatcherTitle, pushWatcherOnce, ttIdOf, type WatcherItemIdentity } from './watcher-identity.ts'
 
 interface ActivityDetailHistoryRow {
     itemId: string
@@ -82,6 +82,8 @@ export function buildActivityDetailBase(options: {
     const accountsById = new Map(accounts.map(a => [a.id, a]))
     const watchersByItemId = new Map<string, ActivityDetailRailWatcher[]>()
     const identityByKey = new Map<string, WatcherItemIdentity>()
+    // Temporary id sets for long per-title lists only; discarded when the base returns.
+    const seenByItemId = new Map<string, Set<string>>()
     for (const h of history) {
         if (!h.itemId) continue
         const acc = accountsById.get(h.accountId)
@@ -89,7 +91,8 @@ export function buildActivityDetailBase(options: {
         const watcher: ActivityDetailRailWatcher = { id: acc.id, name: acc.name || 'Account', emoji: acc.emoji, avatar: acc.avatar }
         const list = watchersByItemId.get(h.itemId)
         if (list) {
-            if (!list.some(w => w.id === watcher.id)) list.push(watcher)
+            const seen = pushWatcherOnce(list, watcher, seenByItemId.get(h.itemId))
+            if (seen && !seenByItemId.has(h.itemId)) seenByItemId.set(h.itemId, seen)
         } else {
             watchersByItemId.set(h.itemId, [watcher])
             identityByKey.set(h.itemId, { itemId: h.itemId, name: h.name, type: h.type })

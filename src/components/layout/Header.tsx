@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { formatDistanceToNow } from '@/lib/format-distance-to-now'
 import { cn, maskNameLevel, maskedInitial } from '@/lib/utils'
-import { directoryKey, keyCount, parseDirectory } from '@/lib/selector-keys'
+import { createAccountDirectorySelector, keyCount, parseDirectory } from '@/lib/selector-keys'
 import { useHeaderVaultRows } from '@/components/layout/vault-header-rows'
 import { lazyChunk } from '@/lib/lazy-chunk'
 import { InboxBell } from '@/components/layout/NotificationInbox'
@@ -747,7 +747,8 @@ export function Header() {
 
   // Only the fields the header renders: an unrelated account edit keeps the same
   // directory string, so the selector does not notify and the header does not re-render.
-  const accountDirectory = useAccountStore(s => directoryKey(s.accounts.map(a => `${a.id}\u0000${a.name || getAccountEmail(a) || ''}`)))
+  const accountDirectorySelector = useMemo(() => createAccountDirectorySelector(getAccountEmail), [])
+  const accountDirectory = useAccountStore(s => accountDirectorySelector(s.accounts))
   const accountRows = useMemo(() => parseDirectory(accountDirectory), [accountDirectory])
   const addonCount = useAddonStore(s => keyCount(s.library))
   const privacyModeEnabled = useUIStore(s => s.isPrivacyModeEnabled)
