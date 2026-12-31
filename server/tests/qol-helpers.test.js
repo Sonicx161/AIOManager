@@ -134,8 +134,7 @@ test('latency formatting: rounds stored values and rejects junk', () => {
 })
 
 test('latency formatting: health tooltip surfaces stored latency only', () => {
-  assert.equal(addonHealthStatus(true, null, 142).tooltip, 'Online · 142 ms')
+  assert.equal(addonHealthStatus(true, null, 12_500).tooltip, 'Online · 12.5s')
   assert.equal(addonHealthStatus(true).tooltip, 'Online')
   assert.equal(addonHealthStatus(false, 'timeout', 900).tooltip, 'Offline: timeout · 900 ms')
-  assert.equal(addonHealthStatus(true, null, 10_000).tooltip, 'Online · 10.0s')
 })

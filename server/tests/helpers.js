@@ -55,7 +55,14 @@ export function assertPostgresSmokeUrl(urlString, label = 'TEST_DATABASE_URL') {
 }
 
 
+let savedEnv = null
+
 export async function setupTestEnv() {
+    savedEnv = {
+        ENCRYPTION_KEY: process.env.ENCRYPTION_KEY,
+        DATABASE_URL: process.env.DATABASE_URL,
+        SQLITE_DB_PATH: process.env.SQLITE_DB_PATH,
+    }
     if (db.pool) {
         await db.pool.end().catch(() => {})
         db.pool = null
@@ -106,6 +113,13 @@ export async function setupTestEnv() {
 }
 
 export function cleanupTestEnv() {
+    if (savedEnv) {
+        for (const [key, value] of Object.entries(savedEnv)) {
+            if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+        }
+        savedEnv = null
+    }
     if (db.pool) {
         db.pool.end().catch(() => {})
         db.pool = null

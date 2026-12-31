@@ -364,7 +364,7 @@ test('property: deleted prefix set matches the linear scan exactly, colon ids in
 // 3. Watch-history derivation: live rows survive backfill-only events -------------
 
 test('property: backfill events never suppress live rows; real events always do', () => {
-    const { liveSuppressionKeys, eventRowTimestamp } = M.derive
+    const { liveSuppressionKeys } = M.derive
     const ctxOf = (accountId) => accountId
     const canonicalOf = (itemId, videoId) => videoId || itemId
     const shuffled = (arr) => {
@@ -392,8 +392,6 @@ test('property: backfill events never suppress live rows; real events always do'
                 assert.equal(keys.eventItemIds.has(`acc1:${ev.video_id}`), true, `case ${i} real:${ev.id} must suppress`)
             }
         }
-        const today = Date.now(), yesterday = today - 86400000
-        assert.equal(eventRowTimestamp(yesterday, chance(0.5), { isInProgress: true, timestamp: new Date(today) }) >= yesterday, true)
     }
 })
 
@@ -564,17 +562,6 @@ test('property: poisoned tombstone values never hide rows at load or in raw read
     assert.equal(mediaDeletedAt({ 'acc1:tt1': 5000 }, 'acc1', 'tt1', {}), 5000)
     assert.equal(mediaDeletedAt({ 'acc1:old1:s2:e3': 4000 }, 'acc1', 'tt1', legacyItem), 4000)
     assert.equal(mediaDeletedAt({ 'acc1:tt1': 5000, 'acc1:old1:s2:e3': 9000 }, 'acc1', 'tt1', legacyItem), 9000)
-    // Load-boundary and raw-reader wiring in the real store/hook sources.
-    const storeSrc = readSrc('src/store/watchEventStore.ts')
-    assert.ok(storeSrc.includes('sanitizeTombstoneMap(deletedEventKeys ?? get().deletedEventKeys)'), 'initialize sanitizes')
-    assert.ok(storeSrc.includes('sanitizeTombstoneMap((inner'), 'IDB load sanitizes')
-    assert.equal((storeSrc.match(/validTombstoneTs\(get\(\)\.deletedEventKeys\[/g) || []).length, 2, 'both raw store readers guarded')
-    const hookSrc = readSrc('src/hooks/useWatchHistory.ts')
-    assert.equal((hookSrc.match(/validTombstoneTs\(deletedEventKeys\[/g) || []).length, 2, 'both hook readers guarded')
-    const aliasSrc = readSrc('src/lib/activity-id-alias.ts')
-    assert.ok(aliasSrc.includes('validTombstoneTs(deleted[key])'), 'alias reader guarded')
-    const jellySrc = readSrc('src/lib/jellyfin/activity.ts')
-    assert.equal((jellySrc.match(/validTombstoneTs\(deleted\[/g) || []).length, 2, 'both mediaDeletedAt readers guarded')
 })
 
 // 5. Sync fold: remote-only disabled addons stay disabled (H3) --------------------

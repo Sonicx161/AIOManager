@@ -56,7 +56,13 @@ test('whats-new parser: dedupeReleaseTitle hides a repeated tag', () => {
 test('whats-new parser: formatReleaseDate omits missing and invalid dates', () => {
     assert.equal(parser.formatReleaseDate(''), '')
     assert.equal(parser.formatReleaseDate('not-a-date'), '')
-    assert.match(parser.formatReleaseDate('2026-12-25T12:00:00Z'), /Dec 2[45], 2026/)
+    // Local noon round-trips through ISO to the same local calendar day in any timezone.
+    assert.equal(parser.formatReleaseDate(new Date(2026, 11, 25, 12).toISOString()), 'Dec 25, 2026')
+    // Local day and year rollover.
+    assert.equal(parser.formatReleaseDate(new Date(2026, 11, 25, 23, 30).toISOString()), 'Dec 25, 2026')
+    assert.equal(parser.formatReleaseDate(new Date(2026, 11, 26, 0, 30).toISOString()), 'Dec 26, 2026')
+    assert.equal(parser.formatReleaseDate(new Date(2026, 11, 31, 23, 30).toISOString()), 'Dec 31, 2026')
+    assert.equal(parser.formatReleaseDate(new Date(2027, 0, 1, 0, 30).toISOString()), 'Jan 1, 2027')
 })
 
 test('whats-new parser: safeHttpsUrl allows only https', () => {

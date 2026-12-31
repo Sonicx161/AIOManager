@@ -25,9 +25,6 @@ describe('debug read metrics (disabled)', () => {
             if (saved === undefined) delete process.env.AIOMAN_DEBUG_READS
             else process.env.AIOMAN_DEBUG_READS = saved
         }
-    })
-
-    test('factory with enabled=false tracks nothing', () => {
         const m = createDebugReadMetrics({ enabled: false })
         assert.equal(m.record({ table: 'kv_store', op: 'pull', rows: 9, bytes: 9 }), false)
         assert.equal(m.snapshot().entries.length, 0)

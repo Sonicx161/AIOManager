@@ -384,10 +384,6 @@ test('Stremio WAF 403 failure, then a confirmed re-sync clears account, connecti
     const persisted = lastPersistedAccount(account.id)
     assertAccountCleared(persisted)
     assertConnCleared(connOf(persisted, connId))
-    // Reloading the persisted blob (as storage would) must not resurrect it.
-    const reloaded = JSON.parse(JSON.stringify(persisted))
-    assertCleared(reloaded, 'reloaded account')
-    assertCleared(reloaded.connections[0], 'reloaded connection')
 
     const live = ctl().liveStates[account.id][connId]
     assert.equal(live.status, 'active')

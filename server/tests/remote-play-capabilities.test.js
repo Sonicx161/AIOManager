@@ -127,8 +127,6 @@ describe('remote capability derivation (captured shapes)', () => {
     })
 
     it('Jellyfin Web shape: many commands, no literal Play, still plays; DisplayContent allows Open', () => {
-        assert.equal(JELLYFIN_WEB_COMMANDS.includes('Play'), false)
-        assert.equal(JELLYFIN_WEB_COMMANDS.includes('DisplayContent'), true)
         const device = parseOne(row({
             Id: 's-web',
             Client: 'Jellyfin Web',

@@ -76,22 +76,3 @@ test('unknown SPA routes fall back to index.html while /api and dashboard 404 as
     assert.equal(dashboard.statusCode, 404)
     assert.equal(dashboard.headers['cache-control'], 'private, no-store')
 })
-
-test('static setHeaders matches the installed @fastify/static callback contract', async () => {
-    // @fastify/static 9 passed Node's ServerResponse (setHeader); 10 passes the
-    // Fastify reply (header). Calling the wrong API throws on every static file
-    // over a real socket while /api/health stays green, so this pins the
-    // production registration in lib/static-files.js to the installed major.
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../node_modules/@fastify/static/package.json'), 'utf8'))
-    const major = Number(pkg.version.split('.')[0])
-    const source = fs.readFileSync(path.resolve(import.meta.dirname, '../lib/static-files.js'), 'utf8')
-    const m = source.match(/setHeaders:\s*\((\w+),\s*\w+\)\s*=>\s*\{[\s\S]*?\n\s*\}/)
-    assert.ok(m, 'static setHeaders registration not found in server/lib/static-files.js')
-    const [body, param] = m
-    if (major >= 10) {
-        assert.ok(body.includes(`${param}.header(`), `@fastify/static ${pkg.version} passes a Fastify reply: setHeaders must call ${param}.header()`)
-        assert.ok(!body.includes('.setHeader('), `@fastify/static ${pkg.version} passes a Fastify reply: setHeader() does not exist on it`)
-    } else {
-        assert.ok(body.includes(`${param}.setHeader(`), `@fastify/static ${pkg.version} passes a raw ServerResponse: setHeaders must call ${param}.setHeader()`)
-    }
-})

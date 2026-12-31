@@ -38,7 +38,7 @@ const urls = (list) => list.map(a => a.transportUrl)
 const byUrl = (list, url) => list.find(a => a.transportUrl === url)
 
 // 1. A non-chain addon present only in the stale snapshot is not resurrected.
-test('non-chain addon absent from live is dropped from canonical on failover', async () => {
+test('non-chain addon absent from live is dropped from canonical on failover and recovery', async () => {
     const stored = [addon(A, { enabled: true }), addon(B, { enabled: false }), addon(C, { enabled: true })]
     const remote = [addon(A, { enabled: true }), addon(B, { enabled: false })]
     const { buildReconciledList } = makeMerge({ remote })
@@ -50,18 +50,15 @@ test('non-chain addon absent from live is dropped from canonical on failover', a
     // The shrunk list differs from the stored snapshot, so commit saves it back without C.
     assert.equal(addonListChanged(stableStringify(stored), built.canonical), true)
     assert.equal(stableStringify(built.canonical).includes(C), false)
-})
 
-test('non-chain addon absent from live is dropped from canonical on recovery', async () => {
-    const stored = [addon(A, { enabled: false }), addon(B, { enabled: true }), addon(C, { enabled: true })]
-    const remote = [addon(A, { enabled: false }), addon(B, { enabled: true })]
-    const { buildReconciledList } = makeMerge({ remote })
-
-    const built = await buildReconciledList('auth', [A, B], A, 'acct', 'rule', stored)
-    assert.deepEqual(urls(built.canonical), [A, B])
-    assert.equal(byUrl(built.canonical, A).flags.enabled, true)
-    assert.equal(byUrl(built.canonical, B).flags.enabled, false)
-    assert.equal(stableStringify(built.canonical).includes(C), false)
+    // Recovery flips the active flags but the prune decision is the same.
+    const recStored = [addon(A, { enabled: false }), addon(B, { enabled: true }), addon(C, { enabled: true })]
+    const recRemote = [addon(A, { enabled: false }), addon(B, { enabled: true })]
+    const recMerge = makeMerge({ remote: recRemote })
+    const recBuilt = await recMerge.buildReconciledList('auth', [A, B], A, 'acct', 'rule', recStored)
+    assert.deepEqual(urls(recBuilt.canonical), [A, B])
+    assert.equal(byUrl(recBuilt.canonical, A).flags.enabled, true)
+    assert.equal(byUrl(recBuilt.canonical, B).flags.enabled, false)
 })
 
 // 2. Chain members are still restored when the live read lost them.

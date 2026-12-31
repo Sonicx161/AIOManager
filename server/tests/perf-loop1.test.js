@@ -22,7 +22,6 @@ let app
 let tsDir = null
 let healthMod = null
 let workspaceMod = null
-let stableMod = null
 
 function loadTs(relPath, name, rewrites = []) {
     const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../..', relPath), 'utf8')
@@ -42,7 +41,6 @@ before(async () => {
     // Repo-local temp: os.tmpdir() can be quota-full on shared dev boxes.
     tsDir = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '.perf-loop1-ts-'))
     workspaceMod = await loadTs('src/lib/addon-sync-workspace.ts', 'addon-sync-workspace.mjs')
-    stableMod = await loadTs('src/lib/stable-stringify.ts', 'stable-stringify.mjs')
     healthMod = await loadTs('src/lib/addon-health.ts', 'addon-health.mjs', [
         [/import \{ SavedAddon \} from '[^']*'\n/, ''],
         [/import \{ useSyncStore \} from '[^']*'\n/, "const useSyncStore = { getState: () => ({ auth: { isAuthenticated: false, id: null } }) };\n"],
@@ -156,23 +154,10 @@ test('configsDiffer: parity with JSON.stringify on same-key-order values', () =>
     assert.equal(configsDiffer(ca, { self: {} }), true)
 })
 
-test('configsDiffer: identical large configs match (timing is diagnostic only)', (t) => {
+test('configsDiffer: identical large configs match', () => {
     const big = {}
     for (let i = 0; i < 400; i++) big[`key-${i}`] = { arr: [i, `v-${i}`, { nested: [1, 2, 3], flag: i % 2 === 0 }], name: `addon-${i}` }
     const clone = JSON.parse(JSON.stringify(big))
-    const best = (fn) => {
-        let ms = Infinity
-        for (let i = 0; i < 5; i++) {
-            const start = performance.now()
-            fn()
-            ms = Math.min(ms, performance.now() - start)
-        }
-        return ms
-    }
-    const deepMs = best(() => workspaceMod.configsDiffer(big, clone))
-    const strMs = best(() => stableMod.stableStringify(big) !== stableMod.stableStringify(clone))
-    // Wall-clock ratios flip on loaded runners; print them, never assert on them.
-    t.diagnostic(`configsDiffer ${deepMs.toFixed(2)}ms vs stableStringify pair ${strMs.toFixed(2)}ms`)
     assert.equal(workspaceMod.configsDiffer(big, clone), false)
     clone['key-7'].arr[1] = 'changed'
     assert.equal(workspaceMod.configsDiffer(big, clone), true)
@@ -253,6 +238,26 @@ test('health sweep: http 404 on shared origin does not poison sibling path', asy
     } finally {
         globalThis.fetch = realFetch
     }
+
+    // A legacy failure without failureKind (old server payload) must not poison either.
+    const legacy = healthMockFetch((target) => {
+        if (target.includes('/addonA/')) return { ok: true, json: async () => ({ isOnline: false, error: 'Unreachable' }) }
+        return { ok: true, json: async () => ({ isOnline: true }) }
+    })
+    globalThis.fetch = legacy.fetchFn
+    try {
+        const addons = [
+            { id: 'a', installUrl: 'https://legacy.example/addonA/manifest.json' },
+            { id: 'b', installUrl: 'https://legacy.example/addonB/manifest.json' },
+        ]
+        const results = await healthMod.checkAllAddonsHealth(addons)
+        assert.equal(results[0].health.isOnline, false)
+        assert.equal(results[1].health.isOnline, true)
+        assert.equal(legacy.counts.get('https://legacy.example'), 2)
+        assert.ok(legacy.fetched.includes('https://legacy.example/addonB/manifest.json'))
+    } finally {
+        globalThis.fetch = realFetch
+    }
 })
 
 test('health sweep: network failure on dead origin costs one fetch for sixty addons', async () => {
@@ -264,28 +269,6 @@ test('health sweep: network failure on dead origin costs one fetch for sixty add
         const results = await healthMod.checkAllAddonsHealth(addons)
         assert.equal(counts.get('https://dead.example'), 1)
         assert.ok(results.every(r => r.health.isOnline === false))
-    } finally {
-        globalThis.fetch = realFetch
-    }
-})
-
-test('health sweep: legacy failure without failureKind does not poison sibling path', async () => {
-    const realFetch = globalThis.fetch
-    const { fetched, counts, fetchFn } = healthMockFetch((target) => {
-        if (target.includes('/addonA/')) return { ok: true, json: async () => ({ isOnline: false, error: 'Unreachable' }) }
-        return { ok: true, json: async () => ({ isOnline: true }) }
-    })
-    globalThis.fetch = fetchFn
-    try {
-        const addons = [
-            { id: 'a', installUrl: 'https://legacy.example/addonA/manifest.json' },
-            { id: 'b', installUrl: 'https://legacy.example/addonB/manifest.json' },
-        ]
-        const results = await healthMod.checkAllAddonsHealth(addons)
-        assert.equal(results[0].health.isOnline, false)
-        assert.equal(results[1].health.isOnline, true)
-        assert.equal(counts.get('https://legacy.example'), 2)
-        assert.ok(fetched.includes('https://legacy.example/addonB/manifest.json'))
     } finally {
         globalThis.fetch = realFetch
     }
