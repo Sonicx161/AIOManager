@@ -212,6 +212,12 @@ const outputs = [
 ]
 for (const [file, content] of outputs) {
     const target = path.join(root, file)
-    fs.writeFileSync(target, content)
+    let existing = null
+    try {
+        existing = fs.readFileSync(target, 'utf8')
+    } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+    }
+    if (existing !== content) fs.writeFileSync(target, content)
     console.log(`generated ${file} (${content.length} bytes)`)
 }

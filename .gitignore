@@ -18,6 +18,7 @@ dist-ssr
 build
 *.local
 .eslintcache
+.eslintcache-content*
 *.tsbuildinfo
 
 # Environment variables

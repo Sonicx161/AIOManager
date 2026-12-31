@@ -240,8 +240,9 @@ export default defineConfig(({ mode }) => {
             drop: ['console'],
         },
         build: {
-            // Boot budget reads the .br/.gz sidecars; Vite's gzip report is log-only cost in CI.
-            reportCompressedSize: !process.env.CI,
+            // Boot budget reads the .br/.gz sidecars from disk; Vite's gzip report
+            // is log-only cost, so keep it off in every environment.
+            reportCompressedSize: false,
             rollupOptions: {
                 output: {
                     // Function form: same groupings as before, but package-scoped so

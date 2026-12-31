@@ -35,6 +35,34 @@ npm run dev
 
 That runs on `http://localhost:5173` by default. For a production build it's just `npm run build`.
 
+### Faster lint in a fresh worktree (optional)
+
+`npm run lint` stays the source of truth and now uses
+`--cache --cache-strategy content` by default, so a restored cache survives
+fresh checkouts. For repeated full lint runs across many worktrees, the
+opt-in content-cache seeding scripts remain available:
+
+```bash
+# Once, in a worktree you trust: fresh full run, cache kept only if clean
+npm run lint:content:seed
+
+# In a new worktree: copy that donor cache in privately, rewrite its paths
+# to this worktree, then run the same full lint with --cache-strategy content
+ESLINT_CONTENT_DONOR=/abs/path/to/donor-worktree npm run lint:content
+```
+
+Rules and file scope are identical to `npm run lint`. The cache lives in
+`.eslintcache-content` (gitignored, never shared writable). Content hashing
+detects edits even when size and mtime match, and config changes still
+invalidate entries. Delete `.eslintcache-content` to re-seed. Use donors with the same installed
+lint dependencies. After changing plugins or parsers, regenerate the donor.
+For a cache-free check, run
+`npm exec -- eslint . --report-unused-disable-directives --max-warnings 0` in
+a worktree with dependencies installed. Plain `npm run lint` uses its own
+content-strategy cache (`.eslintcache`, gitignored); `lint:content:seed`
+and `lint:content` use the separate `.eslintcache-content` cache described
+above for cross-worktree seeding.
+
 ### Server (only if you need it)
 
 ```bash
