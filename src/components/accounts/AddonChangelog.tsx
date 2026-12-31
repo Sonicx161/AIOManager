@@ -55,24 +55,27 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
     }
 
     return (
-        <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-3">
-                <h3 className="flex items-center gap-2 text-lg font-semibold">
-                    <Clock className="h-5 w-5" />
-                    {accountId ? 'Account Changelog' : 'Changelog'}
-                </h3>
+        <div data-theme-part="panel" className="min-w-0 rounded-2xl border border-border/40 bg-card/30 shadow-sm">
+            <div data-theme-part="tab-workspace-header" className="flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-border/40 bg-card/70 px-4 py-3 sm:px-5">
+                <div className="min-w-0">
+                    <h3 className="flex items-center gap-2 text-base font-semibold sm:text-lg">
+                        <Clock className="h-5 w-5 shrink-0" />
+                        {accountId ? 'Account Changelog' : 'Changelog'}
+                    </h3>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Updates, installs and removals</p>
+                </div>
                 {filteredChangelog.length > 0 && (
                     <Button
                         variant="ghost"
                         size="sm"
-                        className="ml-auto h-8 rounded-full text-xs text-muted-foreground hover:text-foreground"
+                        className="h-8 shrink-0 rounded-full text-xs text-muted-foreground hover:text-foreground"
                         onClick={() => clearChangelog(accountId)}
                     >
                         Clear
                     </Button>
                 )}
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">Updates, installs and removals</p>
+            <div className="p-3 sm:p-4">
             {/* Radix renders the viewport content as display:table, which lets long rows widen past the card. */}
             <ScrollArea className="max-h-[calc(100vh-12rem)] min-h-[200px] [&_[data-radix-scroll-area-viewport]>div]:block!">
                 {filteredChangelog.length === 0 ? (
@@ -90,7 +93,7 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
                         </p>
                     </div>
                 ) : (
-                    <div data-theme-part="panel" className="mt-2 flex flex-col rounded-2xl px-2.5 py-1">
+                    <div className="flex flex-col divide-y divide-border/25">
                         {filteredChangelog.map((entry) => {
                             const currentAddon = resolveEntryAddon(entry)
                             const addonName = currentAddon?.metadata?.customName || entry.addonName
@@ -148,6 +151,7 @@ export function AddonChangelog({ accountId }: AddonChangelogProps) {
                     </div>
                 )}
             </ScrollArea>
+            </div>
         </div>
     )
 }

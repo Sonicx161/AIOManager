@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/hooks/use-toast'
 import { useAccountStore } from '@/store/accountStore'
@@ -222,7 +223,7 @@ export function NuvioProfileTransferDialog({ open, onOpenChange, accountId, conn
         ? busy || !sourceIndex || includedKeys.length === 0
         : busy || previewLoading || !!previewError || !preview || !targetConnection || !targetIndex || (panel === 'file' && !fileState) || (panel === 'same' && (!sourceIndex || sourceIndex === targetIndex))
 
-    const selectClass = 'h-8 w-full min-w-0 rounded-lg border border-border/50 bg-transparent px-2 text-xs sm:w-auto sm:min-w-[160px]'
+    const selectClass = 'h-8 w-full min-w-0 rounded-lg px-2 text-xs sm:w-auto sm:min-w-[160px]'
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -269,23 +270,36 @@ export function NuvioProfileTransferDialog({ open, onOpenChange, accountId, conn
                     <div className="grid min-w-0 w-full grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-end">
                         {panel === 'file' && (
                             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">Target account
-                                <select className={selectClass} value={targetAccountId} aria-label="Target account" onChange={e => setTargetAccountId(e.target.value)}>
-                                    {targetAccountOptions.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                                </select>
+                                <Select value={targetAccountId} onValueChange={setTargetAccountId}>
+                                    <SelectTrigger className={selectClass} aria-label="Target account">
+                                        <SelectValue placeholder="Target account" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {targetAccountOptions.map(a => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+                                    </SelectContent>
+                                </Select>
                             </label>
                         )}
                         <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">Target profile
-                            <select className={selectClass} value={targetIndex} aria-label="Target profile" onChange={e => setTargetIndex(e.target.value)}>
-                                <option value="">Choose profile…</option>
-                                {targetProfiles.map(p => <option key={p.id} value={p.profile_index}>{p.name} (profile {p.profile_index})</option>)}
-                            </select>
+                            <Select value={targetIndex} onValueChange={setTargetIndex}>
+                                <SelectTrigger className={selectClass} aria-label="Target profile">
+                                    <SelectValue placeholder="Choose profile…" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {targetProfiles.map(p => <SelectItem key={p.id} value={String(p.profile_index)}>{p.name} (profile {p.profile_index})</SelectItem>)}
+                                </SelectContent>
+                            </Select>
                         </label>
                         {panel === 'same' && (
                             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">Source profile
-                                <select className={selectClass} value={sourceIndex} aria-label="Source profile" onChange={e => setSourceIndex(e.target.value)}>
-                                    <option value="">Choose profile…</option>
-                                    {sourceProfiles.map(p => <option key={p.id} value={p.profile_index}>{p.name} (profile {p.profile_index})</option>)}
-                                </select>
+                                <Select value={sourceIndex} onValueChange={setSourceIndex}>
+                                    <SelectTrigger className={selectClass} aria-label="Source profile">
+                                        <SelectValue placeholder="Choose profile…" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {sourceProfiles.map(p => <SelectItem key={p.id} value={String(p.profile_index)}>{p.name} (profile {p.profile_index})</SelectItem>)}
+                                    </SelectContent>
+                                </Select>
                             </label>
                         )}
                     </div>
@@ -293,10 +307,14 @@ export function NuvioProfileTransferDialog({ open, onOpenChange, accountId, conn
 
                 {panel === 'export' && (
                     <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">Profile to export
-                        <select className={selectClass} value={sourceIndex} aria-label="Profile to export" onChange={e => setSourceIndex(e.target.value)}>
-                            <option value="">Choose profile…</option>
-                            {sourceProfiles.map(p => <option key={p.id} value={p.profile_index}>{p.name} (profile {p.profile_index})</option>)}
-                        </select>
+                        <Select value={sourceIndex} onValueChange={setSourceIndex}>
+                            <SelectTrigger className={selectClass} aria-label="Profile to export">
+                                <SelectValue placeholder="Choose profile…" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {sourceProfiles.map(p => <SelectItem key={p.id} value={String(p.profile_index)}>{p.name} (profile {p.profile_index})</SelectItem>)}
+                            </SelectContent>
+                        </Select>
                     </label>
                 )}
 

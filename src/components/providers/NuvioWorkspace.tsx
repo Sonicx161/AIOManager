@@ -20,6 +20,7 @@ import { catalogDirectory } from '@/lib/nuvio-app-setup'
 import { getEffectiveManifest } from '@/lib/addon-utils'
 import { stripManifestSuffix } from '@/lib/addon-url'
 import { Switch } from '@/components/ui/switch'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ReadOnlyBadge, WorkspaceError, WorkspaceLoading } from './workspace/SectionCard'
 import { nuvioReadErrorMessage } from './workspace/workspace-model'
 import type { NuvioAvatar } from '@/lib/nuvio-avatars'
@@ -496,15 +497,14 @@ function CollectionsSection({ accountId, connection }: { accountId: string; conn
                                                 Show all tab
                                                 <Switch checked={c.showAllTab !== false} disabled={editorDisabled} onCheckedChange={v => patchEntry(i, { showAllTab: v })} aria-label={`Show all tab for ${str(c.title) || 'collection'}`} />
                                             </label>
-                                            <select
-                                                value={viewMode}
-                                                aria-label="View mode"
-                                                disabled={editorDisabled}
-                                                onChange={e => patchEntry(i, { viewMode: e.target.value })}
-                                                className="h-8 rounded-lg border border-border/50 bg-transparent px-2 text-xs"
-                                            >
-                                                {viewOptions.map(mode => <option key={mode} value={mode}>{mode}</option>)}
-                                            </select>
+                                            <Select value={viewMode} disabled={editorDisabled} onValueChange={v => patchEntry(i, { viewMode: v })}>
+                                                <SelectTrigger aria-label="View mode" className="h-8 w-auto min-w-0 rounded-lg px-2 text-xs">
+                                                    <SelectValue placeholder={viewOptions[0] ?? 'View mode'} />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    {viewOptions.map(mode => <SelectItem key={mode} value={mode}>{mode}</SelectItem>)}
+                                                </SelectContent>
+                                            </Select>
                                             {confirmDeleteId === id ? (
                                                 <Button variant="destructive" size="sm" className="h-8 shrink-0 text-xs" disabled={editorDisabled} onClick={() => { update(work.filter((_, idx) => idx !== i)); setConfirmDeleteId(null) }}>
                                                     Confirm delete
@@ -571,15 +571,14 @@ function CollectionsSection({ accountId, connection }: { accountId: string; conn
                                                                 onChange={e => stageFolder({ title: e.target.value })}
                                                                 className="h-7 min-w-[120px] flex-1 text-xs"
                                                             />
-                                                            <select
-                                                                value={tileShape}
-                                                                aria-label="Folder tile shape"
-                                                                disabled={editorDisabled}
-                                                                onChange={e => stageFolder({ tileShape: e.target.value })}
-                                                                className="h-7 rounded-lg border border-border/50 bg-transparent px-1.5 text-xs"
-                                                            >
-                                                                {tileOptions.map(shape => <option key={shape} value={shape}>{shape}</option>)}
-                                                            </select>
+                                                            <Select value={tileShape} disabled={editorDisabled} onValueChange={v => stageFolder({ tileShape: v })}>
+                                                                <SelectTrigger aria-label="Folder tile shape" className="h-7 w-auto min-w-0 rounded-lg px-1.5 text-xs">
+                                                                    <SelectValue placeholder={tileOptions[0] ?? 'Tile shape'} />
+                                                                </SelectTrigger>
+                                                                <SelectContent>
+                                                                    {tileOptions.map(shape => <SelectItem key={shape} value={shape}>{shape}</SelectItem>)}
+                                                                </SelectContent>
+                                                            </Select>
                                                             <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                                                                 Hide title
                                                                 <Switch checked={!!folder.hideTitle} disabled={editorDisabled} onCheckedChange={v => stageFolder({ hideTitle: v })} aria-label={`Hide title for folder ${str(folder.title) || 'folder'}`} />
@@ -683,19 +682,17 @@ function CollectionsSection({ accountId, connection }: { accountId: string; conn
                                                             </p>
                                                         ) : (
                                                             <div className="flex flex-wrap items-center gap-1.5">
-                                                                <select
-                                                                    value={pickKey}
-                                                                    aria-label={`Add catalog source to folder ${str(folder.title) || 'folder'}`}
-                                                                    disabled={editorDisabled}
-                                                                    onChange={e => setFolderSourcePick(prev => ({ ...prev, [folderKey]: e.target.value }))}
-                                                                    className="h-7 min-w-[150px] flex-1 rounded-lg border border-border/50 bg-transparent px-1.5 text-[11px]"
-                                                                >
-                                                                    <option value="">Add a catalog source…</option>
-                                                                    {catalogOptions.map(option => {
-                                                                        const taken = addonSources.some(source => addonCatalogSourceKey(source) === option.key)
-                                                                        return <option key={option.key} value={option.key} disabled={taken}>{option.label}{taken ? ' (already in folder)' : ''}</option>
-                                                                    })}
-                                                                </select>
+                                                                <Select value={pickKey} disabled={editorDisabled} onValueChange={v => setFolderSourcePick(prev => ({ ...prev, [folderKey]: v }))}>
+                                                                    <SelectTrigger aria-label={`Add catalog source to folder ${str(folder.title) || 'folder'}`} className="h-7 min-w-[150px] flex-1 rounded-lg px-1.5 text-[11px]">
+                                                                        <SelectValue placeholder="Add a catalog source…" />
+                                                                    </SelectTrigger>
+                                                                    <SelectContent>
+                                                                        {catalogOptions.map(option => {
+                                                                            const taken = addonSources.some(source => addonCatalogSourceKey(source) === option.key)
+                                                                            return <SelectItem key={option.key} value={option.key} disabled={taken}>{option.label}{taken ? ' (already in folder)' : ''}</SelectItem>
+                                                                        })}
+                                                                    </SelectContent>
+                                                                </Select>
                                                                 <Button
                                                                     size="sm" variant="outline"
                                                                     className="h-7 shrink-0 gap-1 text-[11px]"
@@ -761,16 +758,14 @@ function CollectionsSection({ accountId, connection }: { accountId: string; conn
                     {profiles.length > 0 && (
                         <div className="flex flex-wrap items-center gap-2 border-t border-border/40 pt-3">
                             <span className="text-xs text-muted-foreground">Copy to profile</span>
-                            <select
-                                value={copyTarget}
-                                aria-label="Target profile"
-                                disabled={copying}
-                                onChange={e => { setCopyTarget(e.target.value); setConfirmReplace(false) }}
-                                className="h-8 rounded-lg border border-border/50 bg-transparent px-2 text-xs"
-                            >
-                                <option value="">Choose profile…</option>
-                                {profiles.map(p => <option key={p.id} value={p.profile_index}>{p.name} (profile {p.profile_index})</option>)}
-                            </select>
+                            <Select value={copyTarget} disabled={copying} onValueChange={v => { setCopyTarget(v); setConfirmReplace(false) }}>
+                                <SelectTrigger aria-label="Target profile" className="h-8 w-auto min-w-0 rounded-lg px-2 text-xs">
+                                    <SelectValue placeholder="Choose profile…" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {profiles.map(p => <SelectItem key={p.id} value={String(p.profile_index)}>{p.name} (profile {p.profile_index})</SelectItem>)}
+                                </SelectContent>
+                            </Select>
                             <Button size="sm" variant="outline" className="h-8 text-xs" disabled={copying || !copyTarget} onClick={() => void copyToProfile('merge')}>
                                 Merge copy
                             </Button>
@@ -1380,17 +1375,16 @@ function NuvioProfilesRoster({ accountId, connection, status, activeProfileId, p
                             <div className="space-y-2 text-xs text-muted-foreground">
                                 <label className="flex flex-wrap items-center gap-2">
                                     <span>From:</span>
-                                    <select
-                                        value={cloneSourceId}
-                                        onChange={e => setCloneSourceId(e.target.value)}
-                                        disabled={cloneBusy}
-                                        aria-label="Clone from profile"
-                                        className="h-8 rounded-lg border border-border/50 bg-background px-2 text-xs text-foreground"
-                                    >
-                                        {profiles.filter(p => p.id !== cloneTarget.id).map(p => (
-                                            <option key={p.id} value={p.id}>{profileLabel(p.name)} (profile {p.profile_index})</option>
-                                        ))}
-                                    </select>
+                                    <Select value={cloneSourceId} onValueChange={setCloneSourceId} disabled={cloneBusy}>
+                                        <SelectTrigger aria-label="Clone from profile" className="h-8 w-auto min-w-0 rounded-lg px-2 text-xs">
+                                            <SelectValue placeholder="Clone from profile" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {profiles.filter(p => p.id !== cloneTarget.id).map(p => (
+                                                <SelectItem key={p.id} value={p.id}>{profileLabel(p.name)} (profile {p.profile_index})</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
                                 </label>
                                 <div className="flex flex-wrap gap-4">
                                     <label className="flex items-center gap-1.5">
