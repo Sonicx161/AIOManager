@@ -16,7 +16,7 @@ import { useNotesStore } from '@/store/notesStore'
 import { preloadRouteChunk } from '@/routes'
 import { scheduleIdleRoutePreload, shouldSkipIdlePreload } from '@/lib/idle-route-preload'
 import { useNavigate, Routes, Route } from 'react-router-dom'
-import { useEffect, useRef, useState, useMemo, Suspense } from 'react'
+import { useEffect, useRef, useState, useMemo, useCallback, Suspense } from 'react'
 import { LazyMotion, domAnimation } from 'framer-motion'
 
 import { LoadingScreen } from '@/components/common/LoadingScreen'
@@ -76,12 +76,84 @@ function AuthenticatedAppContent() {
     },
   }), [initializeAccounts])
   const startAccountsHydration = accountsHydration.start
+  // Deferred store hydration, started by engageAccountsHydration so addons,
+  // profiles and notes read in parallel with accounts instead of after them.
+  // Failover chains behind the accounts promise: its initialize prunes rules
+  // against the hydrated account list, and that prune must keep seeing real
+  // accounts. Logout resets both refs (see onAccountsHydrationReset below),
+  // so a same-tab re-login re-runs the whole set under fresh generations.
+  const extraStarted = useRef(false)
+  const extraGenerationRef = useRef(0)
+  const startExtraHydration = useCallback((accountsPromise: Promise<void>) => {
+    if (extraStarted.current) return
+    extraStarted.current = true
+    const deferredGeneration = extraGenerationRef.current
+    const deferredFailoverGeneration = useFailoverStore.getState().sessionGeneration
+    const deferredStillCurrent = () => extraGenerationRef.current === deferredGeneration
+      && useFailoverStore.getState().sessionGeneration === deferredFailoverGeneration
+    const init = async () => {
+      try {
+        const results = await Promise.allSettled([
+          initializeAddons(),
+          initializeProfiles(),
+          // Failover prunes against the hydrated account list: it runs only
+          // on accounts fulfillment, still-current, and actually hydrated.
+          accountsPromise.then(() => {
+            if (!deferredStillCurrent() || !useAccountStore.getState().hydrated) return
+            return initializeFailover()
+          }),
+          initializeNotes(),
+        ])
+        const failures = results.filter(r => r.status === 'rejected')
+        if (failures.length > 0) {
+          failures.forEach((f, i) => {
+            const names = ['Addons', 'Profiles', 'Failover', 'Notes']
+            if (import.meta.env.DEV) console.error(`[Init] ${names[i]} failed:`, (f as PromiseRejectedResult).reason)
+          })
+        }
+        if (!deferredStillCurrent()) {
+          // A newer session owns the stores now: never publish this run, and
+          // never touch extraStarted (the reset hook owns clearing it, so a
+          // departing run cannot stomp the new session's flag).
+          return
+        }
+
+        startFailoverAutomation()
+        if (!deferredStillCurrent()) return
+        setExtraReady(true)
+        // The deployment and watch-event chunks are first pulled by the
+        // post-unlock sync (keep-in-sync, server event merge). Fetching them at
+        // idle keeps their bytes and eval out of the first paint window while
+        // still landing well before that sync needs them. On the login screen
+        // they would compete with the login form's own chunks, so the deferred
+        // slot below picks them up there instead.
+        const preloadSplitChunks = () => {
+            if (!deferredStillCurrent()) return
+            const syncAuth = useSyncStore.getState().auth
+            const locked = useAuthStore.getState().isLocked
+            if (!syncAuth.isAuthenticated || locked) return
+            import('@/store/addon/addonDeployment').catch(() => {})
+            import('@/store/watchEventStore').catch(() => {})
+        }
+        if ('requestIdleCallback' in window) requestIdleCallback(preloadSplitChunks, { timeout: 1500 })
+        else setTimeout(preloadSplitChunks, 200)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown initialization error'
+        if (import.meta.env.DEV) console.error('[Init] Fatal error:', error)
+        setInitError(message)
+      }
+    }
+    void init()
+  }, [initializeAddons, initializeProfiles, initializeFailover, initializeNotes, startFailoverAutomation])
+
   // The stores hydrate accounts from localforage directly: finish routing the
   // shared instance to this workspace's IndexedDB before the first read.
   const engageAccountsHydration = useMemo(() => async () => {
     await ensureWorkspaceStorageRouting()
-    return startAccountsHydration()
-  }, [startAccountsHydration])
+    const accountsPromise = startAccountsHydration()
+    startExtraHydration(accountsPromise)
+    return accountsPromise
+  }, [startAccountsHydration, startExtraHydration])
 
   const auth = useSyncStore(s => s.auth)
 
@@ -152,11 +224,6 @@ function AuthenticatedAppContent() {
     return () => window.removeEventListener('focusin', start)
   }, [baseReady, isLocked, auth.isAuthenticated, engageAccountsHydration])
 
-  // Deferred half of the old init: starts right after the base gate flips,
-  // in the background on the login screen and as a render gate for
-  // authenticated sessions (identical wait to before for them).
-  const extraStarted = useRef(false)
-  const extraGenerationRef = useRef(0)
   // Logout wipes the stores and resets the accounts-hydration flag, but this
   // component's one-shot promise/state survive: clear them so re-login re-runs.
   useEffect(() => onAccountsHydrationReset(() => {
@@ -166,65 +233,6 @@ function AuthenticatedAppContent() {
     setAccountsHydrated(false)
     setExtraReady(false)
   }), [accountsHydration])
-  useEffect(() => {
-    if (!baseReady || extraStarted.current) return
-    // Wait for the account store (started on engagement with the login gate)
-    // so addons/profiles/notes/failover always hydrate against real accounts.
-    if (!accountsHydrated) return
-    extraStarted.current = true
-    const deferredGeneration = extraGenerationRef.current
-    const deferredFailoverGeneration = useFailoverStore.getState().sessionGeneration
-    const deferredStillCurrent = () => extraGenerationRef.current === deferredGeneration
-      && useFailoverStore.getState().sessionGeneration === deferredFailoverGeneration
-    const init = async () => {
-      try {
-        // These can run in parallel after accounts are loaded
-        const results = await Promise.allSettled([
-          initializeAddons(),
-          initializeProfiles(),
-          initializeFailover(),
-          initializeNotes(),
-        ])
-        const failures = results.filter(r => r.status === 'rejected')
-        if (failures.length > 0) {
-          failures.forEach((f, i) => {
-            const names = ['Addons', 'Profiles', 'Failover', 'Notes']
-            if (import.meta.env.DEV) console.error(`[Init] ${names[i]} failed:`, (f as PromiseRejectedResult).reason)
-          })
-        }
-        if (!deferredStillCurrent()) {
-          // A newer session owns the stores now: never publish this run.
-          extraStarted.current = false
-          return
-        }
-
-        startFailoverAutomation()
-        if (!deferredStillCurrent()) { extraStarted.current = false; return }
-        setExtraReady(true)
-        // The deployment and watch-event chunks are first pulled by the
-        // post-unlock sync (keep-in-sync, server event merge). Fetching them at
-        // idle keeps their bytes and eval out of the first paint window while
-        // still landing well before that sync needs them. On the login screen
-        // they would compete with the login form's own chunks, so the deferred
-        // slot below picks them up there instead.
-        const preloadSplitChunks = () => {
-            if (!deferredStillCurrent()) return
-            const syncAuth = useSyncStore.getState().auth
-            const locked = useAuthStore.getState().isLocked
-            if (!syncAuth.isAuthenticated || locked) return
-            import('@/store/addon/addonDeployment').catch(() => {})
-            import('@/store/watchEventStore').catch(() => {})
-        }
-        if ('requestIdleCallback' in window) requestIdleCallback(preloadSplitChunks, { timeout: 1500 })
-        else setTimeout(preloadSplitChunks, 200)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown initialization error'
-        if (import.meta.env.DEV) console.error('[Init] Fatal error:', error)
-        setInitError(message)
-      }
-    }
-    init()
-  }, [baseReady, accountsHydrated, initializeAddons, initializeProfiles, initializeFailover, startFailoverAutomation, initializeNotes])
 
   // Authenticated is only true when the full store set is hydrated; the login
   // screen itself unlocks at baseReady so the vault unlock and sign-in flows
@@ -232,7 +240,11 @@ function AuthenticatedAppContent() {
   const hasSession = auth.isAuthenticated && !isLocked && !!encryptionKey
   const sessionReady = hasSession && accountsHydrated
   const isInitialized = baseReady && extraReady
-  const renderReady = baseReady && (!hasSession || (accountsHydrated && extraReady))
+  // The accounts screen needs only the accounts store: it renders as soon as
+  // accounts hydrate (addon versions and failover rules subscribe and fill
+  // in place), while every other route still waits for the full extra set.
+  const isAccountsRoute = window.location.pathname === '/' || window.location.pathname === '/accounts'
+  const renderReady = baseReady && (!hasSession || (accountsHydrated && (extraReady || isAccountsRoute)))
 
   // On the login screen the shell chunk would only be pulled after
   // authentication; idle-preload it (same gates as route preloading) once the

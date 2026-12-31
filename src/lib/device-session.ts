@@ -16,7 +16,6 @@ import {
 import {
     deleteRecord,
     getAnyRecord,
-    isRecordExpired,
     isTerminalAuthReason,
     saveRecord,
     wipeDeviceRecords,
@@ -35,6 +34,7 @@ import {
 import { apiFetch } from '@/lib/http-client'
 import { getSyncPasswordHeader } from '@/lib/sync-auth'
 import { chooseSessionAuthKey, getSessionGeneration, dropSessionAuthKey, getSessionAuthKey, getSessionSyncCredential, hasSessionSyncCredential, saveSessionAuthKey } from '@/lib/session-sync-token'
+import { readRememberedGateInfo } from '@/lib/boot-session-restore'
 import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
 import { trace } from '@/lib/trace'
 import { loadCurrentRecord, resolveBootReactivation, type BootReactivationOutcome } from '@/lib/device-session-boot'
@@ -801,25 +801,10 @@ export async function endLocalRememberedSession(): Promise<void> {
 }
 
 export async function getRememberedGateInfo(): Promise<RememberedGateInfo | null> {
-    try {
-        const record = await getAnyRecord()
-        if (!record) return null
-        if (isRecordExpired(record)) {
-            await deleteRecord(record.accountUUID)
-            return null
-        }
-        // The user's display name leads; the device label only covers users who never
-        // set one (their name would otherwise be the bare UUID, duplicated on the form).
-        const displayName = useSyncStore.getState().auth.name?.trim()
-        return {
-            accountUUID: record.accountUUID,
-            label: displayName && displayName !== record.accountUUID ? displayName : record.label,
-            deviceId: record.deviceId,
-            expiresAt: record.expiresAt,
-        }
-    } catch {
-        return null
-    }
+    // Shared with the boot chunk so the login screen labels Continue from a
+    // plain IndexedDB read; the display name leads, the device label only
+    // covers users who never set one (see readRememberedGateInfo).
+    return readRememberedGateInfo(useSyncStore.getState().auth.name)
 }
 
 interface OpenedRecord {

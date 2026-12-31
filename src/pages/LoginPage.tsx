@@ -19,7 +19,7 @@ import { apiGet } from '@/lib/http-client'
 import { endSessionAuthKey } from '@/lib/session-sync-token'
 import { CREDENTIALS_INCORRECT, SECURE_CONTEXT_REQUIRED, firstMissingSignInField, insecureContextBlocked, normalizeLoginId, signInErrorMessage, type SignInField } from '@/lib/login-errors'
 import { createAuthFlightGuard } from '@/lib/auth-inflight'
-import type { RememberedGateInfo } from '@/lib/device-session'
+import { readRememberedGateInfo, type BootRememberedGateInfo } from '@/lib/boot-session-restore'
 
 import { BorderBeam } from '@/components/ui/border-beam'
 import { TypingText } from '@/components/ui/typing-text'
@@ -85,7 +85,7 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
 
     const [remember, setRemember] = useState(false)
     const [unlockFailures, setUnlockFailures] = useState(0)
-    const [gateInfo, setGateInfo] = useState<RememberedGateInfo | null | undefined>(undefined)
+    const [gateInfo, setGateInfo] = useState<BootRememberedGateInfo | null | undefined>(undefined)
     const [deviceBusy, setDeviceBusy] = useState(false)
 
     const knownDeviceLogin = !!(isLocked && auth.isAuthenticated && gateInfo && gateInfo.accountUUID === auth.id)
@@ -138,21 +138,23 @@ export function LoginPage({ initialMode = 'login' }: LoginPageProps = {}) {
     }, [searchParams])
 
     useEffect(() => {
-        // A first-time visitor has no remembered sign-in to show: loading the
-        // device session here would drag the whole sync engine into the login
-        // boot for nothing. Returning identities (or a locked vault) still load it.
-        if (!auth.isAuthenticated && !isLocked) {
-            setGateInfo(null)
-            return
-        }
+        // Label Continue from a plain IndexedDB read in the boot chunk: no
+        // device-session or sync-store download on the login critical path.
+        // A first-time visitor simply finds no record. Once a record (or a
+        // locked returning identity) is found, warm the device session in
+        // the background so tapping Continue runs immediately.
         let cancelled = false
-        loadDeviceSession().then(m => m.getRememberedGateInfo()).then(info => {
-            if (!cancelled) setGateInfo(info)
+        readRememberedGateInfo(auth.name).then(info => {
+            if (cancelled) return
+            setGateInfo(info)
+            if (info || (auth.isAuthenticated && isLocked)) {
+                void loadDeviceSession().catch(() => {})
+            }
         }).catch(() => {
             if (!cancelled) setGateInfo(null)
         })
         return () => { cancelled = true }
-    }, [auth.isAuthenticated, isLocked])
+    }, [auth.isAuthenticated, isLocked, auth.name])
 
     const handleContinueWithDevice = async () => {
         if (secureBlocked) {

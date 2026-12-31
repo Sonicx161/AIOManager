@@ -347,11 +347,13 @@ async function importVaultInner(keys: VaultKey[], tombstones: VaultTombstone[], 
 
 useAuthStore.subscribe((state, prevState) => {
     if (state.encryptionKey && !prevState.encryptionKey) {
+        // Fire-and-forget: a superseded initialize rejects with ownership
+        // lost, which must never surface as an unhandled rejection.
         useVaultStore.getState().initialize().then(() => {
             import('@/store/providerStore').then(({ useProviderStore }) => {
                 useProviderStore.getState().hydrateAndRefresh()
-            })
-        })
+            }).catch(() => {})
+        }).catch(() => {})
     } else if (!state.encryptionKey && prevState.encryptionKey) {
         useVaultStore.getState().resetRuntime()
     }
@@ -365,6 +367,6 @@ if (useAuthStore.getState().encryptionKey) {
     useVaultStore.getState().initialize().then(() => {
         import('@/store/providerStore').then(({ useProviderStore }) => {
             useProviderStore.getState().hydrateAndRefresh()
-        })
-    })
+        }).catch(() => {})
+    }).catch(() => {})
 }

@@ -73,11 +73,25 @@ function App() {
         // Start the returning-user chunk before the auth init resolves so the
         // download overlaps the salt/session/IndexedDB checks instead of
         // following them. First-time visitors only need the login screen.
+        // A persisted identity on a cold boot (empty sessionStorage after a
+        // restart or deploy) counts as returning too: warm right behind the
+        // login screen instead of sleeping through the tap. Save-Data is
+        // the only opt-out. Public routes never pull the authenticated app.
         const returning = hasSessionKey()
+        const path = window.location.pathname
+        const isPublicRoute = path.startsWith('/kronorium') || /^\/replay\/share\//.test(path)
+        const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true
+        const persistedReturning = !isPublicRoute && useSyncAuth.getState().auth.isAuthenticated
         if (returning) {
           void AuthenticatedApp.preload()
           preloadBootChunks()
-        } else void LoginPage.preload()
+        } else {
+          void LoginPage.preload()
+          if (persistedReturning && !saveData) {
+            void AuthenticatedApp.preload()
+            preloadBootChunks()
+          }
+        }
         await initializeAuth()
         if (!returning && !useAuthStore.getState().isLocked && useAuthStore.getState().encryptionKey) {
           void AuthenticatedApp.preload()
@@ -96,24 +110,17 @@ function App() {
   }, [initializeAuth, initializeUI])
 
   // A returning identity on a locked vault (passkey / remembered sign-in) will
-  // load the engine on tap; warm it at idle so the unlock stays as immediate as
-  // it was before the split. First-time visitors never pay these bytes.
+  // load the engine on tap; warm it immediately (no idle sleep: iOS Safari
+  // has no requestIdleCallback and a cold LTE cache makes every delayed
+  // millisecond part of the tap-to-workspace waterfall). First-time visitors
+  // never pay these bytes, and Save-Data opts out.
   useEffect(() => {
     if (!baseReady || !persistedIdentity || (!isLocked && encryptionKey)) return
-    let cancelled = false
-    const warm = () => {
-      if (cancelled) return
-      void AuthenticatedApp.preload()
-      preloadBootChunks()
-    }
-    const handle = 'requestIdleCallback' in window
-      ? requestIdleCallback(warm, { timeout: 3000 })
-      : setTimeout(warm, 1200)
-    return () => {
-      cancelled = true
-      if ('cancelIdleCallback' in window) cancelIdleCallback(handle as number)
-      else clearTimeout(handle as ReturnType<typeof setTimeout>)
-    }
+    if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true) return
+    const path = window.location.pathname
+    if (path.startsWith('/kronorium') || /^\/replay\/share\//.test(path)) return
+    void AuthenticatedApp.preload()
+    preloadBootChunks()
   }, [baseReady, persistedIdentity, isLocked, encryptionKey])
 
   // Auth bypass for Share Links - Must run before the boot gate.
