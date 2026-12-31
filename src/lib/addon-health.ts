@@ -12,6 +12,23 @@ export interface HealthStatus {
   error?: string
   latencyMs?: number
   failureKind?: HealthFailureKind
+  // Explicit endpoint HTTP 429 (rate limited). Not a verdict on the addon:
+  // bulk sweeps preserve prior/unknown health for throttled results.
+  throttled?: boolean
+  retryAfterMs?: number
+}
+
+export interface BulkHealthOptions {
+  // Numeric dispatch-order cursor into the caller's addon array (normalized
+  // modulo its length, so a changed library cannot break it). Owned by the
+  // caller (the addon store), never module state here.
+  startIndex?: number
+  // Endpoint throttle deadline (epoch ms) from a previous sweep's 429.
+  throttledUntil?: number
+  // Called once at sweep end: first not-examined index in the caller's
+  // array (-1 when the sweep examined everything) and the throttle deadline
+  // in force after the sweep (0 when the endpoint did not throttle).
+  onStopped?: (resumeIndex: number, throttledUntil: number) => void
 }
 
 const failureKindOf = (value: unknown): HealthFailureKind | undefined =>
@@ -37,6 +54,28 @@ export function isLocalOrPrivateUrl(url: string): boolean {
 // Identical concurrent health checks share one request (the same URL cannot answer
 // two different ways at once). Settled results are never cached, so freshness is unchanged.
 const inflightHealthChecks = new Map<string, Promise<HealthStatus>>()
+
+const DEFAULT_THROTTLE_MS = 60000
+const MAX_THROTTLE_MS = 120000
+
+function retryAfterMs(response: Response): number {
+  try {
+    // Positive whole-second values can round down to just before the server
+    // window actually resets, so add a 1s buffer instead of re-spending a
+    // request on the boundary; an explicit 0 means retry now.
+    // x-ratelimit-reset carries the same remaining time.
+    const raw = response.headers?.get?.('retry-after') ?? response.headers?.get?.('x-ratelimit-reset')
+    if (raw != null && String(raw).trim() !== '') {
+      const seconds = Number(raw)
+      if (Number.isFinite(seconds)) return seconds <= 0 ? 0 : Math.min(seconds * 1000 + 1000, MAX_THROTTLE_MS)
+      const when = Date.parse(String(raw))
+      if (Number.isFinite(when)) return Math.min(Math.max(when - Date.now() + 1000, 0), MAX_THROTTLE_MS)
+    }
+  } catch {
+    // Fall through to the default window.
+  }
+  return DEFAULT_THROTTLE_MS
+}
 
 export function checkAddonHealth(addonUrl: string): Promise<HealthStatus> {
   const inflight = inflightHealthChecks.get(addonUrl)
@@ -73,6 +112,18 @@ async function checkAddonHealthOnce(addonUrl: string): Promise<HealthStatus> {
       headers,
     })
 
+    if (response.status === 429) {
+      const data = typeof response.json === 'function' ? await response.json().catch(() => null) : null
+      trace('health', 'check-result', { url: addonUrl, isOnline: false, latencyMs: Date.now() - startTime })
+      return {
+        isOnline: false,
+        error: data?.error || data?.message || 'Rate limited',
+        throttled: true,
+        retryAfterMs: retryAfterMs(response),
+        latencyMs: Date.now() - startTime,
+      }
+    }
+
     if (!response.ok) {
       const data = typeof response.json === 'function' ? await response.json().catch(() => null) : null
       trace('health', 'check-result', { url: addonUrl, isOnline: false, latencyMs: Date.now() - startTime })
@@ -103,13 +154,29 @@ async function checkAddonHealthOnce(addonUrl: string): Promise<HealthStatus> {
 
 export async function checkAllAddonsHealth(
   addons: SavedAddon[],
-  onProgress?: (completed: number, total: number) => void
+  onProgress?: (completed: number, total: number) => void,
+  options?: BulkHealthOptions
 ): Promise<SavedAddon[]> {
   const CONCURRENT_LIMIT = 5
   const BUDGET_MS = 30000
   const budgetStart = Date.now()
   const budgetExceeded = () => Date.now() - budgetStart > BUDGET_MS
   const results: SavedAddon[] = [...addons]
+
+  const startIndex = addons.length > 0
+    ? (((options?.startIndex ?? 0) % addons.length) + addons.length) % addons.length
+    : 0
+  let throttleUntil = options?.throttledUntil ?? 0
+
+  // A sweep started inside a known throttle window dispatches nothing and
+  // leaves every prior/unknown health untouched; the cursor is unchanged.
+  if (Date.now() < throttleUntil) {
+    options?.onStopped?.(startIndex, throttleUntil)
+    return results
+  }
+
+  let sweepThrottled = false
+
   const originHealthCache = new Map<string, boolean>()
   const originFailureCache = new Map<string, HealthStatus>()
   const inflightByOrigin = new Map<string, Promise<HealthStatus>>()
@@ -119,7 +186,12 @@ export async function checkAllAddonsHealth(
   const fetchOwn = (addon: SavedAddon, origin: string, urlKey: string): Promise<HealthStatus> => {
     const promise = checkAddonHealth(addon.installUrl)
       .then(status => {
-        if (status.isOnline) originHealthCache.set(origin, true)
+        if (status.throttled) {
+          // Throttling is an endpoint verdict, not this origin's: poison no
+          // origin cache, and stop the sweep dispatching further checks.
+          sweepThrottled = true
+          throttleUntil = Math.max(throttleUntil, Date.now() + (status.retryAfterMs ?? DEFAULT_THROTTLE_MS))
+        } else if (status.isOnline) originHealthCache.set(origin, true)
         else if (status.failureKind === 'network') originFailureCache.set(origin, status)
         settledByUrl.set(urlKey, status)
         if (inflightByUrl.get(urlKey) === promise) inflightByUrl.delete(urlKey)
@@ -173,28 +245,51 @@ export async function checkAllAddonsHealth(
     const originInflight = inflightByOrigin.get(origin)
     if (originInflight) {
       return originInflight.then(status => {
+        // Genuine in-flight verdicts (online / network) are kept even if a
+        // sibling request has since been throttled; anything else would need
+        // a new dispatch, which a throttled sweep must not start.
         if (status.isOnline || status.failureKind === 'network') {
           settledByUrl.set(urlKey, status)
           return status
+        }
+        if (status.throttled || sweepThrottled) {
+          if (status.throttled) sweepThrottled = true
+          const skipped: HealthStatus = status.throttled ? status : { isOnline: false, throttled: true }
+          settledByUrl.set(urlKey, skipped)
+          return skipped
         }
         return fetchOwn(addon, origin, urlKey)
       })
     }
 
+    if (sweepThrottled) {
+      const skipped: HealthStatus = { isOnline: false, throttled: true }
+      settledByUrl.set(urlKey, skipped)
+      return Promise.resolve(skipped)
+    }
+
     return fetchOwn(addon, origin, urlKey)
   }
 
-  let nextIndex = 0
+  let nextPos = 0
   let completed = 0
 
-  // Bounded pool: a worker takes the next addon as soon as it frees, so one slow check
-  // never parks the other slots for the addons queued behind it. Checks past the budget
-  // never start; in-flight ones still finish and write their result.
+  // Bounded pool rotating from the caller's cursor: a worker takes the next
+  // addon as soon as it frees, so one slow check never parks the other slots
+  // for the addons queued behind it. Checks past the budget never start;
+  // in-flight ones still finish and write their result. Once the endpoint
+  // reports 429, no worker dispatches another check; throttled/skipped
+  // entries keep their exact prior object (health included) in `results`.
   const worker = async (): Promise<void> => {
-    while (nextIndex < addons.length && !budgetExceeded()) {
-      const globalIndex = nextIndex++
+    while (nextPos < addons.length && !budgetExceeded() && !sweepThrottled) {
+      const globalIndex = (startIndex + nextPos++) % addons.length
       const addon = addons[globalIndex]
       const status = await checkOnce(addon)
+
+      if (status.throttled) {
+        sweepThrottled = true
+        continue
+      }
 
       results[globalIndex] = {
         ...addon,
@@ -213,6 +308,16 @@ export async function checkAllAddonsHealth(
 
   const workerCount = Math.min(CONCURRENT_LIMIT, addons.length)
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
+
+  // Report where this sweep stopped so the caller can resume fairly next
+  // time: the first entry in dispatch order whose result is still the exact
+  // input object (never examined), or -1 when the sweep examined everything.
+  let resumeAt = -1
+  for (let k = 0; k < addons.length; k++) {
+    const i = (startIndex + k) % addons.length
+    if (results[i] === addons[i]) { resumeAt = i; break }
+  }
+  options?.onStopped?.(resumeAt, sweepThrottled ? throttleUntil : 0)
 
   return results
 }

@@ -40,6 +40,7 @@ import localforage from 'localforage'
 import { restorationManager } from '@/lib/autopilot/restorationManager'
 import type { CloneMode } from '@/lib/clone-mode'
 import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
+import { getSessionGeneration } from '@/lib/session-sync-token'
 
 import { SAVED_ADDON_ACCOUNT_CONCURRENCY } from './addon/deployment-constants'
 import { guardedImport } from '@/lib/lazy-chunk'
@@ -336,6 +337,27 @@ export interface AddonStore {
 // Health probes wait out the page's own download window so the grid paints first.
 // The run flag spans the deferral too, so a second caller cannot double-start the batch.
 let healthRunInFlight = false
+// Bulk-sweep resume state, owned here (the only bulk caller) so reset() can
+// clear it with the workspace it belongs to: a numeric cursor into the
+// library order plus the endpoint throttle deadline it stopped at.
+let healthResumeIndex = 0
+let healthRetryAt = 0
+// Bumped by reset() so a sweep that started before the reset (including an
+// A-B-A workspace round trip through the same workspace id) can never apply
+// to, restore into, or commit cursor state for the post-reset library.
+let healthLibraryEpoch = 0
+// Bumped by reset() alongside healthLibraryEpoch. Health sweeps fence on this
+// plus session generation and workspace key, never on sync-pull generations:
+// a routine same-workspace sync mirror must not discard a valid sweep or its
+// 429 backoff state, while a session/workspace switch or a reset must.
+let addonResetEpoch = 0
+// Monotonic sweep ids: reset() clears healthRunInFlight so the next workspace
+// can launch a fresh sweep immediately, which means a pre-reset sweep may
+// still be in flight. Only the sweep whose id is active may mutate sweep
+// state (cursor, backoff, checkingHealth, the in-flight flag) anywhere,
+// including its finally block; a stale sweep's exit is side-effect-free.
+let healthSweepCounter = 0
+let activeHealthSweepId = 0
 
 function waitForPageQuiet(quietMs = 1800, maxWaitMs = 5000): Promise<void> {  return new Promise(resolve => {
     if (typeof window === 'undefined' || typeof requestAnimationFrame !== 'function' || !performance?.getEntriesByType) {
@@ -1300,41 +1322,101 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     if (healthRunInFlight) return
 
     const COOLDOWN = 3 * 60 * 1000
-    if (lastHealthCheck && (Date.now() - lastHealthCheck < COOLDOWN)) {
+    // A throttled partial sweep may resume as soon as its endpoint window
+    // passes, inside the normal cooldown; lastHealthCheck stays truthful.
+    const resumeDue = healthRetryAt > 0 && Date.now() >= healthRetryAt
+    if (lastHealthCheck && (Date.now() - lastHealthCheck < COOLDOWN) && !resumeDue) {
       if (import.meta.env.DEV) console.log(`[Health] Skipping checkAllHealth(Cooldown: ${Math.round((COOLDOWN - (Date.now() - lastHealthCheck)) / 1000)}s remaining)`)
       return
     }
 
     healthRunInFlight = true
+    const sweepId = ++healthSweepCounter
+    activeHealthSweepId = sweepId
+    // Captured before any await: a reset, logout, or workspace switch during
+    // the quiet wait or the sweep fences every later apply/restore/commit.
+    // A newer sweep can only start after reset() cleared the in-flight flag,
+    // and reset() also clears activeHealthSweepId, so this sweep stops being
+    // current the moment a successor exists.
+    const startSessionGen = getSessionGeneration()
+    const startWorkspaceKey = getActiveWorkspaceId()
+    const startResetEpoch = addonResetEpoch
+    const epochAtStart = healthLibraryEpoch
+    const isSweepCurrent = () => activeHealthSweepId === sweepId
+      && addonResetEpoch === startResetEpoch
+      && getSessionGeneration() === startSessionGen
+      && getActiveWorkspaceId() === startWorkspaceKey
+      && epochAtStart === healthLibraryEpoch
+    const fenceValid = isSweepCurrent
     try {
       if (deferUntilQuiet) {
         await waitForPageQuiet()
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        if (!fenceValid()) return
       }
       set({ checkingHealth: true })
       const { library } = get()
       const addons = Object.values(library)
-      const results = await checkAllAddonsHealth(addons)
+      // Results are index-aligned with this snapshot array. Identity marks a
+      // fresh verdict: the sweep returns the exact snapshot object for
+      // entries it never examined (throttled inside the rate window, stopped
+      // by the budget, or not dispatched). Those keep their prior/unknown
+      // health here and below: no offline flip and no auto-restore. A health
+      // object replaced during the sweep (manual edit) also wins over the
+      // sweep verdict, checked below by identity against the snapshot health
+      // before anything is applied or restored.
+      const startIndex = healthResumeIndex
+      const throttledUntil = healthRetryAt
+      healthResumeIndex = 0
+      healthRetryAt = 0
+      // The cursor commit is deferred in locals until the fence re-checks
+      // after the sweep: a reset during the sweep must not see its cleared
+      // cursor written back by this stale sweep's completion report.
+      let pendingResume = -1
+      let pendingRetryAt = 0
+      // Per-index health object restoration may trust: the one this sweep
+      // applied, or the untouched snapshot object when it already matched
+      // the verdict. Anything else is a newer manual change.
+      const trustedHealth: Array<SavedAddon['health']> = []
+      const results = await checkAllAddonsHealth(addons, undefined, {
+        startIndex,
+        throttledUntil,
+        onStopped: (resumeIndex, until) => {
+          pendingResume = resumeIndex
+          pendingRetryAt = until
+        },
+      })
+
+      if (!isSweepCurrent()) return
+      healthResumeIndex = pendingResume < 0 ? 0 : pendingResume
+      healthRetryAt = pendingRetryAt
 
       const current = get().library
       let updatedLibrary: Record<string, SavedAddon> | null = null
 
-      for (const result of results) {
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i]
+        if (result === addons[i] || !result.health) continue
         const addon = current[result.id]
         if (!addon || addon.installUrl !== result.installUrl) continue
+        // Newer manual health (object replaced since the snapshot) is never
+        // overwritten by this sweep's older verdict for the same addon.
+        if (addon.health !== addons[i].health) continue
 
-        const isOnline = result.health?.isOnline ?? false
-        if (addon.health?.isOnline === isOnline) continue
+        const isOnline = result.health.isOnline
+        if (addon.health?.isOnline === isOnline) {
+          trustedHealth[i] = addon.health
+          continue
+        }
 
+        const health = { isOnline, lastChecked: Date.now() }
         updatedLibrary ??= { ...current }
         updatedLibrary[result.id] = {
           ...addon,
-          health: {
-            isOnline,
-            lastChecked: Date.now(),
-          },
+          health,
           updatedAt: new Date(),
         }
+        trustedHealth[i] = health
       }
 
       if (updatedLibrary) {
@@ -1344,11 +1426,19 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
         set({ lastHealthCheck: Date.now() })
       }
 
-      for (const result of results) {
+      for (let i = 0; i < results.length; i++) {
+        // A switch landing mid-restoration stops further attempts at once.
+        // No cursor/backoff writes here: a successor sweep may own them now.
+        if (!isSweepCurrent()) break
+        const result = results[i]
+        if (result === addons[i] || !result.health) continue
         const addon = get().library[result.id]
         if (!addon || addon.installUrl !== result.installUrl) continue
 
-        const isOnline = result.health?.isOnline ?? false
+        const isOnline = result.health.isOnline
+        // Restoration trusts only the health this sweep applied (or found
+        // already matching); a manual change since wins.
+        if (!trustedHealth[i] || addon.health !== trustedHealth[i]) continue
 
         if (!isOnline && addon.autoRestore) {
           if (restorationManager.canAttemptRestore(addon.installUrl, true)) {
@@ -1369,10 +1459,17 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
         }
       }
     } catch (error) {
-      if (import.meta.env.DEV) console.error('Health check failed:', error)
+      if (isSweepCurrent() && import.meta.env.DEV) console.error('Health check failed:', error)
     } finally {
-      healthRunInFlight = false
-      set({ checkingHealth: false })
+      // Cleanup is owned by sweep id, not by result currency: a sweep that
+      // went stale by session/workspace change alone (no reset, no successor)
+      // still owns the flag and must clear it below, while a pre-reset sweep
+      // whose successor is active must touch nothing at all.
+      if (activeHealthSweepId === sweepId) {
+        activeHealthSweepId = 0
+        healthRunInFlight = false
+        set({ checkingHealth: false })
+      }
     }
   },
 
@@ -1418,6 +1515,15 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
     discardLatestVersionsSave()
     resetAccountStateBatch()
     _libraryOwnership = null
+    // Resume state belongs to the library being discarded, never the next.
+    healthResumeIndex = 0
+    healthRetryAt = 0
+    healthRunInFlight = false
+    // Fence any still-in-flight pre-reset sweep: its id is no longer active,
+    // so its completion and finally block can never touch the next sweep.
+    activeHealthSweepId = 0
+    healthLibraryEpoch++
+    addonResetEpoch++
     set({
       library: {},
       latestVersions: {},
@@ -1425,6 +1531,10 @@ export const useAddonStore = create<AddonStore>((set, get) => ({
       accountStates: {},
       error: null,
       loading: false,
+      checkingHealth: false,
+      // Back to the initial empty value: a departed workspace's sweep time
+      // must not suppress the next workspace's first health sweep.
+      lastHealthCheck: undefined,
     })
     // A write that started before the reset must finish before the delete, or it
     // would restore the old session's data after the new one started.

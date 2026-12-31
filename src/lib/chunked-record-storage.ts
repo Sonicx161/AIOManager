@@ -1,11 +1,19 @@
 // Chunked record persistence: an ordered index plus one record per item. Each save
 // commits a new index generation only after its records are durable.
 
+// Atomic multi-key write. Resolves true only when every write landed together;
+// resolves false only when the backend is unavailable (or the guard no longer
+// holds), so the caller may fall back to serial writes. Genuine failures must
+// reject instead: the batch aborted its transaction, and retrying serially
+// could commit a prefix of the writes.
+export type ChunkBatch = (writes: Array<[string, unknown]>, deletes: string[], guard?: () => boolean) => Promise<boolean>
+
 export interface ChunkStorageKV {
     getItem<T = unknown>(key: string): Promise<T | null>
     setItem(key: string, value: unknown): Promise<unknown>
     removeItem(key: string): Promise<void>
     keys?(): Promise<string[]>
+    batch?: ChunkBatch
 }
 
 // Cross-tab serializer. Defaults to navigator.locks, then an in-process chain.
@@ -47,6 +55,10 @@ export interface ChunkWriteOptions<T> {
     // A token that only changes when the values change. An unchanged save then
     // reads the head record and writes nothing.
     revision?: unknown
+    // Atomic commit for the full-save path (records + index + head in one
+    // transaction). Supplied per save by callers that own the backend (the
+    // accounts layer); absent means the serial ordered path runs.
+    batch?: ChunkBatch
     // Ids whose values changed. When the id order did not move, only these
     // records are serialized and written and the id index is left alone.
     dirtyIds?: ReadonlySet<string>
@@ -290,7 +302,8 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
                 const legacy = await readLegacy()
                 return { values: legacy, corrupt: true, legacy: legacy !== null }
             }
-            const rawHash = hashContent(serialize(value))
+            // A verified record's stored hash is its raw hash: reuse it, don't re-hash.
+            const rawHash = recordHash ?? hashContent(serialize(value))
             values.push(value)
             entries.set(id, { value, rawHash, preparedHash: recordHash ?? rawHash, enveloped })
         }
@@ -447,12 +460,6 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
             contentChanged = true
         }
 
-        for (const [key, value, hash] of writes) {
-            if (!stillOurs()) return
-            await kv.setItem(key, envelope(hash, value))
-            existingKeys?.add(key)
-        }
-
         const idsUnchanged = nextIds.length === previousIds.length && nextIds.every((id, i) => id === previousIds[i])
         const nextIid = index?.iid ?? randomInstanceId()
         if (!contentChanged && idsUnchanged && index && head) {
@@ -473,9 +480,33 @@ export function createChunkedRecords<T>(options: ChunkedRecordsOptions<T>): Chun
         const nextGen = nextGeneration()
         if (!stillOurs()) return
         // The commit point: only now does the index describe the records above.
-        await kv.setItem(indexKey, { version, iid: nextIid, gen: nextGen, ids: nextIds } satisfies ChunkIndex)
-        if (!stillOurs()) return
-        await kv.setItem(headKey, headRecord(nextIid, nextGen, nextIds.length, revision))
+        // With an atomic batch, records, index and head land in one transaction;
+        // without one, records stay durable first and the index commits after them.
+        const nextIndex = { version, iid: nextIid, gen: nextGen, ids: nextIds } satisfies ChunkIndex
+        const nextHead = headRecord(nextIid, nextGen, nextIds.length, revision)
+        const batchFn = writeOptions?.batch
+        // A rejected batch is a genuine failure (its transaction aborted, so
+        // nothing landed): propagate it like a failed serial write instead of
+        // retrying serially and committing a prefix. The serial path below
+        // runs only when no batch was supplied or it reported unavailable.
+        const committed = batchFn ? await batchFn([
+            ...writes.map(([key, value, hash]): [string, unknown] => [key, envelope(hash, value)]),
+            [indexKey, nextIndex],
+            [headKey, nextHead],
+        ], [], stillOurs) : false
+        if (committed) {
+            for (const [key] of writes) existingKeys?.add(key)
+        } else {
+            for (const [key, value, hash] of writes) {
+                if (!stillOurs()) return
+                await kv.setItem(key, envelope(hash, value))
+                existingKeys?.add(key)
+            }
+            if (!stillOurs()) return
+            await kv.setItem(indexKey, nextIndex)
+            if (!stillOurs()) return
+            await kv.setItem(headKey, nextHead)
+        }
         cachedIid = nextIid
         cachedGen = nextGen
         cacheValid = true

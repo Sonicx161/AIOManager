@@ -22,7 +22,7 @@ import localforage from 'localforage'
 import { trace } from '@/lib/trace'
 import { deleteAccountIds, mergeAccountMembership, type AccountMembership, type AccountListImport } from '@/lib/account-membership'
 import { captureSyncOwnership, type SyncOwnership } from './sync-store-helpers'
-import { getActiveWorkspaceId } from '@/lib/workspace-persistence'
+import { getActiveWorkspaceId, getWorkspacePersistence } from '@/lib/workspace-persistence'
 import { rememberKnownManifests, restoreKnownManifests } from '@/lib/manifest-placeholder'
 import { clearAccounts, isAccountStorageCorruptRead, loadAccounts, loadAccountsWithStatus, saveAccounts, setAccountStorageCorruptRead } from '@/lib/account-storage'
 
@@ -73,6 +73,9 @@ const protectAccountForWrite = (account: Account): Account => protectAccountsFor
 // Recheck ownership when the deferred write actually runs.
 export const persistAccounts = (accounts: Account[], options?: { current?: () => boolean; immediate?: boolean }) => {
     const workspace = getActiveWorkspaceId()
+    // Pin to the captured workspace: the singleton resolves its target at call
+    // time, so a save straddling an install/switch would split across DBs.
+    const kv = getWorkspacePersistence(workspace)
     // Local edits remain durable if an unrelated pull starts and fails. Imports
     // pass their stricter generation fence; all writes stay workspace-scoped.
     const current = options?.current ?? (() => getActiveWorkspaceId() === workspace)
@@ -82,7 +85,7 @@ export const persistAccounts = (accounts: Account[], options?: { current?: () =>
         if (!current()) return
         accountPersist.queue = accountPersist.queue.then(async () => {
             if (!current()) return
-            await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
+            await saveAccounts(kv, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
         }).catch(e => { if (import.meta.env.DEV) console.error('[persistAccounts] Failed to save accounts:', e) })
     }
     if (options?.immediate) enqueue()
@@ -93,11 +96,12 @@ export const persistAccounts = (accounts: Account[], options?: { current?: () =>
 // initialize filters the older list (and the recovery backup) through the markers.
 export async function persistAccountMembership(accounts: Account[], membership: AccountMembership, ownership: SyncOwnership): Promise<void> {
     if (accountPersist.timer) { clearTimeout(accountPersist.timer); accountPersist.timer = null }
+    const kv = getWorkspacePersistence(getActiveWorkspaceId())
     const write = accountPersist.queue.then(async () => {
         ownership.assert()
-        await localforage.setItem(ACCOUNT_MEMBERSHIP_KEY, membership)
+        await kv.setItem(ACCOUNT_MEMBERSHIP_KEY, membership)
         ownership.assert()
-        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
+        await saveAccounts(kv, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
         ownership.assert()
     })
     accountPersist.queue = write.catch(() => {})
@@ -125,14 +129,15 @@ export async function applyVerifiedCloudAccountNote(args: {
             const account = getAccountById(accounts, id)
             if (!account || account.note !== before) return false
             const updated = accounts.map(row => row === account ? { ...row, note } : row)
-            const previousDisk = await loadAccounts(localforage)
+            const kv = getWorkspacePersistence(getActiveWorkspaceId())
+            const previousDisk = await loadAccounts(kv)
             ownership.assert()
             // A corrupt read blocks the save below; do not report a write that did not happen.
-            if (isAccountStorageCorruptRead()) return false
+            if (isAccountStorageCorruptRead(kv)) return false
             if (accounts !== useAccountStore.getState().accounts) return false
-            if (previousDisk?.length) await localforage.setItem(BACKUP_KEY, previousDisk)
+            if (previousDisk?.length) await kv.setItem(BACKUP_KEY, previousDisk)
             ownership.assert()
-            await saveAccounts(localforage, updated, {
+            await saveAccounts(kv, updated, {
                 prepare: protectAccountForWrite,
                 scope: getActiveWorkspaceId,
                 dirtyIds: new Set([id]),
@@ -159,9 +164,10 @@ export const flushPendingAccountPersist = (): boolean => {
     clearTimeout(accountPersist.timer)
     accountPersist.timer = null
     const { accounts } = useAccountStore.getState()
+    const kv = getWorkspacePersistence(getActiveWorkspaceId())
     // Same queue as every other write: a flush must never interleave with one.
     accountPersist.queue = accountPersist.queue.then(async () => {
-        await saveAccounts(localforage, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
+        await saveAccounts(kv, accounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId, revision: revisionOfAccounts(accounts) })
     }).catch((e) => { if (import.meta.env.DEV) console.error('[accountStore] unload persist failed:', e) })
     return true
 }
@@ -600,13 +606,16 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
 
       initialize: async () => {
             const ownership = captureSyncOwnership()
+            // Pin to the workspace active now (see persistAccounts): initialize
+            // can race login's workspace switch.
+            const kv = getWorkspacePersistence(getActiveWorkspaceId())
             try {
                   // Independent localforage keys: one IDB round trip each, so
                   // read them concurrently instead of serially.
                   const [storedAccountsLoad, storedChangelog, storedMembership] = await Promise.all([
-                        loadAccountsWithStatus(localforage),
-                        localforage.getItem<AddonChangelogEntry[]>(CHANGELOG_KEY),
-                        localforage.getItem<AccountMembership>(ACCOUNT_MEMBERSHIP_KEY),
+                        loadAccountsWithStatus(kv),
+                        kv.getItem<AddonChangelogEntry[]>(CHANGELOG_KEY),
+                        kv.getItem<AccountMembership>(ACCOUNT_MEMBERSHIP_KEY),
                   ])
                   let storedAccounts = storedAccountsLoad.accounts
                   const membership = mergeAccountMembership(storedMembership || {})
@@ -620,12 +629,12 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                         set({ error: 'Saved accounts could not be read safely. Import a backup or reset to recover them.' })
                   // This catches the case where a corrupted re-login wiped accounts between sessions.
                   } else if (!storedAccounts || !Array.isArray(storedAccounts)) {
-                        const backup = await localforage.getItem<Account[]>(BACKUP_KEY)
+                        const backup = await kv.getItem<Account[]>(BACKUP_KEY)
                         ownership.assert()
                         if (backup && Array.isArray(backup) && backup.length > 0) {
                               if (import.meta.env.DEV) console.warn(`[AccountStore] Accounts missing on disk. Restoring ${backup.length} accounts from backup.`)
                               storedAccounts = backup.filter(a => !Object.hasOwn(membership.deletedAccounts, a.id))
-                              await saveAccounts(localforage, storedAccounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
+                              await saveAccounts(kv, storedAccounts, { prepare: protectAccountForWrite, scope: getActiveWorkspaceId })
                         }
                   }
 
@@ -1415,7 +1424,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   hydrated: false,
             })
             resetAuthKeyHashes()
-            await clearAccounts(localforage)
+            await clearAccounts(getWorkspacePersistence(getActiveWorkspaceId()))
             // Keep deletion markers with the recovery backup; a full workspace wipe
             // clears both. Resetting memory must not revive removed backup rows.
             await localforage.removeItem(CHANGELOG_KEY)
@@ -1437,7 +1446,7 @@ export const useAccountStore = create<AccountStore>((set, get) => ({
                   set({ accounts: [], ...membership, loadingAccounts: new Set<string>(), error: null, changelog: [] })
                   resetAuthKeyHashes()
                   // A full wipe is authoritative: it also ends a corrupt-read latch.
-                  setAccountStorageCorruptRead(false)
+                  setAccountStorageCorruptRead(false, getWorkspacePersistence(getActiveWorkspaceId()))
                   triggerSync()
             } finally {
                   releaseMembership()

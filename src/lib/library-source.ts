@@ -86,10 +86,19 @@ export function libraryScopeKey(accountId: string, sourceConnectionId?: string):
 export const LIBRARY_READ_PLATFORMS: ReadonlySet<string> = new Set(['stremio', 'nuvio'])
 
 // Cache coverage keys: bare account scope plus each enabled non-canonical login.
-export function requiredCoverageKeys(accounts: LibraryAccountLike[]): string[] {
-    const keys: string[] = []
+// With at most one connection no secondary key can exist (a lone login is either
+// not enabled/native/readable, or it is the canonical login itself), so the common
+// single-login account needs only its bare key and no platform resolution at all.
+// Multi-login accounts keep the original resolution below. Stops at the first
+// key visit returns false for.
+function forEachRequiredCoverageKey(
+    accounts: LibraryAccountLike[],
+    visit: (key: string) => boolean,
+): boolean {
     for (const account of accounts) {
-        keys.push(account.id)
+        if (!visit(account.id)) return false
+        const connections = account.connections || []
+        if (connections.length <= 1) continue
         const platforms = new Set(enabledConnectionsOf(account)
             .map(c => c.platform)
             .filter(platform => LIBRARY_READ_PLATFORMS.has(platform)))
@@ -97,11 +106,25 @@ export function requiredCoverageKeys(accounts: LibraryAccountLike[]): string[] {
             const canonicalId = canonicalConnectionIdOf(account, platform)
             for (const connection of enabledConnectionsOf(account, platform)) {
                 if (connection.id === canonicalId || !readableConnection(connection)) continue
-                keys.push(libraryScopeKey(account.id, connection.id))
+                if (!visit(libraryScopeKey(account.id, connection.id))) return false
             }
         }
     }
+    return true
+}
+
+export function requiredCoverageKeys(accounts: LibraryAccountLike[]): string[] {
+    const keys: string[] = []
+    forEachRequiredCoverageKey(accounts, key => { keys.push(key); return true })
     return keys
+}
+
+/** True when every required coverage key satisfies hasKey; stops at the first missing key. */
+export function hasRequiredCoverage(
+    accounts: LibraryAccountLike[],
+    hasKey: (key: string) => boolean,
+): boolean {
+    return forEachRequiredCoverageKey(accounts, hasKey)
 }
 
 // Source-qualified mtime key: an external id never borrows a Stremio row's mtime.

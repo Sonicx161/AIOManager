@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '@/lib/http-client'
 import { fetchServerResidueShared, forgetServerResidue } from '@/lib/account-server-cleanup'
 import type { FailoverRule } from '@/store/failoverStore'
@@ -27,7 +27,10 @@ async function fetchResidue(serverUrl: string, owner: string): Promise<ResidueRu
 
 export function useServerRuleResidue(owner: string, signedIn: boolean, serverUrl: string, certifiedAccountIds: string[] | null): { rules: FailoverRule[]; forget: (ruleId: string) => void } {
   const [snapshot, setSnapshot] = useState<{ owner: string; serverUrl: string; rules: ResidueRule[] } | null>(null)
-  const accountKey = certifiedAccountIds ? JSON.stringify([...certifiedAccountIds].sort()) : null
+  const accountKey = useMemo(
+    () => certifiedAccountIds ? JSON.stringify([...certifiedAccountIds].sort()) : null,
+    [certifiedAccountIds],
+  )
   useEffect(() => {
     if (!signedIn || accountKey === null) return
     const abort = new AbortController()
@@ -42,16 +45,18 @@ export function useServerRuleResidue(owner: string, signedIn: boolean, serverUrl
     setSnapshot(previous => previous?.owner === owner && previous.serverUrl === serverUrl
       ? { ...previous, rules: previous.rules.filter(rule => rule.ruleId !== ruleId) } : previous)
   }
-  if (!signedIn || certifiedAccountIds === null || snapshot?.owner !== owner || snapshot.serverUrl !== serverUrl) return { rules: [], forget }
-  const live = new Set(certifiedAccountIds)
-  const rules: FailoverRule[] = snapshot.rules.filter(rule => !live.has(rule.accountId)).map(rule => ({
-    id: rule.ruleId,
-    accountId: rule.accountId,
-    priorityChain: [],
-    isActive: false,
-    status: 'idle',
-    platform: rule.platform,
-    connectionId: rule.connectionId || undefined,
-  }))
+  const rules = useMemo<FailoverRule[]>(() => {
+    if (!signedIn || certifiedAccountIds === null || !snapshot || snapshot.owner !== owner || snapshot.serverUrl !== serverUrl) return []
+    const live = new Set(certifiedAccountIds)
+    return snapshot.rules.filter(rule => !live.has(rule.accountId)).map(rule => ({
+      id: rule.ruleId,
+      accountId: rule.accountId,
+      priorityChain: [],
+      isActive: false,
+      status: 'idle',
+      platform: rule.platform,
+      connectionId: rule.connectionId || undefined,
+    }))
+  }, [signedIn, certifiedAccountIds, snapshot, owner, serverUrl])
   return { rules, forget }
 }

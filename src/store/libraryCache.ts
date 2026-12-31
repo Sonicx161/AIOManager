@@ -19,7 +19,7 @@ import { platformName } from '@/components/addons/PlatformSourceChip'
 import { keepStaleNuvioItems } from '@/lib/nuvio-stale-items'
 import { pointerListOf } from '@/lib/pointer-in-watched-list'
 import { newestLibraryRows } from '@/lib/stremio-library-rows'
-import { canonicalConnectionIdOf, enabledConnectionsOf, hasRealWatchTime, libraryMtimeKey, libraryScopeKey as watchContextKey, mtimeItemId, requiredCoverageKeys as platformCoverageKeys, resolveItemMtime } from '@/lib/library-source'
+import { canonicalConnectionIdOf, enabledConnectionsOf, hasRealWatchTime, hasRequiredCoverage, libraryMtimeKey, libraryScopeKey as watchContextKey, mtimeItemId, resolveItemMtime } from '@/lib/library-source'
 import { clearLibraryCache, loadLibraryCache, readLibraryCacheManifest, saveLibraryCache } from '@/lib/library-cache-storage'
 
 // v2 chunks: a manifest plus one chunk per account, so a refresh rewrites only the
@@ -142,7 +142,7 @@ const hasAccountCoverage = (
     accounts: Account[]
 ) => {
     const mtimes = lastMtimeByAccount || {}
-    return platformCoverageKeys(accounts).every(key => Object.prototype.hasOwnProperty.call(mtimes, key))
+    return hasRequiredCoverage(accounts, key => Object.prototype.hasOwnProperty.call(mtimes, key))
 }
 
 const PROJECTION_VERSION = 2

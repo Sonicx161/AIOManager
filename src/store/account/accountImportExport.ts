@@ -23,6 +23,7 @@ import type { PictureRowState } from '@/lib/connection-pictures/types'
 import { mergeConnectionPictures, migrateConnectionPictures, staleConnectionPictureRowIds, CONNECTION_PICTURES_SCHEMA_VERSION } from '@/lib/connection-pictures/sync-merge'
 import { useProfileStore } from '@/store/profileStore'
 import localforage from 'localforage'
+import { getActiveWorkspaceId, getWorkspacePersistence } from '@/lib/workspace-persistence'
 import { loadAccounts, setAccountStorageCorruptRead } from '@/lib/account-storage'
 import { triggerSync } from '@/lib/sync-trigger'
 import { toast } from '@/hooks/use-toast'
@@ -1413,10 +1414,13 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
         ))
 
         if (finalAccounts.length > 0) {
-            const diskData = await loadAccounts(localforage)
+            // Pinned to the active workspace (see persistAccounts): the singleton
+            // routing target can change mid-import during login/pull.
+            const kv = getWorkspacePersistence(getActiveWorkspaceId())
+            const diskData = await loadAccounts(kv)
             if (diskData && Array.isArray(diskData) && diskData.length > 0) {
                 own.assert()
-                await localforage.setItem(BACKUP_KEY, diskData)
+                await kv.setItem(BACKUP_KEY, diskData)
             }
         }
 
@@ -1425,7 +1429,7 @@ export async function importAccounts(json: string | Record<string, unknown>, isS
             throw new Error('The backup account list could not be restored exactly; no account changes were saved')
         }
         // An explicit import/reset is authoritative over a torn read; a sync pull is not.
-        if (accountList !== 'sync') setAccountStorageCorruptRead(false)
+        if (accountList !== 'sync') setAccountStorageCorruptRead(false, getWorkspacePersistence(getActiveWorkspaceId()))
         await persistAccountMembership(finalAccounts, membership, own)
         const accountsPrev = store.getState().accounts
         store.setState({ accounts: reuseUnchanged(accountsPrev, finalAccounts), ...membership, hydrated: true })

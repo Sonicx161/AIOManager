@@ -196,6 +196,72 @@ function initialAccountCardLimit(view: string): number {
   return columns * Math.ceil(window.innerHeight / 340)
 }
 
+type AddonUpdateCountAccount = {
+  addons: Array<{ transportUrl: string; manifest: { id?: string; version?: string } }>
+}
+
+// Counts addons with a newer latest version, reusing per-account results
+// across renders. Sync replaces one account at a time (new array, other
+// account objects kept), so the plain useMemo rescanned every addon on
+// every completion. A cached account entry is reused only when its addons
+// array and every addon field snapshot still match and the version map
+// content is unchanged, so in-place edits, replacements, reordering and
+// workspace switches all recompute exactly as the uncached count would.
+function createAddonUpdateCounter() {
+  type Snapshot = { addon: object; url: string; id: string | undefined; ver: string | undefined }
+  let cache = new WeakMap<object, { addonsRef: unknown; snap: Snapshot[]; count: number }>()
+  let mapRef: Record<string, string> | null = null
+  let mapSnap = new Map<string, string>()
+
+  return function countAddonUpdates(accounts: AddonUpdateCountAccount[], latestVersions: Record<string, string>): number {
+    if (!latestVersions) return 0
+    if (mapRef !== latestVersions) {
+      mapRef = latestVersions
+      mapSnap = new Map(Object.entries(latestVersions))
+      cache = new WeakMap()
+    } else {
+      // Same map object: production always replaces it, but detect in-place
+      // edits anyway so reuse stays exact if that ever changes.
+      let entries = 0
+      let changed = false
+      for (const key in latestVersions) {
+        entries++
+        if (mapSnap.get(key) !== latestVersions[key]) { changed = true; break }
+      }
+      if (changed || entries !== mapSnap.size) {
+        mapSnap = new Map(Object.entries(latestVersions))
+        cache = new WeakMap()
+      }
+    }
+    if (mapSnap.size === 0) return 0
+    let total = 0
+    for (const account of accounts) {
+      const addons = account.addons
+      const cached = cache.get(account)
+      if (cached && cached.addonsRef === addons && cached.snap.length === addons.length) {
+        let valid = true
+        for (let i = 0; i < addons.length; i++) {
+          const s = cached.snap[i]
+          const a = addons[i]
+          if (s.addon !== a || s.url !== a.transportUrl || s.id !== a.manifest?.id || s.ver !== a.manifest?.version) { valid = false; break }
+        }
+        if (valid) { total += cached.count; continue }
+      }
+      let count = 0
+      const snap: Snapshot[] = new Array(addons.length)
+      for (let i = 0; i < addons.length; i++) {
+        const addon = addons[i]
+        snap[i] = { addon, url: addon.transportUrl, id: addon.manifest?.id, ver: addon.manifest?.version }
+        const latest = getLatestAddonVersion(latestVersions, addon)
+        if (latest && isNewerVersion(addon.manifest.version, latest)) count++
+      }
+      cache.set(account, { addonsRef: addons, snap, count })
+      total += count
+    }
+    return total
+  }
+}
+
 export function AccountList() {
   useScrollRestoration('accounts')
   const openAddAccountDialog = useUIStore((state) => state.openAddAccountDialog)
@@ -274,14 +340,10 @@ export function AccountList() {
 
   const latestVersions = useAddonStore((state) => state.latestVersions)
 
-  const totalUpdateCount = useMemo(() =>
-    accounts.reduce((total, account) =>
-      total + account.addons.filter(addon => {
-        const latest = getLatestAddonVersion(latestVersions, addon)
-        return latest && isNewerVersion(addon.manifest.version, latest)
-      }).length,
-      0),
-    [accounts, latestVersions])
+  const [countAddonUpdates] = useState(() => createAddonUpdateCounter())
+  const totalUpdateCount = useMemo(
+    () => countAddonUpdates(accounts, latestVersions),
+    [accounts, latestVersions, countAddonUpdates])
 
   const totalChangelogCount = useAccountStore(
     useShallow((state) => state.changelog.filter(

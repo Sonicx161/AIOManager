@@ -17,6 +17,10 @@ export interface AsyncKV {
     removeItem(key: string): Promise<void>
     keys(): Promise<string[]>
     clear(): Promise<void>
+    // Atomic multi-key write into this store's own database; resolves false
+    // when the database is unavailable so callers fall back to serial writes,
+    // and rejects on genuine transaction failure (nothing committed).
+    batch?(writes: Array<[string, unknown]>, deletes: string[], guard?: () => boolean): Promise<boolean>
 }
 
 type LF = typeof import('localforage')
@@ -65,6 +69,8 @@ export function kvFromLocalforage(instance: LF): AsyncKV {
 let localforagePromise: Promise<LF> | null = null
 let forwardersInstalled = false
 
+// No 'batch' forwarding: account paths use pinned per-workspace stores
+// (see accountStore), so the singleton needs no batch entry point.
 const FORWARDED_METHODS = ['getItem', 'setItem', 'removeItem', 'clear', 'keys'] as const
 
 // Existing localforage consumers share these workspace-aware forwarders.
@@ -74,6 +80,8 @@ function installForwarders(instance: LF): void {
     for (const method of FORWARDED_METHODS) {
         const forwarder = (...args: unknown[]): unknown => {
             const target = getActivePersistence() as unknown as Record<string, (...callArgs: unknown[]) => unknown>
+            // Resolve the active workspace synchronously at call time. The
+            // method is invoked on its receiver to preserve binding.
             return target[method](...args)
         }
         ;(instance as unknown as Record<string, unknown>)[method] = forwarder
@@ -114,6 +122,25 @@ const storeFactory: StoreFactory = dbName => {
         removeItem: async (key) => { await (await getInstance()).removeItem(key) },
         keys: async () => (await getInstance()).keys(),
         clear: async () => { await (await getInstance()).clear() },
+        // Bound to this workspace's database at factory time. The atomic helper
+        // writes raw IndexedDB, so it runs only when this store's instance
+        // actually selected IndexedDB; on a fallback driver it would land in a
+        // database localforage never reads, so report unavailable (false) and
+        // let callers use serial localforage writes.
+        batch: async (writes, deletes, guard) => {
+            let inst: LF
+            try {
+                const lf = await getLocalforage()
+                inst = await getInstance()
+                await inst.ready()
+                const indexedDbDriver = (lf as unknown as { INDEXEDDB?: string }).INDEXEDDB ?? 'asyncStorage'
+                if (await inst.driver() !== indexedDbDriver) return false
+            } catch {
+                return false
+            }
+            const { writeWorkspaceEntriesAtomic } = await import('./workspace-idb')
+            return writeWorkspaceEntriesAtomic(writes, deletes, dbName, guard, 'reject')
+        },
     }
 }
 

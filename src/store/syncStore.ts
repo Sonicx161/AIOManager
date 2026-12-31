@@ -22,7 +22,7 @@ import { applySyncedSettings, markSyncedSettingsPushed, readSyncedSettings, snap
 import { resolveRestoreSaltPolicy } from '@/lib/salt-policy'
 import { canonicalMembershipChanged } from '@/lib/canonical-visibility'
 import { clearServerAddonReviews, getServerAddonReview, reviewAccountCurrent, type ReviewSave } from '@/lib/canonical-review'
-import { getCanonicalBaseEntry } from '@/lib/canonical-base'
+import { openCanonicalBaseView } from '@/lib/canonical-base'
 import { normalizeAddonUrl } from '@/lib/addon-url'
 import { needsCredentialHeal, healMissingCredentials, credentialHealSignature } from '@/lib/credential-heal'
 import { clientCredentialPlatforms, nativeCredentialUploads } from '@/lib/account-credential-state'
@@ -2857,8 +2857,10 @@ export const useSyncStore = create<SyncState>()(
                     // route rejects a write whose stored hub moved (another device, or a
                     // Hydra save). An empty map distinguishes an incomplete first
                     // read from a legacy client that does not track revisions.
+                    // One base read shared by the lookups below.
+                    const canonicalBaseView = openCanonicalBaseView()
                     const canonicalBaseVersions = Object.keys(canonicalPayload).reduce<Record<string, string>>((map, accountId) => {
-                        const hash = resolving && accountId === resolvingHub ? resolving.review.hash : getCanonicalBaseEntry(accountId)?.hash
+                        const hash = resolving && accountId === resolvingHub ? resolving.review.hash : canonicalBaseView.hash(accountId)
                         if (hash) map[accountId] = hash
                         return map
                     }, {})
@@ -2878,15 +2880,14 @@ export const useSyncStore = create<SyncState>()(
                     if (!resolving && !forceCanonicalRepublish && !forceFull) {
                         for (const hubId of Object.keys(canonicalPayload)) {
                             if (getServerAddonReview(hubId)) continue
-                            const baseEntry = getCanonicalBaseEntry(hubId)
-                            if (baseEntry?.hash && JSON.stringify(baseEntry.addons) === JSON.stringify(canonicalPayload[hubId])) {
+                            if (canonicalBaseView.hash(hubId) && canonicalBaseView.addonsEqual(hubId, canonicalPayload[hubId])) {
                                 delete canonicalPayload[hubId]
                                 delete destinationPolicies[hubId]
                                 delete canonicalBaseVersions[hubId]
                             }
                         }
                         for (let i = emptiedHubs.length - 1; i >= 0; i--) {
-                            if (!(emptiedHubs[i] in canonicalPayload) && getCanonicalBaseEntry(emptiedHubs[i])?.hash) emptiedHubs.splice(i, 1)
+                            if (!(emptiedHubs[i] in canonicalPayload) && canonicalBaseView.hash(emptiedHubs[i])) emptiedHubs.splice(i, 1)
                         }
                     }
 

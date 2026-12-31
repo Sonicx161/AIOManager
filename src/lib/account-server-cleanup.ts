@@ -531,6 +531,7 @@ export async function liftAccountServerTombstones(call: AccountServerCleanupCall
     if (pending.size === 0) return []
     await liftStore.save([...pending.values()])
     let deferUntil = 0
+    let consecutiveTransportFailures = 0
     const giveUp = async (entry: PendingTombstoneLift, status: number) => {
         pending.delete(entry.id)
         trace('account', 'server-tombstone.lift-dropped', { status })
@@ -542,6 +543,7 @@ export async function liftAccountServerTombstones(call: AccountServerCleanupCall
         let status = 0
         try {
             const res = await call(`/accounts/${encodeURIComponent(entry.id)}/server-tombstone`, { method: 'DELETE' })
+            consecutiveTransportFailures = 0
             if (res.ok) { pending.delete(entry.id); continue }
             status = res.status
             if (status === 403 || status === 404) { await giveUp(entry, status); continue }
@@ -550,7 +552,10 @@ export async function liftAccountServerTombstones(call: AccountServerCleanupCall
                 entry.notBefore = deferUntil
             }
         } catch {
-            // Offline: retried like a 5xx.
+            // Offline: retried like a 5xx. On the third transport failure in a row, stop
+            // issuing requests this pass: deferUntil defers every remaining entry (first
+            // loop line) by the first backoff step, attempts untouched.
+            if (++consecutiveTransportFailures >= 3) deferUntil = now + LIFT_BACKOFF_BASE_MS
         }
         entry.attempts = (entry.attempts || 0) + 1
         if (entry.attempts >= MAX_TOMBSTONE_LIFT_ATTEMPTS) { await giveUp(entry, status); continue }

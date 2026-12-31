@@ -79,6 +79,22 @@ export function getCanonicalBaseEntry(accountId: string): CanonicalBaseEntry | n
     return Object.prototype.hasOwnProperty.call(map, accountId) ? structuredClone(map[accountId]) : null
 }
 
+/** One load per synchronous push pass; no entry escapes. Next pass re-reads. */
+export interface CanonicalBaseView {
+    hash(accountId: string): string | undefined
+    addonsEqual(accountId: string, addons: AddonDescriptor[]): boolean
+}
+
+export function openCanonicalBaseView(): CanonicalBaseView {
+    const map = load()
+    const own = (accountId: string) => Object.prototype.hasOwnProperty.call(map, accountId)
+    return {
+        hash: accountId => (own(accountId) ? map[accountId].hash : undefined),
+        addonsEqual: (accountId, addons) =>
+            own(accountId) && JSON.stringify(map[accountId].addons) === JSON.stringify(addons),
+    }
+}
+
 /**
  * Commit base snapshots. Writes localStorage only when something actually changed
  * (zero-I/O ethos: no write per sync cycle when nothing moved).

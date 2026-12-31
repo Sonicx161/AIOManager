@@ -43,14 +43,38 @@ function openDatabase(name: string): Promise<IDBDatabase | null> {
 // workspace A must keep writing to A's database even if the active workspace has
 // since switched to B. The default (active workspace) exists only for callers
 // that have no captured workspace of their own.
-export async function writeWorkspaceEntriesAtomic(writes: Array<[string, unknown]>, deletes: string[], dbName?: string): Promise<boolean> {
+//
+// Result contract: resolves true when the whole transaction committed, false
+// when the backend is unavailable (no IndexedDB, database not created yet, or
+// the caller's guard no longer holds) so callers may fall back to serial
+// writes; their own fence rechecks then still gate every write. A synchronous
+// put/delete throw aborts the transaction (nothing lands) and always rejects,
+// matching the original executor-throw behavior. Async transaction failures
+// (error/abort events) reject only with failureMode 'reject' (strict callers
+// such as accounts, which must not retry serially and commit a prefix); the
+// default 'unavailable' mode resolves false, preserving the historical
+// contract watch storage relies on.
+export async function writeWorkspaceEntriesAtomic(
+    writes: Array<[string, unknown]>,
+    deletes: string[],
+    dbName?: string,
+    guard?: () => boolean,
+    failureMode: 'reject' | 'unavailable' = 'unavailable',
+): Promise<boolean> {
+    const fail = (resolve: (v: boolean) => void, reject: (e: unknown) => void, error: unknown) => {
+        if (failureMode === 'reject') reject(error instanceof Error ? error : new Error(String(error)))
+        else resolve(false)
+    }
+    const rejectSync = (reject: (e: unknown) => void, error: unknown) => {
+        reject(error instanceof Error ? error : new Error(String(error)))
+    }
     if (typeof indexedDB === 'undefined') return false
     const name = dbName ?? workspaceDbName(getActiveWorkspaceId())
     if (!await workspaceDatabaseExists(name)) return false
     const database = await openDatabase(name)
     if (!database) return false
     try {
-        return await new Promise<boolean>(resolve => {
+        return await new Promise<boolean>((resolve, reject) => {
             let transaction: IDBTransaction
             try {
                 transaction = database.transaction(STORE_NAME, 'readwrite')
@@ -58,12 +82,29 @@ export async function writeWorkspaceEntriesAtomic(writes: Array<[string, unknown
                 resolve(false)
                 return
             }
+            // Rechecked synchronously here, after the existence/open awaits and
+            // immediately before any put is enqueued: no other task can run
+            // between this check and the put loop below.
+            if (guard && !guard()) {
+                transaction.abort()
+                resolve(false)
+                return
+            }
             const store = transaction.objectStore(STORE_NAME)
-            for (const [key, value] of writes) store.put(value, key)
-            for (const key of deletes) store.delete(key)
+            try {
+                for (const [key, value] of writes) store.put(value, key)
+                for (const key of deletes) store.delete(key)
+            } catch (error) {
+                // A synchronous put failure (e.g. uncloneable value) must abort
+                // the whole transaction, not commit the prefix already queued,
+                // and rejects in both modes (original executor-throw behavior).
+                transaction.abort()
+                rejectSync(reject, error)
+                return
+            }
             transaction.oncomplete = () => resolve(true)
-            transaction.onerror = () => resolve(false)
-            transaction.onabort = () => resolve(false)
+            transaction.onerror = () => fail(resolve, reject, transaction.error ?? new Error('IndexedDB transaction failed'))
+            transaction.onabort = () => fail(resolve, reject, transaction.error ?? new Error('IndexedDB transaction aborted'))
         })
     } finally {
         database.close()
