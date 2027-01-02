@@ -510,7 +510,7 @@ export const ActivityItemCard = memo(({
 
 
                 {liveSample
-                    ? <LiveProgressBadge sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} />
+                    ? <LiveProgressBadge sample={liveSample} runtimeTicks={runtimeTicks} fallbackPercent={progress} className="max-w-xs" />
                     : badgePct !== undefined && (badgePct >= 100 ? (
                         <span className="surface-pill inline-flex w-fit items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold text-success [--rx-fill:hsl(var(--success)/0.18)]">
                             <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden />
