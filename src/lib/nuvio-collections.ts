@@ -719,18 +719,32 @@ function foldersUnknownKeyMismatch(before: unknown, after: unknown): string | nu
         }
         const beforeSources = effectiveFolderSources(beforeFolder)
         const afterSources = effectiveFolderSources(afterFolder)
-        const verbatimAfter = [...afterSources]
-        for (const source of beforeSources.filter(entry => !isAddonLikeSource(entry))) {
-            const index = verbatimAfter.findIndex(entry => canonicalJsonStringify(entry) === canonicalJsonStringify(source))
-            if (index === -1) return 'non-addon folder source was lost'
-            verbatimAfter.splice(index, 1)
+        const remaining = new Map<string, number>()
+        const addons = new Map<string, Array<Record<string, unknown>>>()
+        // Build stacks backwards so duplicate addon identities match in readback order.
+        for (let i = afterSources.length - 1; i >= 0; i--) {
+            const source = afterSources[i]
+            if (isAddonLikeSource(source)) {
+                const key = addonCatalogSourceKey(source)
+                const stack = addons.get(key)
+                if (stack) stack.push(source)
+                else addons.set(key, [source])
+            } else {
+                const key = canonicalJsonStringify(source)
+                remaining.set(key, (remaining.get(key) ?? 0) + 1)
+            }
         }
-        const addonAfter = afterSources.filter(isAddonLikeSource)
-        for (const source of beforeSources.filter(isAddonLikeSource)) {
-            const key = addonCatalogSourceKey(source)
-            const index = addonAfter.findIndex(entry => addonCatalogSourceKey(entry) === key)
-            if (index === -1) continue
-            const matched = addonAfter.splice(index, 1)[0]
+        for (const source of beforeSources) {
+            if (isAddonLikeSource(source)) continue
+            const key = canonicalJsonStringify(source)
+            const count = remaining.get(key)
+            if (!count) return 'non-addon folder source was lost'
+            remaining.set(key, count - 1)
+        }
+        for (const source of beforeSources) {
+            if (!isAddonLikeSource(source)) continue
+            const matched = addons.get(addonCatalogSourceKey(source))?.pop()
+            if (!matched) continue
             for (const sourceKey of Object.keys(source)) {
                 if ((OFFICIAL_ADDON_SOURCE_KEYS as readonly string[]).includes(sourceKey)) continue
                 if (!(sourceKey in matched)) return `folder source key ${sourceKey} was lost`
