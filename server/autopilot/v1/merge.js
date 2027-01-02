@@ -28,25 +28,36 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
     // policy. They are legitimately absent from a live Stremio read and must never be pruned.
     const mergeAddons = (localAddons, remoteAddons, managedChain = [], retainedUrls = []) => {
         const liveRemote = remoteAddons || [];
-        const remoteAddonMap = new Map(liveRemote.map(a => [normalizeAddonUrl(a.transportUrl).toLowerCase(), a]));
-        const remoteIdMap = new Map(liveRemote.filter(a => a.manifest?.id).map(a => [a.manifest.id, a]));
+        const localList = localAddons || [];
+        const remoteNorms = [];
+        const remoteUrlIndex = new Map();
+        const remoteIdIndex = new Map();
+        for (let i = 0; i < liveRemote.length; i++) {
+            const norm = normalizeAddonUrl(liveRemote[i].transportUrl);
+            remoteNorms.push(norm);
+            remoteUrlIndex.set(norm, i);
+            const remoteId = liveRemote[i].manifest?.id;
+            if (remoteId) remoteIdIndex.set(remoteId, i);
+        }
+        const localNorms = [];
         const processedRemoteNormUrls = new Set();
-        const managedChainSet = new Set((managedChain || []).map(u => normalizeAddonUrl(u).toLowerCase()));
-        const retainedSet = new Set((retainedUrls || []).map(u => normalizeAddonUrl(u).toLowerCase()));
+        const managedChainSet = new Set((managedChain || []).map(u => normalizeAddonUrl(u)));
+        const retainedSet = new Set((retainedUrls || []).map(u => normalizeAddonUrl(u)));
         // An empty live read cannot prove a removal: keep the stored list (never wipe on it).
         const mayPruneLocalOnly = liveRemote.length > 0;
-        const localNormUrlCounts = new Map();
+        const localUrls = new Set();
         const localIdsInChain = new Set();
-        for (const l of (localAddons || [])) {
-            const norm = normalizeAddonUrl(l.transportUrl).toLowerCase();
-            localNormUrlCounts.set(norm, (localNormUrlCounts.get(norm) || 0) + 1);
-            if (l.manifest?.id && managedChainSet.has(norm)) localIdsInChain.add(l.manifest.id);
+        for (let i = 0; i < localList.length; i++) {
+            const norm = normalizeAddonUrl(localList[i].transportUrl);
+            localNorms.push(norm);
+            localUrls.add(norm);
+            const localId = localList[i].manifest?.id;
+            if (localId && managedChainSet.has(norm)) localIdsInChain.add(localId);
         }
         const finalAddons = [];
 
-        const isObsoleteGhost = (remoteAddon) => {
+        const isObsoleteGhost = (remoteAddon, normRemote) => {
             if (managedChain.length === 0) return false;
-            const normRemote = normalizeAddonUrl(remoteAddon.transportUrl).toLowerCase();
             const id = remoteAddon.manifest?.id;
             if (!id) return false;
 
@@ -55,24 +66,20 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
             return localIdsInChain.has(id);
         };
 
-        (localAddons || []).forEach(localAddon => {
-            const normLocal = normalizeAddonUrl(localAddon.transportUrl).toLowerCase()
+        localList.forEach((localAddon, localIndex) => {
+            const normLocal = localNorms[localIndex]
             const idLocal = localAddon.manifest?.id
 
-            let remoteAddon = remoteAddonMap.get(normLocal);
-
-            if (!remoteAddon && idLocal) {
-                const potentialSwap = remoteIdMap.get(idLocal)
-                if (potentialSwap) {
-                    const swapNorm = normalizeAddonUrl(potentialSwap.transportUrl).toLowerCase()
-                    const isClaimedByExactUrl = (localNormUrlCounts.get(swapNorm) || 0) > (normLocal === swapNorm ? 1 : 0)
-                    if (!isClaimedByExactUrl) {
-                        remoteAddon = potentialSwap
-                    }
+            let remoteIndex = remoteUrlIndex.get(normLocal);
+            if (remoteIndex === undefined && idLocal) {
+                const swapIndex = remoteIdIndex.get(idLocal);
+                if (swapIndex !== undefined && !localUrls.has(remoteNorms[swapIndex])) {
+                    remoteIndex = swapIndex;
                 }
             }
 
-            if (remoteAddon) {
+            if (remoteIndex !== undefined) {
+                const remoteAddon = liveRemote[remoteIndex];
                 const remoteManifest = remoteAddon.manifest;
                 const localManifest = localAddon.manifest;
                 const useLocalManifest = isSubstantial(localManifest) && !isSubstantial(remoteManifest);
@@ -88,7 +95,7 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
                     },
                     metadata: localAddon.metadata
                 });
-                processedRemoteNormUrls.add(normalizeAddonUrl(remoteAddon.transportUrl).toLowerCase());
+                processedRemoteNormUrls.add(remoteNorms[remoteIndex]);
             } else if (!mayPruneLocalOnly || localAddon.flags?.enabled === false || managedChainSet.has(normLocal) || retainedSet.has(normLocal)) {
                 // Keep stored entries that are legitimately absent from Stremio: disabled
                 // addons (filtered out before Stremio writes, so never resurrected there),
@@ -98,10 +105,10 @@ export function createMerge({ fastify, stremioDriver, checkAddonHealthInternal, 
             }
         });
 
-        liveRemote.forEach(remoteAddon => {
-            const normRemote = normalizeAddonUrl(remoteAddon.transportUrl).toLowerCase()
+        liveRemote.forEach((remoteAddon, remoteIndex) => {
+            const normRemote = remoteNorms[remoteIndex]
             if (!processedRemoteNormUrls.has(normRemote)) {
-                if (isObsoleteGhost(remoteAddon)) {
+                if (isObsoleteGhost(remoteAddon, normRemote)) {
                     fastify.log.info({ category: 'Sync' }, `[Merge] Skipping ghost addon: ${urlRef(normRemote)} (Replaced by chain member)`)
                     return;
                 }
